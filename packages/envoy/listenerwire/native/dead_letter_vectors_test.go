@@ -18,7 +18,10 @@ func TestDeadLetterVectors(t *testing.T) {
 			JSON     string
 			Identity string
 		}
-		Invalid []struct{ Name, JSON string }
+		Invalid []struct {
+			Name, JSON, Reason string
+			Splice             *byteSplice
+		}
 	}
 	readVectors(t, "dead-letter", &vectors)
 	identities := make([]string, len(vectors.Records))
@@ -54,8 +57,8 @@ func TestDeadLetterVectors(t *testing.T) {
 	}
 	for _, row := range vectors.Invalid {
 		t.Run(row.Name, func(t *testing.T) {
-			if got, err := native.DecodeDeadLetter([]byte(row.JSON)); err == nil {
-				t.Fatalf("accepted invalid dead letter: %+v", got)
+			if got, err := native.DecodeDeadLetter(spliced(row.JSON, row.Splice)); !refusedFor(err, row.Reason) {
+				t.Fatalf("DecodeDeadLetter = %+v, %v; want a refusal %s", got, err, row.Reason)
 			}
 		})
 	}

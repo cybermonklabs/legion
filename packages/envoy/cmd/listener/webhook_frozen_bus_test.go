@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -53,15 +54,33 @@ func connectWebhookBus(t *testing.T, uri string, opts ...bus.ConnectOption) *bus
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }
 
-// freeze stops the server's traffic in both directions while every connection stays up, until the
-// test ends.
+// freeze stops the server's traffic in both directions, until the test ends. Every connection
+// stays up only until nats.go finds the server stale: a client pings every 2 minutes by default
+// and drops the connection once 2 pings are unanswered at the next, 4 to 6 minutes after the
+// freeze, and then reconnects. A publish or request made while it reconnects waits for the
+// connection and sends nothing (bus.ErrReconnecting). So a row sends on the frozen connection
+// soon after its freeze, and a wait for such a send reads sentOnFrozenConnection.
 func (b *frozenWebhookBus) freeze(t *testing.T) {
 	t.Helper()
 	t.Cleanup(b.server.Freeze(t))
+}
+
+// sentOnFrozenConnection is the reading of a wait for a send on a frozen connection: the messages
+// client has sent. Once client has left that connection, the send the wait waits for can never go
+// out on it, so the wait fails at once, naming what it waited for, instead of at the test binary's
+// deadline. Connected reads the flag the connection's events keep, which waits on no lock of
+// nats.go's, so it is read before the count, whose read waits for nats.go's connection lock.
+func sentOnFrozenConnection(t *testing.T, waiting string, client *bus.Client) uint64 {
+	t.Helper()
+	if !client.Connected() {
+		t.Fatalf("%s: the client left the frozen connection before the send: nats.go found the frozen server stale and reconnects, and a send made while it reconnects waits for the connection and sends nothing", waiting)
+	}
+	return client.Conn.Stats().OutMsgs
 }
 
 func startWebhookDelivery(handler http.Handler, req *http.Request) <-chan *httptest.ResponseRecorder {
@@ -123,16 +142,16 @@ type observedCIRecord struct {
 	run, suite chan error
 }
 
-func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
-	decision, err := r.CIRecorder.Record(ctx, observation)
+func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
+	err := r.CIRecorder.Record(ctx, observation)
 	r.run <- err
-	return decision, err
+	return err
 }
 
-func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
-	decision, err := r.CIRecorder.RecordSuite(ctx, observation)
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
+	err := r.CIRecorder.RecordSuite(ctx, observation)
 	r.suite <- err
-	return decision, err
+	return err
 }
 
 // A check_suite or check_run delivery writes its commit's CI record. The write's read goes through
@@ -203,7 +222,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 				recordWaits++
 			}
 		}
-		sent := frozen.client.Conn.Stats().OutMsgs - sentBefore
+		sent := sentOnFrozenConnection(t, "check_suite and check_run to send their KV requests", frozen.client) - sentBefore
 		return fmt.Sprintf("deadlines %v, NATS requests sent %d", armed, sent), recordWaits == len(deliveries) && sent >= uint64(len(deliveries))
 	})
 	markBeforeBudget(t, clk, "RecordWait", due)
@@ -298,9 +317,13 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	}
 
 	frozen.freeze(t)
+	// The rows run here, one after the other, right after the freeze, and not as parallel
+	// subtests: go test starts a parallel subtest only once this function has returned and a
+	// parallel slot is free, which in a full run of the package on a loaded machine can be minutes
+	// after the freeze, past the 4 to 6 minutes after which nats.go drops the frozen connection
+	// (freeze).
 	for _, route := range routes {
 		t.Run(route.name, func(t *testing.T) {
-			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			pub := observedWebhookPublish{route.client, make(chan context.Context, 1), make(chan error, 1)}
@@ -314,10 +337,22 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 					t.Fatal("Slack publish context has no answer-budget deadline")
 				}
 			} else {
-				// Each row owns a connection, so only this delivery can send a publish on it.
+				// Each row owns a connection, so only this delivery can send a publish on it. Nothing
+				// but the cancel below ends this publish, so a delivery that answered, or a publish
+				// that ended, before the send was read can no longer show it.
 				testwait.Until(t, route.delivery+" to send its publish on the frozen connection", func() (uint64, bool) {
-					sent := route.client.Conn.Stats().OutMsgs
-					return sent, sent > sentBefore
+					sent := sentOnFrozenConnection(t, route.delivery+" to send its publish on the frozen connection", route.client)
+					if sent > sentBefore {
+						return sent, true
+					}
+					select {
+					case answer := <-answered:
+						t.Fatalf("%s answered %d %q before the row cancelled it, with %d messages sent on the frozen connection", route.delivery, answer.Code, answer.Body.String(), sent)
+					case err := <-pub.result:
+						t.Fatalf("%s publish ended before the row cancelled it, with %d messages sent on the frozen connection: %v", route.delivery, sent, err)
+					default:
+					}
+					return sent, false
 				})
 				cancel()
 				wantErr = context.Canceled
@@ -325,8 +360,14 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 					t.Fatalf("%s publish context after caller cancellation = %v, want %v", route.delivery, err, wantErr)
 				}
 			}
-			if err := testwait.Receive(t, route.delivery+" publish to end", pub.result); !errors.Is(err, wantErr) {
-				t.Fatalf("%s publish error = %v, want %v", route.delivery, err, wantErr)
+			// A publish made while the client reconnects ends with ctx's error too, wrapped in
+			// bus.ErrReconnecting: that row met no frozen connection, so it proves nothing here. The bus
+			// also names a connection-state read that ctx's end cut short ErrReconnecting while the
+			// connection is still up, so only a client nats.go no longer reads as connected refuses it:
+			// a reconnect to the frozen server never completes its handshake.
+			err := testwait.Receive(t, route.delivery+" publish to end", pub.result)
+			if !errors.Is(err, wantErr) || (errors.Is(err, bus.ErrReconnecting) && !route.client.Conn.IsConnected()) {
+				t.Fatalf("%s publish error = %v, want %v on the frozen connection", route.delivery, err, wantErr)
 			}
 			wantDeliveryFailed(t, route.delivery, testwait.Receive(t, route.delivery+" to answer 503", answered))
 		})
@@ -354,7 +395,7 @@ func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
 	deadline := answerTime.Add(webhook.SlackAnswerBudget)
 	answerClock.AwaitArmedAt(t, "the Slack answer budget", deadline)
 	testwait.Until(t, "the Slack delivery to send its publish on the frozen connection", func() (uint64, bool) {
-		sent := frozen.client.Conn.Stats().OutMsgs
+		sent := sentOnFrozenConnection(t, "the Slack delivery to send its publish on the frozen connection", frozen.client)
 		return sent, sent > sentBefore
 	})
 

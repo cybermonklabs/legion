@@ -28,12 +28,15 @@ var fsTypeNames = map[int64]string{
 	0x01021994: "tmpfs",
 }
 
-// CgroupSnapshot is one read of a container's cgroup v2 files.
+// CgroupSnapshot is one read of a container's cgroup v2 files. MemoryMax is memory.max as the file
+// writes it (max for no limit); it and MemoryEvents are nil where their file was not read.
 type CgroupSnapshot struct {
 	MemoryCurrent uint64            `json:"memory_current"`
 	MemoryStat    map[string]uint64 `json:"memory_stat"`
 	IOStat        []IOStatEntry     `json:"io_stat"`
 	FSType        string            `json:"fs_type"`
+	MemoryMax     *string           `json:"memory_max"`
+	MemoryEvents  map[string]uint64 `json:"memory_events"`
 }
 
 // IOStatEntry is one device's line of io.stat.
@@ -48,11 +51,14 @@ type IOStatEntry struct {
 }
 
 // ProcSnapshot is one read of a process's /proc files and its network namespace's TCP sockets.
+// GoMemLimit is the GOMEMLIMIT of the process's environment, "" where it holds none, and nil where
+// the environment was not read.
 type ProcSnapshot struct {
-	IO     ProcIO            `json:"io"`
-	Status ProcStatus        `json:"status"`
-	Stat   ProcStat          `json:"stat"`
-	NetTCP []ProcNetTCPEntry `json:"net_tcp"`
+	IO         ProcIO            `json:"io"`
+	Status     ProcStatus        `json:"status"`
+	Stat       ProcStat          `json:"stat"`
+	NetTCP     []ProcNetTCPEntry `json:"net_tcp"`
+	GoMemLimit *string           `json:"gomemlimit"`
 }
 
 // ProcIO is /proc/<pid>/io.
@@ -124,25 +130,46 @@ func ParseMemoryCurrent(data []byte) (uint64, error) {
 
 // ParseMemoryStat reads memory.stat: one `<name> <bytes or count>` per line.
 func ParseMemoryStat(data []byte) (map[string]uint64, error) {
-	stat := map[string]uint64{}
+	return parseCgroupCounts("memory.stat", data)
+}
+
+// ParseMemoryEvents reads memory.events: one `<event> <count>` per line.
+func ParseMemoryEvents(data []byte) (map[string]uint64, error) {
+	return parseCgroupCounts("memory.events", data)
+}
+
+// ParseMemoryMax reads memory.max: a byte count, or max for no limit.
+func ParseMemoryMax(data []byte) (string, error) {
+	text := strings.TrimSpace(string(data))
+	if text != "max" {
+		if _, err := strconv.ParseUint(text, 10, 64); err != nil {
+			return "", fmt.Errorf("memory.max: %w", err)
+		}
+	}
+	return text, nil
+}
+
+// parseCgroupCounts reads a cgroup file of one `<name> <value>` per line.
+func parseCgroupCounts(file string, data []byte) (map[string]uint64, error) {
+	counts := map[string]uint64{}
 	for line := range strings.Lines(string(data)) {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
 		if len(fields) != 2 {
-			return nil, fmt.Errorf("memory.stat: line %q is not <name> <value>", strings.TrimSpace(line))
+			return nil, fmt.Errorf("%s: line %q is not <name> <value>", file, strings.TrimSpace(line))
 		}
 		n, err := strconv.ParseUint(fields[1], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("memory.stat %s: %w", fields[0], err)
+			return nil, fmt.Errorf("%s %s: %w", file, fields[0], err)
 		}
-		stat[fields[0]] = n
+		counts[fields[0]] = n
 	}
-	if len(stat) == 0 {
-		return nil, errors.New("memory.stat: empty")
+	if len(counts) == 0 {
+		return nil, fmt.Errorf("%s: empty", file)
 	}
-	return stat, nil
+	return counts, nil
 }
 
 // ParseIOStat reads io.stat: one `<major>:<minor> <key>=<value>...` per device.
@@ -184,7 +211,8 @@ func ParseIOStat(data []byte) ([]IOStatEntry, error) {
 }
 
 // ReadCgroupDir reads the cgroup v2 files of dir, as /sys/fs/cgroup in a container. io.stat is
-// read where the io controller gives it.
+// read where the io controller gives it. memory.max and memory.events are read where they can be;
+// either one's failure leaves it not read and fails nothing else.
 func ReadCgroupDir(dir string) (CgroupSnapshot, error) {
 	var s CgroupSnapshot
 	var st syscall.Statfs_t
@@ -219,6 +247,14 @@ func ReadCgroupDir(dir string) (CgroupSnapshot, error) {
 		if s.IOStat, err = ParseIOStat(data); err != nil {
 			return CgroupSnapshot{}, err
 		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "memory.max")); err == nil {
+		if limit, err := ParseMemoryMax(data); err == nil {
+			s.MemoryMax = &limit
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "memory.events")); err == nil {
+		s.MemoryEvents, _ = ParseMemoryEvents(data)
 	}
 	return s, nil
 }
@@ -417,7 +453,8 @@ func parseProcNetAddr(s string) (netip.AddrPort, error) {
 }
 
 // ReadProcPID reads pid's io, status and stat under procRoot, and the TCP sockets of its
-// network namespace.
+// network namespace. Its environment's GOMEMLIMIT is read where the environment can be; that read
+// failing leaves it not read and fails nothing else.
 func ReadProcPID(procRoot string, pid int) (ProcSnapshot, error) {
 	dir := filepath.Join(procRoot, strconv.Itoa(pid))
 	read := func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) }
@@ -447,5 +484,19 @@ func ReadProcPID(procRoot string, pid int) (ProcSnapshot, error) {
 	if err != nil {
 		return ProcSnapshot{}, err
 	}
+	if data, err := read("environ"); err == nil {
+		s.GoMemLimit = new(environValue(data, "GOMEMLIMIT"))
+	}
 	return s, nil
+}
+
+// environValue is name's value in /proc/<pid>/environ's NUL-separated entries, the first where the
+// environment names it twice, as Go's runtime reads it; "" where it names none.
+func environValue(environ []byte, name string) string {
+	for entry := range strings.SplitSeq(string(environ), "\x00") {
+		if value, ok := strings.CutPrefix(entry, name+"="); ok {
+			return value
+		}
+	}
+	return ""
 }

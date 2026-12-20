@@ -23,7 +23,7 @@ const stoppedTestTopic = "notifications.github.acme.widgets.pr.3370.>"
 // reapGone runs one pass in which every session is gone and requires the expected sweep.
 func reapGone(t *testing.T, reg *Registry, want InterestSweep) {
 	t.Helper()
-	got, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
+	got, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
 	if err != nil || got != want {
 		t.Fatalf("Reap = %+v, %v; want %+v", got, err, want)
 	}
@@ -63,7 +63,7 @@ func TestAStoppedRowKeepsTheSessionsSubscriptionsAndNothingElse(t *testing.T) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream subject captures", uncaptured)
 	}
 	live := upsertOrFail(t, reg, "ses_follower", "notifications.agent.ses_follower", "notifications.agent.ACME.ses_follower", stoppedTestTopic, issue, uncaptured)
-	if _, err := reg.SetRole("ses_follower", "m1", "acme-worker", false); err != nil {
+	if _, _, err := reg.SetRole("ses_follower", "m1", "acme-worker", false); err != nil {
 		t.Fatalf("claim a role: %v", err)
 	}
 	putInterest(t, kv, Interest{SessionID: "ses_inbox_only", MachineID: "m1", UpdatedAt: live.UpdatedAt, Topics: []string{
@@ -144,9 +144,9 @@ func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing
 
 	remove := func(id string, topics ...string) {
 		t.Helper()
-		removed, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{})
-		if err != nil || (len(topics) != 0 && !slices.Equal(removed, topics)) {
-			t.Fatalf("remove %v from %s = %v, %v", topics, id, removed, err)
+		removal, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{})
+		if err != nil || (len(topics) != 0 && !slices.Equal(removal.Removed, topics)) {
+			t.Fatalf("remove %v from %s = %v, %v", topics, id, removal.Removed, err)
 		}
 	}
 	remove("ses_unsubscribes", extra)
@@ -174,7 +174,7 @@ func TestAPassStopsNoRowItsSessionWroteDuringThePass(t *testing.T) {
 	const id = "ses_back"
 	upsertOrFail(t, reg, id, stoppedTestTopic)
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
-	sweep, err := reg.Reap(func(id string) (bool, error) {
+	sweep, err := reg.Reap(t.Context(), func(id string) (bool, error) {
 		upsertWhileReaping(t, reg, Interest{SessionID: id, MachineID: "m2"}, []string{"notifications.agent." + id})
 		return false, nil
 	}, interestLastWrite(reg), InterestReapGrace)
@@ -279,7 +279,7 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 // its previous layout left in the bucket.
 func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
 	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
 	if err != nil {

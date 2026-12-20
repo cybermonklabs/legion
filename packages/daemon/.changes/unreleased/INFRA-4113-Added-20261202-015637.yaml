@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Workers adopt the working copy of the task named in their start. The daemon preserves the branch across a restart (migration `20261204000300_delivery_branch`). A start of work on a task branch waits, with its start row's last error beginning `the start waits for its issue's pod: `, while the issue's live pod was made by a daemon below contract entry `20261202015637` (task-branch-adoption) or records no maker, whatever image the pod runs. That wait opens the pod's update round, which asks each role in it to push and then replaces the pod, or keeps a pod whose workspace holds work that origin does not hold.
+  A phase task waits only for a turn, a send or reported background work of another claim of its issue in the working copy it adopts, so a task in its own copy starts while another task works. The waiting claim's own background work still holds it in any copy, and a claim whose copy the daemon does not know, such as one that has taken no phase task since its process started, holds every copy of its issue.
   Tasks with several needs join them on a separate `.join` branch before incorporating their work. Legion refuses a plan version that changes a running or held task's pull request base.
 time: 2026-12-02T01:56:37Z
 custom:

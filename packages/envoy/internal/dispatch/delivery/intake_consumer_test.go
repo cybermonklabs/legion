@@ -61,7 +61,7 @@ func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) 
 			created.Config.AckWait, created.Config.MaxAckPending)
 	}
 
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, intake)
 
 	// bind replaces this durable (it carries a filter-subject set), deleting it and creating its
@@ -109,7 +109,7 @@ func TestAnIntakeCreatesItsDurableWithItsOwnFlowControl(t *testing.T) {
 	const slots = intakeMaxAckPending + 1
 	tuningFor(t).maxAckPending = slots
 	ackWaitPastTheRun(t)
-	runIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	runIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 
 	// The intake's durable bound with the row's in-flight bound, which awaitBoundDurable waits for.
 	awaitBoundDurable(t, natsClient)
@@ -459,7 +459,7 @@ func TestBindReplacesAPluralFilterDurableAtItsOwnAckFloor(t *testing.T) {
 		mu.Unlock()
 		mustEncode(t, w, smallRun(id, time.Now().UTC()))
 	})
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, intake)
 
 	awaitRuns(t, ctx, pool, natsClient, unacknowledged)
@@ -525,7 +525,7 @@ func TestIntakeKeepsUpWithABurstOfDeliveryEvents(t *testing.T) {
 	})
 
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -592,14 +592,14 @@ func TestIntakeDrainsABacklogPublishedBeforeItBinds(t *testing.T) {
 
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	stopFirst()
 	for i := range backlog {
 		publishWorkflowEnvelope(t, natsClient, "acme", "widgets", settings.DeployWorkflowPath, int64(5000+i))
 	}
 
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, intake)
 
 	awaitRuns(t, ctx, pool, natsClient, backlog)
@@ -621,14 +621,14 @@ func TestASecondProcessStandsByForADurableAnotherHolds(t *testing.T) {
 	// theirs), the duty leases and holds they take, and every NATS client write to the test's logger,
 	// which the loop below reads. It does not see the lines written to the default logger by what has
 	// no seam to take the test's: the store's refusal of a second pooled connection (store.Pool's
-	// logRefusal, whose error its caller gets as store.ErrNestedAcquire too) and the GitHub client's
+	// logRefusal, whose error its caller gets as poolguard.ErrNestedAcquire too) and the GitHub client's
 	// rate-limit lines (githubapp). #4445 and #5208 swapped the default logger for the row's
 	// (captureLogs) and read those as well. This row runs in parallel, where the default logger is
 	// every test's at once, so it reads its own components' lines alone (deliveryTestParallelism).
 	// Neither line is a check a row can rely on. The store logs a refusal once per call site in the
 	// process (loggedSites): a serial row that is the first to meet a site sees the line, but a row
 	// that meets it after another test is told nothing, while the caller gets
-	// store.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
+	// poolguard.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
 	// this row's fake never does.
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
@@ -686,14 +686,14 @@ func TestAConsumerAnotherProcessIsBoundToIsLeftAlone(t *testing.T) {
 	// its own), the duty lease and hold it takes, and both NATS clients write to the test's logger,
 	// which the loop below reads. It does not see the lines written to the default logger by what has
 	// no seam to take the test's: the store's refusal of a second pooled connection (store.Pool's
-	// logRefusal, whose error its caller gets as store.ErrNestedAcquire too) and the GitHub client's
+	// logRefusal, whose error its caller gets as poolguard.ErrNestedAcquire too) and the GitHub client's
 	// rate-limit lines (githubapp). #4445 and #5208 swapped the default logger for the row's
 	// (captureLogs) and read those as well. This row runs in parallel, where the default logger is
 	// every test's at once, so it reads its own components' lines alone (deliveryTestParallelism).
 	// Neither line is a check a row can rely on. The store logs a refusal once per call site in the
 	// process (loggedSites): a serial row that is the first to meet a site sees the line, but a row
 	// that meets it after another test is told nothing, while the caller gets
-	// store.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
+	// poolguard.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
 	// this row's fake never does.
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
@@ -813,7 +813,7 @@ func TestABindWhoseLeaseIsHeldElsewhereChangesNothing(t *testing.T) {
 	t.Cleanup(releaseLease)
 	testwait.Receive(t, fmt.Sprintf("the other caller to take the %s lease", consumerLease(bus.DispatchDeliveryDurable)), taken)
 
-	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	tries := newHoldTries()
 	tries.on(intake)
 	startIntake(t, intake)
@@ -943,7 +943,7 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 		t.Fatalf("generation %d has no pinned rows; add them with the configs it ships", consumerConfigGeneration)
 	}
 	tuning := newIntakeTuning()
-	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, unrenamed())
+	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, NewAttributor())
 	jobs := newJobIntake(tuning, nil, nil, nil, nil, nil, nil)
 	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning), jobs.config(jobs.tuning)} {
 		row, ok := rows[config.Durable]

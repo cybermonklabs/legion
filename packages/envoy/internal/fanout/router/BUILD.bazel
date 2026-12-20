@@ -7,7 +7,6 @@ go_library(
         "owner.go",
         "route.go",
         "router.go",
-        "tail.go",
         "wire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/router",
@@ -30,10 +29,18 @@ go_library(
 go_test(
     name = "router_test",
     srcs = [
+        "readers_live_test.go",
+        "replica_loss_live_test.go",
         "restore_live_test.go",
         "rig_live_test.go",
         "router_live_test.go",
     ],
+    deadline = 600,  # keep
+    tagged = "natslive",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":router",
         "//packages/envoy/internal/bus",
@@ -42,6 +49,7 @@ go_test(
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/softlimit",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

@@ -7,6 +7,7 @@ import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import type { IssueTreeReads, NodeChip } from "./issue-tree";
 import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page-words";
@@ -92,7 +93,9 @@ export interface TreeContext {
  *   titles is named by the page's word for a document. The reading carries the page's word for the
  *   document as well (`ReferenceNameReading.chipWord`, `documentWord`), which every chip draws
  *   in place of its name, a tie's and one in place in a node's words: a chip never draws a
- *   document's file name (decision 39).
+ *   document's file name. A document its delete marked (`ReferenceTarget.deleted_at`) is named by
+ *   the deleted line's words instead (`deletedLineText`), as a deleted post is, and carries no
+ *   word for a document: a chip naming it draws the deleted line.
  * - **An issue** - the read answers that its target is one - by its title, which is no markdown,
  *   read as one text run (`titleReading`), so nothing in it is parsed. The issue and each child
  *   the issue read lists are named by their whole titles, which that read holds, so their chips
@@ -173,6 +176,10 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
   ): ReferenceNameReading | undefined => {
     const route = parseNodeReference(reference);
     const block = route !== undefined && "block" in route ? route.block : undefined;
+    // The deleted line names a deleted document and its blocks. None of their text is read.
+    if (deleted !== null && (target?.kind === "artifact" || target?.kind === "block")) {
+      return { words: deletedLineText(deleted, ACTOR) };
+    }
     if (block !== undefined || target?.kind === "block") {
       if (target === undefined) return undefined;
       const kind = kinds.get(nodeIdOfReference(reference) ?? "");
@@ -181,10 +188,15 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       if (whole === undefined || firstWordedBlock(whole) === undefined) {
         return word === undefined ? undefined : { words: word };
       }
-      return word === undefined ? { tree: whole } : { fallback: word, tree: whole };
+      // api/reference_targets.go blockTrees reads the block whole, unlike its stored name.
+      return {
+        ...(word === undefined ? {} : { fallback: word }),
+        taskComments: WHOLE_TEXT,
+        tree: whole,
+      };
     }
-    // A block of it returned above, so this is the document itself: one of this issue's by the
-    // issue read, and another issue's by what the batched read answered for it.
+    // Else one of this issue's by the issue read, and another issue's by what the batched read
+    // answered for it.
     if (route?.kind === "spec" || route?.kind === "artifact") {
       const own =
         route.key !== key
@@ -202,14 +214,14 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     if (target === undefined) return undefined;
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
-      // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
-      // naming the ask reads it by its question.
+      // A post is named by its citation (`citing`), so only an ask's words are read. Its name is
+      // a head, cut by refs/graph.go resolvedNode.name, not the complete question.
       return target.kind === "ask" || !citesPost(route)
-        ? { tree: storedReading(target.name, target) }
+        ? { taskComments: EMPTY_CUT, tree: storedReading(target.name, target) }
         : { words: "" };
     }
     if (target.kind === "issue") {
-      return { tree: titleReading(titles.get(reference) ?? target.name) };
+      return { taskComments: WHOLE_TEXT, tree: titleReading(titles.get(reference) ?? target.name) };
     }
     const words = blockWords(target.name);
     return words === "" ? undefined : { words };
@@ -327,10 +339,10 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  *   string, marked with `editedName` (`row-references.ts`); the row's chip draws the mark as an
  *   element of its own with `EditedMark`.
  * - **`deleted`**: the references among `readings` whose comment or message its author deleted,
- *   by its delete (`NodeChip.deletedAt`, `deletedBy`), each named in `readings` by its deleted
- *   line. A row's words draw that line in the deleted line's italic and name its actor as the
- *   page names an author, where the published name holds the actor as no registry knows it
- *   (`RowText.tsx`, INFRA-1196's decision 342); every other link draws the published name.
+ *   or whose document a delete marked, by that delete (`NodeChip.deletedAt`, `deletedBy`), each
+ *   named in `readings` by its deleted line. A row's words draw that line in the deleted line's
+ *   italic and name its actor as the page names an author, where the published name holds the
+ *   actor as no registry knows it (`RowText.tsx`); every other link draws the published name.
  * - **`statuses`**: each named issue's status as the read answered it, by its address, from its
  *   chip (`NodeChip.status`), which the mark beside a reference to it draws.
  *
@@ -377,7 +389,7 @@ export function documentReading(
   const chipWord = documentWord(issue, own);
   return title === undefined
     ? { chipWord, words: chipWord }
-    : { chipWord, tree: titleReading(title) };
+    : { chipWord, taskComments: WHOLE_TEXT, tree: titleReading(title) };
 }
 
 /**

@@ -14,7 +14,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { askgateState, recordNamesStore, sweepStores } from "./askgate-marker";
 import { adviceMemory } from "./dispatch-execute";
 import { shownPictures } from "./dispatch-picture-tools";
 import type { PictureType, ToolImage } from "./dispatch-pictures";
@@ -37,19 +36,6 @@ export interface ResultEntry {
   readonly tool: string;
   readonly details?: unknown;
   readonly error?: string;
-  /**
-   * A gated write AskGate's record required a marker for, and which carried none or one whose
-   * file or arguments differ: refused in `block` mode (`error` holds the refusal); in `warn` mode a
-   * line of its own, with neither `details` nor `error`, written before the write is sent, and the
-   * result's own line after it. pi-envoy turns each into an `advisor-gate` entry, so the report
-   * counts it. `asksCarried` is how many asks for a person the write's own text carries, which
-   * pi-envoy records on Dispatch; the line carries that count and never the ask text.
-   */
-  readonly askgate?: {
-    readonly mode: "warn" | "block";
-    readonly why: string;
-    readonly asksCarried?: number;
-  };
 }
 
 interface SessionMemory {
@@ -260,11 +246,7 @@ export function readSessionTitle(dir: string): string | undefined {
 
 /**
  * Removes the session directories nobody touched for 14 days, at most once a day: the root's
- * `.pruned` stamp records the last pass. A directory whose AskGate record a live process keeps
- * (`askgateState`), whose record cannot be read, or whose record names a marker store that is
- * still there (`recordNamesStore`: its owner may be a process of another pid namespace that this
- * one cannot look up) stays: removing it would let that session's writes post with no marker. The
- * same pass removes the AskGate marker stores of processes that are gone (`sweepStores`).
+ * `.pruned` stamp records the last pass.
  */
 export function pruneSessions(root: string, now: number): void {
   const stamp = join(root, PRUNED_STAMP);
@@ -284,8 +266,7 @@ export function pruneSessions(root: string, now: number): void {
     if (!entry.isDirectory()) continue;
     const dir = join(sessions, entry.name);
     try {
-      const idle = now - statSync(dir).mtimeMs > IDLE_SESSION_MS;
-      if (idle && askgateState(dir, now).kind === "off" && !recordNamesStore(dir)) {
+      if (now - statSync(dir).mtimeMs > IDLE_SESSION_MS) {
         rmSync(dir, { recursive: true, force: true });
       }
     } catch (error) {
@@ -293,7 +274,6 @@ export function pruneSessions(root: string, now: number): void {
       if (!hasErrnoCode(error, "ENOENT")) throw error;
     }
   }
-  sweepStores(root, now);
   ensureDirectory(root);
   writeFileSync(stamp, "", { mode: PRIVATE_FILE });
 }

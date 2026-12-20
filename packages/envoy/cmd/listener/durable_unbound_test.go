@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -52,7 +53,7 @@ func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
 // the wait gives up.
 func bindBoundDurable(t *testing.T, client *bus.Client, consumer string, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
-	sub, err := startListenerSubscription(client, consumer, handler, nil)
+	sub, err := startListenerSubscription(t.Context(), client, consumer, handler)
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -83,12 +84,14 @@ func setupUnboundDurableFixture(t *testing.T, client *bus.Client, consumer strin
 // openHealthzDeps is the listenerDeps /healthz reads, built on client: handler bound to the
 // durable, and both registries open with their caches ready. The client is the caller's, so a test
 // that needs one of its own, with a clock for the bus's reconnect reporting, connects it and hands
-// it over, and the deps are returned for a caller to add what its test reads, such as a role lane.
+// it over; its connection is marked as a fixture's (bustest.Fixture), so the registries create
+// their buckets. The deps are returned for a caller to add what its test reads, such as a role
+// lane.
 func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler natsgo.MsgHandler) *listenerDeps {
 	t.Helper()
 	bindBoundDurable(t, client, consumer, handler)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(ctx, bustest.Fixture(client.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -104,7 +107,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for session cache: %v", err)
 	}
-	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer}
+	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer}
 }
 
 // serveHealthz returns a get() that serves one /healthz request over deps, as the listener mounts
@@ -114,7 +117,7 @@ func serveHealthz(deps *listenerDeps) func() (int, map[string]any) {
 	state.Store(deps)
 	return func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
-		healthzHandler(state, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		healthzHandler(state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var body map[string]any
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 		return recorder.Code, body
@@ -138,14 +141,14 @@ type unboundMonitor struct {
 // startUnboundDurableMonitor runs the self-health monitor over client's durable the way the
 // listener does, with the probe and the rebuild both reading consumer, every
 // unboundMonitorInterval. Each test keeps only its own logger, handler and assertions.
-func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer string, logger *logging.Logger, handler natsgo.MsgHandler, bindings *bindEvidenceHolder) unboundMonitor {
+func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer string, logger *logging.Logger, handler natsgo.MsgHandler) unboundMonitor {
 	t.Helper()
 	caches := []listenerCache{}
 	ctx, cancel := context.WithCancel(context.Background())
 	monitor := unboundMonitor{terminated: &atomic.Bool{}, probes: &atomic.Int64{}}
 	probe := func() error {
 		defer monitor.probes.Add(1)
-		return durableProbe(ctx, client, consumer, bindings)
+		return durableProbe(ctx, client, consumer)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -157,9 +160,7 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 			client.Connected,
-			func() error {
-				return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil, bindings)
-			},
+			func() error { return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil) },
 			func() { monitor.terminated.Store(true) },
 			unboundMonitorInterval,
 			3,
@@ -213,7 +214,7 @@ func TestTheSelfHealthMonitorRebindsARecreatedDurable(t *testing.T) {
 		t.Fatalf("publish after the recreation: %v", err)
 	}
 
-	monitor := startUnboundDurableMonitor(t, client, consumer, logging.New("test"), handler, nil)
+	monitor := startUnboundDurableMonitor(t, client, consumer, logging.New("test"), handler)
 
 	// The repair is a probe that reads the durable unbound twice, its confirming read
 	// durableProbeConfirm after the first, then the rebuild's rebind. A monitor that terminated
@@ -257,7 +258,7 @@ func TestABoundDurableNeverFailsItsProbe(t *testing.T) {
 
 	// The monitor logs from its own goroutine, so the buffer the test reads back is guarded.
 	logs := &lockedBuffer{}
-	monitor := startUnboundDurableMonitor(t, client, consumer, logging.NewWithWriter("test", logs), nil, nil)
+	monitor := startUnboundDurableMonitor(t, client, consumer, logging.NewWithWriter("test", logs), nil)
 
 	testwait.Until(t, fmt.Sprintf("the monitor to probe the bound durable %d times", boundProbes), func() (int64, bool) {
 		if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {

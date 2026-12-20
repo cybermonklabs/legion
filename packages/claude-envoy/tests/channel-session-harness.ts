@@ -425,10 +425,11 @@ export function settled(): Promise<void> {
  * named in one notice…"): 11 × 5 s, and 5 s more covers startup and shutdown. A test that chains
  * more, or gives a wait a longer deadline (a whole server process, which a loaded machine starts
  * slowly), must still end before the command's wait deadline, the guard less 7.5 s: 142.5 s. The
- * guard is the claude-envoy job's room for one hang (the package's `"//"` note), so it is not
- * raised: a test that needs more takes a guard of its own (`useRowGuard`, docs/testing.md) only
- * where that guard also fits that room, and otherwise it runs where a room has space for it. Under
- * bun's default of 5 s its own timeout fired first, and a stuck wait never said which step it was.
+ * guard is the room one hang had in the job that ran these tests (the package's `"//"` note), so
+ * it is not raised: a test that needs more takes a guard of its own (`useRowGuard`,
+ * docs/testing.md) only where that guard also fits that room, and otherwise it runs where a room
+ * has space for it. Under bun's default of 5 s its own timeout fired first, and a stuck wait never
+ * said which step it was.
  */
 export async function waitFor(
   condition: () => Promise<boolean>,

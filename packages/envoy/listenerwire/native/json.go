@@ -11,6 +11,10 @@ import (
 // writes: the twins of readNativeJson in packages/contracts' src/envoy-native-text.ts and of
 // ECMAScript's JSON.stringify.
 
+// notWrittenText is a decoder's refusal of text whose fields it read but which is not the text its
+// encoder writes for them.
+const notWrittenText = "not the one text of what it holds"
+
 // checkJSONText refuses JSON text that a TypeScript decoder reads as other text than
 // encoding/json does: bytes that are not UTF-8, which encoding/json reads as U+FFFD, and a \u escape
 // of a surrogate that is not one half of a pair, which encoding/json reads as U+FFFD where

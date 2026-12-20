@@ -155,8 +155,8 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
-bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome steps print them
+.github/scripts/check-biome-tree.sh                          # what CI's test target //.github/scripts:check_biome_tree runs: `bunx biome check .`, failing on a file too large for Biome to read
+bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is no workspace
@@ -169,9 +169,8 @@ gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
-python3 bazel/bazel_patterns.py inventory                     # configured populations, literal flags and executor/cache shapes from the one CI catalog
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
-go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
@@ -191,11 +190,13 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
 heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
 commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
-back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
-jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
-touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
-in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+pod, and CI runs each of them, on a pull request whose change reaches it or, for a test tagged
+`slow` or `merge-group-placement`, in the merge group. CI runs the lanes of `packages/dispatch`'s
+`test` script as Bazel targets that do not inherit `LEGION_TEST_PG_DSN`, so its cases that need a
+server skip there, as the comment above `//packages/dispatch:bun_test_harness` in its `BUILD.bazel` says. A
+role whose change touches those cases runs the affected files by name in `packages/dispatch`, such
+as `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts` with
+`LEGION_TEST_PG_DSN` set. Where the project's deployment instructions
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 
@@ -229,30 +230,39 @@ in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 (probe run 46049571159). A file the timings do not name still
 runs; the order changes how long the step takes, never what runs. Refresh the file when a file's
 duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<copy> --update-timings`
-writes each file's duration into the copy. The normal pi-legion CI lane's
-`//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
-it still uses four workers and the committed map as input, with no second suite invocation.
-The lane's `bazel-bep-pi-legion-pi-legion-1` artifact retains the generated map at
-`testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
+writes each file's duration into the copy.
+The `//packages/pi-legion:bun_test_plugin` and `//packages/pi-legion:bun_test` targets each add
+`--update-timings` to their `test:main` run over their own test files; each still uses four
+workers and the committed map as input, with no second suite invocation.
+Find those labels in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
+Each matching artifact retains its target's map under `ordinary/testlogs/packages/pi-legion/<target>/test.outputs/test-timings.json`, which names that target's files.
+Use the test result's `test.log` URI to locate its testlogs directory if the configuration changes its path; packing can move the labels between legs.
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
 environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
 `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
-use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
-and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`).
+shows; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
+nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
+(eight, for tests that hold servers at once) runs, and the few that test a published release itself
+run containers of it through the image helper. A `go test`
+outside Bazel has no service, and uses a running nats-server with JetStream instead when
+`LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
+endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares
+the pod's) that name it by the same URL take it one test at a time, under any `-p`; on darwin, those
+that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise as
-`go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
+(the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
+The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,
 and a create that comes before that cleanup has run can lose its stream's directory to it.
-Both commands above end in `&` and start the server in the background, and `go run` builds it before it listens:
+Both commands above end in `&` and start the server in the background:
 start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
 Only that read is not tried again: the later waits, for the server's client connections to end and for its JetStream API to answer, keep trying until their own time limit.
 Any nats-server an Envoy of your own runs against must be 2.12 or later, since an older one answers a retry of a
@@ -260,15 +270,17 @@ publish its full stream refused as a duplicate it does not hold. The suites that
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and
 `packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL` too. On GitHub Actions they fail
-instead, and `.github/actions/install-omp` and `.github/actions/install-claude-code` install the
-pins there.
+instead; a CI test leg whose tests read Oh My Pi gets the pin there from Bazel's declared
+repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or Codex declare them as
+tools (`bazel/tools/defs.bzl`).
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its
 number, then run, in the package:
 
 ```sh
-go run github.com/miniscruff/changie@v1.26.0 new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
+"$(git rev-parse --show-toplevel)/.github/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
+"${TMPDIR:-/tmp}/changie" new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
 ```
 
 Two such runs for one package and kind in the same second write one file, and the first entry is
@@ -283,8 +295,8 @@ entry.
 A package's own commands are in its `README.md` where it has one, and the `AGENTS.md` at the root
 and beside most packages holds the rules for working in that part; `skills/AGENTS.md` covers the
 skills, and `CONTRIBUTING.md` the pull request process.
-The `ARCHITECTURE.md` at the root holds the design principles and the layout of the components,
-and the one beside each package holds that package's architecture.
+The `ARCHITECTURE.md` at the root holds the design principles, the parts and how they connect,
+and how they are built and run; the one beside each package holds that package's architecture.
 The documentation site's
 [contributing page](https://cybermonklabs.github.io/legion/contributing/) covers writing its pages.
 

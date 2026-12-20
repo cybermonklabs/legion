@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -145,27 +147,55 @@ func granted(t *testing.T, errs <-chan error, what string, request func(ctx cont
 	}
 }
 
-// standInRead is ReadSession of sid against a stand-in of the presence stream's JetStream API on a
-// real NATS transport: a server in this process with no JetStream, on which the test's own
-// connection answers the i-th stream info request with pages[i] and serves no more, since its
-// subscription ends after len(pages) requests and the server then answers a request "no
-// responders", and answers every stream message get with a put of the subject it names. A cluster
-// cannot be made to drop one page's request, or to send a leaderless or short page, on demand; the
-// stand-in sends each exactly, and the read meets it through the same requests a cluster answers.
-func standInRead(t *testing.T, sid string, pages ...string) (presence.SessionPresence, error) {
+// standIn is a stand-in of the presence stream's JetStream API on a real NATS transport: a server
+// in this process with no JetStream, on which api, the connection of its no_auth_user, who may
+// publish and subscribe anything, answers the requests the stream's leader answers on a cluster.
+// client is the Legion daemon's JetStream client there, a user granted
+// natsgrant.KVRead("envoy_presence") and the publish of the bucket's keys, as
+// TestStopIfOutcomesUnderTheKVReadGrant's daemon is, and errs its connection's asynchronous errors.
+// A cluster cannot be made to drop one page's request, or to send a leaderless, short or shifted
+// page, on demand; the stand-in sends each exactly, and the read meets it through the same requests
+// a cluster answers.
+type standIn struct {
+	api    *natsgo.Conn
+	client jetstream.JetStream
+	errs   <-chan error
+}
+
+// startStandIn starts the server of a standIn and makes its connections.
+func startStandIn(t *testing.T) *standIn {
 	t.Helper()
-	_, url := testnats.StartConfig(t, "", nil, true)
+	_, apiKey := testnats.User(t)
+	clientSeed, clientKey := testnats.User(t)
+	daemon := append(slices.Clone(natsgrant.KVRead(native.PresenceBucket)), "$KV."+native.PresenceBucket+".>")
+	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: apiKey, Publish: []string{">"}, Subscribe: []string{">"}},
+		testnats.StaticUser{NKey: clientKey, Publish: daemon, Subscribe: inbox},
+	), "jetstream {}\n")
+	_, url := testnats.StartConfig(t, authorization+fmt.Sprintf("no_auth_user: %q\n", apiKey), nil, true)
 	api, err := testnats.ConnectSeed(t, url, "")
 	require.NoError(t, err)
 	t.Cleanup(api.Close)
+	conn, errs := connectSeed(t, url, clientSeed)
+	client, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	return &standIn{api: api, client: client, errs: errs}
+}
+
+// serve answers the i-th stream info request with pages[i] and serves no more, since its
+// subscription ends after len(pages) requests and the server then answers a request "no
+// responders", and answers every stream message get with a put of the subject it names at
+// revision 7, stored now.
+func (s *standIn) serve(t *testing.T, pages ...string) {
+	t.Helper()
 	served := 0
-	info, err := api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(m *natsgo.Msg) {
+	info, err := s.api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(m *natsgo.Msg) {
 		_ = m.Respond([]byte(pages[served]))
 		served++
 	})
 	require.NoError(t, err)
 	require.NoError(t, info.AutoUnsubscribe(len(pages)))
-	_, err = api.Subscribe("$JS.API.STREAM.MSG.GET."+presenceStream, func(m *natsgo.Msg) {
+	_, err = s.api.Subscribe("$JS.API.STREAM.MSG.GET."+presenceStream, func(m *natsgo.Msg) {
 		var request struct {
 			LastBySubject string `json:"last_by_subj"`
 		}
@@ -177,19 +207,33 @@ func standInRead(t *testing.T, sid string, pages ...string) (presence.SessionPre
 		_ = m.Respond(answer)
 	})
 	require.NoError(t, err)
-	require.NoError(t, api.FlushWithContext(testnats.Context(t)))
-	reader, err := testnats.ConnectSeed(t, url, "")
-	require.NoError(t, err)
-	t.Cleanup(reader.Close)
-	js, err := jetstream.New(reader, testnats.RequestTimeout(t))
-	require.NoError(t, err)
-	return presence.ReadSession(testnats.Context(t), js, sid)
+	require.NoError(t, s.api.FlushWithContext(testnats.Context(t)))
+}
+
+// standInRead is ReadSession of sid on the client of a standIn that serves pages.
+func standInRead(t *testing.T, sid string, pages ...string) (presence.SessionPresence, error) {
+	t.Helper()
+	s := startStandIn(t)
+	s.serve(t, pages...)
+	return presence.ReadSession(testnats.Context(t), s.client, sid)
+}
+
+// streamState is the part of a stream info answer's state that each message the stream stores or
+// removes changes: how many messages it holds and the sequence of its last.
+type streamState struct {
+	Messages uint64
+	LastSeq  uint64
 }
 
 // infoPage is one page of a stream info answer of the presence stream, as nats-server sets one for
 // a subjects filter: the total the filter matches, the offset and limit of the page, the leader the
 // page names ("" for none) and the subjects on it, each the key of keys under $KV.envoy_presence.
 func infoPage(total, offset, limit int, leader string, keys ...string) string {
+	return infoPageIn(streamState{}, total, offset, limit, leader, keys...)
+}
+
+// infoPageIn is infoPage of a stream whose state is state.
+func infoPageIn(state streamState, total, offset, limit int, leader string, keys ...string) string {
 	subjects := make(map[string]uint64, len(keys))
 	for _, key := range keys {
 		subjects["$KV."+native.PresenceBucket+"."+key] = 1
@@ -200,7 +244,7 @@ func infoPage(total, offset, limit int, leader string, keys ...string) string {
 		"offset":  offset,
 		"limit":   limit,
 		"cluster": map[string]any{"leader": leader},
-		"state":   map[string]any{"subjects": subjects},
+		"state":   map[string]any{"subjects": subjects, "messages": state.Messages, "last_seq": state.LastSeq},
 	})
 	return string(page)
 }

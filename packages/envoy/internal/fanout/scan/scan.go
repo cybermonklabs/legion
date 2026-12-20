@@ -18,10 +18,11 @@
 // recover in place under its own term while both fences still name it (Partition.RecoverAfterHold),
 // rebuilding to the source it had reached. The owner of partition 0 also runs the authority writer
 // (store.AuthorityWriter), and counts each source once in the stored series (Arm.Stored). Each owner
-// runs its presence and positions tail readers, the backfill executor and its absence checks, which
-// request the retirement of each context absent past the limit. No owner keeps a connection,
-// consumer or durable for any recipient: one storage connection serves every partition of a
-// replica, and one durable each partition.
+// runs its presence and positions readers, each through the partition's provisioned reader durable
+// (ReaderDurable) reset to the position its checkpoint names, the backfill executor and its absence
+// checks, which request the retirement of each context absent past the limit. No owner keeps a
+// connection, consumer or durable for any recipient: one storage connection serves every partition
+// of a replica, and one durable on ENVOY_NOTIFICATIONS and one on each bucket each partition.
 //
 // # A source's two steps
 //
@@ -119,6 +120,29 @@ func ConsumerConfig(partition uint32) jetstream.ConsumerConfig {
 	}
 }
 
+// ReaderDurable is the name of partition's durable on bucket's stream, one of envoy_presence and
+// envoy_session_positions, envoy-fanout-<bucket>-p<partition>: the one consumer the partition's
+// owner reads that bucket through, in either arm. Provisioning makes it (ReaderConsumerConfig);
+// fan-out never creates a durable.
+func ReaderDurable(bucket string, partition uint32) string {
+	return "envoy-fanout-" + bucket + "-p" + strconv.FormatUint(uint64(partition), 10)
+}
+
+// ReaderConsumerConfig is partition's durable on bucket's stream as provisioning declares it: named
+// ReaderDurable(bucket, partition), filtered on the bucket's keys, delivering every message the
+// stream holds from the sequence its owner resets it to at each activation and takeover
+// (store.Owner.ReadPresence, store.Owner.ReadPositions), taking no acknowledgement and never
+// removed for inactivity, so an owner outage keeps it.
+func ReaderConsumerConfig(bucket string, partition uint32) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Durable:       ReaderDurable(bucket, partition),
+		Description:   "fan-out's reader of " + bucket + " for partition " + strconv.FormatUint(uint64(partition), 10),
+		DeliverPolicy: jetstream.DeliverAllPolicy,
+		AckPolicy:     jetstream.AckNonePolicy,
+		FilterSubject: "$KV." + bucket + ".>",
+	}
+}
+
 // Config is what a replica's scan arm, and each partition owner it runs, runs with.
 type Config struct {
 	// Partitions is the partition count (native.FanoutPartition), at least 1.
@@ -159,7 +183,7 @@ type Config struct {
 	// (store.Config), 0 for the store's constants.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
 	// ContendEvery is how often the replica looks for partitions no live owner holds, 0 for
-	// store.LivenessEvery.
+	// store.LivenessReadEvery.
 	ContendEvery time.Duration
 	// RetryEvery is how long an owner waits before it stores an unsettled source's copies again,
 	// and reads again for a source the core holds; 0 for DefaultRetryEvery.
@@ -296,7 +320,7 @@ func (a *Arm) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
+	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	for {
 		a.contend(ctx, liveness, every)

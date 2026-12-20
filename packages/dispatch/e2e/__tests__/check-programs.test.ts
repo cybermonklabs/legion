@@ -470,3 +470,90 @@ test(
   },
   rowLimit("short")
 );
+
+// A tsc given --noCheck writes outputs and checks nothing (packages/dispatch's
+// typecheck:declarations runs one), so a target that runs one compiles no program, through `-p`
+// or `-b`, whatever the case of the option.
+test(
+  "CP17: a CI target whose tsc is given --noCheck compiles no program and fails",
+  async () => {
+    const tree = {
+      ...clean,
+      "packages/dispatch/BUILD.bazel": build(
+        target(
+          "typecheck_app",
+          'command = ["bun", "x", "tsc", "-p", "web/tsconfig.app.json", "--noCheck"]'
+        ),
+        target("typecheck_e2e", 'command = ["bun", "x", "tsc", "-b", "e2e", "--nocheck"]')
+      ),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms,
+        counts(4, 4),
+        "a program no CI target compiles: packages/dispatch/web/tsconfig.app.json",
+        "a program no CI target compiles: packages/dispatch/e2e/tsconfig.json",
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+// packages/dispatch's typecheck targets run tsc on Bun's runtime (`bun x --bun tsc`), and a
+// script may write `bunx --bun tsc`: each compiles its program as `bun x tsc` does.
+test(
+  "CP18: a CI target's tsc run on Bun's runtime compiles its program",
+  async () => {
+    const tree = {
+      ...clean,
+      "packages/dispatch/BUILD.bazel": build(
+        target(
+          "typecheck_app",
+          'command = ["bun", "x", "--bun", "tsc", "-p", "web/tsconfig.app.json", "--noEmit"]'
+        ),
+        target("typecheck_e2e", 'command = ["bunx", "--bun", "tsc", "-p", "e2e", "--noEmit"]')
+      ),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 0,
+      lines: [...cleanPrograms, counts(4, 4)],
+    });
+  },
+  rowLimit("short")
+);
+
+// `noCheck` in a project's own options, or in a file it extends, makes tsc check nothing in that
+// program, whether a `tsc -b` walk reaches it (the app's, through the dispatch typecheck script)
+// or a `tsc -p` names it (the editor's, through its script).
+test(
+  "CP19: a program whose options set noCheck is no program CI compiles, and fails",
+  async () => {
+    expect(await census(committed(scratch, clean))).toEqual({
+      code: 0,
+      lines: [...cleanPrograms, counts(4, 4)],
+    });
+    const tree = {
+      ...clean,
+      "packages/dispatch/web/tsconfig.app.json": json({
+        compilerOptions: { noCheck: true },
+        include: ["src/**/*.ts", "src/**/*.tsx"],
+      }),
+      "packages/proof-editor/tsconfig.base.json": json({ compilerOptions: { noCheck: true } }),
+      "packages/proof-editor/tsconfig.check.json": json({
+        extends: "./tsconfig.base.json",
+        include: ["src/**/*.ts"],
+      }),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms,
+        counts(4, 4),
+        "a program no CI target compiles: packages/dispatch/web/tsconfig.app.json",
+        "a program no CI target compiles: packages/proof-editor/tsconfig.check.json",
+      ],
+    });
+  },
+  rowLimit("short")
+);

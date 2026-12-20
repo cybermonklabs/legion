@@ -6,7 +6,7 @@ It must fail TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -198,9 +198,8 @@
+@@ -199,9 +199,8 @@ func (w *CopyWriter) RecoverInPlace(ctx
  	if err := w.owner.Err(); err != nil {
  		return nil, err
  	}
@@ -15,6 +15,6 @@ It must fail TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack:
 -	}
 +	// Control rebuild-in-place-unfenced: the owner recovers in place without reading its fences.
 +	_ = w.owner.checkFences
- 	w.mu.Lock()
- 	err := w.acceptRestore(ctx)
- 	streams := w.streams
+ 	if err := w.owner.checkOwnerKey(ctx); err != nil {
+ 		return nil, err
+ 	}

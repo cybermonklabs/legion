@@ -6,11 +6,12 @@
 # manifest is the one place a row's version, its pinned digest and both of its addresses are
 # written.
 #
-# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
-# `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
+# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so it is a Bazel test,
+# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`, whose data is
+# the whole tree, so a test leg of ci.yaml runs it on every change.
 # It has no mode that reads the package.
-# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job,
-# and it is the only judge of a copy's state.
+# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job of
+# .github/workflows/image-publish.yaml, and it is the only judge of a copy's state.
 # A second reader with a rule of its own is how one row could be allowed and refused inside one
 # job: a cold row — one whose asset did not answer and whose blob is absent — is green to the
 # filler, and nothing else may redden it during the outage the copy exists to survive.
@@ -42,12 +43,14 @@
 #      version while the row and its URLs move names a path the new archive does not hold, so
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
-#      breaks the install that reads the primary, which for the one row that names one, uv, is
-#      .github/actions/install-uv in the `daemon-go` job (.github/workflows/ci-job-daemon-go.yaml),
-#      on every pull request that selects it; a stale member on the second side is read only
-#      where that source is, which is the `tool-fallback` job
-#      (.github/workflows/ci-job-tool-fallback.yaml), a job of about five minutes (129885098900
-#      ran 14:15:38Z to 14:20:22Z, 284 s). This gate says it in lint, in a second.
+#      breaks the install that reads the primary, which for the rows that name one is
+#      .github/actions/install-uv in each test-x86_64 leg of ci.yaml whose tests read
+#      LEGION_TEST_UV for uv and .github/actions/install-jj in every test leg of ci.yaml for the two
+#      jj rows, on every pull request; a stale member on the second side is read only where that
+#      source is, which is the `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of
+#      about five minutes
+#      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
+#      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
 #      that holds none is left alone, which is what keeps `./jj`, `package/bin/bun` and
 #      `uv-x86_64-unknown-linux-gnu/uv` right, and an empty member is left alone too.
@@ -63,12 +66,12 @@
 #
 #   2. Each row agrees with the pin that decides which version a job installs.
 #      Every `bun-*` row's `version` is the content of .bun-version.
-#      The `mise` row's `version` is `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` without its leading `v`, and its `digest` is that
-#      file's `ARG MISE_SHA256`, so the copy this repository fills and the mise the worker image
-#      builds with are one set of bytes.
-#      The `jj` row's `version` is the part of that file's `ARG JJ_TOOL` after the `@`.
+#      The `jj` row's `version` is the part of `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` after the `@`, and its
+#      `primary_digest` is that file's `ARG JJ_SHA256`: the image's tools stage holds the release
+#      tarball to that ARG, and .github/actions/install-jj and bazel/ci_tools.bzl hold the same
+#      tarball to this row's `primary_digest` before they take `primary_member` out of it.
 #      The `uv` row's `version` is that file's `ARG UV_VERSION` and its `primary_digest` is that
-#      file's `ARG UV_SHA256`, the same pair the mise row answers to and for the same reason:
+#      file's `ARG UV_SHA256`, the same pair the jj row answers to, and for the same reason:
 #      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
 #      install one tool and check one archive.
 #      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
@@ -76,19 +79,11 @@
 #      The `helm` row's `version` is the version of the last
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
 #      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`. The render runs
-#      an installed helm only where that helm answers this version, and
-#      .github/actions/install-helm installs this row's, so a row at another version installs a
-#      helm the render passes over for the one it builds with `go run`. That file is read only
-#      where a helm row exists, and then a file that is missing, is not readable as text, or
+#      an installed helm only where that helm answers this version, and otherwise fetches this
+#      row with .github/scripts/fetch-ci-tool.sh, as .github/actions/install-helm installs it, and
+#      refuses it at another version, so a row at another version breaks both. That file is read
+#      only where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
-#      The `promtool` row's `version` is the value of the last `PROMTOOL_VERSION=` line of
-#      packages/envoy/alerts/test-rules.sh, and its `digest` is the value of that file's last
-#      `PROMTOOL_SHA256=` line. .github/actions/install-promtool installs this row's promtool, and
-#      the script runs an installed promtool only where it answers the script's version, else
-#      fetches the release archive and holds it to the script's digest, so a row and a script
-#      that disagree install one release in CI and check another everywhere else. That file is
-#      read only where a promtool row exists, and then a file that is missing, is not readable as
-#      text, or holds no such line for either is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
 #      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
@@ -101,17 +96,19 @@
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one
 #      binary.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff and nats-server
-#      rows are their own pins.
+#      The lean rows answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain,
+#      which bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it
+#      fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
+#      Every other row is its own pin, but for the -aarch64 rows below.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
 #      release of one tool. Such a row with no row of its base name is refused too, since it then
 #      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
 #      holds all three of them, aarch64 one included, to one pin.
-#      Each refusal names both values and both files, and the uv, pulumi-docker, helm and promtool
-#      ones name which of the two to move.
+#      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
+#      name which of the two to move.
 #
 #   3. No file under .github/ fetches a tool asset no row of this manifest names and no
 #      no_second_source entry of it declines.
@@ -202,9 +199,10 @@
 #   4. No short reference to a tool blob.
 #      A `<the manifest's registry>@sha256:<d>` under .github/ whose <d> is a row's digest is
 #      refused.
-#      Rule 6 of .github/scripts/check-ci-images.sh refuses such a reference whose digest no row
-#      of .github/ci-images.yaml holds, so a tool blob written that way would fail that gate for
-#      the wrong reason, or pass it if that gate ever loosened.
+#      .github/scripts/check-ci-images.sh reads a reference of that shape as an image a CI job
+#      pulls, and a tool blob's digest names no image manifest, so a pull of it fails, and that
+#      gate's package mode refuses it as a digest the package does not hold: a refusal for the
+#      wrong reason.
 #      Every reference this repository writes to a tool blob is the full
 #      https://ghcr.io/v2/…/blobs/sha256:… URL .github/scripts/ci-tools.sh builds, and this rule
 #      keeps it so.
@@ -212,8 +210,8 @@
 #      are images and not tools. It is the same pass rule 3 makes.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
-# CI runs it in ci.yaml's lint job, beside the tree mode of .github/scripts/check-ci-images.sh.
-# Its tests run in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:check_ci_tools, beside the tree mode of
+# .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -278,11 +276,6 @@ PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
 # where it answers the version this file's HELM= line names, so the row that installs helm
 # carries that version.
 RENDER_NATS = Path("packages/envoy/loadtest/cluster/render-nats.sh")
-# The file promtool's version and digest are pinned in: the alert rules' checks run an installed
-# promtool only where it answers the version its PROMTOOL_VERSION= line names, and otherwise fetch
-# the archive and hold it to its PROMTOOL_SHA256= line, so the row that installs promtool carries
-# both.
-TEST_RULES = Path("packages/envoy/alerts/test-rules.sh")
 GITHUB = Path(".github")
 # Rule 3's npm half reads these two directories and nothing else; its release-asset half and
 # its download-host half read every file under .github/, and so does rule 4.
@@ -322,7 +315,7 @@ SECOND_FIELDS = {
 # A field whose value may be empty: `primary` on a row whose bytes a third party fetches,
 # `mirror_member` on a row that pushes an archive whole, `second_member` on a row whose second
 # source serves the pinned bytes themselves, and the three `primary_*` fields on a row whose
-# primary serves exactly what the row pins, which is every row but uv.
+# primary serves exactly what the row pins, which is every row but uv and jj.
 MAY_BE_EMPTY = {
     "primary",
     "mirror_member",
@@ -432,9 +425,8 @@ class Found(NamedTuple):
     built_remedy: str
 
 
-ARG_MISE_VERSION = re.compile(r"^ARG\s+MISE_VERSION=(\S+)\s*$")
-ARG_MISE_SHA256 = re.compile(r"^ARG\s+MISE_SHA256=(\S+)\s*$")
 ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
+ARG_JJ_SHA256 = re.compile(r"^ARG\s+JJ_SHA256=(\S+)\s*$")
 ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
 ARG_UV_SHA256 = re.compile(r"^ARG\s+UV_SHA256=(\S+)\s*$")
 ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
@@ -446,14 +438,10 @@ ARG_LINE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$")
 # The Go constant the live programs pin the docker provider plugin at, read as the Dockerfile's
 # ARGs are: one line, one value, and the last one the file declares.
 DOCKER_PLUGIN_VERSION = re.compile(r'^const\s+DockerPluginVersion\s*=\s*"([^"]*)"\s*$')
-# The helm module render-nats.sh builds helm from where no helm of its version is installed,
-# read the same way: the value of the last `HELM=` line, the module path and its `@v<version>`,
-# whichever major version that path names.
+# The helm command and version render-nats.sh runs, read the same way: the value of the last
+# `HELM=` line, the command's package path and its `@v<version>`, whichever major version that
+# path names.
 HELM_MODULE = re.compile(r"""^HELM=["']?(helm\.sh/helm/v\d+/cmd/helm@v[^\s"']+)["']?\s*$""")
-# The promtool version and archive digest test-rules.sh pins, read the same way: the value of the
-# last `PROMTOOL_VERSION=` line, and of the last `PROMTOOL_SHA256=` line.
-PROMTOOL_VERSION = re.compile(r"""^PROMTOOL_VERSION=["']?([^\s"']+)["']?\s*$""")
-PROMTOOL_SHA256 = re.compile(r"""^PROMTOOL_SHA256=["']?([^\s"']+)["']?\s*$""")
 # A URL ends at whitespace or at a quote of any of the three kinds a YAML or a shell line uses.
 # GitHub serves one release asset at many addresses, and a rule that compares text reaches only
 # the ones it spells out. Every form below was measured against github.com on 2026-11-09 with
@@ -822,9 +810,9 @@ else:
 worker_text = read_text(WORKER_DOCKERFILE)
 if worker_text is None:
     problems.append(
-        f"{WORKER_DOCKERFILE}:1: this file is missing or is not readable as text, and the mise, "
-        f"jj, uv, bazelisk and bazel rows of {CI_TOOLS} carry the versions its ARG MISE_VERSION, "
-        f"ARG JJ_TOOL, ARG UV_VERSION, ARG BAZELISK_VERSION and ARG BAZEL_VERSION pin"
+        f"{WORKER_DOCKERFILE}:1: this file is missing or is not readable as text, and the jj, "
+        f"uv, bazelisk and bazel rows of {CI_TOOLS} carry the versions its ARG JJ_TOOL, "
+        f"ARG UV_VERSION, ARG BAZELISK_VERSION and ARG BAZEL_VERSION pin"
     )
 pulumitest_text = read_text(PULUMITEST)
 if pulumitest_text is None:
@@ -837,8 +825,7 @@ if pulumitest_text is None:
 def last_arg(pattern: re.Pattern[str], text: str) -> str:
     """The value the last line of <text> matching <pattern> captures: the last
     `ARG <name>=<value>` the Dockerfile declares, the last `const DockerPluginVersion` the Go
-    file does, the last `HELM=` line render-nats.sh does, or the last `PROMTOOL_VERSION=` or
-    `PROMTOOL_SHA256=` line test-rules.sh does. A later bare `ARG <name>`
+    file does, or the last `HELM=` line render-nats.sh does. A later bare `ARG <name>`
     re-declares the build argument in another stage and carries no value, so it is no match of
     these patterns."""
     found = ""
@@ -856,12 +843,11 @@ def is_dockerfile(path: Path) -> bool:
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
 
-mise_version = mise_sha256 = jj_tool = uv_version = uv_sha256 = ""
+jj_tool = jj_sha256 = uv_version = uv_sha256 = ""
 bazelisk_version = bazelisk_sha256 = bazel_version = bazel_sha256 = ""
 if worker_text is not None:
-    mise_version = last_arg(ARG_MISE_VERSION, worker_text)
-    mise_sha256 = last_arg(ARG_MISE_SHA256, worker_text)
     jj_tool = last_arg(ARG_JJ_TOOL, worker_text)
+    jj_sha256 = last_arg(ARG_JJ_SHA256, worker_text)
     uv_version = last_arg(ARG_UV_VERSION, worker_text)
     uv_sha256 = last_arg(ARG_UV_SHA256, worker_text)
     bazelisk_version = last_arg(ARG_BAZELISK_VERSION, worker_text)
@@ -869,8 +855,6 @@ if worker_text is not None:
     bazel_version = last_arg(ARG_BAZEL_VERSION, worker_text)
     bazel_sha256 = last_arg(ARG_BAZEL_SHA256, worker_text)
     for declared, name in (
-        (mise_version, "ARG MISE_VERSION"),
-        (mise_sha256, "ARG MISE_SHA256"),
         (jj_tool, "ARG JJ_TOOL"),
         (uv_version, "ARG UV_VERSION"),
         (uv_sha256, "ARG UV_SHA256"),
@@ -936,29 +920,6 @@ if "helm" in rows_by_name:
                 f"{CI_TOOLS} carries what it pins"
             )
 
-# test-rules.sh is read only where a promtool row exists, for the reason render-nats.sh is.
-promtool_version = promtool_sha256 = ""
-if "promtool" in rows_by_name:
-    test_rules_text = read_text(TEST_RULES)
-    if test_rules_text is None:
-        problems.append(
-            f"{TEST_RULES}:1: this file is missing or is not readable as text, and the promtool "
-            f"row of {CI_TOOLS} carries the version and digest its PROMTOOL_VERSION= and "
-            f"PROMTOOL_SHA256= lines pin"
-        )
-    else:
-        promtool_version = last_arg(PROMTOOL_VERSION, test_rules_text)
-        promtool_sha256 = last_arg(PROMTOOL_SHA256, test_rules_text)
-        for declared, line in (
-            (promtool_version, "PROMTOOL_VERSION=<version>"),
-            (promtool_sha256, "PROMTOOL_SHA256=<sha256>"),
-        ):
-            if not declared:
-                problems.append(
-                    f"{TEST_RULES}:1: this file declares no {line} line, and the promtool row of "
-                    f"{CI_TOOLS} carries what it pins"
-                )
-
 # .bazelversion is read where a bazel row exists or the file does: setup-bazel needs both pins
 # and refuses a mismatch before installing anything.
 bazel_pin = ""
@@ -999,29 +960,24 @@ for row in readable:
             f"rather than a version; that is also why a second row of this tool would have no "
             f"name one could use."
         )
-    if name == "mise" and mise_version:
-        wanted = mise_version[1:] if mise_version.startswith("v") else mise_version
-        if version != wanted:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the mise row's version is {version} and "
-                f"{WORKER_DOCKERFILE} pins ARG MISE_VERSION={mise_version}, which is {wanted} "
-                f"without its leading v. .github/actions/install-jj installs the row's mise and "
-                f"the worker image installs the ARG's, and they are one tool."
-            )
-    if name == "mise" and mise_sha256 and digest != mise_sha256:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'digest')}: the mise row's digest is {digest} and "
-            f"{WORKER_DOCKERFILE} pins ARG MISE_SHA256={mise_sha256}. Both check the same "
-            f"archive, so one of the two admits bytes the other refuses."
-        )
     if name == "jj" and jj_tool:
         wanted = jj_tool.rpartition("@")[2]
         if version != wanted:
             problems.append(
                 f"{CI_TOOLS}:{key_line(row, 'version')}: the jj row's version is {version} and "
                 f"{WORKER_DOCKERFILE} pins ARG JJ_TOOL={jj_tool}, whose version is {wanted}. "
-                f".github/actions/install-jj installs the tool spec that ARG names and checks it "
-                f"against this row."
+                f".github/actions/install-jj installs this row and the worker image installs the "
+                f"ARG's, and they are one tool."
+            )
+    if name == "jj" and jj_sha256:
+        primary_digest = str(row.get("primary_digest") or "").strip()
+        if primary_digest != jj_sha256:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the jj row's primary_digest is "
+                f"{one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
+                f"ARG JJ_SHA256={jj_sha256}. Both are the digest of the release tarball the jj "
+                f"binary is taken out of, so one of the two admits bytes the other refuses: move "
+                f"this row's primary_digest to the ARG's value, or the ARG to the row's."
             )
     if name == "uv" and uv_version and version != uv_version:
         problems.append(
@@ -1053,26 +1009,10 @@ for row in readable:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the helm row's version is {version} and "
             f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. The render "
-            f"runs an installed helm only where it answers v{helm_version}, and "
-            f".github/actions/install-helm installs this row's, so the render passes this row's "
-            f"helm over and builds its own with go run: move this row to the HELM= line's "
-            f"version, or that line to the row's."
-        )
-    if name == "promtool" and promtool_version and version != promtool_version:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'version')}: the promtool row's version is {version} and "
-            f"{TEST_RULES} pins PROMTOOL_VERSION={promtool_version}. The script runs an installed "
-            f"promtool only where it answers {promtool_version}, and "
-            f".github/actions/install-promtool installs this row's, so the script passes this "
-            f"row's promtool over and fetches its own: move this row to the script's version, or "
-            f"that line to the row's."
-        )
-    if name == "promtool" and promtool_sha256 and digest != promtool_sha256:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'digest')}: the promtool row's digest is {digest} and "
-            f"{TEST_RULES} pins PROMTOOL_SHA256={promtool_sha256}. Both check the same release "
-            f"archive, so one of the two admits bytes the other refuses: move this row's digest to "
-            f"the script's, or that line to the row's."
+            f"runs an installed helm only where it answers v{helm_version}, and fetches this row "
+            f"with .github/scripts/fetch-ci-tool.sh otherwise, which refuses a row of another "
+            f"version, as .github/actions/install-helm installs this row's: move this row to the "
+            f"HELM= line's version, or that line to the row's."
         )
     if name == "bazel" and bazel_pin and version != bazel_pin:
         problems.append(
@@ -1125,7 +1065,7 @@ for row in readable:
 # is taken out of that call's environment on purpose: this gate reads the tree alone, so the name
 # it compares against is the one the tree carries (repo-paths.sh's own default), not the one the
 # runner was handed. A fork's run carries its own GITHUB_REPOSITORY, and reading it here would
-# turn ci.yaml's deliberately pinned cybermonklabs/legion URL into a refusal on every fork.
+# turn a deliberately pinned cybermonklabs/legion URL into a refusal on every fork.
 environment = {key: value for key, value in os.environ.items() if key != "GITHUB_REPOSITORY"}
 try:
     own_url = subprocess.run(
@@ -1219,8 +1159,8 @@ for entry, _ in declines:
 
 # ------------------------------------------------- one pass: rule 3 and rule 4 over .github/
 # Rule 4: a tool blob is read at the full https://<base>/v2/<path>/blobs/sha256:<digest> URL the
-# helper builds. Written as a registry reference instead, its digest would meet rule 6 of
-# check-ci-images.sh, which refuses a digest no row of .github/ci-images.yaml holds.
+# helper builds. Written as a registry reference instead, check-ci-images.sh would read it as an
+# image a job pulls, and a blob's digest names no image manifest.
 short_references = {f"{registry}@sha256:{str(row['digest']).strip()}": str(row["name"]).strip()
                     for row in readable}
 # Rule 4's sweep already reads every file under .github/, so rule 3 rides it rather than opening
@@ -1257,9 +1197,9 @@ for file in sorted(GITHUB.rglob("*")):
                 continue
             problems.append(
                 f"{file}:{line_at(text, offset)}: this file names the {name} row's blob as "
-                f"{reference}, a registry reference. Rule 6 of .github/scripts/check-ci-images.sh "
-                f"refuses a reference of this shape whose digest no row of {CI_IMAGES} holds, so "
-                f"this one fails that gate for the wrong reason. A tool blob is read at the full "
+                f"{reference}, a registry reference. .github/scripts/check-ci-images.sh reads a "
+                f"reference of this shape as an image a CI job pulls, and a tool blob's digest "
+                f"names no image manifest. A tool blob is read at the full "
                 f"blobs/sha256: URL {HELPER} builds from the row."
             )
 

@@ -28,8 +28,8 @@
 #     (https://cybermonklabs.github.io, never https://CyberMonkLabs.github.io).
 #
 # Run from anywhere: .github/scripts/repo-paths.sh [key]
-# CI runs its tests in ci.yaml's test job; the workflows and the docs build read it for the paths
-# above instead of carrying them as literals.
+# CI runs its tests as //.github/scripts:repo_paths_test, in a test leg of ci.yaml; the workflows
+# and the docs build read it for the paths above instead of carrying them as literals.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

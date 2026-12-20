@@ -1,5 +1,13 @@
 import { z } from "zod";
+import type { GitHubSnippetAnswer } from "./dispatch-api.generated";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
+import type { GitHubSnippetMetadata } from "./dispatch-api-limits";
+
+/** The typed client's snippet read. Only `snippet` is wire JSON. Metadata is read from the
+ * response headers and request start. Null metadata supplies no reusable authority. */
+export interface GitHubSnippetRead extends GitHubSnippetAnswer {
+  readonly metadata: GitHubSnippetMetadata | null;
+}
 
 export const changedReferenceFields = {
   kind: z.enum(["issue", "ask", "artifact", "block"]),

@@ -43,13 +43,18 @@ type Point string
 
 // The hold points: what the server is about to do when it reaches each one.
 const (
-	// WritePreIO is a consumer file store's state write (consumerFileStore.writeState) with the
-	// state encoded and the store's lock released, before the file is opened.
+	// WritePreIO is a consumer file store's state write (consumerFileStore.writeState, and on
+	// nats-server v2.15.4 writeStateLocked, the path of every state write but the last one Stop
+	// makes directly, server/filestore.go:14954-14955) with the state encoded and the store's lock
+	// released, before the file is opened.
 	WritePreIO Point = "write.preIO"
 	// WritePreRename is that write with the new state complete in o.dat.tmp, before the rename
 	// puts it at o.dat. nats-server v2.10.29 writes o.dat in place and has no such point.
 	WritePreRename Point = "write.preRename"
 	// FlushEncoded is a consumer's flusher with the state it will write encoded, before the write.
+	// nats-server v2.15.4's flusher encodes and starts the write under the store's lock
+	// (writeStateLocked), so a hold here also holds every other update of that consumer's store;
+	// v2.10.29's flusher has let go of the lock here.
 	FlushEncoded Point = "flush.encoded"
 	// StoreCreate is a consumer's file store being made (fileStore.ConsumerStore), before it
 	// loads any state from disk.
@@ -84,6 +89,16 @@ const (
 	// held here holds that lock, so a publish of an id and an update's store of a new window wait
 	// for the release.
 	DedupePurged Point = "dedupe.purged"
+	// SystemAccountStore is a server's start with its system account made and its Raft send queue
+	// started, before the server stores the account where SystemAccount reads it
+	// (setSystemAccount), with no lock held. SendQRegistered is the send queue's goroutine with its
+	// client registered with the account SystemAccount answered, which Event.Account names, ""
+	// for none: a client with no account delivers nothing, so every Raft message the server sends
+	// then goes nowhere. nats-server v2.10.29's queue reads SystemAccount itself
+	// (server/sendq.go:47-48), so a hold at SystemAccountStore until SendQRegistered starts a
+	// server whose Raft messages go nowhere, as a start whose queue's goroutine ran first does.
+	SystemAccountStore Point = "system.account"
+	SendQRegistered    Point = "sendq.registered"
 
 	// ServerShutdown and ServerDown are no hold points: they are where a server's Shutdown or
 	// lame duck begins, before it stops anything, and where its Shutdown has waited for every
@@ -105,7 +120,12 @@ var missing = map[string]map[Point]string{
 		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
 		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
 	},
+	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
+
+// sendQMadeWithAccount is why nats-server v2.15.4 has neither send queue point: it makes its Raft
+// send queue with the system account (newSendQ(acc)) and registers the queue's client with that.
+const sendQMadeWithAccount = "its Raft send queue is made with the system account, so no start leaves the queue's client without one and the point is not hooked"
 
 // Exists reports whether the linked nats-server has the point, and why not when it has not.
 func (p Point) Exists() (bool, string) {
@@ -137,8 +157,9 @@ type Event struct {
 	Err   string
 	// Server, Account, Subject, Stream, Client and Kind describe a server point's request or
 	// message: Account is the account that sent the request at APIWorker, the publishing
-	// connection's at ClientPublish, and the stream's at StreamApply, at stream.signal, at
-	// ack.process and ack.processed and at MetaApply; Stream is the stream's name at StreamApply, at
+	// connection's at ClientPublish, the stream's at StreamApply, at stream.signal, at
+	// ack.process and ack.processed and at MetaApply, and the Raft send queue client's at
+	// SendQRegistered, "" for none; Stream is the stream's name at StreamApply, at
 	// stream.signal, at ack.process and ack.processed, at MetaApply, at msgget.timeSelected and at
 	// the duplicate-window points, DedupeReset and DedupePurged; Subject is an acknowledgement's
 	// subject at ack.process and ack.processed; Client is the publishing connection's name, Kind

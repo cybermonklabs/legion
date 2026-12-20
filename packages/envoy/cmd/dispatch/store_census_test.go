@@ -1,8 +1,9 @@
 //go:build basebuild
 
-// The basebuild tag holds per-change tools, not standing tests, with one exception: CI's
-// dispatch-two-builds job runs TestNoReadReachesTheDecisionsDocument (document_gone_test.go)
-// against a base release pinned by its commit (.github/workflows/ci-job-dispatch-two-builds.yaml).
+// The basebuild tag holds per-change tools, not standing tests, with one exception: CI runs
+// TestNoReadReachesTheDecisionsDocument (document_gone_test.go) as
+// //packages/envoy/cmd/dispatch:dispatch_basebuild_test, against a base release pinned by its
+// commit (BASE_COMMIT of packages/envoy/scripts/dispatch-build-pins.txt).
 // Each tool is run at a child's head against a base its Verification document names, never on
 // its own as a check of main: this
 // file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the

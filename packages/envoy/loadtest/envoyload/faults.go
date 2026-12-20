@@ -315,9 +315,9 @@ type plantedFault interface {
 
 // faultCut is what the step's accounting computed at its comparison cut: the transcripts at the
 // cut (frames and registration answers), the storage-to-receipt counts of the stored messages of
-// the measured window, the sessions intentionally absent, the step's boundaries, count_at_send's
-// /metrics reads after its window, taken before the transcripts were cut, and, for
-// drop_after_storage alone, each delivery the same count found lost (DeliveryAccounting.OnLost).
+// the measured window, each delivery the same count found lost (DeliveryAccounting.OnLost), the
+// sessions intentionally absent, the step's boundaries, and count_at_send's /metrics reads after
+// its window, taken before the transcripts were cut.
 type faultCut struct {
 	Frames            []FrameTranscript
 	Registrations     []RegistrationTranscript

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -148,26 +149,29 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 // process it was opened on. A kernel with no pidfd (ENOSYS) is signalled by pid, read first.
 func signalMember(pid, session, uid int, signals []syscall.Signal) (bool, error) {
 	fd, err := unix.PidfdOpen(pid, 0)
-	switch {
-	case errors.Is(err, unix.ESRCH):
-		return false, nil
-	case errors.Is(err, unix.ENOSYS):
-		fd = -1
-	case err != nil:
-		return false, fmt.Errorf("open process %d: %w", pid, err)
-	default:
+	switch f := fault.ProcError(fault.ProcSignal, err); {
+	case f == nil:
 		defer unix.Close(fd)
+	case f.Class == fault.Gone:
+		return false, nil
+	case f.Code == fault.ProcUnsupported:
+		fd = -1
+	default:
+		return false, fmt.Errorf("open process %d: %w", pid, err)
 	}
 	if !inSessionOf(pid, session, uid) {
 		return false, nil
 	}
 	for _, signal := range signals {
+		var f *fault.Error
 		if fd >= 0 {
 			err = unix.PidfdSendSignal(fd, signal, nil, 0)
+			f = fault.ProcError(fault.ProcSignal, err)
 		} else {
 			err = unix.Kill(pid, signal)
+			f = fault.ProcKillError(err)
 		}
-		if err != nil && !errors.Is(err, unix.ESRCH) {
+		if f != nil && f.Class != fault.Gone {
 			return true, fmt.Errorf("signal process %d of the session %d: %w", pid, session, err)
 		}
 	}

@@ -20,10 +20,32 @@ go_binary(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+# keep
+go_binary(
+    name = "natsd_test_plain",
+    basename = "natsd",
+    embed = [":natsd_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
 go_test(
     name = "natsd_test",
     srcs = ["main_test.go"],
+    data = [":natsd_test_plain"],  # keep
     embed = [":natsd_lib"],
+    # Its tests start the natsd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "natsd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :natsd_test_plain)",
+        }],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

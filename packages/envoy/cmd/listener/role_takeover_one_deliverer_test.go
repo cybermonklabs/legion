@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -68,13 +69,13 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	}
 	t.Cleanup(client.Close)
 	clock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+	consumers := newSessionConsumerRigAt(t, client, url, clock.Now, session.WithSessionTTL(2*session.GoneHorizon))
 	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
 	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the
 	// relays take their copy of it.
 	holdRouteBounds(consumers.deps)
 	holdRigDeliveryBounds(t, consumers)
-	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config, nil)
+	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -741,6 +742,8 @@ func newRelayBench(b *testing.B) *relayBench {
 		b.Fatalf("connect the listener: %v", err)
 	}
 	b.Cleanup(client.Close)
+	// The stores below create the buckets they find missing, on a fixture's connection.
+	bustest.Fixture(client.Conn)
 	quiet := slog.New(slog.DiscardHandler)
 	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
 	if err != nil {
@@ -786,9 +789,9 @@ func newRelayBench(b *testing.B) *relayBench {
 		roleKeptExpired:     met.NewCounter("bench_role_kept_expired", "bench"),
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
-		publishDeadLetter:   client.PublishStoredAsBy,
-		publishExpiryNotice: client.PublishKeptCopyExpiryBy,
-		keepPublish:         client.PublishStoredAckKeptForBy,
+		publishDeadLetter:   client.PublishStoredAs,
+		publishExpiryNotice: client.PublishKeptCopyExpiry,
+		keepPublish:         client.PublishStoredAckKeptFor,
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
@@ -804,7 +807,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	b.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(b, delivery)
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
-	relays, err := startSessionRelays(delivery, cfg, nil)
+	relays, err := startSessionRelays(delivery, cfg)
 	if err != nil {
 		b.Fatalf("start the session relays: %v", err)
 	}
@@ -819,7 +822,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	b.Cleanup(standIn.Close)
 	if _, err := standIn.Subscribe(bus.DeliverSubject(relayBenchSession), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			_ = msg.Respond([]byte(bus.RelayReplyDone))
+			_ = msg.Respond([]byte(relayReplyDone))
 			return
 		}
 		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
@@ -828,8 +831,8 @@ func newRelayBench(b *testing.B) *relayBench {
 			return
 		}
 		bench.frames <- seq
-		_ = standIn.Publish(msg.Reply, []byte(bus.RelayReplyReceived))
-		_ = standIn.Publish(msg.Reply, []byte(bus.RelayReplyDone))
+		_ = standIn.Publish(msg.Reply, []byte(relayReplyReceived))
+		_ = standIn.Publish(msg.Reply, []byte(relayReplyDone))
 	}); err != nil {
 		b.Fatalf("subscribe the stand-in to its relay subject: %v", err)
 	}

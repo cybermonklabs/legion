@@ -166,18 +166,17 @@ func (f *fakeServer) infoLocked(name string, c *fakeConsumer) *jetstream.Consume
 	return info
 }
 
-func (f *fakeServer) Delete(_ context.Context, name string) (bool, error) {
+func (f *fakeServer) Delete(_ context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = append(f.deletes, name)
 	if f.deleteFault != nil {
 		if err := f.deleteFault(name); err != nil {
-			return false, err
+			return err
 		}
 	}
-	_, held := f.consumers[name]
 	delete(f.consumers, name)
-	return held, nil
+	return nil
 }
 
 // create is the CreateFunc of logical, which the rows hand the protocol.

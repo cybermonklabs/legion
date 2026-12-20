@@ -140,8 +140,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	}
 
 	start := func(machineID string) *listenerProcess {
-		return startEdgeListenerProcess(t, rig.binary, rig.uri, machineID, options.edgeProjects, brokerURL, accountToken,
-			bus.NkeySeedEnvVar+"="+rig.seeds[machineID], "ENVOY_INBOX_PREFIX="+natsgrant.EdgeInboxPrefix(machineID)+".session-receipts")
+		return startEdgeListenerProcess(t, rig.binary, rig.uri, machineID, options.edgeProjects, brokerURL, accountToken, bus.NkeySeedEnvVar+"="+rig.seeds[machineID])
 	}
 	rig.a, rig.b = start(relayLiveA), start(relayLiveB)
 	t.Cleanup(func() {
@@ -410,7 +409,7 @@ func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope 
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
 	item := listenerTestEnvelope(subject, "relay-live-"+strconv.FormatInt(time.Now().UnixNano(), 36))
-	if _, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	if _, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store a message to %s: %v", session, err)
 	}
 	return item
@@ -431,8 +430,8 @@ func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 
 // answer answers a msg frame received and then done, as a session that wrote it does.
 func answer(client *relaySocketClient, frame relayFrameRead) {
-	client.pub(frame.Reply, bus.RelayReplyReceived)
-	client.pub(frame.Reply, bus.RelayReplyDone)
+	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, relayReplyDone)
 }
 
 // requireClosed waits up to within for the server to close client with code and reason, passing
@@ -542,7 +541,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	case <-time.After(2 * time.Second):
 	}
 
-	client.pub(bus.RelayReplyPrefix+"never.forwarded", bus.RelayReplyDone)
+	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
 	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub to a receipt subject never forwarded was answered %s, want err %s", frame.raw, relayErrPublishNotGranted)
 	}
@@ -551,10 +550,12 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 
 // Row 3: a send to S from a second session makes A probe S's relay subject, which B's socket
 // subscribes; the send reads S connected, and the client is sent the message and no probe frame.
-// The probe's reply is under A's own receipt family and names S (sessionReplyInbox), as a relay
-// frame's receipt does. forward's probe-header filter keeps it from the client without answering
-// it. Its second half is its own control: the socket closed first, and a send reads S stopped
-// once B's unsubscribe has reached the server, within 10 s.
+// The probe's reply is A's inbox, under the edge machine's inbox prefix and no relay receipt, so
+// forward's filters of the probe's header and of the stray reply each keep it from the client:
+// the control that makes the row fail is both removed ("the socket forwarded the connection
+// probe"); either alone removed, the other stops the probe and the row passes. Its second half is
+// its own control: the socket closed first, and a send reads S stopped once B's unsubscribe has
+// reached the server, within 10 s.
 func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})

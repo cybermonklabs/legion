@@ -1,0 +1,32 @@
+Control contend-at-renewal-interval of fanout-v-engine: an arm reads the partitions' liveness keys
+every five seconds, the owners' renewal interval, not each second, so a crashed owner is seen up to
+15 s after its last renewal.
+It must fail the "reads each second, two answers lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -296,7 +296,9 @@ func (a *Arm) Run(ctx context.Context) e
+ 	if err != nil {
+ 		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
+ 	}
+-	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
++	// Control contend-at-renewal-interval: the arm reads the liveness keys at the owners'
++	// renewal interval, five seconds, not each second.
++	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
+ 	clk := a.cfg.clock()
+ 	for {
+ 		a.contend(ctx, liveness, every)
+--- a/packages/envoy/internal/fanout/router/arm.go
++++ b/packages/envoy/internal/fanout/router/arm.go
+@@ -103,7 +103,9 @@ func (a *Arm) Run(ctx context.Context) e
+ 	if err != nil {
+ 		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
+ 	}
+-	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
++	// Control contend-at-renewal-interval: the arm reads the liveness keys at the owners'
++	// renewal interval, five seconds, not each second.
++	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
+ 	clk := a.cfg.clock()
+ 	for {
+ 		a.contend(ctx, liveness, every)

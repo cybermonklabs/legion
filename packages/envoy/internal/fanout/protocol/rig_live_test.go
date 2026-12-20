@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -153,7 +154,7 @@ func sourceHeader(t *testing.T, epoch, revision uint64, sid, ctx string) string 
 		t.Fatalf("native.ContextHeadKeySubject: %v", err)
 	}
 	keys := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken
-	return store.ContextRecordsStream + ":C=" + store.ConsumerHash(store.ContextHeadsConsumer(epoch)) + " " +
+	return store.ContextRecordsStream + ":C=" + contextstate.SourceHash(store.ContextHeadsConsumer(epoch)) + " " +
 		strconv.FormatUint(revision, 10) + " " + keys + ".*.*\f" + native.ContextSyncKeySubject + " " +
 		native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}\f" + native.ContextSyncSubject + " " + origin + " bucket-identity"
 }
@@ -229,6 +230,14 @@ func (h *contextHeads) touches(topics []string, follow, registration bool) ([]li
 	return touches, slices.Sorted(maps.Keys(after))
 }
 
+// bucketOrigin is the stream identity of envoy_context_records each commit of the tests' heads
+// names as its origin (listenerwire.CatchupHeadIdentity), and watermarkMailboxes the identity of
+// ENVOY_MAILBOXES each registration's watermark names.
+const (
+	bucketOrigin       = "bucket-identity"
+	watermarkMailboxes = "mailboxes-identity"
+)
+
 // register is the commit of a registration accepting topics, activating transfer where it is not
 // nil, stored at seq at storedAt.
 func (h *contextHeads) registerAt(seq uint64, storedAt time.Time, transfer *listenerwire.CatchupHeadTransfer, topics ...string) protocol.Source {
@@ -239,13 +248,14 @@ func (h *contextHeads) registerAt(seq uint64, storedAt time.Time, transfer *list
 		before = h.head.Status
 	}
 	id := h.changeID()
+	identity := listenerwire.CatchupHeadIdentity{Origin: bucketOrigin}
 	return h.sourced(seq, storedAt, &listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: before,
 		Registration: listenerwire.CatchupHeadRegistration{
-			ID: id, Accepted: follows, Watermark: listenerwire.CatchupHeadWatermark{At: storedAt}, Transfer: transfer,
+			ID: id, Identity: identity, Accepted: follows, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: watermarkMailboxes, At: storedAt}, Transfer: transfer,
 		},
 		Follows: follows,
-		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:   1,
 	})
 }
@@ -262,7 +272,7 @@ func (h *contextHeads) change(seq uint64, kind listenerwire.CatchupContextChange
 	touches, follows := h.touches(topics, follow, false)
 	head := *h.head
 	head.StatusBefore, head.Follows, head.Collect = head.Status, follows, nil
-	head.Change = listenerwire.CatchupHeadChange{ID: h.changeID(), Kind: kind, Topics: touches}
+	head.Change = listenerwire.CatchupHeadChange{ID: h.changeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: bucketOrigin}, Kind: kind, Topics: touches}
 	return h.sourced(seq, at(int(seq)), &head)
 }
 
@@ -283,7 +293,7 @@ func (h *contextHeads) retire(seq uint64) protocol.Source {
 	h.t.Helper()
 	head := *h.head
 	head.StatusBefore, head.Status, head.Collect = head.Status, listenerwire.CatchupStatusRetired, nil
-	head.Change = listenerwire.CatchupHeadChange{ID: h.changeID(), Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	head.Change = listenerwire.CatchupHeadChange{ID: h.changeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: bucketOrigin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 	return h.sourced(seq, at(int(seq)), &head)
 }
 

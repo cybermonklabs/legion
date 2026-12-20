@@ -60,7 +60,7 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 	var got []string
 	var kinds []record.LineKind
 	line, _ := record.Waiting(issues, nil, facts)
-	if line, ok := record.OrderLine(line, decision); ok {
+	if line, ranked, ok := record.RankLine(line, decision); ok && ranked == len(line) {
 		for _, entry := range line {
 			got = append(got, entry.Issue.Key)
 			kinds = append(kinds, entry.Kind)
@@ -84,7 +84,7 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 	facts.Gates["LEGION-10"] = record.TreeGate{Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: gate}}
 	got = nil
 	reopened, _ := record.Waiting(issues, nil, facts)
-	if ordered, ok := record.OrderLine(reopened, decision); ok {
+	if ordered, ranked, ok := record.RankLine(reopened, decision); ok && ranked == len(reopened) {
 		reopened = ordered
 	} else {
 		t.Fatal("the newer approval changed line membership")

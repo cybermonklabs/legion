@@ -172,6 +172,8 @@ func patchBlockValues(target *Node, attributes map[string]any) {
 	}
 }
 
+// validateTransformed validates out, the whole document a transform of doc produces, and refuses
+// what it makes that this build may not create (refuseUncreatable).
 func validateTransformed(out, doc *Node) error {
 	if err := out.Validate(); err != nil {
 		return err

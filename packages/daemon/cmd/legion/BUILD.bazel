@@ -11,7 +11,6 @@ go_library(
         "controller_credential.go",
         "controller_dispatch_token.go",
         "gh.go",
-        "gh_budget.go",
         "gh_calls.go",
         "gh_child.go",
         "gh_deadline.go",
@@ -20,6 +19,8 @@ go_library(
         "gh_reads.go",
         "gh_relay.go",
         "gh_relay_cache.go",
+        "gh_relay_dispatch.go",
+        "gh_relay_keys.go",
         "gh_relay_roots_darwin.go",
         "gh_relay_roots_linux.go",
         "gh_state.go",
@@ -56,6 +57,7 @@ go_library(
         "probe_image.go",
         "project.go",
         "rank_readers.go",
+        "reopened_report.go",
         "review_read.go",
         "sessions.go",
         "signal_status.go",
@@ -69,11 +71,13 @@ go_library(
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    visibility = ["//visibility:private"],
+    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
@@ -83,6 +87,7 @@ go_library(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ghroute",
@@ -106,6 +111,7 @@ go_library(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/registry",
+        "//packages/daemon/internal/reopenreport",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/rolefile",
@@ -146,6 +152,7 @@ go_binary(
 go_test(
     name = "legion_test",
     srcs = [
+        "admission_rank_line_test.go",
         "bounds_test.go",
         "branch_refused_test.go",
         "claims_compact_test.go",
@@ -164,8 +171,6 @@ go_test(
         "controller_test.go",
         "daemon_tls_timeout_test.go",
         "environment_test.go",
-        "gh_budget_state_test.go",
-        "gh_budget_test.go",
         "gh_calls_linux_test.go",
         "gh_calls_test.go",
         "gh_capture_test.go",
@@ -187,8 +192,11 @@ go_test(
         "gh_relay_config_inventory_test.go",
         "gh_relay_copy_test.go",
         "gh_relay_counts_inventory_test.go",
+        "gh_relay_dispatch_test.go",
         "gh_relay_fixture_test.go",
         "gh_relay_inventory_test.go",
+        "gh_relay_keys_lock_test.go",
+        "gh_relay_keys_test.go",
         "gh_relay_lifecycle_test.go",
         "gh_relay_publication_test.go",
         "gh_relay_test.go",
@@ -243,10 +251,12 @@ go_test(
         "release_list_test.go",
         "rename_both_installed_test.go",
         "rename_pair_routing_test.go",
+        "reopened_report_test.go",
         "review_read_test.go",
         "roleconfig_test.go",
         "sessions_test.go",
         "signal_while_held_test.go",
+        "state_bearer_test.go",
         "state_read_budget_test.go",
         "state_slots_test.go",
         "status_test.go",
@@ -282,6 +292,7 @@ go_test(
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":legion_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -299,7 +310,6 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/daemon",
@@ -323,6 +333,7 @@ go_test(
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
@@ -330,6 +341,7 @@ go_test(
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/repocache",
@@ -350,7 +362,6 @@ go_test(
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testkernel",
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
@@ -359,6 +370,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
@@ -366,6 +378,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
+        "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -431,6 +444,7 @@ filegroup(
     srcs = glob(["testdata/gh-help/*"]),
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/ghtool:__pkg__",
     ],
 )
 
@@ -442,4 +456,18 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
     ],
+)
+
+# The tmux runtime's real-tmux tests take this legion as a runfile, linked as their host build was:
+# leakguardCurl is leakguardtest.NoCurl (internal/leakguard/leakguardtest/nocurl.go), which a go
+# build links with leakguardtest.NoCurlLinked. Bazel cannot read a Go constant, so the path is
+# written here too, and NoCurl's doc names this target: change both together.
+# keep
+go_binary(
+    name = "legion_test_nocurl",
+    basename = "legion",
+    embed = [":legion_lib"],
+    race = "off",
+    visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
+    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
 )

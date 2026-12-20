@@ -100,8 +100,10 @@ func TestACopyCarriesItsIdDigestOriginAndStreamHeaders(t *testing.T) {
 			in    native.FanoutMarker
 		}{
 			{
-				protocol.Write{Kind: protocol.WriteMarker, Marker: native.MarkerRegistration, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position()},
-				native.FanoutMarker{Kind: native.MarkerRegistration, MailboxSubject: mailbox, SourceStreamID: notifications, SourceSeq: src.Seq},
+				protocol.Write{Kind: protocol.WriteMarker, Marker: native.MarkerRegistration, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position(),
+					RegistrationOrigin: recordsOrigin, RegistrationRevision: 1},
+				native.FanoutMarker{Kind: native.MarkerRegistration, MailboxSubject: mailbox, SourceStreamID: notifications, SourceSeq: src.Seq,
+					RegistrationOrigin: recordsOrigin, RegistrationRevision: 1, NotificationsStreamID: notifications},
 			},
 			{
 				protocol.Write{Kind: protocol.WriteMarker, Marker: native.GapKindRepositoryWithheld, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position()},
@@ -295,7 +297,7 @@ func TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone(t *testing.T) 
 
 	writes := []protocol.Write{
 		copyTo(src, sid(p), ctx),
-		{Kind: protocol.WriteMarker, Marker: native.MarkerRegistration, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position()},
+		{Kind: protocol.WriteMarker, Marker: native.MarkerRegistration, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position(), RegistrationOrigin: recordsOrigin, RegistrationRevision: 1},
 		{Kind: protocol.WriteMarker, Marker: native.GapKindRepositoryWithheld, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position()},
 	}
 	seqs := storeAll(t, cw, src, writes)
@@ -378,7 +380,7 @@ func TestCopiesAfterARestoreNameTheNewIdentity(t *testing.T) {
 		src := w.storedSource(t, w.source(t, p))
 		writes := []protocol.Write{
 			copyTo(src, sid(p), ctx),
-			{Kind: protocol.WriteMarker, Marker: native.MarkerRegistration, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position()},
+			{Kind: protocol.WriteMarker, Marker: native.MarkerRegistration, Session: sid(p), Context: ctx, Mailbox: mailbox, Source: src.Position(), RegistrationOrigin: recordsOrigin, RegistrationRevision: 1},
 		}
 		for i, seq := range storeAll(t, cw, src, writes) {
 			requireHeader(t, "the "+string(writes[i].Kind)+" at "+native.FormatSequence(seq), w.messageAt(t, native.MailboxStream, seq), native.HeaderMailboxStreamID, want)
@@ -480,8 +482,10 @@ func TestAReconnectReadsTheIdentityAgainBeforeTheNextWrite(t *testing.T) {
 
 // Each registration the core applies, a first one or one again after the context was retired,
 // appends one registration marker to the context's mailbox, whose id derives from the
-// registration record's position: a retirement appends none, so the mailbox holds two markers,
-// each naming its own record.
+// registration record's position, the registration identity its head names and the identity of
+// ENVOY_NOTIFICATIONS: a retirement appends none, so the mailbox holds two markers, each naming its
+// own record. The first head's identity names no revision, which is the head key's revision of its
+// record; the second is a rewrite of a commit, whose identity names the commit's revision.
 func TestEachAppliedRegistrationAppendsOneRegistrationMarker(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -493,8 +497,11 @@ func TestEachAppliedRegistrationAppendsOneRegistrationMarker(t *testing.T) {
 	notifications := w.streamID(t, bus.Stream)
 
 	var registrations []uint64
-	first := registrationOf("notifications.team.alpha")
-	for _, rec := range []protocol.ContextRecord{first, retirementOf(first), registrationOf("notifications.team.alpha")} {
+	first, again := registrationOf("notifications.team.alpha"), registrationOf("notifications.team.alpha")
+	commit := uint64(1)
+	again.Head.Registration.Identity.Revision = &commit
+	revisions := []uint64{first.Revision, commit}
+	for _, rec := range []protocol.ContextRecord{first, retirementOf(first), again} {
 		src := w.contextRecord(t, sid(p), ctx, rec)
 		writes := mailboxWrites(t, core, src)
 		if rec.Head.Status == listenerwire.CatchupStatusRetired {
@@ -516,6 +523,7 @@ func TestEachAppliedRegistrationAppendsOneRegistrationMarker(t *testing.T) {
 		requireHeader(t, what, &msg, native.HeaderSourceSeq, native.FormatSequence(registrations[i]))
 		requireHeader(t, what, &msg, jetstream.MsgIDHeader, native.FanoutMsgIDPrefix+markerIDOf(t, native.FanoutMarker{
 			Kind: native.MarkerRegistration, MailboxSubject: mailbox, SourceStreamID: notifications, SourceSeq: registrations[i],
+			RegistrationOrigin: recordsOrigin, RegistrationRevision: revisions[i], NotificationsStreamID: notifications,
 		}))
 	}
 }

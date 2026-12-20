@@ -380,7 +380,7 @@ func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 	}{
 		{"an ask block breaking its content rule", &ErrInvalidAskBlock{Reason: reason}, "the write would leave an ask block unreadable"},
 		{"an ask block carrying the question otherwise", compareAskBlockText(askBlock{question: question}, AskBlockText{Question: "Should we review it?"}), "the ask block cannot carry the text unchanged"},
-		{"a check block whose ci_check breaks a rule", refuseCICheckText(introducedCIChecks(check, nil)), "the write leaves a check block whose ci_check breaks a rule"},
+		{"a check block whose ci_check breaks a rule", refuseCICheckText(introducedCIChecks(checkBlockNodes(check), nil)), "the write leaves a check block whose ci_check breaks a rule"},
 	}
 	logs := &logtest.Recorder{}
 	logger := slog.New(logs)

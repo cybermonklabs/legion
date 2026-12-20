@@ -1,0 +1,18 @@
+Control rebuild-ends-at-no-message of fanout-v-engine, case (dl4): the rebuild takes a read at or
+below its restore boundary that answers no message as the end of the sources, passes the boundary
+and stores rebuild_complete, so a rebuild whose read a deposed leader or a failed load answers
+never rebuilds the copies the restored mailbox stream lacks.
+It must fail TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -423,7 +423,7 @@ func (r *Rebuilding) Step(ctx context.Co
+ 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
+ 		switch {
+ 		case errors.Is(err, bus.ErrNoMessage):
+-			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild answered no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
++			// Control rebuild-ends-at-no-message: a no-message answer ends the rebuild's sources.
+ 		case err != nil:
+ 			return false, fmt.Errorf("store: read the source at %d to rebuild: %w", r.next, err)
+ 		case msg.Sequence <= r.rec.Through:

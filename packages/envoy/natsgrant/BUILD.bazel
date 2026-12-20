@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "natsgrant",
@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -23,8 +24,9 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
-        "census_grant_test.go",
-        "consumer_names_grant_test.go",
+        "catchup_subjects_test.go",
+        "ci_lane_grant_test.go",
+        "clickhouse_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
@@ -41,24 +43,21 @@ go_test(
         "session_fixture_test.go",
         "stream_names_grant_test.go",
         "task_bucket_test.go",
+        "webhook_ci_stream_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
+    embed = [":natsgrant"],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
-        ":natsgrant",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -100,4 +99,18 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "natsgrant_natslive_test",
+    of = "natsgrant_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )

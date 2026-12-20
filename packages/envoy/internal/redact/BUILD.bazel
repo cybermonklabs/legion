@@ -10,7 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/tlsalert",
+        "//packages/envoy/tlsalert",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
@@ -28,7 +28,7 @@ go_test(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/tlsalert/tlsalerttest",
+        "//packages/envoy/tlsalert/tlsalerttest",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

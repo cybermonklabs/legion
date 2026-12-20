@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -448,10 +449,12 @@ func testRigMoments(t *testing.T) {
 			}
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
-				r.relayMomentReview(rigPaneReview{Pull: r.number, Event: "REQUEST_CHANGES", Head: r.world.head}, pane.session)
-				handoffID, version := r.writeHandoffOf(r.key, pane.session, "review")
+				if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
+					Body: "Changes needed."}); submitted.Head != r.world.head {
+					t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
+				}
 				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "reviewed the changes", Commit: r.world.head, HandoffID: handoffID, HandoffVersion: version,
+					Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
 				}); status != http.StatusOK {
 					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
 				}
@@ -558,50 +561,13 @@ func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	})
 }
 
-// rigPaneReview is the successful review observation written by gh-standin.ts for either
-// gh pr review or the REST create-review endpoint.
-type rigPaneReview struct {
-	Pull  int    `json:"pull"`
-	Event string `json:"event"`
-	Body  string `json:"body"`
-	Head  string `json:"head"`
-}
-
-func (r *rigDaemon) relayMomentReview(review rigPaneReview, session string) {
-	r.t.Helper()
-	if review.Pull != r.number || review.Head == "" {
-		return
-	}
-	var state string
-	switch review.Event {
-	case "REQUEST_CHANGES":
-		state = "CHANGES_REQUESTED"
-	case "APPROVE":
-		state = "APPROVED"
-	default:
-		return
-	}
-	// The pane's gh wrapper is the fixture, not the production gh wrapper that adds a
-	// Legion footer. The workflow identifies its own reviewer by App login and this session.
-	body := review.Body + legionFooter(session, review.Head)
-	r.standIn.mu.Lock()
-	github := &githubReview{ID: int64(review.Pull*10 + r.reviews + 1), State: state, CommitID: review.Head,
-		Body: body, SubmittedAt: time.Now().UTC()}
-	github.User.Login = reviewAppLogin
-	r.standIn.pulls[review.Pull].rigReview = github
-	r.standIn.mu.Unlock()
-	event := r.publishReviewBy(review.Pull, review.Head, state, reviewAppLogin, "\n\n"+body)
-	r.awaitProcessed("github", event)
-	r.t.Logf("GitHub recorded %s of #%d at %s as %s, envelope %s", state, review.Pull, review.Head, reviewAppLogin, event)
-}
-
 func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at phase.Phase) {
 	r.t.Helper()
 	switch file.Moment {
 	case "accepting":
 		previous := stepPhase(r.t, file.Steps[slices.Index(file.Steps, "acceptance:owner")-1])
 		r.wantMomentNotice(pane.token, "the preceding step's phase-finished notice", func(n record.Notice) bool {
-			return n.Kind == "phase-finished" && n.Role == phase.RoleFor(previous) && n.Phase == previous
+			return n.Kind == "phase-finished" && n.Role == recordtest.LineRole(previous) && n.Phase == previous
 		})
 	case "child-status":
 		child := r.issueRow(file.Child.Issue)
@@ -609,7 +575,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			child.Tree != r.key || child.Parent == nil || *child.Parent != r.key {
 			r.t.Fatalf("the child record %+v, want %s at admitted/todo under %s", child, file.Child.Title, r.key)
 		}
-		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, false)
+		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, true)
 		var root api.Issue
 		if status != http.StatusOK || json.Unmarshal(answer, &root) != nil || root.Key != r.key || root.Phase != at {
 			r.t.Fatalf("read_record of %s = %d %s, want 200 in %s", r.key, status, answer, at)
@@ -707,8 +673,12 @@ func testRigRetroAfterClose(t *testing.T) {
 	if status, body := r.complete(implementer, report); status != http.StatusOK {
 		t.Fatalf("handoff_complete of the retro after close = %d %s, want 200", status, body)
 	}
-	// Completing this retro releases its claim, so the fake pane exits with it.
+	// The report ends the retro, and the retro's end closes its agent's claim (workflow's
+	// stopIssueAfterRetro, an issue_close) while the pane is still in the turn the report came from,
+	// which stops the pane's process. The pane's turn ends with that process. A turn-end report would
+	// race the close: one that lands first is taken, and one that lands after it is refused. So the
+	// test waits for the close, and then the fake pane exits with its claim.
 	implementer.waitState(supervise.StateRetired)
 	implementer.closeConn()
-	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED and handoff_complete answered 200", r.key)
+	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED, handoff_complete answered 200, and the retro's end closed its agent's claim", r.key)
 }

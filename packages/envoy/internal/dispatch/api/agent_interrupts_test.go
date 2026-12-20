@@ -525,7 +525,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 }
 
 func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T) {
-	// Not parallel: its subtests swap the default logger (logtest.SetDefault).
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		expired       bool
@@ -558,11 +558,13 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			lifetime, shutdown := context.WithCancel(t.Context())
 			defer shutdown()
 			fake := clocktest.New(time.Now())
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime})
+			logs := &logtest.Buffer{}
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime,
+				logger: slog.New(slog.NewJSONHandler(logs, nil)),
+			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			fake.Set(databaseClock(t, database))
-			logs := &logtest.Buffer{}
-			logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
 			input := agentInterruptInput{TurnID: turn}
 			request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, input, "alice")
 			key := uuid.NewString()
@@ -1161,12 +1163,12 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 }
 
 func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	logs, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), logger: logger})
 	other := sendWithdrawalMessage(t, handler, "", otherInterruptTestSession)
 	setStopped(t, stream, interruptTestSession, other.ID, uuid.NewString(), "not-a-uuid")
-	logs := captureLog(t)
 	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{}, "")
 	if events := withdrawalEvents(t, database); len(events) != 0 {
 		t.Fatalf("skipped withdrawals appended %+v", events)

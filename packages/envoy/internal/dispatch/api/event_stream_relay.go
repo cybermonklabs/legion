@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -541,7 +542,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 // an event observed above the horizon that this read could not publish, which run re-reads for.
 // ok false is a read that failed.
 func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkReset bool) (safe int64, gap events.Gap, ok bool) {
-	tracked := store.WithTransactionTracking(ctx)
+	tracked := poolguard.WithTransactionTracking(ctx)
 	horizon := r.server.horizon()
 	if checkReset {
 		if reset, ok := r.resetCursor(tracked, g); reset || !ok {
@@ -626,7 +627,7 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 // subscription it holds. The check reads events.EventCursorCheck and events.EventLogWasReset,
 // which the events subscriptions and the keyword fill share: a log whose newest id is below the
 // cursor, or whose row at the cursor is gone or carries another created_at, is a log the cursor no
-// longer names a position in. e2e/seed.ts resets the log between browser scenarios by deleting
+// longer names a position in. e2e/reset.ts resets the log between browser scenarios by deleting
 // its rows and restarting its ids, and the next scenario's writes refill it; `truncate events
 // restart identity` does the same. Nothing of the first kind of reset would ever be published: the
 // new log's ids start again at 1, far below the cursor, so `id > cursor` matches no row until they

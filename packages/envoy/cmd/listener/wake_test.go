@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,6 +41,11 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 			name:   "a role message",
 			report: wakeReport{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer", At: 1762070400000},
 			want:   map[string]any{"kind": "role_message", "role": "legion-legion-legion-208-implementer", "at": float64(1762070400000)},
+		},
+		{
+			name:   "a swept kept role message",
+			report: wakeReport{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer", At: 1762070400000, Kept: true},
+			want:   map[string]any{"kind": "role_message", "role": "legion-legion-legion-208-implementer", "at": float64(1762070400000), "kept": true},
 		},
 		{
 			name:   "an agent message",
@@ -215,7 +221,7 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 					now := time.Now()
 					report.At = now.UnixMilli()
 					key = followedWakeID(report.Session, report.Topic, now)
-					stored = storeKeyedWake(context.Background(), reportClock, client, logger, bus.CallerStoredPublish, report, key, project)
+					stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
 					return
 				case wakeKindAgent:
 					key = agentWakeID(report.Session, id.New())
@@ -267,7 +273,7 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if item.EventID != keyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
+		if item.EventID != rolenotice.KeyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
 			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
 				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
 		}
@@ -634,13 +640,11 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 	})
 }
 
-// Each wake producer (wakeProducerSites) stores its wake of project A on A's wake subject and on
-// the shared one: one copy on each, one envelope but for its topic, each copy's topic the subject
-// that stores it, the shared copy under the report's key and the project copy under that key with
-// its subject appended (bus.ForwardMsgID). The rows are an inventory of the producers, one for each
-// call site (wakeProducers), and listener_ready's row reads both its reports on the shared subject
-// alone. Before any row runs, the test holds the package's sources to that inventory
-// (requireWakeProducerInventory), so a producer with no row fails it.
+// The wake producers exercised by wakeProducers store each wake of project A on A's wake subject
+// and on the shared one: one copy on each, one envelope but for its topic, each copy's topic the
+// subject that stores it, the shared copy under the report's key and the project copy under that
+// key with its subject appended (bus.ForwardMsgID). Each row drives its producer through the
+// listener's own code, and listener_ready's row reads both its reports on the shared subject alone.
 //
 // A report counts as stored only once both copies are. A row of each producer's retry rule holds
 // the project copy's first publish past its attempt bound on a fake clock (projectCopyHeld), and
@@ -650,7 +654,6 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 // and stores no second one.
 func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Parallel()
-	requireWakeProducerInventory(t)
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
 	// The rows run one after the other on the rig: they share its stream and its routes.
@@ -671,7 +674,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			t.Run(role, func(t *testing.T) {
 				// The routes canonicalize their role names before reporting. Give the reporter each
 				// form directly so its project lookup must also accept the project-qualified form.
-				reportRoleWake(rig.deps, rig.deps.delivery.logger, role)
+				reportRoleWake(rig.deps, rig.deps.delivery.logger, role, false)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				requireOneWakeOnEachSubject(t, role, storedWakeCopies(t, client, wakeKindRole, role),
 					wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)

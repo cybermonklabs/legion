@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // followsSettled waits until every follow asked for of w is applied.
@@ -72,14 +73,14 @@ func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 	until := time.Now().Add(time.Hour)
 	parent := handOverRaceRoot
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := w.records.PutIssue(ctx, tx, record.Issue{Key: handOverRaceRoot, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceRoot, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: handOverRaceRoot, Project: "LEGION", Title: handOverRaceRoot,
-			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until}); err != nil {
+			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until}, phase.Done); err != nil {
 			return err
 		}
-		if err := w.records.PutIssue(ctx, tx, record.Issue{Key: handOverRaceChild, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceChild, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: handOverRaceRoot, Project: "LEGION", Title: handOverRaceChild, Parent: &parent,
-			Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 4}); err != nil {
+			Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 4}, phase.Planning); err != nil {
 			return err
 		}
 		return w.records.PutHandover(ctx, tx, record.Handover{Issue: handOverRaceChild, Tree: handOverRaceRoot, Generation: 1})
@@ -143,7 +144,7 @@ func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(
 			handlers := w.handlers
 			if tc.lost {
 				engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, NoteUnread: w.noteUnread,
-					HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger())
+					HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 				handlers = []intake.Handler{engine, admit.New(w.records, engine, 3, "LEGION", quietLogger())}
 			}
 			asked := w.followRequested.Load()

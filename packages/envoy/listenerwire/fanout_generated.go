@@ -37,9 +37,9 @@ const (
 var AllFanoutContextStatuses = []FanoutContextStatus{FanoutContextStatusRegistered, FanoutContextStatusRetired, FanoutContextStatusUnknown}
 
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
-// contract's registration and rebuild_complete markers, and a gap marker of each session gap kind,
-// which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
-var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "retention", "stream_replaced", "repository_withheld"}
+// contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
+// kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
+var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "term", "retention", "stream_replaced", "repository_withheld", "context_unknown"}
 
 // The bound of each fan-out field. Generated from FANOUT_LIMITS, whose comments say what each
 // bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, which waits on a person's
@@ -60,11 +60,16 @@ const (
 	FanoutOwnerMaxBytes          = 381
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 960
+	FanoutCheckpointMaxBytes     = 1688
 	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
 )
+
+// FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which the role service
+// reads beside fan-out: 1, the first that ships, and each later change of the codec raises it by
+// one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
+const FanoutCheckpointCodecVersion = 1
 
 // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
 // taking a kind it does not know as no fact. Generated from WAKE_REPORT_KINDS, whose comment says
@@ -97,6 +102,9 @@ type WakeReport struct {
 	// The reporter's own clock in epoch milliseconds, which the daemon measures a wake against, since
 	// the stream's store time is the NATS server's clock.
 	At int64 `json:"at"`
+	// A role_message report's mark that the listener stored the role message's copy before it
+	// reported, as its sweep's report of a kept lane does; fan-out's reports carry none.
+	Kept bool `json:"kept,omitempty"`
 	// The logical identity of the service that reports, such as envoy-fanout, on a report of a service
 	// other than the listener; the listener's reports carry none.
 	Service string `json:"service,omitempty"`
@@ -149,12 +157,16 @@ type FanoutFence struct {
 
 // FanoutCheckpoint is the value of envoy_fanout's key checkpoint.<partition>: the last source of
 // the partition every copy of which is stored, the identities it was read and copied under, the
-// restore it last passed, the agent-input cut mapped to the current source identity, and the newest
-// authority pass record the partition applied. The role service reads it, with FanoutPartition, to
-// release a sender notice only once its partition's checkpoint passed it. Compatibility: a field
-// added later is optional; a reader keeps each field it does not know in Unknown and writes it back
-// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
-// required field.
+// coverage position of its copies, the restore it last passed, the agent-input cut mapped to the
+// current source identity, the newest authority pass record the partition applied, its lowest held
+// source, its first unlinked position and first withheld source, and the position of each of its
+// readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a
+// sequence, written in the same batch as the state it covers and compared only under its own
+// identity. The role service reads it, with FanoutPartition, to release a sender notice only once
+// its partition's checkpoint passed it and no held source of the partition is at or below it.
+// Compatibility: a field added later is optional; a reader keeps each field it does not know in
+// Unknown and writes it back unchanged after its own fields when it writes the record again, and
+// refuses a record that lacks a required field.
 type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS that source_seq is a sequence of.
 	SourceStreamID string `json:"source_stream_id"`
@@ -162,6 +174,9 @@ type FanoutCheckpoint struct {
 	SourceSeq uint64 `json:"source_seq"`
 	// The identity of ENVOY_MAILBOXES the copies up to source_seq were written under.
 	MailboxStreamID string `json:"mailbox_stream_id"`
+	// The coverage position of the partition's copy pieces: the highest acknowledged copy sequence in
+	// ENVOY_MAILBOXES under mailbox_stream_id; absent before any.
+	CoveredCopySeq *uint64 `json:"covered_copy_seq,omitempty"`
 	// The recovery id of the last restore whose boundary the partition's rebuild passed; absent before
 	// any.
 	RecoveryID string `json:"recovery_id,omitempty"`
@@ -172,6 +187,9 @@ type FanoutCheckpoint struct {
 	CutStreamID string `json:"cut_stream_id,omitempty"`
 	// The cut's sequence under cut_stream_id: a family source above it is routed.
 	CutSeq *uint64 `json:"cut_seq,omitempty"`
+	// The identity of ENVOY_NOTIFICATIONS under which the partition read the pass record at
+	// last_pass_seq.
+	PassStreamID string `json:"pass_stream_id,omitempty"`
 	// The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record the partition applied at
 	// or before source_seq, whatever projects it names read or failed; absent before any. The
 	// authority rule holds a GitHub source for the first pass after it only when no pass record was
@@ -180,6 +198,43 @@ type FanoutCheckpoint struct {
 	LastPassSeq *uint64 `json:"last_pass_seq,omitempty"`
 	// That pass record's stored time.
 	LastPassAt time.Time `json:"last_pass_at,omitzero"`
+	// The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold
+	// position among the partition's held sessions, by sequence under the partition's current identity
+	// of the stream. Absent, with lowest_held_seq, when no source is held. A sender notice whose
+	// source identity differs from it counts as at or above the lowest held source, so a restore never
+	// makes the role service release a charge early.
+	LowestHeldStreamID string `json:"lowest_held_stream_id,omitempty"`
+	// The lowest held source's sequence under lowest_held_stream_id.
+	LowestHeldSeq *uint64 `json:"lowest_held_seq,omitempty"`
+	// The identity of ENVOY_NOTIFICATIONS of the first record of the source-evidence families that the
+	// source-evidence rule found unlinked, which the partition records, counts and alerts on; absent,
+	// with unlinked_seq, before any.
+	UnlinkedStreamID string `json:"unlinked_stream_id,omitempty"`
+	// That record's sequence under unlinked_stream_id.
+	UnlinkedSeq *uint64 `json:"unlinked_seq,omitempty"`
+	// The identity of ENVOY_NOTIFICATIONS of the first GitHub source the partition withholds with
+	// repository_withheld while no source-evidence cut entry is valid; absent, with withheld_seq,
+	// before any.
+	WithheldStreamID string `json:"withheld_stream_id,omitempty"`
+	// That source's sequence under withheld_stream_id.
+	WithheldSeq *uint64 `json:"withheld_seq,omitempty"`
+	// The identity of KV_envoy_presence, its envoy_stream_id, that presence_seq is a sequence of;
+	// absent, with presence_seq, before the partition's presence reader read the bucket.
+	PresenceStreamID string `json:"presence_stream_id,omitempty"`
+	// The last sequence of KV_envoy_presence the partition's presence reader took whose presence the
+	// state of this batch applies; 0 before the first. A successor resets the reader to the sequence
+	// after it, and resets it as with no checkpoint where the bucket's identity is no longer
+	// presence_stream_id.
+	PresenceSeq *uint64 `json:"presence_seq,omitempty"`
+	// The identity of KV_envoy_session_positions, its envoy_stream_id, that positions_seq is a
+	// sequence of; absent, with positions_seq, before the partition's positions reader read the
+	// bucket.
+	PositionsStreamID string `json:"positions_stream_id,omitempty"`
+	// The last sequence of KV_envoy_session_positions the partition's positions reader took and
+	// weighed into the receipt series by the time of this batch. A successor resets the reader to the
+	// sequence after it, and resets it as with no checkpoint where the bucket's identity is no longer
+	// positions_stream_id.
+	PositionsSeq *uint64 `json:"positions_seq,omitempty"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -304,7 +359,7 @@ var fanoutClosedLists = map[string][]string{
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
-var fanoutHolderPattern = regexp.MustCompile("^[A-Za-z0-9._-]{1,253}$")
+var fanoutHolderPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
 
 // fanoutShapes is the field table of each shape, by its type's name. Generated from FANOUT_SHAPES.
 var fanoutShapes = map[string]fanoutShape{
@@ -321,16 +376,28 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "phase"},
 		{json: "fence_seq", goName: "FenceSeq", kind: fanoutSeq, min: 0},
 	}},
-	"FanoutCheckpoint": {together: [][]string{{"recovery_id", "restored_through"}, {"cut_stream_id", "cut_seq"}, {"last_pass_seq", "last_pass_at"}}, fields: []fanoutField{
+	"FanoutCheckpoint": {together: [][]string{{"recovery_id", "restored_through"}, {"cut_stream_id", "cut_seq"}, {"pass_stream_id", "last_pass_seq", "last_pass_at"}, {"lowest_held_stream_id", "lowest_held_seq"}, {"unlinked_stream_id", "unlinked_seq"}, {"withheld_stream_id", "withheld_seq"}, {"presence_stream_id", "presence_seq"}, {"positions_stream_id", "positions_seq"}}, fields: []fanoutField{
 		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID},
 		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: fanoutStreamID},
+		{json: "covered_copy_seq", goName: "CoveredCopySeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "recovery_id", goName: "RecoveryID", kind: fanoutText, maxBytes: 256, optional: true},
 		{json: "restored_through", goName: "RestoredThrough", kind: fanoutSeq, min: 0, optional: true},
 		{json: "cut_stream_id", goName: "CutStreamID", kind: fanoutStreamID, optional: true},
 		{json: "cut_seq", goName: "CutSeq", kind: fanoutSeq, min: 0, optional: true},
+		{json: "pass_stream_id", goName: "PassStreamID", kind: fanoutStreamID, optional: true},
 		{json: "last_pass_seq", goName: "LastPassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "last_pass_at", goName: "LastPassAt", kind: fanoutTime, optional: true},
+		{json: "lowest_held_stream_id", goName: "LowestHeldStreamID", kind: fanoutStreamID, optional: true},
+		{json: "lowest_held_seq", goName: "LowestHeldSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "unlinked_stream_id", goName: "UnlinkedStreamID", kind: fanoutStreamID, optional: true},
+		{json: "unlinked_seq", goName: "UnlinkedSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "withheld_stream_id", goName: "WithheldStreamID", kind: fanoutStreamID, optional: true},
+		{json: "withheld_seq", goName: "WithheldSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "presence_stream_id", goName: "PresenceStreamID", kind: fanoutStreamID, optional: true},
+		{json: "presence_seq", goName: "PresenceSeq", kind: fanoutSeq, min: 0, optional: true},
+		{json: "positions_stream_id", goName: "PositionsStreamID", kind: fanoutStreamID, optional: true},
+		{json: "positions_seq", goName: "PositionsSeq", kind: fanoutSeq, min: 0, optional: true},
 	}},
 	"FanoutNonce": {fields: []fanoutField{
 		{json: "nonce", goName: "Nonce", kind: fanoutRandomID},

@@ -46,7 +46,7 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 // cap on how many a client could open.
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
 	t.Parallel()
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	resolve := sup.helloResolver(api.NewBootTokens(fixedClaimStore{found: false}), resolveTimeout)
 
@@ -72,7 +72,7 @@ func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T)
 // applied what no daemon applied).
 func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout(t *testing.T) {
 	t.Parallel()
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
 	resolve := sup.helloResolver(api.NewBootTokens(store), resolveTimeout)
@@ -106,7 +106,7 @@ func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterThe
 func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
-	sup := newSupervisor(ctx, nil, "PROJECT", "", quietLogger())
+	sup := newSupervisor(ctx, nil, "PROJECT", "PROJECT", "", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
 	resolve := sup.helloResolver(api.NewBootTokens(store), resolveTimeout)
@@ -158,7 +158,7 @@ func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *test
 	t.Parallel()
 	const token = claim.Token("legion-test-legion-1-implementer")
 	const bootToken = "the-pane-boot-token"
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
 	sup.members.Store(token, &member{})
 	close(sup.restored)
 	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
@@ -226,6 +226,11 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	held := s.current.PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
 	s.currentHash = c.BootTokenHash
 	s.current = c
 	return nil
@@ -240,6 +245,28 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := &s.current
+	if c.Token != token || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	return true, nil
+}
+
+func (s *relaunchingStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := &s.current; c.Token == token && c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+	}
+	return nil
+}
 
 func (s *relaunchingStore) PutDelivery(context.Context, claim.Token, supervise.Delivery) error {
 	return nil
@@ -336,7 +363,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
 
-			sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+			sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
 			sup.members.Store(claim.Token("a-claim"), &member{})
 			const resolveTimeout = 20 * time.Millisecond
 			resolve := sup.helloResolver(tokens, resolveTimeout)
@@ -422,7 +449,7 @@ func (h *paneUserHellos) confirm(token claim.Token) {
 func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) {
 	t.Parallel()
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
 	sup.members.Store(claim.Token("a-claim"), &member{})
 	hellos := &paneUserHellos{Runtime: fake.NewRuntime(), held: map[claim.Token]bool{"a-claim": true}}
 	sup.deps.Runtime = hellos
@@ -451,7 +478,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
 	store := &outboxClaimStore{}
 	newBoot := func(rt *fake.Runtime, launches *stallingRuntime) *supervisor {
-		sup := newSupervisor(context.Background(), nil, "legion", t.TempDir(), quietLogger())
+		sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps = supervise.Deps{
 			Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -534,7 +561,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			store := &outboxClaimStore{}
 			logs := &syncBuffer{}
 			enroller := &recordingEnroller{}
-			sup := newSupervisor(context.Background(), nil, "legion", t.TempDir(), slog.New(slog.NewTextHandler(logs, nil)))
+			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), slog.New(slog.NewTextHandler(logs, nil)))
 			rt := fake.NewRuntime()
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
@@ -645,7 +672,7 @@ func newIssueRig(t *testing.T) *issueRig {
 	}
 	ctx := context.Background()
 	rt, conns := fake.NewRuntime(), fake.NewConns()
-	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -696,12 +723,12 @@ func newGatedPrompt() *gatedPrompt {
 	return &gatedPrompt{Conn: fake.NewConn(), entered: make(chan string, 4), release: make(chan struct{})}
 }
 
-func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) error {
+func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	g.entered <- deliveryID
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }
@@ -822,6 +849,88 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	made := rig.rt.CallsOf("AdoptWorkingCopy")
 	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-tester[bot]" {
 		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
+	}
+}
+
+// The tasks of a plan of several each work a working copy of their own and run at one time, so the
+// daemon's answer to which claim of an issue is in a turn (claimInTurn) names only a claim whose turn
+// or send may be in the working copy a phase task adopts (supervise.ClaimView.TurnIn). The tester's
+// task of task b adopts task b's copy and goes while the implementer works task a in the issue's own
+// copy, in a turn or with that task's prompt on its way; a task of the issue's own copy waits for
+// that turn's end, as every task of an issue of one task does. The daemon walk this guards is the
+// tasks rig's, where the second task's first prompt must not wait for the first task's turn.
+func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		branch  string
+		sending bool
+		held    bool
+	}{
+		{name: "task b's copy, beside task a's turn", branch: "legion/LEGION-209.b"},
+		{name: "task b's copy, beside task a's send", branch: "legion/LEGION-209.b", sending: true},
+		{name: "the issue's own copy, under task a's turn", held: true},
+		{name: "the issue's own copy, under task a's send", sending: true, held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			gated := newGatedPrompt()
+			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement task a", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1}); err != nil {
+				t.Fatalf("deliver the implementer's task: %v", err)
+			}
+			testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
+			startTurn := func() {
+				t.Helper()
+				close(gated.release)
+				writing.Wait()
+				if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
+					t.Fatalf("the implementer's turn start: %v", err)
+				}
+			}
+			if !tc.sending {
+				startTurn()
+			}
+			adoptions := rig.adoptions()
+
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the task", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
+				t.Fatalf("deliver the tester's task: %v", err)
+			}
+			waiting.Wait()
+
+			if !tc.held {
+				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
+					t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
+				}
+				made := rig.rt.CallsOf("AdoptWorkingCopy")
+				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
+					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
+				}
+				if tc.sending {
+					startTurn()
+				}
+				return
+			}
+			if prompts := testerConn.Prompts(); len(prompts) != 0 {
+				t.Fatalf("the tester was prompted %+v while task a worked its working copy, want its task held", prompts)
+			}
+			if got := rig.adoptions(); got != adoptions {
+				t.Fatalf("adoptions = %d while task a worked the tester's working copy, want the %d made before", got, adoptions)
+			}
+			if tc.sending {
+				startTurn()
+			}
+			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+			testwait.Eventually(t, "the tester's task to be sent once task a's turn ended", func() bool {
+				return len(testerConn.Prompts()) == 1
+			})
+		})
 	}
 }
 

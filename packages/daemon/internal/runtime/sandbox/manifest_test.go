@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -1274,8 +1273,6 @@ func TestALaunchItCannotHonourIsRefused(t *testing.T) {
 		"no repository":     {func(s *runtime.SpawnSpec) { s.Repository = ghrepo.Repository{} }, "no repository"},
 		"no default branch": {func(s *runtime.SpawnSpec) { s.DefaultBranch = "" }, "no default branch for repository sjawhar/legion-smoke"},
 		"runtime-owned env": {func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/bin" }, "Env sets PATH"},
-		"session REST budget": {func(s *runtime.SpawnSpec) { s.Env[ghconfig.SessionRESTBudgetVariable] = "1" },
-			"Env sets " + ghconfig.SessionRESTBudgetVariable},
 		"composed env": {func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"Env sets " + runtime.SpendAttributesVariable},
 		"credential in env":   {func(s *runtime.SpawnSpec) { s.Env["ANTHROPIC_API_KEY"] = "x" }, "credential-shaped"},
@@ -1308,8 +1305,7 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"unix stream":               {func(o *Options) { o.StreamURL = "unix:///run/legion.sock" }, "is not tcp://host:port"},
 		"relative tool":             {func(o *Options) { o.Tools.Git = "git" }, "git path \"git\" is not absolute"},
 		"bad project":               {func(o *Options) { o.Project = "s4a run" }, "is not a label value"},
-		"url no bearer":             {func(o *Options) { o.DispatchURL = "https://dispatch.internal" }, "configured together"},
-		"bearer no url":             {func(o *Options) { o.Dispatch.Bearer = "dispatch-bearer" }, "configured together"},
+		"url no broker":             {func(o *Options) { o.DispatchURL = "https://dispatch.internal" }, "configured together"},
 		"another pool":              {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "gpu"} }, "legion.dev/pool"},
 		"the pool restated":         {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "legion"} }, "legion.dev/pool"},
 		"no tokens":                 {func(o *Options) { o.Tokens = nil }, "no provisioning token source"},
@@ -1436,17 +1432,9 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 			func(o *Options) { o.AgentSecrets, o.Dispatch.Broker = exchangeEnrolled(), true },
 			"configured together",
 		},
-		"bearer and broker": {
-			func(o *Options) {
-				o.DispatchURL, o.AgentSecrets = "https://dispatch.internal", exchangeEnrolled()
-				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Broker: true}
-			},
-			"Dispatch.Bearer is given beside Dispatch.Broker",
-		},
 		"transition without the broker": {
 			func(o *Options) {
-				o.DispatchURL = "https://dispatch.internal"
-				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Transition: "dispatch-transition"}
+				o.Dispatch = DispatchCredential{Transition: "dispatch-transition"}
 			},
 			"Dispatch.Transition is given without Dispatch.Broker",
 		},
@@ -1471,13 +1459,18 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 // expectStaticEnvironmentReservations confirms that every initial worker variable is protected
 // from a launch spec. Role-init supplies LEGION_REVIEW_GIT later. The published Git environment
 // reservations stay reserved even though ordinary launches no longer set those names.
-func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool) {
+// DISPATCH_TOKEN_FILE stays reserved and set by no first start: only a launch that carries the
+// transition token into a kept pod sets it (relaunch), since every other launch's role trades its
+// own Dispatch token. unset are the names the case's deployment configures nothing for.
+func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool, unset ...string) {
 	t.Helper()
 	reservedOnly := []string{
 		"LEGION_REVIEW_GIT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+		"DISPATCH_TOKEN_FILE",
 	}
+	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
 		if !reserved[name] || carried[name] {
 			t.Errorf("%s must reserve %s without setting it in the initial environment", what, name)
@@ -1514,17 +1507,13 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		agentSecrets *AgentSecrets
-		budget       int
 	}{
-		{"the exchange identity on, default budget", exchangeEnrolled(), 0},
-		{"the exchange identity off, default budget", rootEnrolled(), 0},
-		{"the exchange identity on, configured budget", exchangeEnrolled(), 731},
-		{"the exchange identity off, configured budget", rootEnrolled(), 731},
+		{"the exchange identity on", exchangeEnrolled()},
+		{"the exchange identity off", rootEnrolled()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
-			opts.GitHubSessionRESTBudget = tc.budget
-			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
+			opts.DispatchURL, opts.Dispatch = brokerDispatchFor(tc.agentSecrets)
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
 			// The settings overlays reach a role only where something names one, so the operator
@@ -1543,22 +1532,20 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			told := map[string]bool{}
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-			budget := tc.budget
-			if budget == 0 {
-				budget = ghconfig.DefaultSessionRESTBudget
-			}
-			wantBudget := strconv.Itoa(budget)
 			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
 				spec.Env, spec.Secrets = nil, nil
 				env := envOf(workerOf(t, r, spec))
-				if got := env[ghconfig.SessionRESTBudgetVariable]; got != wantBudget {
-					t.Errorf("%s is told %s=%q, want %s", spec.Role, ghconfig.SessionRESTBudgetVariable, got, wantBudget)
-				}
 				for name := range env {
 					told[name] = true
 				}
 			}
-			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned())
+			// Dispatch needs the broker, which needs the exchange audience: the case that names none
+			// configures no Dispatch, so no role is told DISPATCH_URL.
+			var unset []string
+			if opts.DispatchURL == "" {
+				unset = []string{"DISPATCH_URL"}
+			}
+			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
 		})
 	}
 }
@@ -1620,7 +1607,6 @@ func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
 		"LEGION_STALL_REMINDER_MS":     "45000",
 		"LEGION_STALL_RESUME_MS":       "15000",
 		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
 	}
 	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": workerSpec(t), "the controller": controllerSpec(t)} {
 		t.Run(kind, func(t *testing.T) {
@@ -1640,8 +1626,8 @@ func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal.example", DispatchCredential{Bearer: "dispatch-bearer"}
-	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -1685,37 +1671,6 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 			}
 			if !maps.Equal(carried, handed) {
 				t.Errorf("a role launched now carries the addresses %v, and handedAddresses is %v", carried, handed)
-			}
-		})
-	}
-}
-
-func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		url, bearer string
-	}{
-		"configured":     {"https://dispatch.internal", "dispatch-bearer"},
-		"not configured": {"", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			opts := testOptions()
-			opts.DispatchURL, opts.Dispatch = tc.url, DispatchCredential{Bearer: tc.bearer}
-			r, err := configure(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			l, err := r.prepare(workerSpec(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pointer, pointed := envOf(workerOf(t, r, workerSpec(t)))["DISPATCH_TOKEN_FILE"]
-			if got := l.secrets[dispatchTokenKey]; got != tc.bearer || pointed != (tc.bearer != "") {
-				t.Fatalf("the launch carries %q as %s and DISPATCH_TOKEN_FILE is %q (set: %t), want %q",
-					got, dispatchTokenKey, pointer, pointed, tc.bearer)
-			}
-			if want := generationDir(workerSpec(t).Generation) + "/" + dispatchTokenKey; pointed && pointer != want {
-				t.Fatalf("DISPATCH_TOKEN_FILE = %q, want the generation's private %s", pointer, want)
 			}
 		})
 	}
@@ -1774,7 +1729,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			}
 			role := manifestCases(t)["root"].spec.Role
 			worker := workerOf(t, r, manifestCases(t)["root"].spec)
-			keyVolume := roleVolume(agentSecretsKeyVolume, role)
+			keyVolume := roleVolume(claim.SlotVolumeAgentSecretsKey, role)
 			env := map[string]string{}
 			for _, e := range worker.Env {
 				env[e.Name] = e.Value
@@ -1808,7 +1763,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			}
 			for _, init := range spec.InitContainers {
 				for _, m := range init.VolumeMounts {
-					if m.Name == agentSecretsTokenVolume || strings.HasPrefix(m.Name, agentSecretsKeyVolume) {
+					if m.Name == agentSecretsTokenVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {
 						t.Fatalf("init container %s mounts %s", init.Name, m.Name)
 					}
 				}
@@ -1825,7 +1780,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			// enrolls nothing.
 			probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
-				if v.Name == agentSecretsTokenVolume || strings.HasPrefix(v.Name, agentSecretsKeyVolume) {
+				if v.Name == agentSecretsTokenVolume || strings.HasPrefix(v.Name, claim.SlotVolumeAgentSecretsKey) {
 					t.Fatalf("the probe pod carries %s", v.Name)
 				}
 			}
@@ -2202,7 +2157,6 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
 	opts.TestPostgres = true
 	// The settings overlays are a composed name a role is told only where something names one.
@@ -2244,6 +2198,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			for _, store := range []ompsessions.Store{opts.SessionStore, cloudSQLWriterStore} {
 				opts := opts
 				opts.AgentSecrets, opts.SessionStore = agentSecrets, store
+				opts.DispatchURL, opts.Dispatch = brokerDispatchFor(agentSecrets)
 				var err error
 				if r, err = configure(opts); err != nil {
 					t.Fatal(err)
@@ -2289,7 +2244,11 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}
 			reserved := maps.Clone(r.specOwned())
 			maps.Copy(reserved, probeOwned)
-			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved)
+			var unset []string
+			if agentSecrets.ExchangeAudience == "" {
+				unset = []string{"DISPATCH_URL"}
+			}
+			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved, unset...)
 		})
 	}
 }
@@ -3533,62 +3492,70 @@ var claudeSessionForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3
 // one its start script has just removed.
 func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 	t.Parallel()
-	opts := goldenOptions()
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := workerSpec(t)
-	omp := launchOf(t, r, spec)
-	spec.Backend = runtime.BackendClaude
-	l := launchOf(t, r, spec)
-	argv := l.agentArgv(r.agent)
-	_, ompPrompt := systemPromptOf(t, spec.Role, launcherCommand(omp, r))
-	if _, claudePrompt := systemPromptOf(t, spec.Role, launcherCommand(l, r)); claudePrompt != ompPrompt {
-		t.Fatalf("the Claude launch's system prompt is %q, want the Oh My Pi launch's %q", claudePrompt, ompPrompt)
-	}
-	session := ""
-	if at := slices.Index(argv, "--session-id"); at < 0 || at+1 == len(argv) {
-		t.Fatalf("the agent command %q names no --session-id", argv)
-	} else if session = argv[at+1]; !claudeSessionForm.MatchString(session) {
-		t.Errorf("the session is %q, want a version 4 uuid", session)
-	}
-	claude := func(generation uint64) string {
-		return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) +
-			"/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
-	}
-	want := []string{
-		"/opt/legion/bin/legion", "claude-bridge", "--", claude(spec.Generation),
-		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--replay-user-messages",
-		"--thinking-display", "summarized",
-		"--permission-mode", "bypassPermissions",
-		"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
-		"--plugin-dir", "/opt/legion/claude-envoy",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/legion",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/superpowers",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/compound-engineering",
-		"--session-id", session,
-		"--append-system-prompt-file", generationDir(spec.Generation) + "/system-prompt.md",
-	}
-	if !slices.Equal(argv, want) {
-		t.Errorf("the Claude pod's agent command is %q, want %q", argv, want)
-	}
-	later := spec
-	later.Generation, later.BootToken = spec.Generation+1, "boot-later"
-	if got := launchOf(t, r, later).agentArgv(r.agent); !slices.Contains(got, claude(later.Generation)) || slices.Contains(got, claude(spec.Generation)) {
-		t.Errorf("generation %d's agent command is %q, want it to name %s and not generation %d's install", later.Generation, got, claude(later.Generation), spec.Generation)
-	}
-	// Options.Agent is the Oh My Pi override and nothing else: a Claude role's command is the
-	// runtime's.
-	opts.Agent = []string{"/opt/omp/bin/omp", "--operator"}
-	overriding, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	overridden := launchOf(t, overriding, spec).agentArgv(overriding.agent)
-	if slices.Contains(overridden, "--operator") {
-		t.Errorf("with Options.Agent set the Claude pod's command is %q, want the generation's Claude Code alone", overridden)
+	for _, layout := range []string{"current", "legacy"} {
+		t.Run(layout, func(t *testing.T) {
+			recorder := newClaudeLayoutRecorder(t, layout == "legacy")
+			opts := goldenOptions()
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := workerSpec(t)
+			omp := launchOf(t, r, spec)
+			spec.Backend = runtime.BackendClaude
+			l := launchOf(t, r, spec)
+			argv := recorder.agentArgv(t, l, r.agent)
+			_, ompPrompt := systemPromptOf(t, spec.Role, launcherCommand(omp, r))
+			if _, claudePrompt := systemPromptOf(t, spec.Role, launcherCommand(l, r)); claudePrompt != ompPrompt {
+				t.Fatalf("the Claude launch's system prompt is %q, want the Oh My Pi launch's %q", claudePrompt, ompPrompt)
+			}
+			session := ""
+			if at := slices.Index(argv, "--session-id"); at < 0 || at+1 == len(argv) {
+				t.Fatalf("the agent command %q names no --session-id", argv)
+			} else if session = argv[at+1]; !claudeSessionForm.MatchString(session) {
+				t.Errorf("the session is %q, want a version 4 uuid", session)
+			}
+			claude := func(generation uint64) string {
+				return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) + "/claude"
+			}
+			want := []string{
+				recorder.path, "claude-bridge", "--", claude(spec.Generation),
+				"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+				"--replay-user-messages",
+				"--thinking-display", "summarized",
+				"--permission-mode", "bypassPermissions",
+				"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
+				"--plugin-dir", recorder.root,
+			}
+			if layout == "legacy" {
+				want = append(want, "--plugin-dir", filepath.Join(recorder.root, "legion"))
+			} else {
+				for _, plugin := range []string{"legion", "superpowers", "compound-engineering"} {
+					want = append(want, "--plugin-dir", filepath.Join(recorder.root, "legion", "roles", string(spec.Role), plugin))
+				}
+			}
+			want = append(want, "--session-id", session,
+				"--append-system-prompt-file", generationDir(spec.Generation)+"/system-prompt.md")
+			if !slices.Equal(argv, want) {
+				t.Errorf("the Claude pod's agent command is %q, want %q", argv, want)
+			}
+			later := spec
+			later.Generation, later.BootToken = spec.Generation+1, "boot-later"
+			if got := recorder.agentArgv(t, launchOf(t, r, later), r.agent); !slices.Contains(got, claude(later.Generation)) || slices.Contains(got, claude(spec.Generation)) {
+				t.Errorf("generation %d's agent command is %q, want it to name %s and not generation %d's install", later.Generation, got, claude(later.Generation), spec.Generation)
+			}
+			// Options.Agent is the Oh My Pi override and nothing else: a Claude role's command is the
+			// runtime's.
+			opts.Agent = []string{"/opt/omp/bin/omp", "--operator"}
+			overriding, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			overridden := recorder.agentArgv(t, launchOf(t, overriding, spec), overriding.agent)
+			if slices.Contains(overridden, "--operator") {
+				t.Errorf("with Options.Agent set the Claude pod's command is %q, want the generation's Claude Code alone", overridden)
+			}
+		})
 	}
 }
 
@@ -3634,18 +3601,23 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	}
 	spec := claudeResumeSpec(t)
 	l := launchOf(t, r, spec)
-	argv := l.agentArgv(r.agent)
-	want := []string{"--resume", claudeTranscriptID, "--append-system-prompt-file", systemPromptPath(spec.Generation)}
-	if got := argv[max(len(argv)-4, 0):]; !slices.Equal(got, want) {
-		t.Errorf("the resuming Claude command ends %q, want %q", got, want)
-	}
-	if slices.Contains(argv, "--session-id") {
-		t.Errorf("the resuming Claude command %q names --session-id, want the recorded session continued", argv)
-	}
-	for _, arg := range argv {
-		if strings.Contains(arg, spec.ResumeSessionFile) {
-			t.Errorf("the resuming Claude command carries the recorded path in %q, want its session id alone", arg)
-		}
+	for _, layout := range []string{"current", "legacy"} {
+		t.Run(layout, func(t *testing.T) {
+			recorder := newClaudeLayoutRecorder(t, layout == "legacy")
+			argv := recorder.agentArgv(t, l, r.agent)
+			want := []string{"--resume", claudeTranscriptID, "--append-system-prompt-file", systemPromptPath(spec.Generation)}
+			if got := argv[max(len(argv)-4, 0):]; !slices.Equal(got, want) {
+				t.Errorf("the resuming Claude command ends %q, want %q", got, want)
+			}
+			if slices.Contains(argv, "--session-id") {
+				t.Errorf("the resuming Claude command %q names --session-id, want the recorded session continued", argv)
+			}
+			for _, arg := range argv {
+				if strings.Contains(arg, spec.ResumeSessionFile) {
+					t.Errorf("the resuming Claude command carries the recorded path in %q, want its session id alone", arg)
+				}
+			}
+		})
 	}
 	if start := launcherCommand(l, r); start.ResumeFile != spec.ResumeSessionFile {
 		t.Errorf("the start command resumes %q, want the recorded transcript %s", start.ResumeFile, spec.ResumeSessionFile)

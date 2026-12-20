@@ -12,27 +12,31 @@ import (
 )
 
 type Envelope struct {
-	Format            EnvelopeFormat    `json:"format,omitempty"`
-	EventID           string            `json:"event_id"`
-	Source            string            `json:"source"`
-	SourceEventID     string            `json:"source_event_id"`
-	SourceSession     string            `json:"source_session,omitempty"`
-	Topic             string            `json:"topic"`
-	DedupeKey         string            `json:"dedupe_key"`
-	IssuedAt          int64             `json:"issued_at"`
-	ExpiresAt         *int64            `json:"expires_at,omitempty"`
-	KeptAt            *int64            `json:"kept_at,omitempty"`
-	MentionDedupeKeys map[string]string `json:"mention_dedupe_keys,omitempty"`
-	Role              string            `json:"role,omitempty"`
-	PayloadSummary    string            `json:"payload_summary"`
-	PayloadRef        string            `json:"payload_ref,omitempty"`
-	Payload           string            `json:"payload,omitempty"`
-	TraceID           string            `json:"trace_id"`
-	Sender            *EnvelopeSender   `json:"sender,omitempty"`
-	InReplyTo         string            `json:"in_reply_to,omitempty"`
-	Supersedes        string            `json:"supersedes,omitempty"`
-	Urgency           string            `json:"urgency,omitempty"`
-	ExpectsReply      ExpectsReply      `json:"expects_reply,omitempty"`
+	IgnoredFormat     ignoredEnvelopeFormat `json:"FORMAT,omitzero"`
+	Format            EnvelopeFormat        `json:"format,omitempty"`
+	EventID           string                `json:"event_id"`
+	Source            string                `json:"source"`
+	SourceEventID     string                `json:"source_event_id"`
+	SourceSession     string                `json:"source_session,omitempty"`
+	Topic             string                `json:"topic"`
+	DedupeKey         string                `json:"dedupe_key"`
+	IssuedAt          int64                 `json:"issued_at"`
+	ExpiresAt         *int64                `json:"expires_at,omitempty"`
+	KeptAt            *int64                `json:"kept_at,omitempty"`
+	HolderEpoch       *int64                `json:"holder_epoch,omitempty"`
+	HolderGeneration  *int64                `json:"holder_generation,omitempty"`
+	ReadState         *string               `json:"read_state,omitempty"`
+	MentionDedupeKeys map[string]string     `json:"mention_dedupe_keys,omitempty"`
+	Role              string                `json:"role,omitempty"`
+	PayloadSummary    string                `json:"payload_summary"`
+	PayloadRef        string                `json:"payload_ref,omitempty"`
+	Payload           string                `json:"payload,omitempty"`
+	TraceID           string                `json:"trace_id"`
+	Sender            *EnvelopeSender       `json:"sender,omitempty"`
+	InReplyTo         string                `json:"in_reply_to,omitempty"`
+	Supersedes        string                `json:"supersedes,omitempty"`
+	Urgency           string                `json:"urgency,omitempty"`
+	ExpectsReply      ExpectsReply          `json:"expects_reply,omitempty"`
 }
 
 type EnvelopeSender struct {
@@ -122,6 +126,13 @@ func (f *EnvelopeFormat) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// encoding/json chooses the first case-insensitive match when there is no exact match.
+// This zero-sized sink precedes Format, so unknown case variants stay ignored without
+// an Envelope.UnmarshalJSON method that would also take over its embedding response types.
+type ignoredEnvelopeFormat struct{}
+
+func (*ignoredEnvelopeFormat) UnmarshalJSON([]byte) error { return nil }
+
 // UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
 type UnsupportedEnvelopeFormatError struct{ Format float64 }
 
@@ -140,6 +151,9 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
 		if err := json.Unmarshal(raw, &format); err != nil {
 			return Envelope{}, err
 		}
+		// format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
+		// such as 1.0; the shape judges the remaining fields, whose integers are decimal.
+		delete(fields, "format")
 	}
 	if format > 1 {
 		return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)}
@@ -186,6 +200,11 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"issued_at":  {kind: "integer"},
 		"expires_at": {kind: "integer"},
 		"kept_at":    {kind: "integer"},
+		"holder_epoch": {kind: "integer",
+			minimum: 1},
+		"holder_generation": {kind: "integer",
+			minimum: 0},
+		"read_state": {kind: "string"},
 		"mention_dedupe_keys": {kind: "object",
 			items: &envelopeShape{kind: "string"}},
 		"role": {kind: "string",
@@ -251,10 +270,6 @@ func (s envelopeShape) holds(raw json.RawMessage) bool {
 		}
 		return true
 	case "integer":
-		if s.minimum > 0 {
-			var value EnvelopeFormat
-			return json.Unmarshal(raw, &value) == nil
-		}
 		_, err := strconv.ParseInt(string(raw), 10, 64)
 		return err == nil
 	case "array":

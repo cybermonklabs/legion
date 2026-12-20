@@ -36,10 +36,10 @@ import (
 )
 
 // hostEnviron is the environment a helper these tests start runs under: a PATH, a home of the
-// test's own, the marker that makes a copy of this test binary run as `legion` (TestMain), the
-// deadline that binds what that copy starts, and whatever the row adds. It is written out rather
-// than taken from this process, so a row that reads the names the helper received reads exactly
-// what it was given.
+// test's own, the marker that makes a copy of this test binary run as `legion` (TestMain), what a
+// copy takes from this binary (legionCopyEnviron: the deadline that binds what that copy starts,
+// and GORACE), and whatever the row adds. It is written out rather than taken from this process, so
+// a row that reads the names the helper received reads exactly what it was given.
 func hostEnviron(t *testing.T, add ...string) []string {
 	t.Helper()
 	environ := []string{
@@ -47,7 +47,7 @@ func hostEnviron(t *testing.T, add ...string) []string {
 		"HOME=" + t.TempDir(),
 		testMainEnv + "=1",
 	}
-	environ = append(environ, testDeadlineEnviron()...)
+	environ = append(environ, legionCopyEnviron()...)
 	return append(environ, add...)
 }
 
@@ -215,8 +215,10 @@ const printsItsPlace = "#!/bin/sh\npwd\necho \"$ELAN_HOME\"\necho 'and this on s
 // sleepsInItsGroup is a program that writes its own pid and the pid of a child of its own into
 // the file its first argument names, and then waits for that child: the two processes of one
 // group, which a row reads to see that the stop reached the group and not the one process the
-// helper holds.
-const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 600 &\necho $! >>\"$1\"\nwait\n"
+// helper holds. The child sleeps a day, longer than any test binary's deadline, so a group the
+// stop missed is still there when waitForTheGroupToGo gives up, and never ends by itself into a
+// pass.
+const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nwait\n"
 
 // pidsIn is the pids a run of sleepsInItsGroup wrote, and nothing while it has not written both.
 func pidsIn(t *testing.T, path string) []int {
@@ -244,13 +246,15 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// waitForTheGroupToGo fails t unless every pid is gone within the bound.
+// waitForTheGroupToGo fails t unless every pid goes before the test binary's deadline: the end of
+// a group takes the stop's grace and delay and its processes' exits, each as long as a loaded
+// machine makes it.
 func waitForTheGroupToGo(t *testing.T, pids []int) {
 	t.Helper()
-	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-		fmt.Sprintf("the run's whole process group %v to go", pids), func() bool {
-			return !slices.ContainsFunc(pids, alive)
-		})
+	testwait.Until(t, fmt.Sprintf("the run's whole process group %v to go (the last read lists those still there)", pids), func() (string, bool) {
+		left := slices.DeleteFunc(slices.Clone(pids), func(pid int) bool { return !alive(pid) })
+		return fmt.Sprint(left), len(left) == 0
+	})
 }
 
 // `legion worker-shim host <op>` answers each op it makes from the one request the daemon writes
@@ -435,8 +439,7 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
 		Body: body(t, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where})})
 
-	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-		"the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
+	testwait.Eventually(t, "the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
 	group := pidsIn(t, pids)
 
 	if err := h.input.Close(); err != nil {
@@ -587,7 +590,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	if sudo == "" {
 		paneEnviron = append(paneEnviron, testMainEnv+"=1")
 	}
-	paneEnviron = append(paneEnviron, testDeadlineEnviron()...)
+	paneEnviron = append(paneEnviron, legionCopyEnviron()...)
 
 	host, err := paneuser.NewSwitch(account, paneEnviron, sudo, legion)
 	if err != nil {
@@ -701,8 +704,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		go func() {
 			done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where}, lines(&got))
 		}()
-		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-			"the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
+		testwait.Eventually(t, "the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
 		group := pidsIn(t, pids)
 
 		if err := testwait.Receive(t, "the run to end at its deadline", done); err != nil {
@@ -975,6 +977,37 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 			if store.held() != 0 || store.taken() == 0 {
 				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
+			}
+		})
+
+		t.Run("an issue removal discovers and removes its owner's task copies", func(t *testing.T) {
+			if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
+				t.Fatalf("provision the issue again: %v", err)
+			}
+			task, err := workspace.TaskLocation(rig.located, rig.located.Bookmark+".extra")
+			if err != nil {
+				t.Fatal(err)
+			}
+			aside, unrelated := task.Dir+".removing", rig.located.Dir+".join"
+			if made := asThePaneUser(t, t.Context(), rig.host, "mkdir", "-m", "0700", task.Dir, aside, unrelated); made.Exit != 0 {
+				t.Fatalf("make the pane user's task copy and interrupted removal: %+v", made)
+			}
+			store := &countingLock{}
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{Store: store}); err != nil {
+				t.Fatalf("the issue and task workspace removal: %v", err)
+			}
+			for _, dir := range []string{task.Dir, aside, rig.located.Dir} {
+				if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+					t.Errorf("the working copy or interrupted removal %s remains: %v", dir, err)
+				}
+			}
+			if _, err := os.Stat(unrelated); err != nil {
+				t.Errorf("the non-task directory %s was not kept: %v", unrelated, err)
+			}
+			if store.held() != 0 || store.taken() < 2 {
+				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end, want both copies removed under it and none held", store.taken(), store.held())
 			}
 		})
 	})

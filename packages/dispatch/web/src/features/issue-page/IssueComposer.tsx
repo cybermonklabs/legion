@@ -135,8 +135,11 @@ const TARGET_STATE_WORDS: AgentStateWords = {
  *  references still loading and one that could not be read, the state mark before the agent a
  *  party's row names, as the target line names it (`TARGET_STATE_WORDS`), and that agent named by
  *  the words the row draws for it, the page's word for a session nobody titled among them, never
- *  its short form (`sessionNames`, decision 548). */
+ *  its short form (`sessionNames`, decision 548). A stopped role's row says what the line's write
+ *  does with its mention: `stopped_role_kept` for a comment, `stopped_role` for every other write
+ *  (`pickerWordsFor`, which `MentionField` applies to the line's write). */
 const PICKER: RefPickerWords = {
+  commentStoppedRole: BOX_PICKER_LINES.stopped_role_kept,
   instruction: BOX_PICKER_LINES.instruction,
   kinds: BOX_PICKER_NAMES.kinds,
   label: BOX_PICKER_NAMES.label,

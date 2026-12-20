@@ -3,7 +3,6 @@ package scan
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -12,14 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // The partition's state in envoy_fanout. A state batch carries, beside the checkpoint, the keys of
@@ -29,21 +24,12 @@ import (
 // mapped agent-input cut. An owner reads them back at its activation, as of the checkpoint it
 // recovers.
 
-// stateStream is envoy_fanout's stream.
-const stateStream = "KV_" + topology.FanoutStateBucket
-
-// kvOperationHeader is the header of a message that deletes or purges its key.
-const kvOperationHeader = "KV-Operation"
-
 // stateQuantum is how far a context's stored presence or absence clock may lag the core's before
 // a state batch writes the context again. A session's presence and every absent context's clock
-// move each second; written at each move they would rewrite every such key once a second. A new
-// owner reads the presence bucket's tail itself before it weighs absence, and an absence clock
-// stored up to this much short only retires its context that much later.
+// move each second; written at each move they would rewrite every such key once a second. A
+// successor's presence reader reads again every presence after the position the checkpoint names,
+// and an absence clock stored up to this much short only retires its context that much later.
 const stateQuantum = time.Minute
-
-// stateSubject is key's subject in envoy_fanout.
-func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
 
 // contextKey is the key of envoy_fanout that holds key's context state.
 func contextKey(key protocol.ContextKey) string { return "context." + key.Session + "." + key.Context }
@@ -60,14 +46,16 @@ type saved struct {
 	authority map[string][]byte
 }
 
-// readState reads the partition's state as of checkpoint, nil for none, at envoy_fanout's leader:
-// each context of the partition's sessions, each project's authority as the partition applied it,
-// and from the checkpoint the newest pass and the mapped cut; and answers it with the keys as read.
-// Each context's scope and its topics' texts come from envoy_context_records, by the count of its
-// authority parts and its topics' digests its stored value holds, read through the head-record
-// adapter (store.HeadRecords.Resume); a registered context whose reads the bucket does not answer
-// fails the activation, which a later one makes again.
-func (p *Partition) readState(ctx context.Context, checkpoint *listenerwire.FanoutCheckpoint) (protocol.State, saved, error) {
+// readState reads the partition's state as of rec's checkpoint, nil for none, at envoy_fanout's
+// leader, in one read of the stream that ends at the checkpoint's witness rewrite (store.ReadState,
+// rec.Witness): each context of the partition's sessions, each project's authority as the
+// partition applied it, and from the checkpoint the newest pass and the mapped cut; and answers it
+// with the keys as read. Each context's scope and its topics' texts come from envoy_context_records,
+// by the count of its authority parts and its topics' digests its stored value holds, read through
+// the head-record adapter (store.HeadRecords.Resume); a registered context whose reads the bucket
+// does not answer fails the activation, which a later one makes again.
+func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protocol.State, saved, error) {
+	checkpoint := rec.Checkpoint
 	state := protocol.State{
 		Contexts:  map[protocol.ContextKey]protocol.ContextState{},
 		Presence:  map[string]time.Time{},
@@ -82,9 +70,18 @@ func (p *Partition) readState(ctx context.Context, checkpoint *listenerwire.Fano
 			state.Cut = &protocol.Position{StreamID: checkpoint.CutStreamID, Seq: *checkpoint.CutSeq}
 		}
 	}
-	contexts, err := p.readKeys(ctx, "context.")
+	contextPrefix, authorityPrefix := "context.", authorityKey(p.partition, "")
+	keys, err := store.ReadState(ctx, p.client, rec.Witness, contextPrefix, authorityPrefix)
 	if err != nil {
 		return protocol.State{}, saved{}, err
+	}
+	contexts, authority := map[string][]byte{}, map[string][]byte{}
+	for key, data := range keys {
+		if name, ok := strings.CutPrefix(key, contextPrefix); ok {
+			contexts[name] = data
+		} else {
+			authority[strings.TrimPrefix(key, authorityPrefix)] = data
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(contexts)) {
 		sid, ctxID, ok := strings.Cut(key, ".")
@@ -106,10 +103,6 @@ func (p *Partition) readState(ctx context.Context, checkpoint *listenerwire.Fano
 			state.Presence[sid] = value.PresenceAt
 		}
 	}
-	authority, err := p.readKeys(ctx, authorityKey(p.partition, ""))
-	if err != nil {
-		return protocol.State{}, saved{}, err
-	}
 	for project, data := range authority {
 		value, err := listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](data)
 		if err != nil {
@@ -123,30 +116,6 @@ func (p *Partition) readState(ctx context.Context, checkpoint *listenerwire.Fano
 		kept.authority[project] = encoded
 	}
 	return state, kept, nil
-}
-
-// readKeys reads every key of envoy_fanout under prefix that holds a value, by its name after the
-// prefix, at the stream's leader: each message on the prefix's subjects in the stream's order, one
-// read each, until none is left. A key a later message deletes or purges holds no value.
-func (p *Partition) readKeys(ctx context.Context, prefix string) (map[string][]byte, error) {
-	filter := stateSubject(prefix) + ">"
-	out := map[string][]byte{}
-	for next := uint64(1); ; {
-		msg, err := p.client.NextBySubject(ctx, stateStream, filter, next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			return out, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("scan: read %s's keys under %s: %w", topology.FanoutStateBucket, prefix, err)
-		}
-		next = msg.Sequence + 1
-		key := strings.TrimPrefix(msg.Subject, stateSubject(prefix))
-		if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
-			delete(out, key)
-			continue
-		}
-		out[key] = msg.Data
-	}
 }
 
 // changes are the state keys a state batch carrying state writes, each with its encoded value, and

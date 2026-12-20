@@ -154,7 +154,7 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if _, err := st.OpenTreeLifecycle(g.ctx, testProject, testTree, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
-			// The root's tree run is its generation, as PutIssue records a root: the column's
+			// The root's tree run is its generation, as PutStanding records a root: the column's
 			// default serves only an insert that names none.
 			if _, err := st.Pool().Exec(g.ctx, `insert into issues
 				(key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
@@ -790,8 +790,8 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 
 // A kept volume does not outlive its issue's time in the workflow. Each end that takes the issue
 // out of the workflow deletes the Sandbox that owns the kept volume, in the foreground, so garbage
-// collection takes the claim with it: the issue's suspension (SuspendIssue: a close, a tree's
-// linger, a production check's wait) waits the pod out first; the tree's cleanup (CleanupTree)
+// collection takes the claim with it: the issue's suspension (SuspendIssue: a close or a tree's
+// linger) waits the pod out first; the tree's cleanup (CleanupTree)
 // deletes each kept Sandbox of the tree; and the orphan sweep (ReconcileOrphans) deletes a kept
 // Sandbox of a tree that is not live. The API then holds no Sandbox of the name.
 func TestAKeptVolumeGoesWithItsIssuesSuspension(t *testing.T) {

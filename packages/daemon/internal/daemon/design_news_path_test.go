@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -69,8 +71,8 @@ type pathRow struct {
 // newsPathRig is one tree on a database of its own, gated on its spec, with the daemon's path from
 // a fact to a confirmation wired as production wires it (openSupervision, newOutbox): the engine and
 // admission that apply each fact, the outbox that runs each row, and a supervisor whose machines
-// write to the daemon's store and ask the workflow runtime whether a task's phase holds, whether a
-// root hears, and what a task's news says at its send (PhaseHolds, RootHears, RootTask,
+// write to the daemon's store and ask the workflow runtime whether a task's step stands, whether a
+// root hears, and what a task's news says at its send (StepStands, RootHears, RootTask,
 // DesignNews). Each member holds an open pull request at a head of its own, the phases row of the
 // role its phase names, and the admission slot its work runs under.
 //
@@ -101,13 +103,28 @@ type newsPathRig struct {
 }
 
 // newNewsPathRig records members, the first being the tree's root, with the root's spec gate
-// approved at version approved and open.
+// approved at version approved and open, on an engine whose default steps are this release's.
 func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPathRig {
+	t.Helper()
+	return newNewsPathRigOn(t, nil, approved, members...)
+}
+
+// newNewsPathRigOn is newNewsPathRig on an engine whose default steps are defaults (nil for this
+// release's, workflow.Config.DefaultSteps), the steps each run its first step stores walks where no
+// owner's plan names its own.
+func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, members ...pathMember) *newsPathRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
+	// The rig's runtime builds the workflow core as the daemon does (workflowCore), and its outbox
+	// tells the core each owed start it delivers or is done with (owedDelivered), as the daemon's
+	// outbox does (workflowRuntime.newOutbox): every start of a step is the core's to owe, so an
+	// outbox that told the core nothing would leave each owe standing for good, and the core would
+	// answer a later start of that task at that place "already owed" — a re-admission's promotion
+	// of the child's running step among them, whose entry then writes no record.
+	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger(), answers.workflowCore)
 	r := &newsPathRig{t: t, ctx: context.Background(), pool: pool, records: records, engine: engine,
 		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()), client: &changeSetDispatch{},
 		notices: &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}
@@ -124,20 +141,22 @@ func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPath
 	// The daemon's store, with the tree's lifecycle open under the workflow as admission opens it.
 	st := outboxTreeStore(t, pool, r.root)
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
-	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st
-	r.sup.deps.PhaseHolds, r.sup.deps.RootHears = answers.phaseHolds, answers.rootHears
+	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
 	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews
 	r.conns = r.sup.deps.Conns.(*fake.Conns)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
-		now: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
+		now:           func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
+		owedDelivered: answers.owedTaskDelivered,
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
 			},
 		},
+		corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
 	}
 	return r
 }
@@ -170,7 +189,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
 			return err
 		}
-		role := phase.RoleFor(m.at)
+		role := recordtest.LineRole(m.at)
 		if role == "" || role == claim.RoleArchitect {
 			return nil
 		}
@@ -256,18 +275,21 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 
 // complete applies the completion of key's phase by the role its phase names, as the handoff route
 // applies one once it has read the handoff record back: the tester's with a pass. It reports the
-// run the issue stands in, its generation, and names a handoff record of that run.
+// run the issue stands in, its generation, and, for a phase that ends with a handoff record, names
+// a handoff record of that run.
 func (r *newsPathRig) complete(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
-	role := phase.RoleFor(issue.Phase)
-	word, _, _ := phase.Handoff(issue.Phase)
+	role := recordtest.LineRole(issue.Phase)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
-		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}
+		Commit: pathHead(key)}
+	if word, _, _ := phase.Handoff(issue.Phase); word != "" {
+		fact.HandoffRecord, fact.HandoffVersion = fmt.Sprintf("%s-%d", word, issue.Generation), 1
+	}
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
 	}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
+	applyCompletion(r.t, r.pool, fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
 }
 
 // completeThroughTheRoute is machine's worker completing its phase through the daemon's handoff
@@ -282,7 +304,8 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Record: r.records, Grants: grants, Dispatch: handoffs,
+		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Completions: completionRunner(r.pool, r.engine),
+		Record: r.records, Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
 	}).Handler
 	grant, err := grants.Mint(held)
@@ -290,7 +313,7 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 		r.t.Fatalf("mint the grant %s completes with: %v", held.Token, err)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Verdict: verdict,
-		HandoffID: handoffs.write(held.Issue, word, held.Session), HandoffVersion: 1})
+		Report: handoffs.report(word, held.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}

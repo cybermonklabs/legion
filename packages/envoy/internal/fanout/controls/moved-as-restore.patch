@@ -1,0 +1,39 @@
+Control moved-as-restore of fanout-v-engine: fan-out takes a stream whose Created changed since its
+first read of it for a restore, so the containment cut's move of ENVOY_MAILBOXES into its own
+account, which keeps its envoy_stream_id and sequences but not its Created, makes the live owner
+recover in place and write stream_replaced and rebuild_complete markers (mv).
+It must fail TestTheContainmentCutsMovesAreNoRestore in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 240s -run '^TestTheContainmentCutsMovesAreNoRestore$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -9,6 +9,8 @@
+ 	"math"
+ 	"slices"
+ 	"strings"
++	"sync"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+@@ -42,9 +44,19 @@
+ 	if err != nil {
+ 		return listenerwire.RecoveryChain{}, fmt.Errorf("store: read %s's recovery records: %w", stream, err)
+ 	}
+-	return listenerwire.DecodeRecoveryChain(stream, status.ID, status.Metadata)
++	chain, err := listenerwire.DecodeRecoveryChain(stream, status.ID, status.Metadata)
++	// Control moved-as-restore: a stream whose Created changed since the first read of it is taken
++	// for a restore, under an identity of its own that a recovery record links to the one it held.
++	if first, seen := createdAt.LoadOrStore(stream, status.Created); err == nil && seen && !first.(time.Time).Equal(status.Created) && native.ValidStreamID(status.ID) {
++		moved := status.ID + ".moved"
++		chain, err = listenerwire.NewRecoveryChain(stream, moved, append(chain.Links(), listenerwire.RecoveryLink{RecoveryID: "moved-" + stream, From: status.ID, To: moved, RestoredThrough: status.LastSequence})...)
++	}
++	return chain, err
+ }
+ 
++// createdAt is each stream's Created as first read (control moved-as-restore).
++var createdAt sync.Map
++
+ // recoveryStreams are the chains a copy writer reads at its owner's activation and after each
+ // writer hold: ENVOY_NOTIFICATIONS', whose identities its position publication ids name;
+ // ENVOY_MAILBOXES', read back before the identity its copies name; and envoy_fanout's, whose restore

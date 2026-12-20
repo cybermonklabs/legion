@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -21,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Owner is one partition's owner as the read-once arm runs it: a scan arm owner with no durable
-// and no tail reader (scan.ActivateRouted), which takes its sources from the router's routes on
-// RouteSubject(partition) and answers each on the router's inbox. Its route steps run on one
-// goroutine (Run), its core's; the router's presence and position writes go straight to its fed
-// readers.
+// Owner is one partition's owner as the read-once arm runs it: a scan arm owner with no durable on
+// ENVOY_NOTIFICATIONS (scan.ActivateRouted), which takes its sources from the router's routes on
+// RouteSubject(partition) and answers each on the router's inbox, and reads envoy_presence and
+// envoy_session_positions through its partition's reader durables as the scan arm's owner does. Its
+// route steps run on one goroutine (Run), its core's.
 type Owner struct {
 	p         *scan.Partition
 	cfg       Config
@@ -49,10 +47,6 @@ type Owner struct {
 	routerTerm uint64
 	// waiting are the copy steps answered once the owner has decided their source.
 	waiting []waiter
-	// tailed is whether the router has answered the owner's tail request, asking whether one is out,
-	// and askAt the earliest the next is sent.
-	tailed, asking atomic.Bool
-	askAt          time.Time
 }
 
 // waiter is a copy step of source seq, answered once the owner has decided it.
@@ -62,7 +56,7 @@ type waiter struct {
 }
 
 // ActivateOwner acquires partition of cfg on conn, a connection as fan-out's storage user, and
-// recovers it as the scan arm's owner does, with no durable and no tail reader
+// recovers it as the scan arm's owner does, with no durable on ENVOY_NOTIFICATIONS
 // (scan.ActivateRouted), and subscribes to the routes of its partition, which Run serves: it takes
 // every step of an acquisition in order (ContendOwner, the acquisition's TakeOwnerKey,
 // InstallCopyFence, InstallMailboxFence and Activate), each step of the rebuild
@@ -103,7 +97,8 @@ func ContendOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition ui
 	return &OwnerAcquisition{Acquisition: a, cfg: cfg, conn: conn, partition: partition}, nil
 }
 
-// activate takes the acquisition's every step, then the rebuild's, then Start.
+// activate takes the acquisition's every step, then the rebuild's, each step whose read decides
+// nothing again each retry interval (store.ErrUndecided), then Start.
 func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
 	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence} {
 		if err := step(ctx); err != nil {
@@ -116,7 +111,13 @@ func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
 	}
 	for done := false; !done; {
 		if done, err = o.RebuildStep(ctx); err != nil {
-			return nil, err
+			if !errors.Is(err, store.ErrUndecided) {
+				return nil, err
+			}
+			o.log.Warn("the rebuild's read decides nothing yet; the owner reads again", "error", err)
+			if err := o.clock.Sleep(ctx, a.cfg.retryEvery()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := o.Start(ctx); err != nil {
@@ -179,36 +180,23 @@ func (o *Owner) Counts() scan.Counts { return o.p.Counts() }
 // (scan.Partition.Fill).
 func (o *Owner) Fill() (mailboxes, notifications softlimit.Fill) { return o.p.Fill() }
 
-// handle takes a route the subscription received: a presence or position write goes to the
-// owner's fed readers at once, and a copy or commit step to Run's goroutine.
+// handle takes a route the subscription received to Run's goroutine.
 func (o *Owner) handle(msg *nats.Msg) {
 	var route Route
 	if err := json.Unmarshal(msg.Data, &route); err != nil {
 		o.respond(msg, Confirmation{Status: StatusRefused, Reason: "not a route"})
 		return
 	}
-	switch route.Step {
-	case StepPresence:
-		if route.Write != nil {
-			o.p.TakePresence(route.Write.value())
-		}
-	case StepPosition:
-		if route.Write != nil {
-			o.p.TakePosition(route.Write.value())
-		}
-	default:
-		select {
-		case o.routes <- msg:
-		case <-o.done:
-		}
+	select {
+	case o.routes <- msg:
+	case <-o.done:
 	}
 }
 
 // Run serves the routes of the owner's partition until ctx ends or the owner stops, and answers
 // why: each copy and commit step in the order received, and between them a turn of the owner's
 // work (scan.Partition.Turn), so a held source is read for again and an unsettled one stored again;
-// once each checkpoint interval it checks absence, once the router has handed it the presence
-// tail, which it asks the router for until the router answers.
+// once each checkpoint interval it checks absence (scan.Partition.CheckAbsence).
 func (o *Owner) Run(ctx context.Context) error {
 	every := o.cfg.checkpointEvery()
 	absenceAt := o.clock.Now().Add(every)
@@ -216,7 +204,6 @@ func (o *Owner) Run(ctx context.Context) error {
 		if err := o.stopped(ctx); err != nil {
 			return err
 		}
-		o.askTail(ctx)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -312,8 +299,9 @@ func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
 // copy serves a copy step of route.Seq: a source the owner has already is answered once it is
 // decided; a route naming a source the owner has not taken is answered behind; any other source is
 // read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered once decided.
-// A source the stream no longer holds is passed over. A read that fails is left unanswered, for
-// the router to send again.
+// A source the stream no longer holds, which a read shows by answering a message above it, is
+// passed over. A read that fails, or that answers no message, is left unanswered, for the router to
+// send again.
 func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 	switch {
 	case route.Seq <= o.p.Seen():
@@ -380,11 +368,14 @@ func (o *Owner) answer() {
 }
 
 // read is the source at seq of ENVOY_NOTIFICATIONS, read at the stream's leader, and false where
-// the stream no longer holds it.
+// the stream no longer holds it: a read from seq that answers a message above it, which is exact
+// for every sequence below that message. The router routed seq from a delivery, so the stream
+// committed it, and a "no message" answer decides nothing (store.ErrUndecided): a deposed leader's
+// older prefix or a failed load answers so.
 func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
 	msg, err := o.client.NextBySubject(ctx, bus.Stream, ">", seq)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return protocol.Source{}, false, nil
+		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d answered no message: %w", store.ErrUndecided, seq, err)
 	}
 	if err != nil {
 		return protocol.Source{}, false, err
@@ -393,33 +384,6 @@ func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, er
 		return protocol.Source{}, false, nil
 	}
 	return protocol.Source{StreamID: o.p.Identity(), Seq: seq, Subject: msg.Subject, StoredAt: msg.Time, Header: msg.Header, Data: msg.Data}, true, nil
-}
-
-// askTail asks the router, once each route bound until it answers, for the newest value of each of
-// the partition's keys of envoy_presence and envoy_session_positions, which it publishes to the
-// partition's route subject (TailSubject).
-func (o *Owner) askTail(ctx context.Context) {
-	if o.tailed.Load() || o.clock.Now().Before(o.askAt) || !o.asking.CompareAndSwap(false, true) {
-		return
-	}
-	o.askAt = o.clock.Now().Add(o.cfg.routeWait())
-	go func() {
-		defer o.asking.Store(false)
-		body, err := json.Marshal(TailRequest{Partition: o.partition})
-		if err != nil {
-			return
-		}
-		wait, cancel := o.clock.WithTimeout(ctx, o.cfg.routeWait())
-		defer cancel()
-		msg, err := o.conn.RequestWithContext(wait, TailSubject, body)
-		if err != nil {
-			return
-		}
-		var answer Confirmation
-		if json.Unmarshal(msg.Data, &answer) == nil && answer.Status == StatusSent {
-			o.tailed.Store(true)
-		}
-	}()
 }
 
 // confirmation is the owner's answer of status with seq and reason.

@@ -704,7 +704,7 @@ type commentWrite struct {
 // contracts.MaxCommentMentions.
 // The lookups share the request's tracking mark because they call only the listener and never
 // take a pooled connection; one that read the database would need a mark of its own, as each
-// send on the mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).
+// send on the mention sender's lanes takes (poolguard.WithTransactionTracking in sendCommentMention).
 func (s *server) resolveCommentDeliveries(
 	ctx context.Context, owner owner, input commentInput, targets []string, delivery string,
 ) (commentResolution, error) {
@@ -727,7 +727,9 @@ func (s *server) resolveCommentDeliveries(
 	var lookups sync.WaitGroup
 	for index, target := range targets {
 		lookups.Go(func() {
-			resolved.mentions[index], resolved.takeovers[index] = s.resolveThroughTakeover(ctx, target, delivery, wait)
+			found, takeover := s.resolveThroughTakeover(ctx, target, delivery, wait)
+			found, _ = keptForIssueRole(found, owner.IssueKey)
+			resolved.mentions[index], resolved.takeovers[index] = found, takeover
 		})
 	}
 	if route.route != "" && mentioned < 0 {
@@ -835,11 +837,8 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 // suggestion: that is a proposed document edit, and accepting it, its only outcome, is refused
 // on a closed issue, which is what write says (refuseClosed).
 func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, error) {
-	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx))
+	status, err := s.lockOwnerForWrite(ctx, tx, owner, write)
 	if err != nil {
-		return nil, err
-	}
-	if err := refuseClosed(open, write); err != nil {
 		return nil, err
 	}
 	if !route.checked {

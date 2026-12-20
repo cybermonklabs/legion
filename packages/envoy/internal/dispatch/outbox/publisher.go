@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -125,10 +123,6 @@ type Deps struct {
 	// rather than paging whoever alerts on publish failures.
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
-	// Publishes counts native send evidence, of batches and fallback passes alike, and each
-	// event's first committed published transition.
-	Publishes    *bus.Publishes
-	publications *publicationCounts
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
@@ -144,6 +138,15 @@ type Deps struct {
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
+	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
+	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
+	// not read or decode; the INFO line of one it backs off to wait for its role's holder
+	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
+	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
+	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
+	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
+	// is. A test that reads those lines passes one of its own, so it runs beside the others.
+	Logger *slog.Logger
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
@@ -181,6 +184,16 @@ func (d Deps) now() time.Time {
 	return time.Now()
 }
 
+// log is the logger a line of the outbox written through Logger goes to: Logger, or the default
+// logger as it is now when that is nil. Nothing keeps its answer, so a nil Logger writes where the
+// default points at each line.
+func (d Deps) log() *slog.Logger {
+	if d.Logger == nil {
+		return slog.Default()
+	}
+	return d.Logger
+}
+
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
 // reason: "denied" for a send the server refused under this connection's own publish permissions,
 // "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
@@ -206,129 +219,6 @@ func (d Deps) countRoleForwardHeld(holderState string) {
 		return
 	}
 	d.RoleForwardsHeld.Inc([2]string{"holder_state", holderState})
-}
-
-// publicationCounts counts the outbox's logical publications under dispatch_outbox. pending holds
-// the native evidence of each event this process sent under its current publisher hold and has not
-// recorded published yet: it lasts across releases, backoffs and failed record writes while the
-// hold does, and only the committed guarded update ends an event's operation. endHold lets that
-// evidence go when the hold ends, since another process may then publish those events.
-type publicationCounts struct {
-	counts     *bus.Publishes
-	mu         sync.Mutex
-	pending    map[string]*bus.LogicalPublish
-	generation uint64
-}
-
-// newPublicationCounts counts the outbox's logical publications into counts, and nothing where
-// counts is nil.
-func newPublicationCounts(counts *bus.Publishes) *publicationCounts {
-	if counts == nil {
-		return nil
-	}
-	return &publicationCounts{counts: counts, pending: make(map[string]*bus.LogicalPublish)}
-}
-
-// observer is the observer of one batch's window. It keeps to the evidence of the hold the window
-// was opened under, so an answer that comes in after that hold ended goes to the evidence endHold
-// let go, never to a later hold's.
-func (p *publicationCounts) observer() bus.PublishObserver {
-	if p == nil {
-		return nil
-	}
-	p.mu.Lock()
-	pending := p.pending
-	generation := p.generation
-	p.mu.Unlock()
-	return func(observation bus.PublishObservation) {
-		p.mu.Lock()
-		operation := pending[observation.EventID]
-		if operation == nil {
-			operation = p.counts.Begin(bus.ProducerDispatchOutbox)
-			pending[observation.EventID] = operation
-		}
-		ended := generation != p.generation
-		p.mu.Unlock()
-		operation.Observe(observation)
-		if ended {
-			operation.Unresolved()
-		}
-	}
-}
-
-// endHold drops the evidence of the publisher hold that just ended (Outbox.publish): an event it
-// sent and did not record published may be published by the next holder, so its entry would never
-// end. Report any unresolved outcome before discarding its evidence.
-func (p *publicationCounts) endHold() {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	for _, operation := range p.pending {
-		operation.Unresolved()
-	}
-	p.pending = make(map[string]*bus.LogicalPublish)
-	p.generation++
-	p.mu.Unlock()
-}
-
-// copies observes one fallback pass without starting another logical publication. A copy shares
-// its event's pending evidence when this hold has it; otherwise its evidence lasts only this pass.
-// The finalizer reports only the pass's orphan evidence, without counting a logical publication.
-func (p *publicationCounts) copies() (bus.PublishObserver, func()) {
-	if p == nil {
-		return nil, func() {}
-	}
-	p.mu.Lock()
-	pending := p.pending
-	p.mu.Unlock()
-	var copies *bus.LogicalPublish
-	var ended bool
-	observe := func(observation bus.PublishObservation) {
-		p.mu.Lock()
-		operation := pending[observation.EventID]
-		orphan := operation == nil
-		if orphan {
-			if copies == nil {
-				copies = p.counts.Begin(bus.ProducerDispatchOutbox)
-			}
-			operation = copies
-		}
-		finalized := ended
-		p.mu.Unlock()
-		operation.Observe(observation)
-		if orphan && finalized {
-			operation.Unresolved()
-		}
-	}
-	return observe, func() {
-		p.mu.Lock()
-		ended = true
-		operation := copies
-		p.mu.Unlock()
-		operation.Unresolved()
-	}
-}
-
-func (p *publicationCounts) committed(ids []int64) {
-	if p == nil {
-		return
-	}
-	for _, id := range ids {
-		eventID := eventEnvelopeID(id)
-		p.mu.Lock()
-		operation := p.pending[eventID]
-		delete(p.pending, eventID)
-		p.mu.Unlock()
-		if operation == nil {
-			operation = p.counts.Begin(bus.ProducerDispatchOutbox)
-		}
-		operation.Finish()
-	}
-}
-
-func eventEnvelopeID(id int64) string {
-	return "dispatch-" + strconv.FormatInt(id, 10)
 }
 
 // fence is what a batch checks before each act it may make only while this process holds the
@@ -477,7 +367,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
-	window.ObservePublishes(deps.publications.observer())
 	result.started = time.Now()
 	settled := map[string]struct{}{}
 	var recordErr error
@@ -510,7 +399,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				})
 				continue
 			}
-			event.outcome = settleEvent(event, releaseUnacknowledged)
+			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -856,10 +745,10 @@ type refusedDestination struct {
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
-func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
+func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
-		return backOff(result, event.pendingEvent, event.failureLog, event.failure)
+		return d.backOff(result, event.pendingEvent, event.failureLog, event.failure)
 	}
 	var failures []error
 	// holds are the forwards behind those failures that are a holder's hold and nothing else: an
@@ -893,19 +782,19 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	}
 	switch {
 	case release:
-		slog.Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
+		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
 	case len(failures) > 0:
 		if len(holds) == len(failures) {
-			return waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
+			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
-		return backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
+		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
 	case len(blockers) > 0 || event.mentionPending:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
-			slog.Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
+			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
 		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
@@ -917,9 +806,11 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	return result
 }
 
-func backOff(result outcome, item pendingEvent, what string, cause error) outcome {
-	slog.Error(what, "event_id", item.event.ID, "error", cause)
-	return backOffAttempt(result, item, cause)
+// backOff logs the event's failure at ERROR under what, to the outbox's logger (Deps.Logger), and
+// backs it off (backOffAttempt).
+func (d Deps) backOff(result outcome, item pendingEvent, what string, cause error) outcome {
+	d.log().Error(what, "event_id", item.event.ID, "error", cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
@@ -928,26 +819,27 @@ func backOff(result outcome, item pendingEvent, what string, cause error) outcom
 // the holders and the states they were held on, and an operator who greps ERROR or alerts on the
 // publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
-func waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
+func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
 		holders = append(holders, hold.holder)
 		states = append(states, hold.heldState)
 	}
-	slog.Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
+	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
 		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", cause)
-	return backOffAttempt(result, item, cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
 // record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
-// however the attempt itself was reported. It does not settle the event or stop later retries.
-func backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
+// however the attempt itself was reported: an event given up on is a failure, one held for a
+// holder that never answered among them.
+func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
 	result.attempts = item.attempts + 1
 	if result.attempts == retry.DeadLetterAttempts {
-		slog.Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
 	}
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
@@ -1138,7 +1030,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	args = append(args, stored...)
 	var holds bool
-	var publishedIDs []int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
 		with hold as (
@@ -1196,16 +1087,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning e.id, e.published_at
 		)`+arms+`
-		select mine, array(select id from recorded where published_at is not null) from hold
-	`, args...).Scan(&holds, &publishedIDs)
+		select mine from hold
+	`, args...).Scan(&holds)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
-	// QueryRow.Scan closes the implicit transaction's result and observes its commit. The ids
-	// come from the guarded update itself, not the computed settlement or a measurement read.
-	deps.publications.committed(publishedIDs)
 	return holds, nil
 }
 
@@ -1224,7 +1111,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // short transaction of its own, and each takes the gate the lookups take for the whole of its own
 // run (lanes.statement): they share the scan's one mark of the pool's one-connection-per-caller
 // rule with every other batch, and a settle waiting on the comment owner's lock would otherwise
-// refuse, or be refused by, whatever another batch runs beside it (store.ErrNestedAcquire). The
+// refuse, or be refused by, whatever another batch runs beside it (poolguard.ErrNestedAcquire). The
 // first pass, which answers nothing, writes nothing.
 //
 // It answers the roles it resolved for those attempts, which the batch's own role routes read
@@ -1377,11 +1264,11 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 	}
 }
 
-// eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
-// topic (item.item.Topic), then - for an event that notifies and is not a targeted message - its
-// owner's route, its claimant route, its primary document's sessions and its author routes, then
-// its follower routes, the agents and roles an answer's text names (addAnswerParties) and the
-// previous claimant's notice. It answers the whole reading: the list,
+// eventDestinations lists item's destinations in the order they are recorded: its owner's
+// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// notifies and is not a targeted message - its owner's route, its claimant route, its primary
+// document's sessions and its author routes, then its follower routes, the agents and roles an
+// answer's text names (addAnswerParties) and the previous claimant's notice. It answers the list
 // and whether a session's copy was held back for a mention still being sent (destinations.leftTo).
 // A session a mention already delivered the comment to is no destination of it, and the batch
 // sends it nothing: that delivery is recorded under the attempt's own receipt (deliveredGraph).
@@ -1452,9 +1339,13 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			return d, err
 		}
 	}
-	ownerTopic := item.item.Topic
+	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
+	if _, collecting := look.(*wanted); !collecting {
+		for _, subject := range OwnerSubjects(event, item.item) {
+			d.add(subject, "publish owner topic", subject)
+		}
+	}
 	routing := item.routing
-	d.add(ownerTopic, "publish owner topic", ownerTopic)
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	if event.Notify && !targeted {
@@ -1586,19 +1477,25 @@ func payloadPreviousClaimSession(payload any) string {
 // (model.AskEditEventPayload.Quiet: a version move of an approval request that an earlier version
 // already moved since it was opened or last handed back, or a settlement's move that keeps the
 // request waiting on the human because the new version, which a settlement wrote, holds byte for
-// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower. The event's
-// own actor is skipped, and a follower whose own mention of a new comment delivers it is left to
-// that mention (destinations.addSession, the mention rule); a follower whose mention failed gets
-// this copy instead. Only the reply's creation is left to the mention; its edit, delete,
-// resolution and reopening reach every follower. A topic the route already reaches is not added twice.
+// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower, and neither
+// does a quiet ask.resolved (model.AskEventPayload.Quiet: on a closed issue, a document's delete or
+// restore rewriting the resolution of an ask the close left closed, which was closed before the
+// event and stays closed after it). While a release rolls, a process of the build before this one
+// does not know that mark: when it publishes such an ask.resolved from the outbox, it marks the
+// envelope `quiet: false` (envelope) and sends the event to the ask's followers, and the stored
+// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and a
+// follower whose own mention of a new comment delivers it is left to that mention
+// (destinations.addSession, the mention rule); a follower whose mention failed gets this copy
+// instead. Only the reply's creation is left to the mention; its edit, delete, resolution and
+// reopening reach every follower. A topic the route already reaches is not added twice.
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {
-	case "ask.edited":
+	case "ask.edited", "ask.resolved":
 		if !payloadBool(event.Payload, "quiet") {
 			askID = payloadString(event.Payload, "id")
 		}
-	case "ask.answered", "ask.handed_back", "ask.resolved":
+	case "ask.answered", "ask.handed_back":
 		askID = payloadString(event.Payload, "id")
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
 		askID = payloadString(event.Payload, "ask_id")
@@ -2025,6 +1922,25 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 	return delivered
 }
 
+// Envelope is the envelope the outbox publishes event under on its owner subjects (envelope),
+// slug naming the document of a document's event. A reader of the bus that must be handed what
+// the outbox sends, the event store's tests (internal/dispatch/telemetry), builds it here rather
+// than copy the outbox's rule.
+func Envelope(event model.Event, slug string) (contracts.Envelope, error) {
+	return envelope(event, slug)
+}
+
+// OwnerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
+// names its project, the project's form of the issue's subject too. A row without a stored
+// project still reaches its legacy issue topic.
+func OwnerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+	}
+	return []string{item.Topic}
+}
+
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
 // event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
 // reader following its owner topic. A reader takes it as the whole answer, where `notify` says
@@ -2051,13 +1967,13 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 		}
 		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
 	} else if event.IssueKey != nil {
-		topic = dispatchTopicPrefix + "issue." + *event.IssueKey + "." + event.Type
+		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
 	} else {
 		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
 	}
-	eventID := eventEnvelopeID(event.ID)
+	eventID := fmt.Sprintf("dispatch-%d", event.ID)
 	item := contracts.Envelope{
 		EventID:        eventID,
 		Source:         "dispatch",
@@ -2105,6 +2021,10 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 	return item, nil
 }
 
+// deliveryRankCutoverSummary names the one rule in the human-readable summary of each envelope
+// the outbox publishes for a delivery-rank cutover event (payloadSummary).
+const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
+
 func payloadSummary(event model.Event, slug string) string {
 	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
@@ -2130,6 +2050,10 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = payloadString(event.Payload, "body")
 	case strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "suggestion."):
 		detail = payloadString(event.Payload, "body")
+	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
+		// The delivery-rank cutover's event carries the project row as every project.updated does,
+		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		detail = deliveryRankCutoverSummary
 	}
 	owner := ""
 	if event.ArtifactID != nil {

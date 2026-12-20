@@ -30,7 +30,7 @@
 # .github/scripts/ci-tools.sh for a `pull,push` token with GITHUB_ACTOR:GITHUB_TOKEN, through
 # the one token request this repository makes (`ci_tools_ghcr_token`), which an install makes
 # with that helper's own defaults for an anonymous `pull`.
-# ci.yaml's ci-images job holds `packages: write` and sets both variables, and a run with either
+# The ci-images job of .github/workflows/image-publish.yaml holds `packages: write` and sets both variables, and a run with either
 # of them empty is refused before it reads anything.
 #
 # WHAT THIS SCRIPT DECIDES, AND WHAT IT READS FROM THE HELPER BESIDE IT.
@@ -97,8 +97,9 @@
 # HTTP origin through those seams, so no case of it reaches the network.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
-# CI runs it in ci.yaml's ci-images job, after that job's image copy, under the login that job
-# already holds for the package. Its tests run in ci.yaml's test job.
+# CI runs it in the ci-images job of .github/workflows/image-publish.yaml, after that job's image
+# copy, under the login that job already holds for the package. Its tests are the Bazel test
+# //.github/scripts:mirror_ci_tools_test.
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -124,7 +125,7 @@ MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 error() { printf '::error file=%s::%s\n' "$manifest" "$*" >&2; }
 
 if [ -z "${GITHUB_ACTOR:-}" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
-  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package ci.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
+  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package image-publish.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
   exit 1
 fi
 
@@ -163,7 +164,7 @@ origin_host=${origin_host%%/*}
 origin="$origin_scheme://$origin_host"
 
 # The push token: the helper's one token request, asked for `pull,push` with the credential
-# ci.yaml's ci-images job holds, where an install asks the same request for an anonymous
+# image-publish.yaml's ci-images job holds, where an install asks the same request for an anonymous
 # `pull`. The empty first argument takes the helper's own per-attempt bound.
 # Every request below carries this token, because the same run writes to the package it reads,
 # and each reads it on standard input from printf, a shell builtin, so it is in no process's

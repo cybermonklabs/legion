@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -203,6 +204,21 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
+// liveDaemonTokenOf is the daemon token the broker grants for one named project's daemon.
+func liveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Scope, token.Projects = legionDaemonSessionPrefix+key, ciphertoken.ScopeLegionStatus, []string{key}
+	return token
+}
+
+// liveIssueCreateToken is the broker's answer for a marked project controller's own token:
+// ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
+func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Projects, token.Scope = session, []string{project}, ciphertoken.ScopeIssueCreate
+	return token
+}
+
 // machineLoginToken is the broker's answer for a machine login's own access token: the
 // credential the agent-secrets helper holds to ask the broker for everything else. It is live
 // and bound to the caller's key like any other, and the broker names no session, no person and
@@ -326,7 +342,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			BrokerURL: broker.Server.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:   []string{testServerURL},
-			Replay:    store.NewDPoPProofs(database.Pool),
+			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 			// What Dispatch itself passes: the check keys its bucket on the address
 			// Dispatch's own proxy-trust rule reads, never one of its own, and serves a
 			// read-only token on the reads of its read class, a results token on the routes its
@@ -1153,6 +1169,43 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	}
 }
 
+// TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
+// Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
+// request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
+// so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
+// expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
+// the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
+// remembered answer; a proof's acceptance stays on the real clock. Control: a cache that keeps a
+// live answer past ten minutes still serves both there, and the row fails naming each.
+func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
+	t.Parallel()
+	cacheClock := clocktest.New(time.Now())
+	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
+	caller := newBrokerCaller(t)
+	const token = "a-token-the-broker-stops-holding-live"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
+	served := directServer(rig.deps)
+	remembered := cacheClock.Now()
+
+	if who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); who.Code != http.StatusOK {
+		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
+	}
+	socket := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
+	if _, _, err := served.optionalActor(socket); err != nil {
+		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+	cacheClock.Set(remembered.Add(10 * time.Minute))
+	who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if refusal := decodeBody[refusalAnswer](t, who); who.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+		t.Errorf("whoami ten minutes after the live answer, the broker no longer holding the token live: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", who.Code, refusal)
+	}
+	if err := served.callerStillResolves(socket); err == nil {
+		t.Errorf("the open socket's caller still resolves ten minutes after the live answer, the broker no longer holding the token live")
+	}
+}
+
 // TestTheRateRefusalCarriesTheWaitInItsHeader: the introspection bucket's refusal tells the
 // caller when to come back in Retry-After as well as in its prose, as the broker's own 429s do,
 // so a client reads the wait without parsing a sentence. The bucket here holds one request, so
@@ -1505,15 +1558,16 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 // comment on it and a change of its status. Each write's event names the session the token proved
 // as its actor, the job's identity as the service it acted for, and no owner; each write's
 // access-log line names that session as its caller and the broker token as its credential, with
-// the identity under the `service:` prefix. It captures the default logger, so it runs alone.
+// the identity under the `service:` prefix. It reads its own server's lines (serverLog).
 func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	rig := newBrokerTokenRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newBrokerTokenRigOn(t, testServerOptions{logger: logger})
 	caller := newBrokerCaller(t)
 	const token = "a-job-token-naming-one-project"
 	rig.broker.Says(token, liveJobNamedToken(caller.jkt))
 	seedProject(t, rig, brokerTestProject, "Broker")
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"project": brokerTestProject, "title": "Filed by a job", "spec": "# Spec",
@@ -1537,7 +1591,7 @@ func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 		t.Fatalf("a job's status change: status=%d body=%s, want 200", moved.Code, moved.Body.String())
 	}
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 3 {
 		t.Fatalf("three writes wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}

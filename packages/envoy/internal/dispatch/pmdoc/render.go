@@ -26,6 +26,9 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Builds of a writer change that this build does not hold stamped version 11, so the next change
+// to what the renderer writes takes 12 or above, never 11 again.
+//
 // Version 10 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
 // rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
 // byte order mark (text.WithoutLeadingMark), as the browser editor's parser does.

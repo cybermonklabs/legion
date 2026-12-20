@@ -106,22 +106,13 @@ func (n *Names) info(ctx context.Context, logical, name string) (*jetstream.Cons
 // logical's own (info); one the server does not hold is no error, and one of another key is
 // ErrMalformedRecord and is not deleted.
 func (n *Names) deleteOwned(ctx context.Context, logical, name string) error {
-	_, _, err := n.deleteOwnedRead(ctx, logical, name)
-	return err
-}
-
-// deleteOwnedRead is deleteOwned answering the consumer's info it read, nil for one the server
-// does not hold, and whether the server deleted it.
-func (n *Names) deleteOwnedRead(ctx context.Context, logical, name string) (*jetstream.ConsumerInfo, bool, error) {
-	info, err := n.info(ctx, logical, name)
-	if err != nil {
+	if _, err := n.info(ctx, logical, name); err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, false, nil
+			return nil
 		}
-		return nil, false, err
+		return err
 	}
-	deleted, err := n.cfg.Server.Delete(ctx, name)
-	return info, deleted, err
+	return n.cfg.Server.Delete(ctx, name)
 }
 
 // adopt publishes sel's candidate, which the server holds as info and this call did not see

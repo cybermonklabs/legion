@@ -80,6 +80,7 @@
     "x-auth": "any",
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -109,7 +110,7 @@
     }
   },
   "delete": {
-    "description": "Remove a document of an issue that is still untouched: made by typing a title and never written in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
+    "description": "Remove a document of an open issue that is still untouched: made by typing a title and never written in (the person scope; any other credential is 403 OAUTH_SCOPE_REQUIRED). The removal is permanent: it answers 204, appends artifact.removed on the issue, leaves no row of the document behind and marks nothing deleted, so the document's name takes a new upload and no restore brings it back. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 ISSUE_CLOSED. A document a database holds marked deleted answers 204 and nothing changes. 404 ARTIFACT_NOT_FOUND.",
     "operationId": "deleteApiV2ArtifactsById",
     "parameters": [
       {
@@ -129,6 +130,15 @@
         }
       }
     ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      }
+    },
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -192,9 +202,11 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "ISSUE_CLOSED": 409,
+      "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
       "KEY_INVALID": 400,
       "KEY_IN_FLIGHT": 409,
@@ -294,6 +306,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "ARTIFACT_KIND_MISMATCH": 400,
       "ARTIFACT_NAME_TAKEN": 409,
       "ARTIFACT_NOT_FOUND": 404,

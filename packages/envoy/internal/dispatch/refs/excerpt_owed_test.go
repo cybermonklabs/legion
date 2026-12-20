@@ -340,8 +340,8 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 // before's read, which knows no owed row, serves their stamped excerpts. The drift lists it, in id
 // order among the documents that hold a null row, once where it holds a null row as well, within
 // the limit; it lists no document owed whole that holds no mention - one whose mentions are gone,
-// one the release before removed (its ForgetDocument deletes the mention rows and the freshness,
-// and knows no owed row), and none whose owed row is at or below its freshness. A backoff row of
+// one the release before removed (its removal deletes the mention rows and the freshness, and
+// knows no owed row), and none whose owed row is at or below its freshness. A backoff row of
 // an owed document holds it out of the drift until it is due and counts for the next retry
 // (NextExcerptRetryAt), and the retry read's settling keeps it, where it deletes the rows of the
 // documents that hold no mention.
@@ -489,16 +489,8 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		t.Errorf("after the release before's marking the drift lists %+v, want %s at version 2", got, rollback.id)
 	}
 
-	// ForgetDocument deletes the owed row of the document it removes, and the orphan sweep the
-	// owed row of a document that is gone.
-	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		if err := ForgetDocument(ctx, tx, both.id); err != nil {
-			t.Fatalf("forget %s: %v", both.id, err)
-		}
-	})
-	if owed := owedVersionOf(t, database.Pool, both.id); owed != 0 {
-		t.Errorf("after ForgetDocument the owed row of %s holds %d, want none", both.id, owed)
-	}
+	// The orphan sweep deletes the owed row of a document that is gone. A delete removes no
+	// document now (it marks it), so no other write deletes an owed row of a document.
 	if _, err := sweepOrphans(ctx, database.Pool); err != nil {
 		t.Fatalf("sweep the orphans: %v", err)
 	}

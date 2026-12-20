@@ -2,7 +2,6 @@ package native
 
 import (
 	"fmt"
-	"slices"
 	"unicode/utf8"
 )
 
@@ -10,9 +9,7 @@ import (
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	r := readRecord("dead letter", body, 0)
 	r.keys([]string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"})
-	d := DeadLetter{Form: r.matching("form", func(s string) bool {
-		return s == DeadLetterFormSession || s == DeadLetterFormRole || s == DeadLetterFormInherited
-	}, "a dead-letter form")}
+	d := DeadLetter{Form: r.word("form", deadLetterForms)}
 	identity := r.object("identity", r.fields["identity"])
 	if d.Form == DeadLetterFormRole {
 		identity.keys([]string{"mailbox_subject", "mailbox_seq"})
@@ -44,8 +41,8 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		if d.Identity.Context != d.Recipient.Context {
 			r.fail("identity does not name the refusing context")
 		}
-		sid, ctx, ok := parseSessionMailbox(d.Identity.MailboxSubject)
-		if !ok || (d.Form == DeadLetterFormSession && (sid != d.Recipient.SessionID || ctx != d.Recipient.Context)) || (d.Form == DeadLetterFormInherited && sid == d.Recipient.SessionID) {
+		sid, _, ok := parseSessionMailbox(d.Identity.MailboxSubject)
+		if !ok || (d.Form == DeadLetterFormSession && sid != d.Recipient.SessionID) || (d.Form == DeadLetterFormInherited && sid == d.Recipient.SessionID) {
 			r.fail("copy mailbox does not match the dead-letter form")
 		}
 	}
@@ -55,9 +52,7 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	nonempty := func(s string) bool { return s != "" && utf8.ValidString(s) }
 	d.Reason.Kind = reason.matching("kind", nonempty, "a refusal reason")
 	if reason.has("case") {
-		d.Reason.Case = reason.matching("case", func(s string) bool {
-			return slices.Contains([]string{AgentInputRefusalRoleMailbox, AgentInputRefusalOtherSession, AgentInputRefusalProjectMismatch, AgentInputRefusalUnsupportedVersionOrKind, AgentInputRefusalMalformed}, s)
-		}, "an agent-input refusal case")
+		d.Reason.Case = reason.word("case", agentInputRefusalCases)
 	}
 	if (d.Reason.Kind == AgentInputRefused) != (d.Reason.Case != "") {
 		r.fail("agent_input_refused requires its case, and other reasons carry none")

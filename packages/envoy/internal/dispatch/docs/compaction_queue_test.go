@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -587,13 +589,8 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 		_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{Kind: "session", ID: "agent"})
 		wrote <- err
 	}()
-	select {
-	case err := <-wrote:
-		if err != nil {
-			t.Fatalf("the joined write: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the joined write did not return while the queue's compaction was inside its fold")
+	if err := testwait.Receive(t, "the joined write to return while the queue's compaction was inside its fold", wrote); err != nil {
+		t.Fatalf("the joined write: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "After.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -614,7 +611,11 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 }
 
 // Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
-// once it has begun, and returns only once the queue's worker has.
+// once it has begun, and returns only once the queue's worker has. While the compaction is held
+// inside its fold, Shutdown has not returned and its goroutine is parked at a select below
+// compactionQueue.awaitStopped. The trace identifies that goroutine and wait frame, not the
+// select's cases. Nothing of the queue reports that wait, so the test reads it from the
+// goroutine's trace (goroutinetest).
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -632,7 +633,12 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	}
 	<-held
 	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(context.Background()) }()
+	ids := make(chan uint64, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		shutdown <- service.Shutdown(context.Background())
+	}()
+	shutdownID := testwait.Receive(t, "Shutdown's goroutine to start", ids)
 	waitFor(t, 10*time.Second, "Shutdown to stop the queue's intake", func() bool {
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
@@ -644,20 +650,29 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	if queueHolds(service, later) {
 		t.Fatal("the queue took a note after Shutdown began")
 	}
-	select {
-	case err := <-shutdown:
-		t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	// Shutdown's own goroutine, read by its id, so that another test's Shutdown parked in the same
+	// wait never reads as this one's.
+	own := fmt.Sprintf("goroutine %d ", shutdownID)
+	testwait.Until(t, "Shutdown to wait for the queue's worker while the queue's compaction was inside its fold", func() (string, bool) {
+		select {
+		case err := <-shutdown:
+			t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
+		default:
+		}
+		var trace string
+		for _, each := range goroutinetest.Traces() {
+			if strings.HasPrefix(each, own) {
+				trace = each
+				break
+			}
+		}
+		header, frames, _ := strings.Cut(trace, "\n")
+		return trace, strings.Contains(header, " [select") && strings.Contains(frames, "(*compactionQueue).awaitStopped(")
+	})
 
 	release()
-	select {
-	case err := <-shutdown:
-		if err != nil {
-			t.Fatalf("shutdown: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Shutdown did not return once the queue's compaction was released")
+	if err := testwait.Receive(t, "Shutdown to return once the queue's compaction was released", shutdown); err != nil {
+		t.Fatalf("shutdown: %v", err)
 	}
 	select {
 	case <-service.compactions.done:

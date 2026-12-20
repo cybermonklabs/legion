@@ -59,7 +59,7 @@ const (
 	// patch adds (scripts/e2e/admission-pass-load-rank-reader.patch).
 	loadRankReadMsg = "delivery rank: a read (temporary)"
 	// loadConfirmFailedMsg is the workflow runtime's line for a task confirmation whose apply failed
-	// (workflow.go's taskConfirmed), which it drops for the next tick to decide.
+	// (workflow_supervision.go's taskConfirmed), which it drops for the next tick to decide.
 	loadConfirmFailedMsg = "apply the confirmation of a task"
 	// loadWaitsMsg is admission's line naming what one issue waits on (admit's logWaits).
 	loadWaitsMsg = "admission waits for what this issue waits on"

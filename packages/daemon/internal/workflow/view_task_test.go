@@ -36,8 +36,8 @@ func assertViewSentence(t *testing.T, what, task string, view bool) {
 }
 
 // phaseStartTask is the task of the one start of role in at the outbox holds for LEGION-208,
-// which the role's phases row stores whole as its entry's work (enter), so a resent entry carries
-// it too.
+// which the run that start's raise opened stores whole as its entry's work (enter), so a resent
+// entry carries it too.
 func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.Phase) string {
 	t.Helper()
 	var tasks []string
@@ -49,8 +49,8 @@ func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.
 	if len(tasks) != 1 {
 		t.Fatalf("the starts of the %s in %s carry %q, want one", role, at, tasks)
 	}
-	if row := entryRow(t, pool, role); row.EntryTask != tasks[0] {
-		t.Fatalf("the %s's phases row stores %q as its entry's work, want the start's task %q", role, row.EntryTask, tasks[0])
+	if run := entryOf(t, pool, gatedRoot, role); run.Entry.Task != tasks[0] {
+		t.Fatalf("the %s's run stores %q as its entry's work, want the start's task %q", role, run.Entry.Task, tasks[0])
 	}
 	return tasks[0]
 }
@@ -82,9 +82,10 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			seedGatedTree(t, pool)
 			seedLiveAncestor(t, pool)
-			complete := func(id string, fact intake.HandoffComplete) {
+			seedJoinedDefaultPlan(t, pool, gatedRoot, 1)
+			completes := func(id string, fact intake.HandoffComplete) {
 				t.Helper()
-				if result := apply(id, fact); result.Refusal != nil {
+				if result := complete(t, pool, engine, id, fact); result.Refusal != nil {
 					t.Fatalf("the %s's completion was refused: %+v", fact.Role, *result.Refusal)
 				}
 			}
@@ -108,21 +109,18 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 				t.Fatalf("the resume task of the planning phase = %q, want it to open with %q", got, want)
 			}
 
-			complete("plan", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RolePlanner)),
+			completes("plan", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RolePlanner)),
 				HandoffRecord: "plan-1", HandoffVersion: 1})
 			implementer := phaseStartTask(t, pool, claim.RoleImplementer, phase.Implementing)
 			assertViewSentence(t, "the implementer's task", implementer, tc.view)
 
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: gatedRoot, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + gatedRoot, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-			complete("implement", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleImplementer)),
+			completes("implement", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleImplementer)),
 				Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 			tester := phaseStartTask(t, pool, claim.RoleTester, phase.Testing)
 			assertViewSentence(t, "the tester's task", tester, tc.view)
-
-			complete("test", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleTester)), Verdict: "pass",
-				HandoffRecord: "test-1", HandoffVersion: 1})
-			reviewer := phaseStartTask(t, pool, claim.RoleReviewer, phase.Reviewing)
+			reviewer := phaseStartTask(t, pool, claim.RoleReviewer, phase.Testing)
 			assertViewSentence(t, "the reviewer's task", reviewer, tc.view)
 			if !strings.Contains(reviewer, "Pull request: sjawhar/legion#42.") {
 				t.Fatalf("the reviewer's task = %q, want it to name the pull request as well", reviewer)
@@ -144,13 +142,13 @@ func TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newCheckRig(t)
-			seedIssue(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U",
-				LastDispatchSeq: 1, ViewOf: tc.viewOf})
+				LastDispatchSeq: 1, ViewOf: tc.viewOf}, phase.Merging)
 			parent := "LEGION-208"
-			seedIssue(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 3,
-				Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+				Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 			rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})

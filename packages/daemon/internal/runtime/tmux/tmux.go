@@ -83,10 +83,11 @@ type Options struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
-	// is a fresh memo (appauth.Bundles) of the bundles appauth.GitHubCredential builds, whose doc
-	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository,
-	// and writes the bundle under the claim's root (runtime.GHConfigDir), the pane's
-	// LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
+	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
+	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository on
+	// the claim's issue, whose plan can define the role and then decides its App
+	// (appauth.RoleApps.Of), and writes the bundle under the claim's root (runtime.GHConfigDir), the
+	// pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
 	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
 	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
 	// render changed. The controller's pane is no caller of it at all: its launch and its refresh
@@ -103,9 +104,6 @@ type Options struct {
 	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
 	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
 	GH string
-	// GitHubSessionRESTBudget is every pane's hourly REST allowance per agent session, including
-	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
-	GitHubSessionRESTBudget int
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
 	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
@@ -132,6 +130,12 @@ type Options struct {
 	// 0600 file per key: every pane's shim is started with `--provider-env-dir` on it and exports
 	// each file into OMP's environment alone. "" is none. New reads the key names once.
 	ProviderEnvDir string
+	// SessionDSNFile is the file holding the postgres:// URL of the database every pane's Oh My Pi
+	// keeps its sessions in (runtime.tmux.session_store postgres, config.Tmux.SessionDSNFile), an
+	// absolute path: every pane is told OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming
+	// it, and a resume of an Oh My Pi session is held to the session table's row rather than to a
+	// file. "" keeps every session a file.
+	SessionDSNFile string
 	// PaneEnv is the operator's `runtime.tmux.pane_env`: plain variables added to every pane's
 	// environment, after the runtime's own and before the spec's. New refuses a name the runtime
 	// sets itself, the git identity a launch sets, a provider key or its pointer, a credential-shaped
@@ -271,6 +275,7 @@ type Runtime struct {
 	log             *slog.Logger
 	providerEnvDir  string
 	providerKeys    []string
+	sessionDSNFile  string
 	operatorEnv     map[string]string
 	piConfigFiles   []string
 	roleConfigFiles map[claim.Role][]string
@@ -279,8 +284,6 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
-	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by panePairs.
-	gitHubSessionRESTBudget int
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -370,6 +373,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
 	case opts.GitHubBundles != nil && opts.ClaimRole == nil:
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's role (ClaimRole)")
+	case opts.SessionDSNFile != "" && !filepath.IsAbs(opts.SessionDSNFile):
+		return nil, fmt.Errorf("tmux runtime: session database URL file %q is not an absolute path", opts.SessionDSNFile)
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	case opts.PaneUser != nil && !opts.PaneUser.Whole():
@@ -392,6 +397,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, fmt.Errorf("tmux runtime: resolve the legion binary panes run: %w", err)
 	}
 	paneEnv := PaneUserEnvironment(environ, opts.PaneUser.Account())
+	modelHostsPastTheAirlock(paneEnv, opts.PaneEnv, environ)
 	var providerKeys []string
 	if opts.ProviderEnvDir != "" {
 		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir); err != nil {
@@ -459,12 +465,12 @@ func New(opts Options) (*Runtime, error) {
 		log:                     opts.Log,
 		providerEnvDir:          opts.ProviderEnvDir,
 		providerKeys:            providerKeys,
+		sessionDSNFile:          opts.SessionDSNFile,
 		operatorEnv:             opts.PaneEnv,
 		piConfigFiles:           opts.PiConfigFiles,
 		roleConfigFiles:         opts.RoleConfigFiles,
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
-		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
 		readProc:                os.ReadFile,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},

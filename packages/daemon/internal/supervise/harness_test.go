@@ -294,7 +294,10 @@ type memStore struct {
 	mu         sync.Mutex
 	claims     map[claim.Token]Claim
 	deliveries map[claim.Token]Delivery
-	puts       []Claim
+	// confirmed is the last write of each claim's delivery that held a confirmation, kept after the
+	// delivery's retirement so a test can read what that confirmation credited (lastConfirmed).
+	confirmed map[claim.Token]Delivery
+	puts      []Claim
 	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
 	writes   []string
 	failures map[string]error
@@ -309,6 +312,7 @@ func newMemStore() *memStore {
 	return &memStore{
 		claims:     map[claim.Token]Claim{},
 		deliveries: map[claim.Token]Delivery{},
+		confirmed:  map[claim.Token]Delivery{},
 		failures:   map[string]error{},
 		holds:      map[Hold]claim.Token{},
 	}
@@ -455,6 +459,10 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	} else {
 		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = PhaseCompletion{}, 0, ""
 	}
+	c.PodReplacement = PodReplacementHold{}
+	if stored && held.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = held.PodReplacement
+	}
 	if len(c.WorkAdvance.IDs) > 0 {
 		next, operation, changed, err := c.WorkAdvance.Apply(c.WorkRevision, c.WorkRevisionOp, proposedRevision)
 		if err != nil {
@@ -480,9 +488,45 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 		c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
 	}
+	// So is the message mark the store's own (markMessage), which a write never sets and a move
+	// into retired clears, as the store's putClaim keeps it.
+	c.MessageMarkAt = time.Time{}
+	if stored && c.State != StateRetired {
+		c.MessageMarkAt = held.MessageMarkAt
+	}
 	s.claims[c.Token] = c
 	s.puts = append(s.puts, c)
 	return nil
+}
+
+// markMessage is the store's mark of token's claim for a message that has waited since at, by the
+// rule store.MarkClaimMessageTx keeps, and the mark it answers: the mark it wrote, or else the mark
+// that stands. A retired claim and a token of no claim take none, and at replaces a mark the role
+// has worked past and never an earlier one that stands.
+func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.claims[token]
+	if !ok || c.State == StateRetired {
+		return time.Time{}
+	}
+	if c.MessageMarked() && !(at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart)) {
+		return c.MessageMarkAt
+	}
+	c.MessageMarkAt = at
+	s.claims[token] = c
+	return at
+}
+
+// markMessage is the daemon's mark of m's claim for a message that has waited since at: the store's
+// write of the mark (store.MarkClaimMessage), then, where the store answers a mark, the
+// MessageMarked the daemon posts with that answer once the write has committed.
+func (h *harness) markMessage(m *Machine, at time.Time) {
+	h.t.Helper()
+	token := m.Claim().Token
+	if mark := h.store.markMessage(token, at); !mark.IsZero() {
+		h.mustPostTo(m, MessageMarked{Claim: token, At: mark})
+	}
 }
 
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
@@ -490,6 +534,37 @@ func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 }
 
 func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
+
+func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["HoldPodReplacement"]; err != nil {
+		return false, err
+	}
+	c, found := s.claims[token]
+	if !found || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	s.claims[token] = c
+	return true, nil
+}
+
+func (s *memStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold PodReplacementHold) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["ReleasePodReplacement"]; err != nil {
+		return err
+	}
+	c := s.claims[token]
+	if c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = PodReplacementHold{}
+		s.claims[token] = c
+	}
+	return nil
+}
 
 func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery) error {
 	s.mu.Lock()
@@ -501,6 +576,9 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 		return fmt.Errorf("put delivery %s: no claim %s", d.ID, token)
 	}
 	s.deliveries[token] = d
+	if !d.ConfirmedAt.IsZero() {
+		s.confirmed[token] = d
+	}
 	s.writes = append(s.writes, "put "+d.ID)
 	return nil
 }
@@ -532,7 +610,7 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	switch {
 	// The real store tells the two refusals of a delete that removed no row apart, because its
 	// table is keyed on the claim: nothing stored under the claim is the retirement it has
-	// already made, and a delivery stored under another id is a write that rotated the id and
+	// already made, and a delivery stored under another id is a write of another delivery that
 	// committed after its answer was lost.
 	case !ok:
 		s.mu.Unlock()
@@ -718,6 +796,15 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, ok := s.deliveries[token]
+	return d, ok
+}
+
+// lastConfirmed is the last write of token's delivery that held a confirmation, kept after the
+// delivery's retirement, and false where no such write was made.
+func (s *memStore) lastConfirmed(token claim.Token) (Delivery, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.confirmed[token]
 	return d, ok
 }
 
@@ -1162,13 +1249,16 @@ func (h *harness) promptInTurn() string {
 	return delivery
 }
 
-// outstanding is every prompt of the pending task the machine waits on a result for
-// (Machine.outstanding), read under the machine's lock, since a send's goroutine may be handling
-// its acknowledgement.
+// outstanding is the prompt of the pending task the machine waits on a result for
+// (Machine.outstanding), as its one id or none, read under the machine's lock, since a send's
+// goroutine may be handling its acknowledgement.
 func (h *harness) outstanding() []string {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
-	return h.m.outstanding.ids()
+	if o := h.m.outstanding; o != nil {
+		return []string{o.id}
+	}
+	return nil
 }
 
 func (h *harness) must(ev Event) {
@@ -1395,12 +1485,12 @@ func newGatedConn() *gatedConn {
 	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
 }
 
-func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	g.entered <- deliveryID
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }

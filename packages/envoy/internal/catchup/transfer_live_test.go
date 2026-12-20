@@ -207,24 +207,27 @@ func (g *gate) putFollowing(key native.Transfer, followed []string) native.Trans
 }
 
 // register registers the context of index index of the row's session, accepting betaTopic and
-// asking start when it is not nil, and returns the context and the answer.
-func (g *gate) register(index int, start *uint64) (*contextClient, listenerwire.CatchupRegisterAnswer) {
+// asking start when it is not nil, as a library does (contextClient.admit): a new context's
+// challenge is acknowledged before its registration commits. It returns the context and the last
+// answer.
+func (g *gate) register(index int, start *uint64) (*contextClient, registrationReply) {
 	g.t.Helper()
 	c := g.r.contextOf(1, g.sid, index)
 	request := c.registerRequest(betaTopic)
 	request.Start = start
-	return c, c.registerWith(request)
+	answer, _ := c.admit(request)
+	return c, answer
 }
 
 // ordinary fails the row unless answer admits an ordinary registration: no transfer in the answer
 // or the record, whose accepted set is the topic the request asked, and whose start is its own cut.
-func (g *gate) ordinary(c *contextClient, answer listenerwire.CatchupRegisterAnswer) {
+func (g *gate) ordinary(c *contextClient, answer registrationReply) {
 	g.t.Helper()
 	result := admitted(g.t, "the registration", answer)
 	record := c.recordAt(result.Commit.Seq).record
-	if result.Transfer != nil || record.Transfer != nil || record.Kind != listenerwire.CatchupContextRegistration || !slices.Equal(record.Topics, []string{betaTopic}) {
-		g.t.Errorf("the registration answered the transfer %+v and stored a %s with the transfer %+v and the topics %v, want an ordinary registration of %s",
-			result.Transfer, record.Kind, record.Transfer, record.Topics, betaTopic)
+	topics := g.r.headTopics(c.sid, c.ctx, record.Follows)
+	if result.Transfer != nil || record.Registration.Transfer != nil || record.Change.Kind != listenerwire.CatchupChangeRegistration || !slices.Equal(topics, []string{betaTopic}) {
+		g.t.Errorf("the registration answered transfer %+v and stored %+v with topics %v, want ordinary beta registration", result.Transfer, record, topics)
 	}
 }
 
@@ -232,24 +235,24 @@ func (g *gate) ordinary(c *contextClient, answer listenerwire.CatchupRegisterAns
 // carry the head's activation member, the key's transfer id, start and floor_unknown, whatever the
 // request asked, and the record follows the subjects of the transfer's topic keys,
 // transferFollowed.
-func (g *gate) activation(c *contextClient, answer listenerwire.CatchupRegisterAnswer, key native.Transfer) listenerwire.CatchupRegisterResult {
+func (g *gate) activation(c *contextClient, answer registrationReply, key native.Transfer) listenerwire.CatchupRegisterResult {
 	g.t.Helper()
 	result := admitted(g.t, "the activation", answer)
 	want := listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()}
 	record := c.recordAt(result.Commit.Seq).record
-	if !reflect.DeepEqual(result.Transfer, &want) || !reflect.DeepEqual(record.Transfer, &want) {
-		g.t.Errorf("the activation answered the transfer %+v and stored %+v, want the key's %+v", result.Transfer, record.Transfer, want)
+	if !reflect.DeepEqual(result.Transfer, &want) || !reflect.DeepEqual(record.Registration.Transfer, &want) {
+		g.t.Errorf("the activation answered the transfer %+v and stored %+v, want the key's %+v", result.Transfer, record.Registration.Transfer, want)
 	}
-	if followed := slices.Sorted(slices.Values(transferFollowed)); !slices.Equal(record.Topics, followed) {
-		g.t.Errorf("the activation follows %v, want the subjects of the transfer's topic keys %v", record.Topics, followed)
+	if followed, actual := slices.Sorted(slices.Values(transferFollowed)), g.r.headTopics(c.sid, c.ctx, record.Follows); !slices.Equal(actual, followed) {
+		g.t.Errorf("the activation follows %v, want the subjects of the transfer's topic keys %v", actual, followed)
 	}
 	return result
 }
 
 // refused fails the row unless answer is code with its retry, and the context holds no record.
-func (g *gate) refused(c *contextClient, answer listenerwire.CatchupRegisterAnswer, code listenerwire.CatchupRefusalCode) {
+func (g *gate) refused(c *contextClient, answer registrationReply, code listenerwire.CatchupRefusalCode) {
 	g.t.Helper()
-	if answer.Refusal == nil || answer.Refusal.Code != code || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+	if answer.Refusal == nil || answer.Refusal.Refused != string(code) || answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
 		raw, _ := json.Marshal(answer)
 		g.t.Errorf("the registration was answered %s, want %s with retry_after_ms %d", raw, code, listenerwire.CatchupUnavailableRetryAfterMs)
 	}
@@ -346,7 +349,7 @@ var gateRows = []gateRow{
 		key.Commit.Topics = topicDigests(g.t, subjects[:native.TransferMaxTopics])
 		g.putFollowing(key, subjects)
 		c, answer := g.register(0, nil)
-		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTooManyTopics || answer.Refusal.RetryAfterMs != nil {
+		if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTooManyTopics || answer.Refusal.RetryAfterMs != 0 {
 			raw, _ := json.Marshal(answer)
 			g.t.Errorf("the activation of a transfer whose topic keys name %d subjects was answered %s, want too_many_topics", len(subjects), raw)
 		}

@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -92,7 +91,7 @@ func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 func TestDeploysByGeneration(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	github, proofs := startGenerationGitHub(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
 		"DISPATCH_APP_CLIENT_ID":   "Iv1.deployse2e",

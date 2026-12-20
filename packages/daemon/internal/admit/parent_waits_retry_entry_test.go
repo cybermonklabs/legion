@@ -14,10 +14,10 @@ import (
 )
 
 // TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore: the task of a retry is
-// kept on the entry it was given for (record.PhaseRow.Given, GivenFor) and no longer. The
-// implementer is retried on entry 3, completes implementing, and the tester's failure raises its
-// entry 4 with the work of that failure. When a child then opens with the implementer in the
-// middle of entry 4, the admission pass holds entry 4's work, not the task of the retry of
+// kept on the run of the entry it was given for (record.RunEntry.Given, record.Run.GivenFor) and no
+// longer. The implementer is retried on entry 3, completes implementing, and the tester's failure
+// raises its entry 4 with the work of that failure. When a child then opens with the implementer in
+// the middle of entry 4, the admission pass holds entry 4's work, not the task of the retry of
 // entry 3, and the return starts implementing on it (dispatch://INFRA-3320 R9 and R12).
 func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *testing.T) {
 	t.Parallel()
@@ -26,8 +26,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	token := pwRoleToken(t, spParent, claim.RoleImplementer)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token, Entry: 3,
-		EntryTask: pwTask(spParent, phase.Implementing), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 	pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 		Reason: "the launch budget ran out"})
 	pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,

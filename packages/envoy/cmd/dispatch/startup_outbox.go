@@ -58,10 +58,10 @@ func (startup *startupState) startOutbox() {
 		}
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
-		deps.Publishes = startup.publishes
 		deps.Metrics = met
 		outboxPublisher = outbox.New(deps)
 		outboxStopped = make(chan struct{})
+		// Held duty.
 		go func() {
 			defer close(outboxStopped)
 			outboxPublisher.Run(ctx)

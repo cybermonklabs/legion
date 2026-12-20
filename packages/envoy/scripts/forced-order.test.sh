@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
-# Each refusal case requires a non-zero exit and its own message, with nothing printed past the
-# refusal. A stand-in that fails earlier must fail each refusal case. The summary and
-# interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
+# packages/envoy/scripts/forced-order.test.sh: twelve cases for refusals, events, verdicts and the
+# preparation forced-order-prepare.sh makes. Each refusal case requires a non-zero exit and its own
+# message, with nothing printed past the refusal. A stand-in that fails earlier must fail each
+# refusal case. The summary and interleaved cases use a temporary Go module. Needs
+# internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -14,7 +15,7 @@ failed=0
 early="$out/early-failure.sh"
 cat >"$early" <<'EOF'
 #!/usr/bin/env bash
-echo "forced-order.sh: go mod download could not fetch github.com/nats-io/nats-server/v2@v2.15.1" >&2
+echo "forced-order.sh: go mod download could not fetch github.com/nats-io/nats-server/v2@v2.15.4" >&2
 exit 1
 EOF
 chmod +x "$early"
@@ -83,7 +84,7 @@ refused c-empty "forced-order.sh: -C '' names no module directory" \
 # $TMPDIR would otherwise take it in, and the script would refuse that workspace instead.
 mkdir -p "$out/replacing-module/fork"
 printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$out/replacing-module/fork/go.mod"
-printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n\nreplace github.com/nats-io/nats-server/v2 => ./fork\n' \
+printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => ./fork\n' \
   >"$out/replacing-module/go.mod"
 GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./fork' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-module" .
@@ -100,11 +101,41 @@ GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
   'replaces 1 module(s) with a directory, which the copy of it cannot carry' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-workspace" .
 
+# The preparation run alone, as a caller other than forced-order.sh runs it. On packages/envoy it
+# writes go.env and go.flags, and a go command given them resolves nats-server to the hooked copy
+# under -out. On the module that replaces nats-server it refuses: one line and exit 2, which a
+# run that fails for another reason does not give, and no go.env.
+prepared="$out/prepared"
+status=0
+"$here/forced-order-prepare.sh" -out "$prepared" >"$out/prepare.log" 2>&1 || status=$?
+replacement=""
+if [ "$status" -eq 0 ] && [ -f "$prepared/go.env" ] && [ -f "$prepared/go.flags" ]; then
+  mapfile -t prepared_env <"$prepared/go.env"
+  mapfile -t prepared_flags <"$prepared/go.flags"
+  replacement="$(env "${prepared_env[@]}" go -C "$envoy" list ${prepared_flags[@]+"${prepared_flags[@]}"} -m \
+    -f '{{with .Replace}}{{.Path}}{{end}}' github.com/nats-io/nats-server/v2 2>>"$out/prepare.log")" ||
+    replacement=""
+fi
+refusal=0
+GOWORK=off "$here/forced-order-prepare.sh" -C "$out/replacing-module" -out "$out/prepare-refused" \
+  >"$out/prepare-refused.log" 2>&1 || refusal=$?
+if [ "$status" -eq 0 ] && [ -n "$replacement" ] && [[ $replacement == "$(cd "$prepared" && pwd)"/* ]] &&
+  [ -f "$replacement/server/zz_measure.go" ] && ! grep -qE '^-(tags|race)([=[:space:]]|$)' "$prepared/go.flags" &&
+  [ "$refusal" -eq 2 ] && [ "$(wc -l <"$out/prepare-refused.log")" -eq 1 ] &&
+  grep -q '^forced-order-prepare\.sh: .* replaces github\.com/nats-io/nats-server/v2 with \./fork: ' "$out/prepare-refused.log" &&
+  [ ! -e "$out/prepare-refused/go.env" ]; then
+  echo "PASS prepare: go.env and go.flags lead go to the hooked copy, and a refusal exits 2 with one line"
+else
+  echo "FAIL prepare: exit $status, nats-server replaced by \"$replacement\"; the refusal's exit $refusal"
+  cat "$out/prepare.log" "$out/prepare-refused.log"
+  failed=$((failed + 1))
+fi
+
 # The failing fixture prints a line shaped like a package's `ok` line.
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
 fixture="$out/summary-module"
 mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
-printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n' >"$fixture/go.mod"
+printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$fixture/go.mod"
 cat >"$fixture/mixed/summary_test.go" <<'EOF'
 package mixed
 
@@ -247,5 +278,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+echo "forced-order.test.sh: $failed failed of 12"
 [ "$failed" -eq 0 ]

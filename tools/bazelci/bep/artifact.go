@@ -21,22 +21,12 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The invocation's two directories. One invocation, one bazel build, test or run command, makes
-// a results directory and a cache directory, which Bundle writes at the paths its caller gives:
-//
-//   - results: manifest.json; bep.json and execution-log.binpb.zst, the invocation's two native
-//     files unchanged; and testlogs/d000001/, testlogs/d000002/, ..., the reports the build events
-//     reference and the testlogs directories that hold them;
-//   - cache: invocation-id.txt, the manifest's Bazel UUID and a newline, and bazel-new/ac/ and
-//     bazel-new/cas/, the job's disk cache. It holds no result metadata and no report; the results
-//     hold no cache blob.
-//
-// Bundle writes one invocation and uploads nothing. Its caller places the two directories at
-// <invocation>/ under the job's two transport roots, which the job uploads as
-// bazel-results-<job>-<attempt> and bazel-cache-<job>-<attempt>. Every path a manifest names is
-// relative to the invocation's results directory.
+// Captured results directories hold manifest.json, the invocation's unchanged bep.json and
+// execution-log.binpb.zst, and testlogs/d000001/, testlogs/d000002/, ... with copied reports.
+// Every path a manifest names is relative to its results directory. ReadArtifact validates
+// this historical format; ReadInvocation also accepts native files without a manifest.
 
-// SchemaVersion is the version of manifest.json this package writes and reads.
+// SchemaVersion is the version of manifest.json this package reads.
 const SchemaVersion = 1
 
 // Manifest is results/manifest.json.
@@ -50,9 +40,8 @@ type Manifest struct {
 	Results []ResultReports `json:"results"`
 }
 
-// Origin says where the invocation ran. The uploader checks the repository, run and attempt
-// against GitHub's API rather than taking them from here; BazelUUID is the invocation's
-// BuildStarted.uuid.
+// Origin records where the captured invocation ran. BazelUUID is its BuildStarted.uuid.
+// These fields do not authenticate the repository, run or attempt.
 type Origin struct {
 	Repository string `json:"repository"`
 	HeadSHA    string `json:"head_sha"`

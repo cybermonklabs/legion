@@ -77,10 +77,6 @@ type intakeRig struct {
 	// production's intakeStopBudget, and a budget below 0 gives the handlers up the moment the
 	// stop begins.
 	stopBudget time.Duration
-	// counts is where each intake the rig starts from here on counts its acknowledgements
-	// (NewIntake's counts): nil, counting nothing, unless a test that reads them sets it before it
-	// starts one.
-	counts *delivery.IntakeCounts
 	// barred, when set, runs once quiet's barrier on settingsKey has queued a barrier on each
 	// configured project's runner, before quiet waits for them (drainedAll). The rig's own test
 	// (TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead) lets work it holds on a runner go
@@ -534,7 +530,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, r.counts)
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{})
 	intake.clock = source
 	// No hand-back of the test's own (intakeRun.handBackAfter) until set gives one.
 	intake.handBackAfter = nil
@@ -3645,8 +3641,13 @@ func (r *intakeRig) requireReadsServed(project string, daemons ...*fakeDaemon) {
 	for _, daemon := range daemons {
 		served += daemon.served()
 	}
-	if recorded := len(wholeReadsOf(r.t, r.database, project)); served != recorded {
+	recorded := len(wholeReadsOf(r.t, r.database, project))
+	switch {
+	case served > recorded:
 		r.t.Errorf("the daemons of %s served %d reads and the intake recorded %d whole reads of it, want one read served for each read recorded: a read reached its daemon twice, or one was made and not recorded",
+			project, served, recorded)
+	case served < recorded:
+		r.t.Errorf("the daemons of %s served %d reads and the intake recorded %d whole reads of it, want one read served for each read recorded: a read was recorded that ended before its daemon took it, at the client's window or at a refused connection",
 			project, served, recorded)
 	}
 }
@@ -4072,11 +4073,7 @@ func TestOnlyAGoodWholeReadClearsTheHolderOfTheOwedRead(t *testing.T) {
 func TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes(t *testing.T) {
 	t.Parallel()
 	const failures = stateMaxHolds + 1
-	// window is the client's window in the rig (windowed): a guard for the good starting read,
-	// which must not hang, since a stalled read ends at its stall.
-	const window = 200 * time.Millisecond
 	rig := newIntakeRig(t)
-	rig.windowed(window)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // movedStreamURL and movedDaemonURL stand in for the daemon's own addresses after it moved:
@@ -190,6 +191,51 @@ func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod
 	}
 }
 
+// The relaunch of a role whose launcher dials the stream the daemon moved from stops the process
+// before its start (the supervisor's stopsFirst). That stop is refused at once, naming the moved
+// stream, with nothing sent and the claim kept in the watch: the launcher never reaches this
+// daemon, and one whose connection is gone keeps its child. The relaunch goes on to its Resume,
+// which replaces the pod, and the role's next generation runs in the new one.
+func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePod(t *testing.T) {
+	t.Parallel()
+	// BootTimeout is the bound the refusal is measured against: the refusal makes no wait, while a
+	// stop waiting for a launcher that never connects takes a boot timeout and the termination grace.
+	g := newRig(t, nil, withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	tester := workerSpec(t)
+	testerLoc := g.spawn(tester)
+	r2 := secondRuntime(t, g, moveStream)()
+	readopt(t, g.ctx, r2, testerLoc)
+	stops := stopsSent(g, workerToken)
+
+	began := time.Now()
+	err := r2.Suspend(g.ctx, testerLoc)
+	took := time.Since(began)
+	if moved := (movedAddress{connectFlag, testOptions().StreamURL, movedStreamURL}).String(); err == nil || !strings.Contains(err.Error(), moved) {
+		t.Fatalf("the relaunch's stop of the tester = %v after %s, want a refusal naming %q", err, took, moved)
+	}
+	if took >= g.opts.BootTimeout {
+		t.Fatalf("the relaunch's stop of the tester took %s, want its refusal before the boot timeout %s", took, g.opts.BootTimeout)
+	}
+	if watched, ok := r2.recorded(workerToken); !ok || watched.Incarnation != testerLoc.Incarnation {
+		t.Fatalf("the refused stop left the watch holding %+v (%t), want the tester's process %s still in it", watched, ok, testerLoc.Incarnation)
+	}
+	if got := stopsSent(g, workerToken); got != stops {
+		t.Fatalf("%d stops sent, want the %d before the relaunch: no launcher reaches this daemon", got, stops)
+	}
+
+	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+	newTester, err := r2.Resume(g.ctx, &testerLoc, tester)
+	if err != nil {
+		t.Fatalf("Resume the tester after its refused stop: %v", err)
+	}
+	if newTester.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
+		t.Fatalf("Resume kept the pod %s; the pod dialing the moved stream was not replaced", testerLoc.Sandbox.PodUID)
+	}
+	if obs, err := r2.Probe(g.ctx, newTester); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("Probe the replaced pod's tester: %+v, %v; want Alive", obs, err)
+	}
+}
+
 // A daemon whose API moved while its worker stream stayed put leaves every role it re-adopts
 // dialling the stream it still listens on, and running a generation told a LEGION_DAEMON_URL that
 // no longer reaches it, so the agent's every call to the daemon's API fails. The Sandbox's record of
@@ -328,7 +374,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 // runtime's making holding no such projection fails the test, there being nothing to read.
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
 			continue
@@ -376,7 +422,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q and nothing else", held, staticDirs)
 	}
@@ -502,7 +548,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	project := func(spec *corev1.PodSpec) {
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
-				if volume.Name == roleVolume(ghVolume, role) && volume.Secret != nil {
+				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
 					spec.Volumes[i].Secret.Items = slices.Clone(items)
 				}
 			}
@@ -523,7 +569,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	g.update(g.pod(name), func(pod *corev1.Pod) { project(&pod.Spec) })
 	holds := func(spec corev1.PodSpec) bool {
 		for _, volume := range spec.Volumes {
-			if volume.Name == roleVolume(ghVolume, claim.RoleTester) && volume.Secret != nil {
+			if volume.Name == roleVolume(claim.SlotVolumeGH, claim.RoleTester) && volume.Secret != nil {
 				return slices.Equal(volume.Secret.Items, items)
 			}
 		}
@@ -553,7 +599,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
 	projectARepositoryDirectory(t, g, g.r, testerLoc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	projected := slices.Sorted(slices.Values(append(slices.Clone(staticDirs), repositoryDirectory)))
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(projected...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q", held, projected)
@@ -637,13 +683,13 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 	served := servesOneOf(listed)
 	renames := ghrepo.MustRenames(smokeRename)
 	installed := appauth.NewInstalled()
-	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, nil, nil)
+	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, claimsOfListed(listed), nil)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		if _, err := credential(context.Background(), role, recordedSmoke); err != nil {
+		if _, err := credential(context.Background(), "", role, recordedSmoke); err != nil {
 			t.Fatalf("the %s's bundle: %v", role, err)
 		}
 	}
-	return appauth.GitHubDirs(served, renames, installed, nil, appauth.Roles, recordedSmoke)
+	return appauth.GitHubDirs(served, renames, installed, nil, listed, appauth.Roles, recordedSmoke)
 }
 
 // A pod created before this change, whose gh volume projects one directory for each owner the
@@ -687,7 +733,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	pod := g.pod(loc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
@@ -928,7 +974,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 					corev1.VolumeProjection{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
 					}}}})
-			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, agentSecretsKeyVolume):
+			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, claim.SlotVolumeAgentSecretsKey):
 				volume.EmptyDir.SizeLimit = nil
 			}
 		}

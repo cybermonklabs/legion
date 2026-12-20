@@ -69,6 +69,14 @@ type rig struct {
 	js       jetstream.JetStream
 	// queued records each answer on queuedReplies, in arrival order.
 	queued *recorder[queuedAnswer]
+	// replicas is every replica the rig started, shared by each rig on makes of it.
+	replicas *replicaSet
+}
+
+// replicaSet is the replicas a rig started, in the order it started them.
+type replicaSet struct {
+	mu  sync.Mutex
+	all []*replica
 }
 
 // rigConfig is what a rig holds beyond its defaults.
@@ -109,7 +117,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
-	r := &rig{t: t, cluster: cluster, writer: catchuptest.NewWriter(t, cluster), operator: operator, js: js, queued: &recorder[queuedAnswer]{}}
+	r := &rig{t: t, cluster: cluster, writer: catchuptest.NewWriter(t, cluster), operator: operator, js: js, queued: &recorder[queuedAnswer]{}, replicas: &replicaSet{}}
 	if _, err := operator.Subscribe(queuedReplies+".>", func(msg *natsgo.Msg) {
 		body, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](msg.Data)
 		r.queued.add(queuedAnswer{subject: msg.Subject, body: body, err: err})
@@ -122,16 +130,19 @@ func newRig(t *testing.T, config rigConfig) *rig {
 	return r
 }
 
-// replica is one catch-up replica a rig started, whose two connections reach the cluster through a
-// proxy of their own that records every publish they send.
+// replica is one catch-up replica a rig started. Its answering and storage connections reach the
+// cluster through a proxy of their own, and its pinned connection through a second one
+// (Hooks.PinnedURLs); each proxy records every publish its connections send.
 type replica struct {
 	name    string
 	proxy   *testnats.Proxy
+	pinned  *testnats.Proxy
 	service *catchup.Service
 
 	mu sync.Mutex
-	// published is every subject the replica published on so far, in order.
-	published []string
+	// published is every subject the replica published on through proxy so far, and
+	// pinnedPublished every one through pinned, each in order.
+	published, pinnedPublished []string
 }
 
 // replicaConfig is what a replica runs with beyond the cluster's environment.
@@ -142,26 +153,51 @@ type replicaConfig struct {
 	// histories is the replica's reader of the sessions' verified transition histories, a fresh
 	// catchuptest.Histories when nil.
 	histories catchup.ProfileHistory
+	chain     catchup.ChainReader
+	noChain   bool
 	// logger takes the replica's lines, slog.Default() when nil.
 	logger *slog.Logger
 	// env is more of the program's environment, after the rig's.
 	env []string
 }
 
-// start starts a replica named name whose connections reach member through a proxy of their own.
+// start starts a replica named name whose connections reach member through proxies of their own.
 func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	r.t.Helper()
 	proxy := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	pinned := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	config.hooks.PinnedURLs = []string{pinned.URL()}
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
 	service := catchuptest.StartWith(r.t, r.cluster, func(c *catchup.Config) {
 		c.Now = config.now
 		c.Logger = config.logger
+		if config.chain != nil {
+			c.Chain = config.chain
+		}
+		if config.noChain {
+			c.Chain = nil
+		}
 		if config.histories != nil {
 			c.ProfileHistory = config.histories
 		}
 		catchup.SetHooks(c, config.hooks)
 	}, env...)
-	return &replica{name: name, proxy: proxy, service: service}
+	p := &replica{name: name, proxy: proxy, pinned: pinned, service: service}
+	r.replicas.mu.Lock()
+	r.replicas.all = append(r.replicas.all, p)
+	r.replicas.mu.Unlock()
+	return p
+}
+
+// proxies is both proxies of every replica the rig started.
+func (r *rig) proxies() []*testnats.Proxy {
+	r.replicas.mu.Lock()
+	defer r.replicas.mu.Unlock()
+	var proxies []*testnats.Proxy
+	for _, p := range r.replicas.all {
+		proxies = append(proxies, p.proxy, p.pinned)
+	}
+	return proxies
 }
 
 // on is r for the subtest t: its waits fail t, and its writer is a connection of t's own.
@@ -173,7 +209,8 @@ func (r *rig) on(t *testing.T) *rig {
 	return &sub
 }
 
-// subjects is every subject the replica published on so far, in the order its proxy read them.
+// subjects is every subject the replica published on its answering and storage connections so far,
+// in the order its proxy read them.
 func (p *replica) subjects(t *testing.T) []string {
 	t.Helper()
 	p.mu.Lock()
@@ -182,11 +219,22 @@ func (p *replica) subjects(t *testing.T) []string {
 	return slices.Clone(p.published)
 }
 
-// count counts the publishes of subject among the replica's subjects so far.
+// pinnedSubjects is every subject the replica published on its pinned connection so far, in the
+// order its proxy read them.
+func (p *replica) pinnedSubjects(t *testing.T) []string {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pinnedPublished = append(p.pinnedPublished, p.pinned.TakeSubjects(t)...)
+	return slices.Clone(p.pinnedPublished)
+}
+
+// count counts the publishes of subject among the replica's subjects so far, on all its
+// connections.
 func (p *replica) count(t *testing.T, subject string) int {
 	t.Helper()
 	n := 0
-	for _, published := range p.subjects(t) {
+	for _, published := range slices.Concat(p.subjects(t), p.pinnedSubjects(t)) {
 		if published == subject {
 			n++
 		}
@@ -199,7 +247,7 @@ func (p *replica) count(t *testing.T, subject string) int {
 func (r *rig) queue(sid, ctx string, request listenerwire.CatchupCatchupRequest) string {
 	r.t.Helper()
 	reply := queuedReplies + "." + request.RequestID
-	r.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{SessionID: sid, ContextID: ctx, Request: request, ReplySubject: reply, ReceivedAt: time.Now()})
+	r.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{SessionID: sid, ContextID: ctx, Request: &request, ReplySubject: reply, ReceivedAt: time.Now()})
 	return reply
 }
 
@@ -222,6 +270,15 @@ func (r *rig) register(sid, ctx string, topics ...string) uint64 {
 		TailSeq:         r.writer.MailboxTail(),
 		TailAt:          time.Now(),
 	})
+}
+
+func (r *rig) registerContext(sid string, topics ...string) (string, uint64) {
+	r.t.Helper()
+	cid, err := native.ContextID(sid, "person", false, []string{catchuptest.CopyProject})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return cid, r.register(sid, cid, topics...)
 }
 
 // queuedAnswerOf waits for the answer to the queued request requestID.
@@ -411,6 +468,7 @@ type delivery struct {
 	requestID string
 	frame     native.Frame
 	answer    listenerwire.CatchupCatchupAnswer
+	inherited listenerwire.CatchupInheritedAnswer
 	err       error
 }
 
@@ -464,6 +522,10 @@ func (r *rig) clientOf(member int, sid, ctx string) *client {
 // read is msg as a delivery: an answer when it came on an attempt's reply subject, else a frame.
 func (c *client) read(msg *natsgo.Msg) delivery {
 	if requestID, ok := strings.CutPrefix(msg.Subject, c.catchups+"."); ok {
+		if id, inherited := strings.CutPrefix(requestID, "inherited."); inherited {
+			answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](msg.Data)
+			return delivery{msg: msg, requestID: id, inherited: answer, err: err}
+		}
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](msg.Data)
 		return delivery{msg: msg, requestID: requestID, answer: answer, err: err}
 	}

@@ -16,6 +16,7 @@ import (
 // `m.held.Pause = 0` undone): the resume's event drops the hold as the ended pause's, and the
 // claim runs on, idle, at its turn's end.
 func TestASuspensionThatHoldsTakesOverAPausesHeldStopAndKeepsItThroughTheResume(t *testing.T) {
+	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController} {
 		t.Run(string(by), func(t *testing.T) {
 			h, flag, stops := pauseHarness(t, queuedClaim())
@@ -61,6 +62,7 @@ func TestASuspensionThatHoldsTakesOverAPausesHeldStopAndKeepsItThroughTheResume(
 // The negative control is the gate's pause check undone (reserveWake's `pauseHolds` branch): the
 // operator's resume starts the agent while the project is paused.
 func TestAClaimWhoseOperatorsHoldIsLiftedWhileThePauseStandsDoesNotStart(t *testing.T) {
+	t.Parallel()
 	c := wakeClaim(testToken, StateSuspended)
 	c.SuspendedBy = SuspendedByReleased
 	h, flag, stops := pauseHarness(t, c, pacedDeps(wakeRate))

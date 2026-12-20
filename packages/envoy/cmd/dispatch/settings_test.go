@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -286,8 +287,9 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
 	t.Helper()
-	var logged cmdtest.LockedBuffer
-	restore := logtest.Swap(t, slog.NewJSONHandler(&logged, nil))
+	logged := &logtest.Recorder{}
+	restore := logtest.Swap(t, logged)
+	slog.Info("unrelated background record")
 	boot, err := resolveBootConfig(env)
 	restore()
 	if err != nil || boot.RUM != nil {
@@ -296,26 +298,53 @@ func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string
 	if rumShell(t, boot) != rumShellHTML {
 		t.Error("the dashboard must serve the original shell with RUM disabled")
 	}
-	output := logged.String()
+	records := logged.Records()
 	for name, value := range values {
-		if value := strings.TrimSpace(value); value != "" && strings.Contains(output, value) {
-			t.Errorf("startup warning exposed the value of %s", name)
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		for _, record := range records {
+			if strings.Contains(record.Message, value) {
+				t.Errorf("startup warning exposed the value of %s", name)
+			}
+			record.Attrs(func(attribute slog.Attr) bool {
+				if strings.Contains(attribute.Key, value) || strings.Contains(attribute.Value.Resolve().String(), value) {
+					t.Errorf("startup warning exposed the value of %s", name)
+				}
+				return true
+			})
 		}
 	}
-	lines := logtest.JSONLines(t, output)
+	var warnings []slog.Record
+	for _, record := range records {
+		if record.Message == "dispatch: browser RUM disabled" {
+			warnings = append(warnings, record)
+		}
+	}
 	if len(missing) == 0 && unsupported == "" {
-		if len(lines) != 0 {
+		if len(warnings) != 0 {
 			t.Error("boot logged a warning with no RUM settings or override")
 		}
 		return
 	}
-	if len(lines) != 1 || lines[0][slog.LevelKey] != slog.LevelWarn.String() {
-		t.Fatalf("boot logged %d lines, want one warning", len(lines))
+	if len(warnings) != 1 || warnings[0].Level != slog.LevelWarn {
+		t.Fatalf("boot logged %d RUM records, want one warning", len(warnings))
 	}
-	if got, _ := lines[0]["missing"].(string); got != strings.Join(missing, ", ") {
+	var loggedMissing, loggedUnsupported string
+	warnings[0].Attrs(func(attribute slog.Attr) bool {
+		switch attribute.Key {
+		case "missing":
+			loggedMissing = attribute.Value.String()
+		case "unsupported":
+			loggedUnsupported = attribute.Value.String()
+		}
+		return true
+	})
+	if loggedMissing != strings.Join(missing, ", ") {
 		t.Errorf("the warning did not list exactly these missing settings: %v", missing)
 	}
-	if got, _ := lines[0]["unsupported"].(string); got != unsupported {
+	if loggedUnsupported != unsupported {
 		t.Errorf("the warning did not identify the unsupported setting %q", unsupported)
 	}
 }
@@ -455,16 +484,22 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
 // and the request identity main builds for boot (requestIdentityFor) filled in, so a request
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
-// document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// case's requests record people (dev sign-in, a pool sign-in, header identity). The signing key
+// is testSigningKey and the session store holds every session at generation 0 (currentSessions)
+// unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
+// case that gives no document service (built.Docs) gets one over the router's store, event broker,
+// identity and server URL, which is shut down once t ends.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
-	built.SigningKey = testSigningKey
-	if built.People == nil {
-		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
+	if built.SigningKey.Empty() {
+		built.SigningKey = testSigningKey
 	}
-	built.Sessions = currentSessions{}
+	if built.People == nil {
+		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
+	}
+	if built.Sessions == nil {
+		built.Sessions = currentSessions{}
+	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
@@ -487,7 +522,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 // test can date a confirmation back in SQL (ageConfirmation): the store dates every confirmation
 // by the database's clock.
 type testPeople struct {
-	*store.PgPeopleStore
+	*peoplestore.PgPeopleStore
 	pool *store.Pool
 }
 
@@ -496,7 +531,7 @@ type testPeople struct {
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	return testPeople{PgPeopleStore: store.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
 }
 
 // currentSessions is a session store holding every login's session at generation 0, as a fresh
@@ -736,17 +771,17 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
-// plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
-// stages for the next version, into a document that holds none, unless
-// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
-// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
-// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// plan_role, a document that puts a check block carrying ci_repo and a check block that names
+// branches, each of which its manifest stages for the next version, into a document that holds
+// none, unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
+// so that it runs beside the other tests: it reads no process
 // environment and no log.
 //
-// A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
-// two elements it stages. The check keeps the rules of a check CI proves (ci_check set, no run, no
-// when but the default before_merge, and a negative control), so the setting alone decides the
+// A subprocess runs the shipped manifest alone, so this test writes three elements the shipped
+// manifest stages that stand in a document by themselves: plan_role, check's ci_repo and a check's
+// branches. The check carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run,
+// no when but the default before_merge, and a negative control), so the setting alone decides the
 // answer. It moves to the next staged element at the version that makes them creatable. The hook
 // on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
 // creates the decision block and plan_task's merges, so each process, with the setting or without
@@ -762,6 +797,13 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
 		{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
+	}
+	verification, err := json.Marshal(map[string]string{
+		"name":    "verification.md",
+		"content": ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, run := range []struct {
 		env     map[string]string
@@ -793,6 +835,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 			}
 		}
+		process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), run.status)
 		for _, document := range created {
 			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
 			if err != nil {
@@ -842,24 +885,27 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
 	}
 	// The grant is recorded as an operator's grant is: one project.access_changed of
-	// change owner on STRAY, by the fallback's system actor, and the server's record of
-	// it, naming no previous owner and the operator as the owner it left.
+	// change owner on STRAY, by the fallback's system actor, carrying STRAY's visibility and the
+	// delivery-rank revision STRAY holds, and the server's record of it, naming no previous owner
+	// and the operator as the owner it left.
 	var appended, records int
+	var revision int64
 	var actor, payload, recordOwner string
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(max(e.actor->>'kind') || ':' || max(e.actor->>'id'), '<none>'),
 			coalesce(max(e.payload::text), '<none>'), count(c.event_id),
-			coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>')
+			coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>'),
+			`+store.ProjectRankRevisionOf("'STRAY'")+`
 		from events e left join project_access_changes c on c.event_id = e.id
 		where e.project_key = 'STRAY' and e.type = 'project.access_changed'
-	`).Scan(&appended, &actor, &payload, &records, &recordOwner); err != nil {
+	`).Scan(&appended, &actor, &payload, &records, &recordOwner, &revision); err != nil {
 		t.Fatalf("read STRAY's access events: %v", err)
 	}
-	if appended != 1 || records != 1 || actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" ||
-		payload != `{"change": "owner", "project": "STRAY"}` || recordOwner != "|operator@example.com" {
+	if want := fmt.Sprintf(`{"change": "owner", "project": "STRAY", "visibility": "public", "rank_revision": %d}`, revision); appended != 1 || records != 1 ||
+		actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" || payload != want || recordOwner != "|operator@example.com" {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
-			"system:DISPATCH_PROJECT_OWNER_FALLBACK and one record naming no previous owner and the operator",
-			appended, actor, payload, records, recordOwner)
+			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
+			appended, actor, payload, records, recordOwner, want)
 	}
 }
 
@@ -894,8 +940,8 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each one distinct, are each
-// found on the dependencies the service is built from.
+// (newDocumentService, through documentDeps): boot's seven values, each duration and count of
+// them distinct and each flag set, are each found on the dependencies the service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{

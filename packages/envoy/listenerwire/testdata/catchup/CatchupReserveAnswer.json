@@ -1,5 +1,5 @@
 {
-  "description": "A reservation's answer: whether it charges the sender's budget, with the instance a counted reservation's settle names, or a refusal: unavailable with the reason sender_rate_limited and the wait until the sender's empty budget holds one message again, or unavailable.",
+  "description": "A reservation's answer: whether it charges the sender's budget, with the instance a counted reservation's settle names, or a refusal: unavailable with the reason sender_rate_limited and the wait until the sender's empty budget holds one message again, unavailable, or transfer_pending for a sender whose verified profile is legacy.",
   "type": "CatchupReserveAnswer",
   "valid": [
     {
@@ -13,6 +13,10 @@
     {
       "name": "unavailable, sender_rate_limited",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"sender_rate_limited\"}}"
+    },
+    {
+      "name": "transfer_pending for a legacy sender",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\",\"retry_after_ms\":1000}}"
     },
     {
       "name": "unavailable",

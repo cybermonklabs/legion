@@ -58,7 +58,9 @@ go_test(
         "workspace_fold_test.go",
         "workspace_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":oidc"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/oidc/oidctest",

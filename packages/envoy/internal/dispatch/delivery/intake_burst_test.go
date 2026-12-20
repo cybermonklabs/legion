@@ -33,9 +33,9 @@ func withLatency(latency time.Duration, next http.Handler) http.Handler {
 
 // startIntakesForBurst calls StartIntakes with the arguments every build's StartIntakes takes
 // first, and after them the zero value of any it takes (the settings wake, which leaves the
-// settings read once, and the pushes) but its Attributor, which is the package tests' own with no
-// rename pair (unrenamed): the intake reads every repository through it, so a nil one fails the
-// first pull request. The call through reflect keeps the file compiling against either signature.
+// settings read once, and the pushes) but its Attributor, one NewAttributor builds: the intake
+// reads every repository through it, so a nil one fails the first pull request. The call through
+// reflect keeps the file compiling against either signature.
 func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string) (*bus.Client, error), args ...any) func() {
 	t.Helper()
 	start := reflect.ValueOf(StartIntakes)
@@ -43,7 +43,7 @@ func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string
 	for _, arg := range args {
 		in = append(in, reflect.ValueOf(arg))
 	}
-	attributor := reflect.ValueOf(unrenamed())
+	attributor := reflect.ValueOf(NewAttributor())
 	for i := len(in); i < start.Type().NumIn(); i++ {
 		if start.Type().In(i) == attributor.Type() {
 			in = append(in, attributor)

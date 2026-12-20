@@ -23,11 +23,11 @@ import (
 
 // plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
 // are steps, with task a running at the place of at (the step whose role runs as at, its retro or
-// its merge), the Dispatch status of at, and pr as the record holds the pull request.
+// its merge), the Dispatch status of at, and pr as the record holds the pull request. The plan is
+// written once the issue is recorded and before the copy of where its rows put it
+// (seedConflictIssueOn), so its one task is a, never today's default beside it.
 func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, steps ...string) *pgxpool.Pool {
 	t.Helper()
-	pool := seedConflictIssue(t, at, PhaseStatus(at), pr)
-	seedStepsPlan(t, pool, "LEGION-208", 1, steps...)
 	place := record.TaskPlace{Kind: record.PlaceRetro}
 	switch at {
 	case phase.Merging:
@@ -43,10 +43,13 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 			t.Fatalf("the steps %v hold no step that runs as %s", steps, at)
 		}
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", place, record.TaskRunning)
+	return seedConflictIssueOn(t, at, PhaseStatus(at), pr, func(pool *pgxpool.Pool) {
+		seedStepsPlan(t, pool, "LEGION-208", 1, steps...)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), place, record.TaskRunning)
+		})
 	})
-	return pool
 }
 
 // A confirmed conflict with main is still recorded during testing, even if required CI has no
@@ -88,7 +91,7 @@ func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
 	}
 
 	applyRefusingNothing(t, pool, readsAfter(2*time.Hour), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: forwardHead,
+		Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass", Commit: forwardHead,
 		HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("after the tester's pass, phase = %s, want retro", got)
@@ -177,7 +180,7 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				}
 
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-					Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: forwardHead})
+					Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: forwardHead})
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 				}
@@ -389,7 +392,7 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after %s the merge-forward messages are %+v, want %+v: where the merge comes next the implementer is asked nothing again", after, got, want)
 		}
-		if told := capNotices(t, pool, "checks-red"); told != 0 {
+		if told := noticeCount(t, pool, "checks-red"); told != 0 {
 			t.Fatalf("after %s the architect has %d checks-red notices, want none", after, told)
 		}
 		if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Role != claim.RoleImplementer || mf.Phase != phase.Implementing {
@@ -408,7 +411,7 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 			// The release starts the retro only in a tree that runs (StartHeldRetro, record.TreeRunning).
 			seedTreeLifecycle(t, pool, "LEGION-208")
 			if tc.child {
-				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 			}
 			confirmsConflict(t, pool, unread)
 			completesImplementingAt(t, pool)
@@ -443,7 +446,7 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 				mf.Why != record.ConflictMergeNext {
 				t.Fatalf("the record's merge forward = %+v, want the merger's ask in merging for the merge that comes next", mf)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 1 {
+			if told := noticeCount(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("the architect has %d checks-red notices, want one", told)
 			}
 			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
@@ -549,7 +552,7 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 		if ask := recordedPR(t, pool, "LEGION-208").MergeForward; ask == nil || !ask.Withdrawn {
 			t.Fatalf("the earlier merge request = %+v, want the implementing request marked withdrawn", ask)
 		}
-		if got := capNotices(t, pool, "checks-red"); got != 0 {
+		if got := noticeCount(t, pool, "checks-red"); got != 0 {
 			t.Fatalf("after the move into testing the architect has %d checks-red notices, want none", got)
 		}
 	})
@@ -574,7 +577,7 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the move into %s the merge-forward messages are %+v, want %+v", tc.next, got, want)
 			}
-			if got := capNotices(t, pool, "checks-red"); got != 0 {
+			if got := noticeCount(t, pool, "checks-red"); got != 0 {
 				t.Fatalf("after the move into %s the architect has %d checks-red notices, want 0", tc.next, got)
 			}
 			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Role != claim.RoleImplementer || mf.Phase != phase.Implementing || !mf.Withdrawn {

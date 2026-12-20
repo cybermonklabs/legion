@@ -77,19 +77,19 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
 // storeArtifact's transaction would make of a file or image upload to target under name, in that
-// transaction's order: a project that does not exist; for an artifact the name or slug finds, an
-// issue's role document's name or slug (fileUnderRoleNameRefusal), then a retired one
-// (readRetiredDocumentRefusal), then one whose kind is not kind; for a new artifact, a name past
-// its bound, a name on an issue that is a decisions document's (decisionsAreNodes), a role
-// document's slug (fileUnderRoleNameRefusal), or a reference key past its bound; and last a first
-// upload naming a token (namesToken), which storeArtifact's one statement of that rule refuses
-// (uploadNoTokenRefusal). A new artifact takes the slug nextArtifactSlug gives it, so a file named
-// verification.md, whose slug is that of the issue's Verification document, is refused here as a
-// file under a role document's name before its object is written. It reads as that transaction
-// reads, so the two refuse alike whenever nothing writes the owner's artifacts between them; the
-// transaction's checks still decide, under the owner's lock. With no refusal it answers the id of
-// the artifact the upload writes a version of, "" for a new one, for the check of the token the
-// upload names (refuseFileBase).
+// transaction's order: a project that does not exist; for an artifact the name or slug finds, a
+// deleted document (artifactDeletedError), an issue's role document's name or slug
+// (fileUnderRoleNameRefusal), then a retired one (readRetiredDocumentRefusal), then one whose kind
+// is not kind; for a new artifact, a name past its bound, a name on an issue that is a decisions
+// document's (decisionsAreNodes), a role document's slug (fileUnderRoleNameRefusal), or a reference
+// key past its bound; and last a first upload naming a token (namesToken), which storeArtifact's
+// one statement of that rule refuses (uploadNoTokenRefusal). A new artifact takes the slug
+// nextArtifactSlug gives it, so a file named verification.md, whose slug is that of the issue's
+// Verification document, is refused here as a file under a role document's name before its object
+// is written. It reads as that transaction reads, so the two refuse alike whenever nothing writes
+// the owner's artifacts between them; the transaction's checks still decide, under the owner's
+// lock. With no refusal it answers the id of the artifact the upload writes a version of, "" for a
+// new one, for the check of the token the upload names (refuseFileBase).
 func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, name, kind string, namesToken bool) (string, error) {
 	pool := s.deps.Store.Pool
 	if target.IssueKey == nil && target.Session == "" {
@@ -101,6 +101,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 	created := false
 	switch {
 	case err == nil:
+		if refusal := artifactDeletedError(artifact); refusal != nil {
+			return "", refusal
+		}
 		if refusal := fileUnderRoleNameRefusal(target, kind, name, &artifact, ""); refusal != nil {
 			return "", refusal
 		}
@@ -347,19 +350,19 @@ func versionNotModified(w http.ResponseWriter, r *http.Request, tag, cacheContro
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the
 // header: the artifact's stored name, with `.md` added where the version is Markdown (markdown) -
 // a document's version, which downloads as its Markdown - and the name ends in no Markdown
-// extension, and with `-v<number>` before the extension of a version older than latest, so it does
-// not take the latest version's name in a folder. A version that stores a file's bytes keeps the
-// name as it is, the version a document holds from before an upload made it one included
-// (serveArtifactVersion). The extension starts at the last `.` after the first byte, so `.env` and
-// `Makefile` take the suffix at their end.
-func versionFilename(name string, markdown bool, number, latest int) string {
+// extension, and with `-v<number>` before the extension of a version a newer version follows
+// (newer), so it does not take the latest version's name in a folder. A version that stores a
+// file's bytes keeps the name as it is, the version a document holds from before an upload made it
+// one included (serveArtifactVersion). The extension starts at the last `.` after the first byte,
+// so `.env` and `Makefile` take the suffix at their end.
+func versionFilename(name string, markdown bool, number int, newer bool) string {
 	hasExtension := func(extension string) bool {
 		return len(name) >= len(extension) && strings.EqualFold(name[len(name)-len(extension):], extension)
 	}
 	if markdown && !hasExtension(".md") && !hasExtension(".markdown") {
 		name += ".md"
 	}
-	if number >= latest {
+	if !newer {
 		return name
 	}
 	suffix := "-v" + strconv.Itoa(number)

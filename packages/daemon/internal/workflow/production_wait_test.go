@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tests of the production check in verifying (D6): it opens at the first fresh read after the
@@ -29,7 +30,7 @@ func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
 	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil)
+		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
 }
@@ -240,7 +241,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 				}
 				rig.now = stored.Entered.Add(time.Second)
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					if err := record.NewStore().PutIssue(t.Context(), tx, issue); err != nil {
+					if err := recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue); err != nil {
 						return err
 					}
 					view, err := rig.engine.closeWait(t.Context(), tx, issue)
@@ -517,7 +518,7 @@ func TestALookIsDeferredWhileARerunOfTheIssueRuns(t *testing.T) {
 	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
 	root := rig.issue(waitRoot)
 	root.Phase, root.Status, root.Generation = phase.Implementing, "in_progress", waitGeneration+1
-	seedIssue(t, rig.pool, root)
+	seedAt(t, rig.pool, root, phase.Implementing)
 	rig.now = wake
 	check := rig.check(waitRoot)
 	rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: check.OpenedAt, WakeAt: wake, Reason: "production runs yesterday's build"})
@@ -554,8 +555,8 @@ func TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun(t *testing.T)
 	}
 }
 
-// In verifying nothing of the issue's pod is deleted: a look's end suspends the tester's claim
-// alone, and the check's close closes that claim alone. Neither queues an IssueSuspend.
+// A look's end in verifying keeps the checking session live. Its ordinary idle release decides
+// the pod, while the check's close closes that claim alone. Neither queues an IssueSuspend.
 func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -563,8 +564,8 @@ func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	wake := rig.now.Add(time.Hour)
 	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
-	if suspended := superviseRequests(t, rig.pool, "suspend"); suspended[waitRoot+"/tester"] != 1 || len(suspended) != 1 {
-		t.Fatalf("suspend rows after the look's end = %v, want the tester's alone", suspended)
+	if suspended := superviseRequests(t, rig.pool, "suspend"); len(suspended) != 0 {
+		t.Fatalf("suspend rows after the look's end = %v, want the checking session kept live", suspended)
 	}
 	rig.lastLook(waitRoot)
 	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
@@ -692,8 +693,8 @@ func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
 	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))

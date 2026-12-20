@@ -3,16 +3,17 @@
 package testnats
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
-
-	"github.com/sjawhar/envoy/internal/nativeaccounts"
 )
 
 // CalloutAuthTimeout is how long a server CalloutConfig describes waits for the auth service's
@@ -217,9 +218,18 @@ func GrantedUsersConfig(users ...StaticUser) string {
 	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    %s\n  ]\n}\n", strings.Join(entries, "\n    "))
 }
 
-// userEntry is one nkey user of a configuration, with its grant (nativeaccounts.UserEntry).
+// userEntry is one nkey user of a configuration, with its grant.
 func userEntry(nkey string, publish, subscribe []string) string {
-	return nativeaccounts.UserEntry(nkey, publish, subscribe)
+	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }",
+		nkey, quoted(publish), quoted(subscribe))
+}
+
+func quoted(subjects []string) string {
+	out := make([]string, len(subjects))
+	for index, subject := range subjects {
+		out[index] = fmt.Sprintf("%q", subject)
+	}
+	return strings.Join(out, ", ")
 }
 
 // StartWithCallout runs, in this process, the server CalloutConfig describes, shut down when the
@@ -235,7 +245,11 @@ func StartWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) (url
 func StartWithCalloutAccounts(t testing.TB, keys CalloutKeys, accounts CalloutAccounts, static ...StaticUser) (url string) {
 	t.Helper()
 	server := start(t, CalloutAccountsConfig(keys, accounts, static...), []string{"-js"})
+	began := observeBegin()
 	awaitSeed(t, server.URL(), keys.ServiceSeed)
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+	}
 	return server.URL()
 }
 
@@ -254,7 +268,11 @@ func StartWithCalloutAccounts(t testing.TB, keys CalloutKeys, accounts CalloutAc
 func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser) (*Server, string) {
 	t.Helper()
 	server := start(t, CalloutConfig(keys, static...), []string{"-js"})
+	began := observeBegin()
 	awaitSeed(t, server.URL(), keys.ServiceSeed)
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+	}
 	return server, server.URL()
 }
 
@@ -292,9 +310,13 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys Callou
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
 	cluster := l.startCluster(t, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
 	cluster.readySeed = readySeed
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	for _, server := range cluster.Servers {
+		began := observeBegin()
 		awaitSeed(t, server.URL(), keys.ServiceSeed)
+		if !began.IsZero() {
+			writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+		}
 	}
 	return cluster
 }
@@ -303,14 +325,31 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys Callou
 // speaks the client protocol and enforces its configured users. A server with an auth callout
 // cannot be probed with a client that has no credential, as awaitAuth probes one, because the
 // server holds such a client for its authorization timeout while it waits for an answer no
-// service gives yet. A server can answer a dial before the NATS protocol handshake, so a refused
-// connect is tried again until the end of a wait on a server's own fact (until, testDeadline),
-// whose reading is the last refusal; each connect's dial carries that end (endDial).
+// service gives yet. A server can answer a dial before the NATS protocol handshake, so a connect
+// that fails otherwise is tried again until the end of a wait on a server's own fact (until,
+// testDeadline), whose reading is the last failure; each connect's dial carries that end
+// (endDial). A refusal (nats.ErrAuthorization) fails t at once, naming the user by its public
+// key: it comes from a server that finished the handshake, and nats-server checks nkey users and
+// auth_users against the configuration it loaded before it accepted the connection, so every
+// later try would be refused alike. A server with an auth callout refuses a user its auth_users
+// leaves out that way: it sends the user to the service, and with none answering yet refuses it
+// at its authorization timeout.
 func awaitSeed(t testing.TB, uri, seed string) {
 	t.Helper()
+	user, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		t.Fatalf("read the seed: %v", err)
+	}
+	public, err := user.PublicKey()
+	if err != nil {
+		t.Fatalf("read the seed's public key: %v", err)
+	}
 	end := boundOf(t)
-	until(t, end, fmt.Sprintf("NATS at %s to admit the auth service's user", uri), func() (error, bool) {
+	until(t, end, fmt.Sprintf("NATS at %s to admit the nkey user %s", uri, public), func() (error, bool) {
 		conn, err := ConnectSeed(t, uri, seed, endDial(end))
+		if errors.Is(err, natsgo.ErrAuthorization) {
+			t.Fatalf("NATS at %s refused the nkey user %s (%v): the server's configuration refuses that user, so no later try is admitted", uri, public, err)
+		}
 		if err != nil {
 			return err, false
 		}

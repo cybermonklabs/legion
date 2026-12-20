@@ -585,7 +585,7 @@ func (p *Probe) registrationOf(holder bool) *registration {
 func (p *Probe) claimRole(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	response, err := p.post(ctx, p.holderHTTP, roleSetRoute, listenerwire.RoleSetRequest{
+	response, err := p.post(ctx, p.holderHTTP, roleSetRoute, listenerwire.LegacyRoleSetHTTPRequest{
 		SessionID: p.settings.SessionID, Role: p.settings.Role, ClientInstanceID: p.instance,
 	})
 	if err != nil {

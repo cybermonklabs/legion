@@ -39,9 +39,7 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(phase.Implementing)); err != nil {
-				t.Fatalf("move %s into implementing: %v", pauseIssue, err)
-			}
+			r.standAt(phase.Implementing)
 			// The worker took entry 1 and holds a task of entry 2 unconfirmed, while its row stands
 			// on entry 3: it is behind its entry.
 			worker := r.claim(claim.RoleImplementer, supervise.StateSuspended)
@@ -52,7 +50,7 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 			r.putPhaseRow(claim.RoleImplementer, 3, false)
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-				now: time.Now, log: quietLogger()}
+				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			// The issue as the release's teardown reads it, in implementing at run 1 with its
 			// running step.
 			issue, err := runner.issue(r.ctx, pauseIssue)

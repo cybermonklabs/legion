@@ -1,12 +1,12 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // loweredStartLine is the INFO line of a caller's start that create lowered to the session's resume
@@ -24,7 +24,7 @@ const loweredStartLine = "session consumer created at its resume record's floor,
 func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_pending_above_record"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
@@ -39,11 +39,10 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	pull.Stop()
 	waitForAckFloor(t, consumers, session, first)
 	waitForStoredState(t, owner, session)
-	deleted, err := consumers.Delete(ctx, session, nil)
+	recordFloor, err := consumers.Delete(ctx, session, nil)
 	if err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	recordFloor := deleted.Floor
 
 	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
 		t.Fatalf("ensure from the record: %v", err)
@@ -92,7 +91,7 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_record_rule_lines"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
@@ -111,11 +110,10 @@ func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 	waitForAckFloor(t, consumers, session, seq)
 	waitForStoredState(t, owner, session)
 
-	deleted, err := consumers.Delete(ctx, session, nil)
+	floor, err := consumers.Delete(ctx, session, nil)
 	if err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	floor := deleted.Floor
 	if start, err := consumers.Ensure(ctx, session, filters, 0); err != nil || start.StartSeq != floor+1 {
 		t.Fatalf("Ensure with no start after the delete = %+v, %v; want the consumer created at %d, the record's floor plus one", start, err, floor+1)
 	}
@@ -123,10 +121,9 @@ func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 		t.Errorf("the log holds %v for a create with no start of its own; want no line: no caller's start was lowered", lines)
 	}
 
-	if deleted, err = consumers.Delete(ctx, session, nil); err != nil {
+	if floor, err = consumers.Delete(ctx, session, nil); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	floor = deleted.Floor
 	if start, err := consumers.Ensure(ctx, session, filters, floor+1); err != nil || start.StartSeq != floor+1 {
 		t.Fatalf("Ensure at the record's floor plus one = %+v, %v; want the consumer created at %d", start, err, floor+1)
 	}
@@ -134,10 +131,9 @@ func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 		t.Errorf("the log holds %v for a caller's start at the record's floor plus one; want no line: the record lowered nothing", lines)
 	}
 
-	if deleted, err = consumers.Delete(ctx, session, nil); err != nil {
+	if floor, err = consumers.Delete(ctx, session, nil); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	floor = deleted.Floor
 	var away []uint64
 	for i := range 3 {
 		away = append(away, publishStored(t, owner, agent, fmt.Sprintf("away %d", i)))

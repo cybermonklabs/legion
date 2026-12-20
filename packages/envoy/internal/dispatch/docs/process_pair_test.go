@@ -106,10 +106,12 @@ func (pair processPair) runRoomSync(t *testing.T) {
 	runRoomSync(t, newRoomSync(pair.taskB))
 }
 
-// openReader connects login's reader to the document on server and waits for the document.
+// openReader connects login's reader to the document on server, sends its token as a page does as
+// its socket opens (connectWriter), and waits for the document. A reader that sent no token is
+// read-only and its awareness reaches nobody.
 func (pair processPair) openReader(t *testing.T, server *httptest.Server, login string) *docstest.Peer {
 	t.Helper()
-	reader := connectPeer(t, server.URL, pair.artifactID, login)
+	reader := connectWriter(t, server.URL, pair.artifactID, login)
 	if err := reader.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
 		t.Fatalf("%s's reader never received the document: %v", login, err)
 	}

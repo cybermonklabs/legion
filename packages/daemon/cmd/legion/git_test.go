@@ -29,12 +29,12 @@ import (
 )
 
 // trailerLegion is a `legion` for a test's commands: a two-line script that runs this test binary
-// as legion (testMainEnv). So the environment of a command that runs it can hold no LEGION_*
-// variable.
+// as legion (testMainEnv) under copyGORACE. So the environment of a command that runs it can hold
+// no LEGION_* variable, nor GORACE.
 func trailerLegion(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "legion")
-	writeTrailerScript(t, path, testMainEnv+"=1 exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n")
+	writeTrailerScript(t, path, testMainEnv+"=1 GORACE="+shellprefix.Literal(copyGORACE)+" exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n")
 	return path
 }
 

@@ -36,20 +36,13 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The native workload (README.md, "The native driver"): a run of driver native provisions the
-// native path's two accounts (nativeaccounts), applies fan-out's stores and the arm's durables
-// (ApplyNativeSetup), starts fanoutproto's replicas, stops native.stopped_replicas of them, and
-// drives NativeSessions, whose contexts and messages a plan of each step lays out so that each
-// message of a family reaches the recipients its histogram drew through that family's own
+// Native workloads provision the store accounts and isolated serving accounts before fan-out
+// starts, then offer each subject family's measured recipient distribution through its own
 // routing class.
 
 // nativeAudienceGroups is how many audiences of one family and recipient count a native step's
 // messages take turns on, so that one count's messages spread over that many sets of contexts.
 const nativeAudienceGroups = 8
-
-// nativeResponseThreshold is the response threshold of the session account's imports, as catch-up
-// deploys it (listenerwire.CatchupResponseThresholdDefaultMs).
-const nativeResponseThreshold = listenerwire.CatchupResponseThresholdDefaultMs * time.Millisecond
 
 // nativeAbsentPrefix begins the id of each session that holds an absent context
 // (nativeAbsentSessionID).
@@ -102,17 +95,17 @@ func (u nkeyUser) option() (nats.Option, error) {
 
 // nativeWorkload is a native run's state in the load workload.
 type nativeWorkload struct {
-	run      *EffectiveNative
-	operator nkeyUser
-	writer   nkeyUser
-	fanout   nkeyUser
-	sessions map[string]nkeyUser
-	accounts string
+	run       *EffectiveNative
+	operators map[string]nkeyUser
+	writer    nkeyUser
+	fanout    nkeyUser
+	sessions  map[string]nkeyUser
+	accounts  string
 	// repositories are the repositories the broker stand-in answers for the workload's project:
 	// one for each GitHub audience a step can use.
 	repositories []string
 	ledger       *nativeLedger
-	writerConn   *nats.Conn
+	storeConns   map[string]*nats.Conn
 
 	mu sync.Mutex
 	// replicas are fanoutproto's running replicas, by instance id, in start order.
@@ -167,33 +160,32 @@ func nativeMaxima(phases []EffectivePhase, contextCap int) (sessions, absent int
 // nativeGitHubRepository is GitHub audience g of recipient count r's repository, owner/name.
 func nativeGitHubRepository(r, g int) string { return fmt.Sprintf("load/gh-r%d-g%d", r, g) }
 
-// prepareUsers makes the native accounts' users: catch-up's fixed users, which the layout names
-// and no program of the run connects as, the operator the harness reads and provisions as, the
-// writer that stands in for catch-up's head writes and the session credentials' writes, fan-out's
-// storage user, which its replicas share, with the arm's durables in its grant, and one session
-// user for each session id. It renders the two accounts (nativeaccounts.Accounts).
+// prepareUsers renders the shared account layout with an operator for each store account.
 func (n *nativeWorkload) prepareUsers(sessionIDs []string) error {
-	users := map[string]*nkeyUser{"operator": &n.operator, "writer": &n.writer, "fanout": &n.fanout}
-	for _, name := range slices.Sorted(maps.Keys(users)) {
+	n.operators = map[string]nkeyUser{}
+	n.storeConns = map[string]*nats.Conn{}
+	operators := map[string]string{}
+	for _, account := range nativeaccounts.StoreAccounts {
 		u, err := newNKeyUser()
 		if err != nil {
 			return err
 		}
-		*users[name] = u
+		n.operators[account], operators[account] = u, u.public
 	}
-	fixed := make([]nkeyUser, 3)
-	for i := range fixed {
+	for _, target := range []*nkeyUser{&n.writer, &n.fanout} {
 		u, err := newNKeyUser()
 		if err != nil {
 			return err
 		}
-		fixed[i] = u
+		*target = u
 	}
-	layout := nativeaccounts.Layout{ResponseThreshold: nativeResponseThreshold,
-		Answerer: fixed[0].public, Storage: fixed[1].public, Ready: fixed[2].public,
-		Operator: n.operator.public, Writer: n.writer.public}
-	publish, subscribe := nativeaccounts.FanoutGrant(n.durables())
-	layout.StoreUsers = []nativeaccounts.User{{NKey: n.fanout.public, Publish: publish, Subscribe: subscribe}}
+	ready, err := newNKeyUser()
+	if err != nil {
+		return err
+	}
+	layout := nativeaccounts.Layout{FanoutAccount: nativeaccounts.FanoutAccount,
+		Durables: n.durables(), Partitions: n.run.Setup.Partitions, Fanout: []string{n.fanout.public},
+		Operators: operators, Writer: n.writer.public, Ready: ready.public}
 	for _, id := range sessionIDs {
 		u, err := newNKeyUser()
 		if err != nil {
@@ -260,34 +252,37 @@ func (w *loadWorkload) checkNATSVersion(ctx context.Context) error {
 	return nil
 }
 
-// provisionNative connects the harness as the store account's operator to the observer server,
-// in place of its connection to the listener's account, and applies fan-out's stores, with the
-// measured M of each reserved stream as its byte limit, the context records with their source and
-// the arm's durables (ApplyNativeSetup), before any program starts. The writer's connection stands
-// in for catch-up's writes.
+// storeConnection keeps every store access in the account the shared layout assigns it.
+func (n *nativeWorkload) storeConnection(stream string) *nats.Conn {
+	return n.storeConns[nativeaccounts.AccountOf(stream)]
+}
+
+func (n *nativeWorkload) closeStores() {
+	for _, conn := range n.storeConns {
+		conn.Close()
+	}
+}
+
+// provisionNative applies the fixed stores on their owning accounts before any program starts.
 func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]any) error {
-	server, err := w.server(w.oc.Run.Run.ObserverServer)
-	if err != nil {
-		return err
-	}
-	sign, err := w.native.operator.option()
-	if err != nil {
-		return err
-	}
-	conn, err := nats.Connect("nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(server.ClientPort)), sign, nats.Name("harness-operator"), nats.Timeout(5*time.Second))
-	if err != nil {
-		return fmt.Errorf("load cluster: connect as the store account's operator: %w", err)
+	for _, account := range nativeaccounts.StoreAccounts {
+		conn, err := w.connectNative(w.native.operators[account], "harness-native-"+strings.ToLower(account))
+		if err != nil {
+			return fmt.Errorf("load cluster: connect as %s's operator: %w", account, err)
+		}
+		w.native.storeConns[account] = conn
 	}
 	w.conn.Close()
-	w.conn = conn
+	w.conn = w.native.storeConnection(bus.Stream)
 	// The cluster's JetStream may still elect its meta leader: the setup is applied again, as the
 	// listener's stream is made again, until it answers or ctx ends.
 	var changes []reconcile.Change
+	var err error
 	s := w.native.run.Settings
 	limits := NativeStreamLimits{Mailboxes: s.MailboxesHardLimit, Notifications: s.NotificationsHardLimit}
 	for {
 		attemptCtx, attemptCancel := context.WithTimeout(ctx, 30*time.Second)
-		changes, err = ApplyNativeSetup(attemptCtx, conn, w.native.run.Setup, limits)
+		changes, err = ApplyNativeSetup(attemptCtx, w.native.storeConnection, w.native.run.Setup, limits)
 		attemptCancel()
 		if err == nil {
 			break
@@ -298,13 +293,11 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 	}
 	cluster["native_setup"] = map[string]any{"layout": w.native.run.Setup.Layout, "partitions": w.native.run.Setup.Partitions,
 		"hard_limits": limits, "clock_rate_error": s.ClockRateError, "changes": changes}
-	w.native.writerConn, err = w.connectNative(w.native.writer, "harness-native-writer")
-	return err
+	return nil
 }
 
-// nativeFanoutEnv is replica instanceID's settings: the run's resources (the store account's
-// servers, fan-out's storage user, its holder name, the broker stand-in as Cipher), its arm, and
-// the measured version's native inputs (nativeInputEnv).
+// nativeFanoutEnv names the run's servers, fan-out's isolated account user, its holder and broker,
+// its arm, and the measured version's native inputs.
 func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, error) {
 	seed := filepath.Join(w.oc.WorkDir, "fanout-credentials")
 	if err := os.WriteFile(seed, []byte(w.native.fanout.seed), 0o600); err != nil {
@@ -342,7 +335,7 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 			}
 		}
 		env["HOME"] = w.home(generation)
-		fields := map[string]any{"account": nativeaccounts.StoreAccount, "holder": generation.InstanceID, "connection_names": []string{}}
+		fields := map[string]any{"account": nativeaccounts.FanoutAccount, "holder": generation.InstanceID, "connection_names": []string{}}
 		if _, _, err := w.launch(ctx, program, generation, os.Environ(), env, fields, nil); err != nil {
 			return err
 		}
@@ -429,10 +422,8 @@ func (w *loadWorkload) nativeReplicas() []ReplicaProcess {
 	return replicas
 }
 
-// newNativeDriver is the run's NativeSessions: each session's live connection signs as its own
-// session user with its context's reply prefix, and the writer's connection stands in for the
-// head writes and the session credentials' writes. The ledger takes each registration and
-// retirement.
+// newNativeDriver uses session credentials only for live subscriptions; store stand-ins use each
+// stream's owning-account connection.
 func (w *loadWorkload) newNativeDriver(seed int64) (*NativeSessions, error) {
 	ops, err := NewNATSNativeOps(NATSNativeOpsConfig{
 		Live: func(sid, ctx string) (*nats.Conn, error) {
@@ -446,7 +437,7 @@ func (w *loadWorkload) newNativeDriver(seed int64) (*NativeSessions, error) {
 			}
 			return w.connectNative(user, sessionConnectionName(sid), nats.CustomInboxPrefix(prefix))
 		},
-		Store: w.native.writerConn, Project: workloadProject,
+		Stores: w.native.storeConnection, Project: workloadProject,
 	})
 	if err != nil {
 		return nil, err
@@ -752,7 +743,11 @@ func (w *loadWorkload) pauseFormerHolderOf(sessions *workloadSessions) StoreFaul
 // slot (store.RouterSlot), from envoy_fanout: the holder of its term, by its owner key, "" for an
 // owner key that is not there.
 func (w *loadWorkload) fanoutOwners(ctx context.Context) (map[string]string, error) {
-	kv, err := w.js.KeyValue(ctx, topology.FanoutStateBucket)
+	js, err := jetstream.New(w.native.storeConnection("KV_" + topology.FanoutStateBucket))
+	if err != nil {
+		return nil, err
+	}
+	kv, err := js.KeyValue(ctx, topology.FanoutStateBucket)
 	if err != nil {
 		return nil, err
 	}

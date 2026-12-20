@@ -123,7 +123,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)
@@ -224,8 +224,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
 			prior = latestTree
 		}
-		introduced := introducedCIChecks(tree, prior)
+		checks := checkBlockNodes(tree)
+		introduced := introducedCIChecks(checks, prior)
 		if err := refuseCICheckText(introduced); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		if err := refuseCheckBranches(checks, prior); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {

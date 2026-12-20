@@ -176,6 +176,9 @@ const (
 ${goNamedValues("AgentInputRefusal", AGENT_INPUT_REFUSAL_CASES)}
 )
 
+// agentInputRefusalCases is every case, in AGENT_INPUT_REFUSAL_CASES's order.
+var agentInputRefusalCases = []string{${AGENT_INPUT_REFUSAL_CASES.map((refusal) => `AgentInputRefusal${goWord(refusal)}`).join(", ")}}
+
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = ${JSON.stringify(ENVOY_CONTEXT_DOMAIN)}

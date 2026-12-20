@@ -1,0 +1,209 @@
+// Package contextstate holds the decisions every reader of a context's records shares: the
+// registration's resolved position, the change in force and a restored head's comparison. It
+// reads no NATS itself, so catch-up, fan-out and storage's restore decide from the same code.
+package contextstate
+
+import (
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Evidence is the generated wire shape, so the resolver and its shared vectors read one
+// declaration.
+type Evidence = listenerwire.CatchupResolutionEvidence
+
+// Resolution is ResolveRegistration's result; Cause says why, for logs alone.
+type Resolution struct {
+	listenerwire.CatchupResolutionResult
+	Cause string
+}
+
+// WritesWitness reports whether the reader writes the pair as the registration's witness before it
+// acts on it.
+func (r Resolution) WritesWitness() bool {
+	return r.Outcome == listenerwire.CatchupResolutionPair && (r.Row == 3 || r.Row == 4)
+}
+
+// Fallback reports the expiry fallback, which the reader uses only through the registration's
+// conditional confirmation, with no witness.
+func (r Resolution) Fallback() bool {
+	return r.Outcome == listenerwire.CatchupResolutionPair && r.Row == 6
+}
+
+// ResolveRegistration gives the registration reg, whose accepted identity is identity, one pair,
+// unknown or unavailable from ev, by row 0 and then the first of rows 1 to 7 that matches.
+func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity listenerwire.CatchupHeadIdentity, ev Evidence) Resolution {
+	unavailable := func(cause string) Resolution { return outcome(listenerwire.CatchupResolutionUnavailable, 0, cause) }
+	if !native.ValidStreamID(identity.Origin) || revision(identity, ev.HeadRevision) == 0 ||
+		!sameIdentity(reg.Identity, ev.HeadRevision, identity, ev.HeadRevision) {
+		return unavailable("missing or inconsistent accepted identity")
+	}
+	if identity.Revision == nil && ev.Head != nil && (ev.Head.Change.Kind != listenerwire.CatchupChangeRegistration ||
+		ev.Head.Change.ID != reg.ID || !sameIdentity(ev.Head.Change.Identity, ev.HeadRevision, identity, ev.HeadRevision)) {
+		return unavailable("a null accepted revision under a later change")
+	}
+	if reg.Witness != nil && !sameIdentity(reg.Witness.Identity, ev.HeadRevision, identity, ev.HeadRevision) {
+		return unavailable("a witness of another registration identity")
+	}
+	if !ev.HistoryRead || !ev.RecordsRead {
+		return unavailable("an incomplete evidence read")
+	}
+	for _, record := range ev.Records {
+		if record.Corrupt {
+			return unavailable("a corrupt record")
+		}
+	}
+	chain, err := selectedHistory(ev.History)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	var birth, witness pairState
+	if reg.Seq != nil {
+		birth = mapPair(chain, ev.History, reg.Stream, *reg.Seq)
+	}
+	if reg.Witness != nil {
+		witness = mapPair(chain, ev.History, reg.Witness.Stream, reg.Witness.Seq)
+	}
+	if witness.included && birth.included && (reg.Witness.Seq != *reg.Seq || reg.Witness.Stream != reg.Stream) {
+		return unavailable("an included witness and an included birth pair that differ")
+	}
+	// A restore or a write between the reads can mix two histories, so no row decides from them.
+	if ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
+		return outcome(listenerwire.CatchupResolutionUnavailable, 7, "the evidence changed across its reads")
+	}
+	if witness.included {
+		return pair(1, reg.Witness.Seq, reg.Witness.Stream)
+	}
+	if birth.included {
+		return pair(2, *reg.Seq, reg.Stream)
+	}
+	carried := false
+	for _, record := range ev.Records {
+		if record.Head == nil || !sameIdentity(record.Head.Registration.Identity, record.Revision, identity, ev.HeadRevision) {
+			continue
+		}
+		carried = true
+		if firstRecordOf(record.Head.Registration.Identity, record.Revision, identity, ev.HeadRevision) {
+			return storedPair(chain, 3, record.Seq)
+		}
+	}
+	excluded := witness
+	if !excluded.excluded {
+		excluded = birth
+	}
+	if reg.Witness != nil && excluded.excluded {
+		b := excluded.mapped
+		if ev.FirstSeq > b+1 || ev.FirstSeqAgain > b+1 {
+			return outcome(listenerwire.CatchupResolutionUnknown, 5, "a record above the excluded pair left the stream")
+		}
+		for _, record := range ev.Records {
+			if record.Seq > b && record.Head != nil && sameIdentity(record.Head.Registration.Identity, record.Revision, identity, ev.HeadRevision) {
+				return storedPair(chain, 4, record.Seq)
+			}
+		}
+	}
+	if reg.Witness == nil && reg.Seq != nil && !birth.included {
+		return outcome(listenerwire.CatchupResolutionUnknown, 5, "a birth pair the history does not include, and no own record")
+	}
+	if reg.Witness != nil && !witness.reached && !birth.reached {
+		return outcome(listenerwire.CatchupResolutionUnknown, 5, "a witness and a birth pair of another lineage")
+	}
+	// Only the fallback rests on the head's own value: rows 1 to 5 read retained or recorded pairs.
+	if reg.Witness == nil && reg.Seq == nil && !carried && ev.Head != nil && ev.Head.Lost == "" && ev.Landed {
+		return storedPair(chain, 6, ev.FirstSeqAgain)
+	}
+	return outcome(listenerwire.CatchupResolutionUnavailable, 7, "a record that may still land decides")
+}
+
+// ChangePair is the pair of the head's newest change's own record, under the identity that first
+// stored it; retained is false once that record has left the stream.
+func ChangePair(ev Evidence) (p listenerwire.CatchupHeadPair, retained bool, err error) {
+	if ev.Head == nil {
+		return p, false, nil
+	}
+	chain, err := selectedHistory(ev.History)
+	if err != nil {
+		return p, false, err
+	}
+	for _, record := range ev.Records {
+		if record.Head != nil && firstRecordOf(record.Head.Change.Identity, record.Revision, ev.Head.Change.Identity, ev.HeadRevision) {
+			resolved := storedPair(chain, 0, record.Seq)
+			return *resolved.Pair, true, nil
+		}
+	}
+	return p, false, nil
+}
+
+func outcome(o listenerwire.CatchupResolutionOutcome, row uint64, cause string) Resolution {
+	return Resolution{CatchupResolutionResult: listenerwire.CatchupResolutionResult{Outcome: o, Row: row}, Cause: cause}
+}
+
+func pair(row, seq uint64, stream string) Resolution {
+	return Resolution{CatchupResolutionResult: listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionPair, Row: row, Pair: &listenerwire.CatchupHeadPair{Seq: seq, Stream: stream}}}
+}
+
+// revision is id's revision, its null read as physical, the revision of the record that holds it.
+func revision(id listenerwire.CatchupHeadIdentity, physical uint64) uint64 {
+	if id.Revision != nil {
+		return *id.Revision
+	}
+	return physical
+}
+
+func sameIdentity(a listenerwire.CatchupHeadIdentity, aPhysical uint64, b listenerwire.CatchupHeadIdentity, bPhysical uint64) bool {
+	return a.Origin == b.Origin && revision(a, aPhysical) == revision(b, bPhysical)
+}
+
+// firstRecordOf reports whether a record whose source revision is physical and whose body holds
+// held is the first physical record of the logical commit want: only that record holds a null
+// revision, and the stream identity in its source header plays no part.
+func firstRecordOf(held listenerwire.CatchupHeadIdentity, physical uint64, want listenerwire.CatchupHeadIdentity, wantPhysical uint64) bool {
+	return held.Revision == nil && held.Origin == want.Origin && physical == revision(want, wantPhysical)
+}
+
+func selectedHistory(history listenerwire.CatchupResolutionHistory) (listenerwire.RecoveryChain, error) {
+	links := make([]listenerwire.RecoveryLink, len(history.Restores))
+	for i, r := range history.Restores {
+		links[i] = listenerwire.RecoveryLink{RecoveryID: r.RecoveryID, From: r.PreviousStreamID, To: r.StreamID, RestoredThrough: r.RestoredThrough}
+	}
+	if _, err := native.RegistrationStream(history.Identity); err != nil {
+		return listenerwire.RecoveryChain{}, err
+	}
+	return listenerwire.NewRecoveryChain("ENVOY_NOTIFICATIONS", history.Identity, links...)
+}
+
+type pairState struct {
+	reached, included, excluded bool
+	mapped                      uint64
+}
+
+// mapPair maps a pair through the selected history. A pair names its identity only by digest, so
+// the identity is found among those the history records, and one it records none of is unreached.
+func mapPair(chain listenerwire.RecoveryChain, history listenerwire.CatchupResolutionHistory, digest string, seq uint64) pairState {
+	at := func(id string) (pairState, bool) {
+		if stream, err := native.RegistrationStream(id); err != nil || stream != digest {
+			return pairState{}, false
+		}
+		mapped, reached := chain.Map(id, seq)
+		return pairState{reached: reached, included: reached && mapped == seq, excluded: reached && mapped < seq, mapped: mapped}, true
+	}
+	if state, ok := at(chain.Identity); ok {
+		return state
+	}
+	for _, restore := range history.Restores {
+		if state, ok := at(restore.PreviousStreamID); ok {
+			return state
+		}
+		if state, ok := at(restore.StreamID); ok {
+			return state
+		}
+	}
+	return pairState{}
+}
+
+// storedPair is seq's pair under the identity that first stored it. selectedHistory checked every
+// identity the walk can reach, so the digest cannot fail.
+func storedPair(chain listenerwire.RecoveryChain, row, seq uint64) Resolution {
+	stream, _ := native.RegistrationStream(chain.FirstStored(chain.Identity, seq))
+	return pair(row, seq, stream)
+}

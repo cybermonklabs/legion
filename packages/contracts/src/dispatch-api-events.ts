@@ -19,6 +19,7 @@ import type {
   DisplayTree,
   PriorityUpdatedEventPayload,
   ProjectAccessChangedEventPayload,
+  ProjectCreatedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
@@ -28,6 +29,7 @@ import type {
   ArtifactHumanEditedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
+  ArtifactRestoredEventPayload,
   ArtifactReviewEventPayload,
   ArtifactVersionEventPayload,
   BlockInvalidEventPayload,
@@ -39,6 +41,7 @@ import type {
 import type {
   CheckResultEventPayload,
   CheckResultRetractedEventPayload,
+  CheckStateChangedEventPayload,
   ChildEventPayload,
   ChildStatusEventPayload,
   DeployRecordedEventPayload,
@@ -101,6 +104,20 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
+/** A verified GitHub event ended repository authority.
+ * Numeric ids match X-Dispatch-Snippet-Repository-ID.
+ * Every repository is affected when every_repository is true.
+ * This ownerless event grants nothing, changes no document and wakes no agent.
+ * Its payload remains readable when a later server adds optional fields. */
+export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
+  repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
+  every_repository: z.boolean(),
+});
+
+export type GitHubRepositoryInvalidatedPayload = z.output<
+  typeof GitHubRepositoryInvalidatedPayloadSchema
+>;
+
 interface DispatchEventBase {
   readonly id: number;
   readonly issue_key: string | null;
@@ -121,8 +138,15 @@ interface DispatchEventBase {
 }
 
 export type DispatchEvent =
-  | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.created";
+      readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
+    })
   | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "github_repository.invalidated";
+      readonly payload: GitHubRepositoryInvalidatedPayload;
+    })
   /** A retained event: no build writes it now. The type stays for the events an earlier build
    *  stored, which a reader of the event log still reads. */
   | (DispatchEventBase & {
@@ -227,6 +251,10 @@ export type DispatchEvent =
       readonly payload: ArtifactRemovedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "artifact.restored";
+      readonly payload: ArtifactRestoredEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.version";
       readonly payload: ArtifactVersionEventPayload;
     })
@@ -311,6 +339,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "result.retracted";
       readonly payload: CheckResultRetractedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "check.state_changed";
+      readonly payload: CheckStateChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
@@ -450,7 +482,7 @@ export type EventType = DispatchEvent["type"];
  * `quiet` is whether the event carries nothing for a reader following its owner topic
  * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
  * bookkeeping, a targeted message its session already had, an ask edit that only moved a version,
- * or a version nobody named. That is what such a reader skips on, where `notify` answers only
+ * a rewrite of an already closed ask's resolution, or a version nobody named. That is what such a reader skips on, where `notify` answers only
  * whether the event wakes the issue's route, claimant and authors - false for every event an agent
  * wrote, so a reader skipping on it drops the activity a session subscribed to the issue asked
  * for. It is optional because a frame published before Dispatch stated it carries none, and such a

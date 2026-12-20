@@ -5,8 +5,9 @@
 # standard library, mergewindow/conflicts and internal/logging alone, so it needs none of the
 # Envoy image's web stage or other binaries, and .github/scripts/check-image-trigger-paths.sh
 # reads every COPY of a Dockerfile whatever stage a build stops at. Each COPY below names a file
-# the worker builds from, so the job that builds this file on a pull request
-# (.github/workflows/ci-job-merge-window-image.yaml) triggers on exactly those files.
+# the worker builds from, and the image target that builds this file in CI
+# (//packages/envoy:merge_window_image) holds each of them in its data, so a change to any of them
+# runs it.
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
@@ -21,8 +22,11 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # The direct fallback uses Git, which the Alpine Go image does not include.
 RUN apk add --no-cache git
 
-# go-licenses (pinned in go-third-party-notices.sh) in a layer of its own, before any source.
+# go-licenses (built from tools/pinned/go-licenses, whose go.mod and go.sum
+# go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) in a layer of its own,
+# before any source.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 
 # The packages the worker compiles, and nothing else of the module: the command, the conflict

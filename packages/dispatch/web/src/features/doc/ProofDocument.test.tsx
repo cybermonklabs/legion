@@ -16,7 +16,14 @@ import {
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, IssueDetails, IssueReferenceSummary, Version } from "../../api/types";
+import type {
+  Artifact,
+  Ask,
+  IssueDetails,
+  IssueReferenceSummary,
+  ReferenceTarget,
+  Version,
+} from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -34,9 +41,10 @@ beforeAll(async () => {
 answerTextReadsWithTheSeededText();
 
 /**
- * The document surface's own shared reads (`documentSurfaceHandlers`), and the read this file
+ * The document surface's own shared reads (`documentSurfaceHandlers`), and the reads this file
  * adds to them: a reference link the pointer rests on opens a preview card, which reads the
- * issue the reference names and the documents it holds.
+ * issue the reference names and the documents it holds, and, for a document that summary leaves
+ * out, the names read that asks whether a delete marked it, which answers every address gone.
  */
 beforeEach(() => {
   answerRequests(
@@ -57,6 +65,13 @@ beforeEach(() => {
         status: "todo",
         title: "Review the spec",
       } satisfies IssueReferenceSummary)
+    ),
+    http.get("/api/v1/reference-targets", ({ request }) =>
+      Response.json({
+        targets: new URL(request.url).searchParams
+          .getAll("ref")
+          .map((ref): ReferenceTarget => ({ gone: true, kind: "artifact", name: "", ref })),
+      })
     ),
     ...documentSurfaceHandlers()
   );
@@ -575,7 +590,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       pending({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       });
       status("offline");
@@ -584,7 +599,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       expect(toolbar.current?.pending).toEqual({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -618,7 +633,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -633,7 +648,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 1,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -644,7 +659,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -658,7 +673,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 1,
         readOnly: true,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );

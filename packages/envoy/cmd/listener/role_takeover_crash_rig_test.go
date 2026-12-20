@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -152,11 +151,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(caller, subject, item, msgID, timeout, keep, observer)
+		wait, err := forward(subject, item, msgID, timeout, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -210,14 +209,17 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	registerV1Routes(rig.mux, rig.deps, cfg.machineID, cfg.logger)
 	rig.away = http.NewServeMux()
 	registerV1Routes(rig.away, rig.deps, "gone-machine", cfg.logger)
-	relays, err := startSessionRelays(delivery, *cfg, nil)
+	relays, err := startSessionRelays(delivery, *cfg)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.clock = newRelayBounds()
 	relays.setOwned(true)
-	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
+	// Its client holds its own bounds to the give-up (heldClient), as the rig's other clients do:
+	// the lane's open waits for its subscription's flush, which an unheld client bounds by 10 s on
+	// the machine's clock.
+	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -272,7 +274,7 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 // seams, since a row's fault is a point every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t), session.WithSessionClock(rig.harness.sessionClock.Now)).config
+	cfg := newListenerDeliveryHarnessAt(rig.t, setupPublishTestClient(rig.t), rig.harness.sessionClock.Now, nil).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax
@@ -644,9 +646,10 @@ func (rig *crashRig) claimPastItsBudget(routeClock *clocktest.Fake, sessionID, r
 	return testwait.Receive(rig.t, sessionID+"'s claim of "+role+" answering once its budget ended", answered)
 }
 
-// crashRenew writes role's claim back with its renewal stamped now on the wall clock: the clock the
-// harness's registry stamps a claim's renewal with and weighs it by, since it is opened with no
-// store.WithClock.
+// crashRenew writes role's claim back with its renewal stamped now on the wall clock, which is at
+// or ahead of the still clock the harness's registry weighs a renewal by
+// (listenerDeliveryHarness.sessionClock), so the claim reads renewed there. The rows that call it
+// turn on the write's revision, not on the renewal's age.
 func crashRenew(bucket natsgo.KeyValue, role string) error {
 	entry, err := bucket.Get(role)
 	if err != nil {
@@ -667,7 +670,7 @@ func crashRenew(bucket natsgo.KeyValue, role string) error {
 
 // crashAnswerReceived answers a frame received and nothing more: the session took it and has not
 // read it, so it stays unacknowledged on the session's consumer.
-func crashAnswerReceived(relayedFrame) []string { return []string{bus.RelayReplyReceived} }
+func crashAnswerReceived(relayedFrame) []string { return []string{relayReplyReceived} }
 
 // crashKeptCopy is a frame that is a kept lane copy's forward, which carries the time it was kept.
 func crashKeptCopy(frame relayedFrame) bool { return frame.item.KeptAt != nil }

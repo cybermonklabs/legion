@@ -1,0 +1,19 @@
+Control positions-from-first of fanout-v-ops-replay: a partition's first start resets its positions
+reader to envoy_session_positions' first sequence rather than past its last, so it counts a
+receipt for each handled position write the bucket held before the start.
+It must fail TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition in store and
+TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^(TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition|TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition)$' ./internal/fanout/store/ ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -580,7 +580,8 @@
+ 			return link.RestoredThrough + 1, nil
+ 		}
+ 	}
+-	return status.LastSequence + 1, nil
++	// Control positions-from-first: with no checkpoint the positions reader starts at the bucket's first sequence.
++	return 1, nil
+ }
+ 
+ // restart takes the reader's reset to from under identity, after a restore seen while the owner

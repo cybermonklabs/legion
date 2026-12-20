@@ -7,12 +7,12 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { inputClasses } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { SessionSettingsView } from "./conversation";
 import type { SwitchRequest, SwitchStatus } from "./use-session-switch";
@@ -218,6 +218,7 @@ export function SessionSwitchLines({
           {status.words}
           {status.reply === undefined ? null : (
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={status.reply.body}
               source={textSourceOf("message", status.reply.id, undefined)}
               surface="session-switch-answer"

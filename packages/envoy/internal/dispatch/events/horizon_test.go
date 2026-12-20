@@ -1929,7 +1929,7 @@ func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database
 	}
 }
 
-// resetEventLog empties the event log and restarts its ids, as e2e/seed.ts's reset does: with every
+// resetEventLog empties the event log and restarts its ids, as e2e/reset.ts's reset does: with every
 // table that references events (project_access_changes), which a truncate of events alone refuses.
 func resetEventLog(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()

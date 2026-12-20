@@ -47,7 +47,7 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 		admission := newAdmission(t, 2*trees+2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		fact := intake.DispatchArtifact{Key: fmt.Sprintf("LEGION-%d", 200), ArtifactID: "spec", Kind: intake.DispatchArtifactVersion, Version: 2}
-		if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", "a document version", fact, handlers...); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), "dispatch", "a document version", fact, handlers...); err != nil {
 			t.Fatalf("apply a fact with %d trees holding a child: %v", trees, err)
 		}
 		// The fact owes its pass (Apply's pass rule), which runs on the same counted pool, so the

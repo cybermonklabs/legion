@@ -1,17 +1,13 @@
 package githubapp
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/textproto"
-	"os"
 	"reflect"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,8 +18,7 @@ import (
 
 func TestCreateIssueComment(t *testing.T) {
 	t.Parallel()
-	// gh api repos/cybermonklabs/legion/issues/comments/3962233679, captured 2026-12-02T05:19:35Z.
-	fixture := readCloseFixture(t, "issue-comment.json")
+	fixture := githubtest.ReadFixture(t, "issue-comment.json")
 	const path = "/repos/acme/web/issues/59/comments"
 	const comment = "Closing this pull request.\n<!-- dispatch-close: 42 -->"
 	client := closeEndpointClient(t, closeTestWriteToken, func(w http.ResponseWriter, r *http.Request) {
@@ -37,9 +32,9 @@ func TestCreateIssueComment(t *testing.T) {
 	})
 	got, err := client.CreateIssueComment(t.Context(), closeTestWriteToken, "acme", "web", 59, comment)
 	want := IssueComment{
-		ID: 3962233679, Body: "what do you recommend?\r\n", CreatedAt: time.Date(2026, 2, 25, 21, 34, 26, 0, time.UTC),
-		HTMLURL:   "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962233679",
-		UserLogin: "revmischa",
+		ID: 1000000002, Body: "xxxx xx xxx xxxxxxxxxx\r\n", CreatedAt: time.Date(2026, 2, 25, 21, 34, 26, 0, time.UTC),
+		HTMLURL:   "https://github.com/acme/repo-001/pull/10#issuecomment-1000000002",
+		UserLogin: "test-user",
 	}
 	if err != nil || got != want {
 		t.Fatalf("CreateIssueComment = %+v, %v; want %+v", got, err, want)
@@ -52,18 +47,17 @@ func TestCreateIssueComment(t *testing.T) {
 
 func TestIssueCommentNamesItsAuthor(t *testing.T) {
 	t.Parallel()
-	// Captured with gh api repos/<owner>/<repo>/issues/comments/<id> on 2026-12-02T17:20:52Z.
 	for _, tt := range []struct {
 		fixture string
 		login   string
 		appID   int64
 	}{
-		{"app-comment.json", "legion-implementer[bot]", 5341240},
-		{"issue-comment.json", "revmischa", 0},
+		{"app-comment.json", "fixture-close-test[bot]", 1000001},
+		{"issue-comment.json", "test-user", 0},
 	} {
 		t.Run(tt.fixture, func(t *testing.T) {
 			var comment IssueComment
-			if err := json.Unmarshal(readCloseFixture(t, tt.fixture), &comment); err != nil {
+			if err := json.Unmarshal(githubtest.ReadFixture(t, tt.fixture), &comment); err != nil {
 				t.Fatal(err)
 			}
 			if comment.UserLogin != tt.login || comment.AppID != tt.appID {
@@ -75,8 +69,7 @@ func TestIssueCommentNamesItsAuthor(t *testing.T) {
 
 func TestListIssueCommentsSince(t *testing.T) {
 	t.Parallel()
-	// gh api 'repos/cybermonklabs/legion/issues/59/comments?since=2026-02-25T00:00:00Z&per_page=2', captured 2026-12-02T05:19:35Z.
-	fixture := readCloseFixture(t, "comments-page.json")
+	fixture := githubtest.ReadFixture(t, "comments-page.json")
 	var comments []json.RawMessage
 	if err := json.Unmarshal(fixture, &comments); err != nil || len(comments) != 2 {
 		t.Fatalf("comment page fixture: %d comments, err = %v", len(comments), err)
@@ -94,8 +87,8 @@ func TestListIssueCommentsSince(t *testing.T) {
 		}
 		// Send one distinct captured comment per page. Only Link says there are more.
 		switch query.Get("page") {
-		case "":
-			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s&page=2>; rel="next"`, r.Host, r.URL.RequestURI()))
+		case "1":
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/10/issues/59/comments?per_page=100&page=2>; rel="next"`, r.Host))
 			fmt.Fprintf(w, "[%s]", comments[0])
 		case "2":
 			fmt.Fprintf(w, "[%s]", comments[1])
@@ -105,8 +98,8 @@ func TestListIssueCommentsSince(t *testing.T) {
 	})
 	got, err := client.ListIssueCommentsSince(t.Context(), closeTestReadToken, "acme", "web", 59, since)
 	want := []IssueComment{
-		{ID: 3962232600, Body: "cool", CreatedAt: time.Date(2026, 2, 25, 21, 34, 11, 0, time.UTC), HTMLURL: "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962232600", UserLogin: "revmischa"},
-		{ID: 3962233679, Body: "what do you recommend?\r\n", CreatedAt: time.Date(2026, 2, 25, 21, 34, 26, 0, time.UTC), HTMLURL: "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962233679", UserLogin: "revmischa"},
+		{ID: 1000000001, Body: "xxxx", CreatedAt: time.Date(2026, 2, 25, 21, 34, 11, 0, time.UTC), HTMLURL: "https://github.com/acme/repo-001/pull/10#issuecomment-1000000001", UserLogin: "test-user"},
+		{ID: 1000000002, Body: "xxxx xx xxx xxxxxxxxxx\r\n", CreatedAt: time.Date(2026, 2, 25, 21, 34, 26, 0, time.UTC), HTMLURL: "https://github.com/acme/repo-001/pull/10#issuecomment-1000000002", UserLogin: "test-user"},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("ListIssueCommentsSince = %+v, %v; want %+v", got, err, want)
@@ -119,16 +112,15 @@ func TestListIssueCommentsSince(t *testing.T) {
 
 func TestClosePullRequest(t *testing.T) {
 	t.Parallel()
-	// gh api repos/cybermonklabs/legion/pulls/6758, captured 2026-12-02T05:19:35Z.
-	fixture := readCloseFixture(t, "closed-pull-request.json")
+	fixture := githubtest.ReadFixture(t, "closed-pull-request.json")
 	var pull struct {
 		Number int    `json:"number"`
 		State  string `json:"state"`
 	}
-	if err := json.Unmarshal(fixture, &pull); err != nil || pull.Number != 6758 || pull.State != "closed" {
+	if err := json.Unmarshal(fixture, &pull); err != nil || pull.Number != 1001 || pull.State != "closed" {
 		t.Fatalf("closed pull request fixture: %+v, err = %v", pull, err)
 	}
-	const path = "/repos/acme/web/pulls/6758"
+	const path = "/repos/acme/web/pulls/1001"
 	client := closeEndpointClient(t, closeTestWriteToken, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch || r.URL.RequestURI() != path {
 			githubtest.Unexpected(t, w, r)
@@ -137,27 +129,18 @@ func TestClosePullRequest(t *testing.T) {
 		checkCloseWriteBody(t, r, "state", "closed")
 		_, _ = w.Write(fixture)
 	})
-	if err := client.ClosePullRequest(t.Context(), closeTestWriteToken, "acme", "web", 6758); err != nil {
+	if err := client.ClosePullRequest(t.Context(), closeTestWriteToken, "acme", "web", 1001); err != nil {
 		t.Fatal(err)
 	}
 	checkCloseEndpointErrors(t, http.MethodPatch, path, closeTestWriteToken, func(ctx context.Context, client *Client) error {
-		return client.ClosePullRequest(ctx, closeTestWriteToken, "acme", "web", 6758)
+		return client.ClosePullRequest(ctx, closeTestWriteToken, "acme", "web", 1001)
 	})
-}
-
-func readCloseFixture(t *testing.T, name string) []byte {
-	t.Helper()
-	body, err := os.ReadFile("testdata/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return body
 }
 
 func closeEndpointClient(t *testing.T, token string, handler http.HandlerFunc, options ...Option) *Client {
 	t.Helper()
 	server := githubtest.Serve(t, githubtest.Spec{Token: token, Handle: handler})
-	_, pem := testKeyPEM(t)
+	_, pem := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pem}, server.URL, append(options, WithHTTPClient(server.Client()))...)
 	if err != nil {
 		t.Fatal(err)
@@ -178,12 +161,7 @@ func checkCloseWriteBody(t *testing.T, r *http.Request, field, want string) {
 
 func checkCloseEndpointErrors(t *testing.T, method, path, token string, call func(context.Context, *Client) error) {
 	t.Helper()
-	// gh api -i rate_limit, captured 2026-12-02T05:17:36Z; retained only the HTTP headers.
-	fixture := readCloseFixture(t, "rate-limit.headers")
-	limitHeaders, err := textproto.NewReader(bufio.NewReader(strings.NewReader(string(fixture)))).ReadMIMEHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, limitHeaders, _ := githubtest.ReadHTTPFixture(t, "rate-limit.headers")
 	reset, err := strconv.ParseInt(limitHeaders.Get("X-RateLimit-Reset"), 10, 64)
 	if err != nil {
 		t.Fatal(err)

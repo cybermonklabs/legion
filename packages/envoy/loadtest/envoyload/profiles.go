@@ -206,14 +206,21 @@ const (
 
 // profileAxisNames is each axis's name, in the order of ProfileAxes.fields, the native path's
 // last.
-var profileAxisNames = func() []string {
-	fields := (&ProfileAxes{RecipientsPerMessageByFamily: &FamilyRecipientsAxis{}, AbsentContexts: &ScalarAxis{}, ContextsPerSession: &ContextsAxis{}}).fields()
+var profileAxisNames = axisNames(&ProfileAxes{RecipientsPerMessageByFamily: &FamilyRecipientsAxis{}, AbsentContexts: &ScalarAxis{}, ContextsPerSession: &ContextsAxis{}})
+
+// listenerProfileAxisNames is the axes every profile version holds. A listener run offers none of
+// the native path's axes: only a native run's measured inputs hold them (RequireMeasuredNative).
+var listenerProfileAxisNames = axisNames(&ProfileAxes{})
+
+// axisNames is the name of each axis a holds, in the order of ProfileAxes.fields.
+func axisNames(a *ProfileAxes) []string {
+	fields := a.fields()
 	names := make([]string, len(fields))
 	for i, field := range fields {
 		names[i] = field.name
 	}
 	return names
-}()
+}
 
 // profileAxisField gives validation and scaling one exhaustive view of the typed axes. A scalar
 // axis whose zero is a measured value (absent_contexts) sets zero.
@@ -978,6 +985,7 @@ type OfferedMeasures struct {
 	WebhookDeliveriesPerS      map[string]map[string]float64 `json:"webhook_deliveries_per_s"`
 	Burst                      float64                       `json:"burst"`
 	QuestionMapPerS            float64                       `json:"question_map_per_s"`
+	KeepAlivesPerS             float64                       `json:"keep_alives_per_s"`
 	// The native path's axes, each absent where the profile holds none.
 	RecipientsPerMessageByFamily map[string]OfferedHistogram `json:"recipients_per_message_by_family,omitempty"`
 	AbsentContexts               *float64                    `json:"absent_contexts,omitempty"`
@@ -1347,12 +1355,9 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 			return nil, err
 		}
 	}
-	comparisons := make([]AxisComparison, 0, len(profileAxisNames))
-	for _, axis := range profileAxisNames {
-		// The native path's axes come from readings of their own, not the traffic table.
-		if axis == axisRecipientsByFamily || axis == axisAbsentContexts || axis == axisContextsPerSession {
-			continue
-		}
+	// The native path's axes come from readings of their own, not the traffic table.
+	comparisons := make([]AxisComparison, 0, len(listenerProfileAxisNames))
+	for _, axis := range listenerProfileAxisNames {
 		actual := observed[axis]
 		if len(actual) == 0 {
 			return nil, fmt.Errorf("traffic: missing %s", axis)

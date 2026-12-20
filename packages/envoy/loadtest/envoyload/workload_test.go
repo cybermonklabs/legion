@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -47,8 +48,9 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestMain runs the package's tests through cmdtest, which makes the directory the probe's binary
-// is built into (probeTestBinary) and removes it once the tests end.
+// TestMain runs the package's tests through cmdtest, which makes the directory the probe's and the
+// listener's binaries are built into (probeTestBinary, listenertest.Binary) and removes it once the
+// tests end.
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 type workloadTestRig struct {
@@ -80,6 +82,9 @@ type workloadTestRig struct {
 	subscribeDelay time.Duration
 	// beforeSubscribe, set before the run starts, can hold or fail a registration in its handler.
 	beforeSubscribe func(*http.Request, listenerwire.SubscribeRequest) error
+	// withhold, set before the run starts, makes deliver store each message as a listener stores it
+	// and relay none of its frames, as a listener whose consumers deliver nothing.
+	withhold bool
 	// metrics, set before the run starts, is the /metrics body the stubs answer, as the rule
 	// evaluator reads it at the run's start; where nil they answer /metrics with 404.
 	metrics []byte
@@ -235,7 +240,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: append([]string{}, body.Topics...)})
 		case "/v1/roles/set":
-			var body listenerwire.RoleSetRequest
+			var body listenerwire.LegacyRoleSetHTTPRequest
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), 400)
 				return
@@ -455,6 +460,9 @@ func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox s
 	if err != nil {
 		return err
 	}
+	if r.withhold {
+		return nil
+	}
 	for _, recipient := range recipients {
 		message := nats.NewMsg(bus.DeliverSubject(recipient))
 		message.Reply = nats.NewInbox() + "." + recipient + ".answer"
@@ -504,20 +512,25 @@ func (n *workloadTestNodes) WaitStreamAccepts(ctx context.Context) error {
 	return err
 }
 
+// workloadTestPorts are four loopback ports the kernel chose, each held until the test ends by a
+// reservation (testport.Reserve): a socket bound with SO_REUSEADDR that never listens. The
+// in-process NATS server, a listener or a probe the test gives one of them binds it beside its
+// reservation, and the kernel gives none of them to a socket that asks it for a port, to listen or
+// to dial. A port closed again before its program bound it could be taken in that gap: a listener
+// then exited before readiness, and the in-process NATS server, whose log file a test sets, ended
+// this whole test process through its logger's Fatalf, with exit status 1 and no test output.
 func workloadTestPorts(t *testing.T) []int {
 	t.Helper()
-	var listeners []net.Listener
 	ports := make([]int, 4)
 	for i := range ports {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("reserve a loopback port: %v", err)
 		}
-		listeners = append(listeners, listener)
-		ports[i] = listener.Addr().(*net.TCPAddr).Port
-	}
-	for _, listener := range listeners {
-		_ = listener.Close()
+		// Registered before the test starts a program on the port, so the program's cleanup runs
+		// first and the port is released only once nothing serves on it.
+		t.Cleanup(func() { _ = syscall.Close(reservation) })
+		ports[i] = port
 	}
 	return ports
 }
@@ -626,7 +639,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 					}
 					t.Cleanup(rig.conn.Close)
 					nodes.conn = rig.conn
-					rig.js, err = rig.conn.JetStream(nats.MaxWait(500 * time.Millisecond))
+					rig.js, err = rig.conn.JetStream(nats.MaxWait(workloadTestJetStreamWait))
 					if err != nil {
 						return err
 					}
@@ -761,11 +774,16 @@ type workloadFaultRecord struct {
 	DeliveredCounter map[string]int64 `json:"delivered_counter"`
 }
 
-// workloadFaultPhase is the part of a stored phase that the normal-path fault tests read: the
-// accounting of its measured window and its sessions' frames.
+// workloadFaultPhase is the part of a stored phase that the normal-path tests read: the accounting
+// of its measured window, the deliveries it counted lost, its settle and its cut, and its sessions'
+// frames.
 type workloadFaultPhase struct {
-	Counts StorageToReceiptSummary `json:"counts"`
-	Frames []FrameTranscript       `json:"recipient_transcripts"`
+	EndedAt         time.Time               `json:"ended_at"`
+	Counts          StorageToReceiptSummary `json:"counts"`
+	Lost            []LostDelivery          `json:"lost_deliveries"`
+	SettledAt       *time.Time              `json:"settled_at"`
+	ComparisonCutAt time.Time               `json:"comparison_cut_at"`
+	Frames          []FrameTranscript       `json:"recipient_transcripts"`
 }
 
 // storedFaultRecord reads the results.json that store holds, and answers it with the one record of
@@ -831,7 +849,8 @@ func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
 // storage time its frame carried, and apart from them the lost deliveries the window's count found:
 // the rejected pairs stored in the window are exactly the lost deliveries, each with the same
 // subject and storage time, and the ramp's rejected pair, stored after the arm and before the
-// window, is no lost delivery. results.json keeps the schema.
+// window, is no lost delivery. The settled phase's own record names the same lost deliveries.
+// results.json keeps the schema.
 func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -887,6 +906,9 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	if len(lost) != counts.Lost || len(lostBy) != len(lost) {
 		t.Errorf("the record names %d lost deliveries, %d of them distinct, want the window's %d lost: %+v", len(lost), len(lostBy), counts.Lost, lost)
 	}
+	if !slices.EqualFunc(phaseRecord.Lost, lost, sameLostDelivery) || phaseRecord.SettledAt == nil {
+		t.Errorf("the phase names the lost deliveries %+v, settled at %v; want the fault record's %+v, settled", phaseRecord.Lost, phaseRecord.SettledAt, lost)
+	}
 	pairs := map[framePair]bool{}
 	inWindow, beforeWindow := map[delivery]bool{}, map[delivery]bool{}
 	for _, r := range rejected {
@@ -933,6 +955,87 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 		t.Errorf("the record names %d rejected pairs, want its %d drops", len(pairs), record.Dropped)
 	}
 	requireStoredRecordSchema(t, run.store, resultsObject)
+}
+
+// sameLostDelivery reports whether a and b name one lost delivery: the same session, stream
+// sequence, subject and storage time.
+func sameLostDelivery(a, b LostDelivery) bool {
+	return a.SessionID == b.SessionID && a.StreamSeq == b.StreamSeq && a.Subject == b.Subject && a.StoredAt.Equal(b.StoredAt)
+}
+
+// Each step's record names the deliveries its count found lost, and whether that count followed the
+// step's drain and settle. A settled step that lost nothing names an empty list beside a settled_at
+// at or after its end and at or before its comparison cut. Beside stubs that store each message and
+// relay none of its frames, a step that the sampler's failure ends before its settle names each
+// delivery it owed at its cut, each a distinct pair with the subject and storage time the stream
+// holds at its sequence, and a null settled_at. results.json keeps the schema in both.
+func TestEachStepNamesTheDeliveriesItCountsLostAndWhetherItSettled(t *testing.T) {
+	t.Parallel()
+	for _, cutShort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cut short %v", cutShort), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			var injected atomic.Bool
+			if cutShort {
+				run.rig.withhold = true
+				read := run.options.ReadStep
+				run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+					// The sampler fails once the stubs stored both of the schedule's messages.
+					if path == "/varz" && run.rig.sequence.Load() >= 2 && injected.CompareAndSwap(false, true) {
+						return nil, errors.New("injected process sample failure")
+					}
+					return read(ctx, server, path)
+				}
+			}
+			end := run.run(ctx, t, "load-lost-identities")
+			if injected.Load() != cutShort || (end.Status == StatusComplete) == cutShort {
+				t.Fatalf("status %s with a sample failure injected %v; want it injected, and the run incomplete, only when cut short; failures %s", end.Status, injected.Load(), workloadRaw(end.Failures))
+			}
+			var phases []workloadFaultPhase
+			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+				t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+			}
+			phase := phases[0]
+			counts := phase.Counts
+			if phase.ComparisonCutAt.Before(phase.EndedAt) {
+				t.Errorf("comparison_cut_at %v is before ended_at %v", phase.ComparisonCutAt, phase.EndedAt)
+			}
+			if !cutShort {
+				if phase.SettledAt == nil || phase.SettledAt.Before(phase.EndedAt) || phase.ComparisonCutAt.Before(*phase.SettledAt) {
+					t.Errorf("settled_at %v, want a time from ended_at %v to comparison_cut_at %v", phase.SettledAt, phase.EndedAt, phase.ComparisonCutAt)
+				}
+				if phase.Lost == nil || len(phase.Lost) != 0 || counts.Lost != 0 || counts.Delivered == 0 {
+					t.Errorf("the settled step delivered %d and lost %d, naming %#v; want deliveries, no loss and an empty list", counts.Delivered, counts.Lost, phase.Lost)
+				}
+				requireStoredRecordSchema(t, run.store, resultsObject)
+				return
+			}
+			if phase.SettledAt != nil {
+				t.Errorf("the step cut short of its settle has settled_at %v, want null", *phase.SettledAt)
+			}
+			if counts.Delivered != 0 || counts.Lost == 0 || counts.Lost != counts.Eligible-counts.Absent || len(phase.Lost) != counts.Lost {
+				t.Errorf("the step owing every delivery counts %+v and names %d lost, want every eligible delivery lost and named", counts, len(phase.Lost))
+			}
+			type delivery struct {
+				session string
+				seq     uint64
+			}
+			named := map[delivery]bool{}
+			for _, l := range phase.Lost {
+				named[delivery{l.SessionID, l.StreamSeq}] = true
+				stored, err := run.rig.js.GetMsg(bus.Stream, l.StreamSeq)
+				if err != nil || stored.Subject != l.Subject || !stored.Time.Equal(l.StoredAt) || !strings.HasPrefix(l.SessionID, "load-session-") {
+					t.Errorf("the lost delivery %+v is not a load session's delivery of the stream's message at its sequence (%v)", l, err)
+				}
+			}
+			if len(named) != len(phase.Lost) {
+				t.Errorf("the step names %d lost deliveries, %d of them distinct: %+v", len(phase.Lost), len(named), phase.Lost)
+			}
+			requireStoredRecordSchema(t, run.store, resultsObject)
+		})
+	}
 }
 
 // countAtSendRun runs the stubs' load attempt with count_at_send planted over its one step at
@@ -1128,6 +1231,11 @@ type workloadTestRun struct {
 	meta *RunMeta
 }
 
+// workloadTestJetStreamWait bounds the rig's own JetStream calls, the stub listener's registration
+// write among them. A file-store write on a runner busy with the package's parallel tests can take
+// longer than half a second, which no test means to fail.
+const workloadTestJetStreamWait = 5 * time.Second
+
 func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEvent) *workloadTestRun {
 	t.Helper()
 	r := &workloadTestRun{store: newMemoryStore(), rig: &workloadTestRig{registrations: map[string]listenerwire.SubscribeRequest{}, roles: map[string]string{}}}
@@ -1213,7 +1321,7 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 			}
 			t.Cleanup(r.rig.conn.Close)
 			nodes.conn = r.rig.conn
-			if r.rig.js, err = r.rig.conn.JetStream(nats.MaxWait(500 * time.Millisecond)); err != nil {
+			if r.rig.js, err = r.rig.conn.JetStream(nats.MaxWait(workloadTestJetStreamWait)); err != nil {
 				return err
 			}
 			ready, stop := context.WithTimeout(ctx, 10*time.Second)
@@ -2534,6 +2642,178 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	}
 }
 
+// A session carried into a step keeps registering inside the listener's live window with a plugin
+// heartbeat to spare: carried at the one-times interval it keeps 1.5 intervals, and carried into the
+// two-times or the ten-times live_sessions interval, where 1.5 intervals pass that bound, it sends
+// the plugin's heartbeat, as a real session does.
+func TestACarriedSessionKeepsRegisteringInsideTheListenersLiveWindow(t *testing.T) {
+	t.Parallel()
+	one := registrationInterval(2169, 21.9)
+	for _, tc := range []struct {
+		name  string
+		times float64
+		want  time.Duration
+	}{
+		{"one times", 1, one * 3 / 2},
+		{"two times", 2, contracts.SessionHeartbeat},
+		{"ten times", 10, contracts.SessionHeartbeat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const id = "load-session-00001444"
+			sess := &listenerSession{id: id, listener: "m0a", interval: keepAliveInterval(one), wake: make(chan struct{}, 1)}
+			current := SessionSpec{ID: id, Listener: "m0a", RegistrationInterval: one}
+			s := &workloadSessions{workloadDriver: &ListenerSessions{sessions: map[string]*listenerSession{id: sess}},
+				work: &loadWorkload{ledger: NewRecipientLedger()}, specs: map[string]SessionSpec{id: current}}
+			next := current
+			next.RegistrationInterval = registrationInterval(tc.times*2169, 21.9)
+			if err := s.carrySession(t.Context(), current, next); err != nil {
+				t.Fatal(err)
+			}
+			sess.mu.Lock()
+			got := sess.interval
+			sess.mu.Unlock()
+			if got != tc.want || got > contracts.SessionLiveWindow-contracts.SessionHeartbeat {
+				t.Errorf("carried into a schedule that registers it every %s, the session registers on its own after %s, want %s, at most the listener's %s live window less one %s heartbeat",
+					next.RegistrationInterval, got, tc.want, contracts.SessionLiveWindow, contracts.SessionHeartbeat)
+			}
+		})
+	}
+}
+
+// The keep-alive is 1.5 scheduled intervals up to the listener's live window less one plugin
+// heartbeat, and the plugin's heartbeat past it; a spec that names no interval keeps 0, the
+// driver's default.
+func TestTheKeepAliveSwitchesToThePluginHeartbeatPastTheLiveWindowLessOneHeartbeat(t *testing.T) {
+	t.Parallel()
+	bound := contracts.SessionLiveWindow - contracts.SessionHeartbeat
+	at := bound * 2 / 3
+	for _, tc := range []struct {
+		interval, want time.Duration
+	}{
+		{at, bound},
+		{at + time.Millisecond, contracts.SessionHeartbeat},
+		{0, 0},
+	} {
+		if got := keepAliveInterval(tc.interval); got != tc.want {
+			t.Errorf("a session its schedule registers every %s registers on its own after %s, want %s", tc.interval, got, tc.want)
+		}
+	}
+}
+
+// keepAliveTestRecord is the parts of a phase record the keep-alive tests read.
+type keepAliveTestRecord struct {
+	RampEndAt time.Time `json:"ramp_end_at"`
+	EndedAt   time.Time `json:"ended_at"`
+	Offered   struct {
+		RegistrationsPerS float64  `json:"registrations_per_s"`
+		KeepAlivesPerS    *float64 `json:"keep_alives_per_s"`
+	} `json:"offered"`
+	Registrations []struct {
+		SessionID      string
+		At             time.Time
+		Topics         []string
+		KeepAlive      bool
+		KeepAliveLagMS *float64
+	} `json:"registration_transcripts"`
+}
+
+// keepAliveTestRun runs one phase whose schedule starts session 0 with one topic, every 200 ms as
+// its interval, and registers it once, at 50 ms, with three topics, so the session registers on its
+// own every 300 ms after that; it answers the run and its one phase record.
+func keepAliveTestRun(t *testing.T, name string) (*workloadTestRun, keepAliveTestRecord) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	run := newWorkloadTestRun(ctx, t, nil)
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: 1300 * time.Millisecond,
+			Sessions:      []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 200 * time.Millisecond}},
+			Roles:         []ProfileRole{{ID: 0, Session: 0}},
+			Registrations: []ProfileRegistration{{At: 50 * time.Millisecond, Session: 0, Topics: 3}},
+		}, nil
+	}
+	end := run.run(ctx, t, name)
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	requireStoredRecordSchema(t, run.store, resultsObject)
+	var phases []keepAliveTestRecord
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+	}
+	return run, phases[0]
+}
+
+// A keep-alive names the topics its session follows when it is sent, those of the session's last
+// other registration, as the plugin's heartbeat does, so it changes no consumer filter. Its
+// transcript marks it a keep-alive and gives how late it was sent against when it came due.
+func TestAKeepAliveNamesTheSessionsCurrentTopics(t *testing.T) {
+	t.Parallel()
+	run, phase := keepAliveTestRun(t, "load-keep-alive-topics")
+	const id = "load-session-00000000"
+	followed := scheduleTopics(3)
+	var current []string
+	followedKeepAlives := 0
+	for _, r := range phase.Registrations {
+		if r.SessionID != id {
+			continue
+		}
+		if !r.KeepAlive {
+			current = r.Topics
+			continue
+		}
+		if current == nil || !slices.Equal(r.Topics, current) {
+			t.Errorf("a keep-alive at %s names topics %v, want the session's current %v", r.At, r.Topics, current)
+		}
+		if r.KeepAliveLagMS == nil || *r.KeepAliveLagMS < 0 {
+			t.Errorf("the keep-alive at %s records a lag of %v, want how many milliseconds after it came due it was sent", r.At, r.KeepAliveLagMS)
+		}
+		if slices.Equal(r.Topics, followed) {
+			followedKeepAlives++
+		}
+	}
+	if followedKeepAlives == 0 {
+		t.Fatalf("no keep-alive of %s names the topics its schedule's registration followed, %v: %+v", id, followed, phase.Registrations)
+	}
+	run.rig.mu.Lock()
+	last := run.rig.registrations[id]
+	run.rig.mu.Unlock()
+	if !slices.Equal(last.Topics, followed) {
+		t.Errorf("the session's last registration, a keep-alive in the settle, sent topics %v, want %v", last.Topics, followed)
+	}
+}
+
+// The phase's offered load counts the keep-alives answered in its steady window apart from the
+// other registrations: keep_alives_per_s is the keep-alives a second, and registrations_per_s the
+// window's other registrations a second, the schedule's among them, so it still measures the
+// profile's axis while the two together are every registration the listeners took.
+func TestTheRecordCountsKeepAlivesApartFromTheOtherRegistrations(t *testing.T) {
+	t.Parallel()
+	_, phase := keepAliveTestRun(t, "load-keep-alive-count")
+	seconds := phase.EndedAt.Sub(phase.RampEndAt).Seconds()
+	keepAlives, others := 0, 0
+	for _, r := range phase.Registrations {
+		if r.At.Before(phase.RampEndAt) || !r.At.Before(phase.EndedAt) {
+			continue
+		}
+		if r.KeepAlive {
+			keepAlives++
+		} else {
+			others++
+		}
+	}
+	if keepAlives == 0 || others == 0 {
+		t.Fatalf("the window [%s, %s) holds %d keep-alives and %d other registrations, want some of each: %+v", phase.RampEndAt, phase.EndedAt, keepAlives, others, phase.Registrations)
+	}
+	if got := phase.Offered.KeepAlivesPerS; got == nil || math.Abs(*got-float64(keepAlives)/seconds) > 1e-9 {
+		t.Errorf("offered keep_alives_per_s is %v, want the window's %d keep-alives over %.3f s", got, keepAlives, seconds)
+	}
+	if got := phase.Offered.RegistrationsPerS; math.Abs(got-float64(others)/seconds) > 1e-9 {
+		t.Errorf("offered registrations_per_s is %v, want the window's %d other registrations over %.3f s, no keep-alive among them", got, others, seconds)
+	}
+}
+
 // TestThePhaseWindowIsItsSchedulesWindow runs a phase whose sessions take 200 ms each to register,
 // and requires its record's window to be its schedule's: it starts once every initial session has
 // registered, and lasts the schedule's duration, so neither the preparation nor the settle dilutes
@@ -2586,35 +2866,56 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	}
 }
 
-// TestTheEdgeListenerServesTheWorkloadProject holds the workload's edge setup to a project the
-// real listener configuration accepts, whose generation grant permits only that project's role
-// publishes and whose broker stand-in resolves it to the workload's repository.
+// TestTheEdgeListenerServesTheWorkloadProject starts the run's first listener and then its edge
+// from this checkout's listener build as a run starts them (startProgram), each until its /readyz
+// answers 200: each waits for the buckets it copies, which preparation makes (prepareCluster), and
+// the edge passes its start rule with the environment the run gives it. It holds the workload's
+// edge setup to a project the real listener configuration accepts, whose generation grant permits
+// only that project's role publishes and whose broker stand-in resolves it to the workload's
+// repository.
 func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	// Not parallel: t.Setenv applies the edge process's environment to the real config loader.
+	testEdgeListenerServesProject(t, RunProgram{
+		Program: "listener", MachineID: "machine-edge", Edge: true,
+		Generations: []RunGeneration{{
+			InstanceID: "edge-0", InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
+		}},
+	})
+}
+
+// testEdgeListenerServesProject is TestTheEdgeListenerServesTheWorkloadProject for edgeProgram,
+// whose first generation it starts at a loopback address of its own, so that a run file's own edge
+// identity can be held to the same start, grant and broker answers. It calls t.Setenv, so its
+// caller is not parallel.
+func testEdgeListenerServesProject(t *testing.T, edgeProgram RunProgram) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	stub := run.rig.listener(t)
-	edgeProgram := RunProgram{
-		Program: "listener", MachineID: "machine-edge", Edge: true,
-		Generations: []RunGeneration{{
-			InstanceID: "edge-0", Address: strings.TrimPrefix(stub.URL, "http://"),
-			InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
-		}},
+	host, ports, err := testport.LoopbackPorts(2)
+	if err != nil {
+		t.Fatal(err)
 	}
+	run.effective.Run.Programs[0].Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	shared := run.effective.Run.Programs[0]
+	edgeProgram.Generations = slices.Clone(edgeProgram.Generations)
+	edgeProgram.Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[1]))
 	run.effective.Run.Programs = append(run.effective.Run.Programs, edgeProgram)
 	w := newLoadWorkload(&ObserverContext{
 		Run: run.effective, WorkDir: t.TempDir(),
 		Recorder: startedRecorder(t, run.store, "load-edge-project", "pod-1", time.Now().UTC(), ExecutorLoad),
 	}, run.options)
-	w.secret, w.apiToken = authTestPassword, "load-edge-api-token"
+	w.secret, w.apiToken, w.webhookSecret = authTestPassword, "load-edge-api-token", "load-edge-webhook-secret"
 	w.opts.HTTP = http.DefaultClient
+	// The real listeners take a run's ready bound (buildLoadWorkload's default), not the stubs'.
+	w.opts.ReadyTimeout = 90 * time.Second
+	binary := listenertest.Binary(t, listenertest.Build{})
 	var command *exec.Cmd
 	w.opts.Command = func(_ context.Context, _ string, _ ...string) *exec.Cmd {
-		command = exec.Command("sleep", "60")
+		command = exec.Command(binary)
 		return command
 	}
-	_, err := w.prepareCluster(ctx)
+	_, err = w.prepareCluster(ctx)
 	if w.conn != nil {
 		t.Cleanup(w.conn.Close)
 	}
@@ -2627,14 +2928,24 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	generation := edgeProgram.Generations[0]
-	t.Cleanup(func() {
-		if child := w.children[generation.InstanceID]; child != nil {
-			_ = child.Signal(os.Kill)
-			testwait.Receive(t, "the edge setup child to end", child.Done())
+	for _, started := range []struct {
+		program    RunProgram
+		generation RunGeneration
+	}{{shared, shared.Generations[0]}, {edgeProgram, generation}} {
+		instance := started.generation.InstanceID
+		t.Cleanup(func() {
+			if child := w.children[instance]; child != nil {
+				_ = child.Signal(os.Kill)
+				testwait.Receive(t, "listener "+instance+" to end", child.Done())
+			}
+		})
+		if _, err := w.startProgram(ctx, started.program, started.generation); err != nil {
+			var output []byte
+			if child := w.children[instance]; child != nil {
+				output, _ = child.Snapshot(ctx, run.store)
+			}
+			t.Fatalf("start listener %s: %v\n%s", instance, err, output)
 		}
-	})
-	if _, err := w.startProgram(ctx, edgeProgram, generation); err != nil {
-		t.Fatal(err)
 	}
 	for _, entry := range command.Env {
 		key, value, _ := strings.Cut(entry, "=")
@@ -3026,7 +3337,8 @@ func TestASamplerFailureCancelsTheScheduleAndRecordsItsCauseFirst(t *testing.T) 
 }
 
 // sampledReply is one send's answer. A delayed send can answer after its caller abandoned it.
-// Consumer pages keep the server's full limit even on a short page.
+// Consumer pages keep the server's full limit even on a short page. A STREAM.INFO answer gives total
+// as its consumer count. A CONSUMER.INFO answer is the named consumer's info, or refusal alone.
 type sampledReply struct {
 	delay   time.Duration
 	names   []string
@@ -3036,8 +3348,9 @@ type sampledReply struct {
 }
 
 // sampledConsumerServer serves a real nats.go connection over an in-memory pipe, so every timer
-// and request stays inside the synctest bubble. script gives each request's successive answers.
-// A request past its script gets no answer. made records actual sends and the reload lock.
+// and request stays inside the synctest bubble. script gives each request's successive answers,
+// under its name: STREAM.INFO, CONSUMER.LIST offset <n> or CONSUMER.INFO <consumer>. A request
+// past its script gets no answer. made records actual sends and the reload lock.
 type sampledConsumerServer struct {
 	script map[string][]sampledReply
 	locked func() bool
@@ -3110,7 +3423,7 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 					break
 				}
 			}
-			name, offset := fields[1], 0
+			name, offset, consumer := fields[1], 0, ""
 			switch name {
 			case "$JS.API.STREAM.INFO." + bus.Stream:
 				name = "STREAM.INFO"
@@ -3121,6 +3434,11 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 				if err := json.Unmarshal(body[:size], &request); err == nil && request.Offset != nil {
 					offset = *request.Offset
 					name = fmt.Sprintf("CONSUMER.LIST offset %d", offset)
+				}
+			default:
+				if found, ok := strings.CutPrefix(name, "$JS.API.CONSUMER.INFO."+bus.Stream+"."); ok {
+					consumer = found
+					name = "CONSUMER.INFO " + consumer
 				}
 			}
 			s.mu.Lock()
@@ -3135,17 +3453,31 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 				continue
 			}
 			answer := s.script[name][n]
-			response := map[string]any{"config": jetstream.StreamConfig{Name: bus.Stream}}
-			if name != "STREAM.INFO" {
-				consumers := make([]*jetstream.ConsumerInfo, 0, len(answer.names))
-				for _, name := range answer.names {
-					consumers = append(consumers, &jetstream.ConsumerInfo{Stream: bus.Stream, Name: name,
-						Config: jetstream.ConsumerConfig{Durable: name}, NumPending: 7})
+			var response any
+			if consumer != "" {
+				reply := struct {
+					*jetstream.ConsumerInfo
+					Error *jetstream.APIError `json:"error,omitempty"`
+				}{Error: answer.refusal}
+				if answer.refusal == nil {
+					reply.ConsumerInfo = &jetstream.ConsumerInfo{Stream: bus.Stream, Name: consumer,
+						Config: jetstream.ConsumerConfig{Durable: consumer}, NumPending: 7}
 				}
-				response = map[string]any{"total": answer.total, "offset": offset, "limit": 256, "consumers": consumers}
-			}
-			if answer.refusal != nil {
-				response["error"] = answer.refusal
+				response = reply
+			} else {
+				fields := map[string]any{"config": jetstream.StreamConfig{Name: bus.Stream}, "state": jetstream.StreamState{Consumers: answer.total}}
+				if name != "STREAM.INFO" {
+					consumers := make([]*jetstream.ConsumerInfo, 0, len(answer.names))
+					for _, name := range answer.names {
+						consumers = append(consumers, &jetstream.ConsumerInfo{Stream: bus.Stream, Name: name,
+							Config: jetstream.ConsumerConfig{Durable: name}, NumPending: 7})
+					}
+					fields = map[string]any{"total": answer.total, "offset": offset, "limit": 256, "consumers": consumers}
+				}
+				if answer.refusal != nil {
+					fields["error"] = answer.refusal
+				}
+				response = fields
 			}
 			data, err := json.Marshal(response)
 			if err != nil {
@@ -3263,92 +3595,39 @@ func requireReloadLockFree(t *testing.T, w *loadWorkload) {
 	w.authReloadMu.Unlock()
 }
 
-// A list whose first read of a later page is lost retries that page alone. Earlier complete
-// pages and the answering send appear once; a late answer cannot change the recorded values.
-func TestAConsumerSampleWhoseFirstReadIsLostRecordsTheReadThatAnsweredAlone(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		accepted := []byte(` {"total":3,"offset":2,"limit":256,"consumers":[{"name":"load-c"}],"missing":[],"offline":{},"accepted_send":true} `)
-		server := &sampledConsumerServer{script: map[string][]sampledReply{
-			"STREAM.INFO":            {{}},
-			"CONSUMER.LIST offset 0": {{names: []string{"load-a", "load-b"}, total: 3}},
-			"CONSUMER.LIST offset 2": {
-				{delay: time.Second, names: []string{"abandoned"}, total: 3},
-				{raw: accepted},
-			},
-		}}
-		w, store := consumerSampler(t, server)
-		defer w.conn.Close()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
-		defer cancel()
-		began := time.Now()
-		start, err := w.sampleConsumers(ctx, time.Time{})
-		took := time.Since(began)
-		if err != nil || took >= bus.RequestTimeout {
-			t.Fatalf("sample = %v after %v, want success within %v", err, took, bus.RequestTimeout)
-		}
-		requireReloadLockFree(t, w)
-		time.Sleep(time.Second) // Let the abandoned send answer before reading the recorded evidence.
-		made := server.sentRequests()
-		want := []string{"STREAM.INFO", "CONSUMER.LIST offset 0", "CONSUMER.LIST offset 2", "CONSUMER.LIST offset 2"}
-		if len(made) != len(want) {
-			t.Fatalf("made %+v, want %v: only the lost page is sent again", made, want)
-		}
-		for i, request := range made {
-			if request.name != want[i] || !request.locked {
-				t.Fatalf("send %d = %+v, want %s under authReloadMu", i, request, want[i])
-			}
-		}
-		record := sampledRecords(t, store, 1)[0]
-		requireSampleTiming(t, record, start, took)
-		if names := sampledNames(record); !slices.Equal(names, []string{"load-a", "load-b", "load-c"}) || record.Error != "" {
-			t.Fatalf("sample = %v, %q; want each answering page's consumers once and no abandoned value", names, record.Error)
-		}
-		if len(record.Requests) != 3 || record.Requests[2].Name != "CONSUMER.LIST offset 2" || record.Requests[2].Sends != 2 || record.Requests[2].AnsweredAt == nil {
-			t.Fatalf("requests = %+v, want STREAM.INFO, the first page, and the later page answered in two sends", record.Requests)
-		}
-		if len(record.Pages) != 2 {
-			t.Fatalf("accepted page evidence = %+v, want the two accepted replies alone", record.Pages)
-		}
-		requireConsumerPage(t, store, record.Pages[1], accepted)
-		if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 0 {
-			t.Fatalf("consumer_reads = %+v, want one read, none missed", w.consumerReads)
-		}
-	})
-}
-
-// A refusal is an answer, not a lost request; retrying it would erase the refused reply.
+// A refusal is an answer, not a lost request; sending it again would erase the refused reply. It
+// ends the sample once it answers, keeping the page answered before it.
 func TestAConsumerSampleTheServerRefusesIsAMissWithItsEvidenceAndIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		refusal := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
-		refused := []byte(`{"total":2,"offset":1,"limit":256,"consumers":[{"name":"incomplete"}],"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+		refused := []byte(`{"total":257,"offset":256,"limit":256,"consumers":[{"name":"incomplete"}],"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 		server := &sampledConsumerServer{script: map[string][]sampledReply{
-			"STREAM.INFO":            {{}},
-			"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
-			"CONSUMER.LIST offset 1": {
-				{raw: refused},
-				{names: []string{"load-b"}, total: 2},
+			"STREAM.INFO":            {{total: 257}},
+			"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 257}},
+			"CONSUMER.LIST offset 256": {
+				{delay: time.Second, raw: refused},
+				{names: []string{"load-b"}, total: 257},
 			},
 		}}
 		w, store := consumerSampler(t, server)
 		defer w.conn.Close()
 		began := time.Now()
 		start, err := w.sampleConsumers(t.Context(), time.Time{})
-		if !errors.Is(err, refusal) || time.Since(began) != 0 {
-			t.Fatalf("sample = %v after %v, want the server's refusal at once", err, time.Since(began))
+		if !errors.Is(err, refusal) || time.Since(began) != time.Second {
+			t.Fatalf("sample = %v after %v, want the server's refusal once it answers", err, time.Since(began))
 		}
 		if made := server.sentRequests(); len(made) != 3 {
 			t.Fatalf("made %+v, want one stream read and two page reads: a server error is an answer", made)
 		}
 		requireReloadLockFree(t, w)
 		record := sampledRecords(t, store, 1)[0]
-		requireSampleTiming(t, record, start, 0)
+		requireSampleTiming(t, record, start, time.Second)
 		if names := sampledNames(record); !slices.Equal(names, []string{"load-a"}) || !strings.Contains(record.Error, refusal.Error()) {
 			t.Fatalf("sample = %v, %q; want [load-a] and %q", names, record.Error, refusal.Error())
 		}
-		if len(record.Requests) != 3 || record.Requests[2].Sends != 1 || record.Requests[2].AnsweredAt == nil {
-			t.Fatalf("requests = %+v, want the refused page answered on its first send", record.Requests)
+		if len(record.Requests) != 3 || record.Requests[2].Name != "CONSUMER.LIST offset 256" || record.Requests[2].Sends != 1 || record.Requests[2].AnsweredAt == nil {
+			t.Fatalf("requests = %+v, want the refused page answered on its one send", record.Requests)
 		}
 		if len(record.Pages) != 2 {
 			t.Fatalf("accepted reply evidence = %+v, want the earlier page and the refused reply", record.Pages)
@@ -3400,22 +3679,18 @@ func TestAConsumerSampleNoReadAnswersEndsAtTheRequestTimeoutAsAMiss(t *testing.T
 	})
 }
 
-// Slow pages share one learned limit across samples, but neither learning nor page-level
-// retries removes the whole-sample bound, including a final read off the cadence.
+// A STREAM.INFO answered within a second is waited for, not sent again, but no request's wait for
+// its own answer removes the whole-sample bound, including a final read off the cadence.
 func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 	t.Parallel()
-	t.Run("slow pages teach the next sample", func(t *testing.T) {
+	t.Run("a stream read answered within a second is sent once", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			const delay = 800 * time.Millisecond // Longer than the initial 630 ms read limit.
+			const delay = 800 * time.Millisecond
 			server := &sampledConsumerServer{script: map[string][]sampledReply{
-				"STREAM.INFO": {{delay: delay}, {delay: delay}, {delay: delay}},
+				"STREAM.INFO": {{delay: delay, total: 3}, {delay: delay, total: 3}},
 				"CONSUMER.LIST offset 0": {
-					{delay: delay, names: []string{"load-a", "load-b"}, total: 3},
-					{delay: delay, names: []string{"load-a", "load-b"}, total: 3},
-				},
-				"CONSUMER.LIST offset 2": {
-					{delay: delay, names: []string{"load-c"}, total: 3},
-					{delay: delay, names: []string{"load-c"}, total: 3},
+					{delay: delay, names: []string{"load-a", "load-b", "load-c"}, total: 3},
+					{delay: delay, names: []string{"load-a", "load-b", "load-c"}, total: 3},
 				},
 			}}
 			w, store := consumerSampler(t, server)
@@ -3424,13 +3699,13 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 			first, err := w.sampleConsumers(firstCtx, time.Time{})
 			firstTook := time.Since(first)
 			cancelFirst() // A completed step's context must not cancel the next sample's reads.
-			if err != nil || firstTook >= bus.RequestTimeout {
-				t.Fatalf("first sample = %v after %v, want a complete sample within %v", err, firstTook, bus.RequestTimeout)
+			if err != nil || firstTook != 2*delay {
+				t.Fatalf("first sample = %v after %v, want two first-send answers in %v", err, firstTook, 2*delay)
 			}
 			second, err := w.sampleConsumers(t.Context(), first)
 			secondTook := time.Since(second)
-			if err != nil || secondTook != 3*delay {
-				t.Fatalf("next sample = %v after %v, want three first-send answers in %v", err, secondTook, 3*delay)
+			if err != nil || secondTook != 2*delay {
+				t.Fatalf("next sample = %v after %v, want two first-send answers in %v", err, secondTook, 2*delay)
 			}
 			records := sampledRecords(t, store, 2)
 			for i, record := range records {
@@ -3439,16 +3714,12 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 					start, took = second, secondTook
 				}
 				requireSampleTiming(t, record, start, took)
-				if !slices.Equal(sampledNames(record), []string{"load-a", "load-b", "load-c"}) || record.Error != "" || len(record.Requests) != 3 {
-					t.Fatalf("sample %d = %+v, want all three consumers, three requests and no error", i, record)
+				if !slices.Equal(sampledNames(record), []string{"load-a", "load-b", "load-c"}) || record.Error != "" || len(record.Requests) != 2 {
+					t.Fatalf("sample %d = %+v, want all three consumers, two requests and no error", i, record)
 				}
 				for j, request := range record.Requests {
-					want := 1
-					if i == 0 && j == 0 {
-						want = 2
-					}
-					if request.Sends != want || request.AnsweredAt == nil {
-						t.Fatalf("sample %d request %d = %+v, want %d sends and an answer", i, j, request, want)
+					if request.Sends != 1 || request.AnsweredAt == nil {
+						t.Fatalf("sample %d request %d = %+v, want one send and its answer", i, j, request)
 					}
 				}
 				for _, consumer := range record.Values {
@@ -3457,8 +3728,8 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 					}
 				}
 			}
-			if made := server.sentRequests(); len(made) != 7 {
-				t.Fatalf("made %+v, want four sends then three first-send answers", made)
+			if made := server.sentRequests(); len(made) != 4 {
+				t.Fatalf("made %+v, want each request of each sample sent once", made)
 			}
 			if w.consumerReads.Reads != 2 || w.consumerReads.Missed != 0 || w.consumerReads.MaxGapS == nil || *w.consumerReads.MaxGapS != second.Sub(first).Seconds() {
 				t.Fatalf("consumer_reads = %+v, want two miss-free reads and their actual start-to-start gap %v", w.consumerReads, second.Sub(first))
@@ -3502,14 +3773,13 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 				if took != bound || !errors.Is(err, wantErr) {
 					t.Fatalf("next sample = %v after %v, want its caller's %v after %v", err, took, wantErr, bound)
 				}
-				limits := w.consumerLimit
 				nextCtx, stopNext := context.WithTimeout(t.Context(), 3*bound)
 				defer stopNext()
 				next, nextErr := w.sampleConsumers(nextCtx, start)
 				nextTook := time.Since(next)
-				if nextErr != nil || nextTook != 2*bound || nextCtx.Err() != nil || w.consumerLimit != limits {
-					t.Fatalf("reused sample = %v after %v, caller error %v, shared limits %t; want success after %v under its own live caller with the same run",
-						nextErr, nextTook, nextCtx.Err(), w.consumerLimit == limits, 2*bound)
+				if nextErr != nil || nextTook != 2*bound || nextCtx.Err() != nil {
+					t.Fatalf("reused sample = %v after %v, caller error %v; want success after %v under its own live caller",
+						nextErr, nextTook, nextCtx.Err(), 2*bound)
 				}
 				if !errors.Is(ctx.Err(), wantErr) || !errors.Is(err, wantErr) {
 					t.Fatalf("the ended caller and sample errors became %v and %v, want %v", ctx.Err(), err, wantErr)
@@ -3546,8 +3816,8 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 		t.Run(fmt.Sprintf("unanswered page cadence %t", cadence), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server := &sampledConsumerServer{script: map[string][]sampledReply{
-					"STREAM.INFO":            {{}},
-					"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
+					"STREAM.INFO":            {{total: 257}},
+					"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 257}},
 				}}
 				w, store := consumerSampler(t, server)
 				defer w.conn.Close()
@@ -3569,8 +3839,8 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 				}
 				last := record.Requests[2]
 				made := server.sentRequests()
-				if last.Name != "CONSUMER.LIST offset 1" || last.AnsweredAt != nil || last.Sends < 2 || last.Sends != len(made)-2 {
-					t.Fatalf("last request = %+v, sends = %+v; want the unanswered later page alone retried to the bound", last, made)
+				if last.Name != "CONSUMER.LIST offset 256" || last.AnsweredAt != nil || last.Sends != 2 || len(made) != 4 || !made[3].began.Equal(start.Add(5*time.Second)) {
+					t.Fatalf("last request = %+v, sends = %+v; want the unanswered later page sent once more five seconds in and waited for to the bound", last, made)
 				}
 				if record.Requests[0].Sends != 1 || record.Requests[0].AnsweredAt == nil || record.Requests[1].Sends != 1 || record.Requests[1].AnsweredAt == nil {
 					t.Fatalf("earlier requests = %+v, want each answered once", record.Requests[:2])
@@ -4088,6 +4358,210 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 			}
 		})
 	}
+}
+
+// natsContainerAnswer is a node's read-cgroup answer of a live server whose container reads give
+// memory.max, memory.events counting oomKills, and GOMEMLIMIT.
+func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnswer {
+	return nodeAnswer{Command: command, At: at, PID: 41, Running: true,
+		Cgroup: &CgroupSnapshot{MemoryCurrent: 9 << 30, MemoryMax: new("10737418240"),
+			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}},
+		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
+}
+
+// natsContainerWorkload is a workload whose servers' nodes answer each request with answers[i].
+// Each node serves until ctx ends.
+func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.WaitGroup, answers ...func(command string) nodeAnswer) *loadWorkload {
+	t.Helper()
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "nats-container", "pod-1", time.Now().UTC(), ExecutorLoad)},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100}
+	for i, answer := range answers {
+		node := &workloadTestNode{dir: t.TempDir(), answer: answer}
+		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: fmt.Sprintf("nats-%d", i), ControlDir: node.dir})
+		serving.Go(func() { node.serve(ctx, nil) })
+	}
+	return w
+}
+
+// A process sample keeps each NATS container's memory.max, memory.events and GOMEMLIMIT from its
+// node's answer, and a value the node did not read as null, never as a value.
+func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	defer cancel()
+	at := time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+	w := natsContainerWorkload(t, ctx, &serving,
+		func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) },
+		func(command string) nodeAnswer {
+			a := natsContainerAnswer(command, at, 0)
+			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Proc.GoMemLimit = nil, nil, nil
+			return a
+		})
+	if err := w.sampleProcesses(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"gomemlimit":"8192MiB","lost_at":null}`,
+		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"gomemlimit":null,"lost_at":null}`,
+	}
+	schema := resultsSchema(t, "#/$defs/process_resources")
+	for name, want := range want {
+		resource := w.resources[name]
+		if got := string(workloadRaw(resource.Container)); got != want {
+			t.Errorf("%s's container is %s, want %s", name, got, want)
+		}
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(resource)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Errorf("%s's process record %s violates the schema: %v", name, workloadRaw(resource), err)
+		}
+	}
+}
+
+// An OOM kill that a NATS container's memory.events counts fails the sample, as a dead server does,
+// naming the container's state, which the record keeps.
+func TestANATSOOMKillFailsTheSampleNamingTheContainersState(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(*nodeAnswer)
+		want []string
+	}{
+		{"with its server", func(a *nodeAnswer) { a.PID, a.Running, a.Proc, a.Error = 0, false, nil, "the server is not running" },
+			[]string{"nats-0 was OOM-killed", "memory.current 9663676416", "memory.max 10737418240", "oom=1 oom_kill=1", "GOMEMLIMIT not read", "server running false", "the server is not running"}},
+		{"beside its running server", func(*nodeAnswer) {},
+			[]string{"nats-0 was OOM-killed", "memory.max 10737418240", "oom_kill=1", "GOMEMLIMIT 8192MiB", "server running true"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			var serving sync.WaitGroup
+			defer serving.Wait()
+			defer cancel()
+			w := natsContainerWorkload(t, ctx, &serving, func(command string) nodeAnswer {
+				a := natsContainerAnswer(command, time.Now().UTC(), 1)
+				row.edit(&a)
+				return a
+			})
+			err := w.sampleProcesses(ctx)
+			for _, want := range row.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the sample fails with %v, want it to name %q", err, want)
+				}
+			}
+			if c := w.resources["nats-0"].Container; c == nil || c.MemoryEvents["oom_kill"] != 1 {
+				t.Errorf("the record keeps the container %+v, want its oom_kill 1", c)
+			}
+		})
+	}
+}
+
+// A NATS container whose node stops answering is lost: the sample fails naming its last read, which
+// the record keeps with the time it was lost. A sample that its caller ends loses no server.
+func TestANATSContainerWhoseNodeStopsAnsweringIsLost(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	nodeCtx, endNode := context.WithCancel(ctx)
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	at := time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+	w := natsContainerWorkload(t, nodeCtx, &serving, func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) })
+	w.opts.NodeLostAfter = 200 * time.Millisecond
+	if err := w.sampleProcesses(ctx); err != nil {
+		t.Fatal(err)
+	}
+	endNode()
+	serving.Wait()
+
+	ended, end := context.WithCancel(ctx)
+	end()
+	if err := w.sampleProcesses(ended); !errors.Is(err, context.Canceled) || w.resources["nats-0"].Container.LostAt != nil {
+		t.Errorf("a sample its caller ended: %v, lost at %v; want the caller's end and no lost server", err, w.resources["nats-0"].Container.LostAt)
+	}
+	err := w.sampleProcesses(ctx)
+	for _, want := range []string{"nats-0 is lost", "answered no read-cgroup within 200ms", "read at 2026-12-14T07:00:00Z", "memory.max 10737418240", "oom_kill=0", "GOMEMLIMIT 8192MiB"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the sample fails with %v, want it to name %q", err, want)
+		}
+	}
+	if c := w.resources["nats-0"].Container; c == nil || c.LostAt == nil || c.ReadAt == nil || !c.ReadAt.Equal(at) || c.MemoryMax == nil || c.GoMemLimit == nil {
+		t.Errorf("the record keeps the container %+v, want its last read and the time it was lost", c)
+	}
+}
+
+// A planted kill of a NATS server, through its real node, is neither an OOM kill nor a lost node:
+// the samples of its down_for, longer than NodeLostAfter, each get the node's answer at its next
+// poll, with the container's memory.events, whose oom_kill the node's own SIGKILL leaves at 0, and
+// no GOMEMLIMIT while no server runs; the sample after the restart reads the server's again.
+func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	cgroup := t.TempDir()
+	writeTestFiles(t, cgroup, map[string][]byte{
+		"memory.current": capturedBytes(t, "node/memory.current"),
+		"memory.stat":    capturedBytes(t, "node/memory.stat"),
+		"memory.max":     []byte("10737418240\n"),
+		"memory.events":  []byte("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n"),
+	})
+	node := &NodeSupervisor{Args: []string{"/bin/sh", "-c", "GOMEMLIMIT=8192MiB exec sleep 600"}, CgroupDir: cgroup}
+	if err := node.Start(); err != nil {
+		t.Fatal(err)
+	}
+	controlDir := t.TempDir()
+	var serving sync.WaitGroup
+	serving.Go(func() { _ = node.serveControl(ctx, controlDir, "", 200*time.Millisecond) })
+	defer func() {
+		cancel()
+		serving.Wait()
+		cleanup, end := context.WithTimeout(context.Background(), DefaultNodeGrace+killGrace)
+		defer end()
+		_, _ = node.Shutdown(cleanup)
+	}()
+	// The shell's own environment lacks GOMEMLIMIT until it execs sleep.
+	execed := func() {
+		t.Helper()
+		testwait.Eventually(t, "the server to exec sleep", func() bool {
+			comm, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(node.PID()), "comm"))
+			return string(comm) == "sleep\n"
+		})
+	}
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "planted-kill", "pod-1", time.Now().UTC(), ExecutorLoad)},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100}
+	w.opts.Servers = []WorkloadServer{{Name: "nats-0", ControlDir: controlDir}}
+	w.opts.NodeLostAfter = time.Second
+	sample := func(what, gomemlimit string) {
+		t.Helper()
+		if err := w.sampleProcesses(ctx); err != nil {
+			t.Fatalf("%s: the sample fails: %v", what, err)
+		}
+		c := w.resources["nats-0"].Container
+		if c == nil || c.LostAt != nil || c.MemoryEvents["oom_kill"] != 0 || c.MemoryMax == nil || *c.MemoryMax != "10737418240" ||
+			(gomemlimit == "") != (c.GoMemLimit == nil) || (c.GoMemLimit != nil && *c.GoMemLimit != gomemlimit) {
+			t.Fatalf("%s: the container is %s, want memory.max 10737418240, oom_kill 0, no lost_at and GOMEMLIMIT %q", what, workloadRaw(c), gomemlimit)
+		}
+	}
+	execed()
+	sample("before the kill", "8192MiB")
+	if err := (workloadNodes{w}).KillServer(ctx, "nats-0"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := workloadSleep(ctx, 600*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		sample("in the down_for", "")
+	}
+	if err := (workloadNodes{w}).RestartServer(ctx, "nats-0"); err != nil {
+		t.Fatal(err)
+	}
+	execed()
+	sample("after the restart", "8192MiB")
 }
 
 type timingTestTransport struct{}
@@ -4944,4 +5418,212 @@ func workloadTestServerReady(t testing.TB, server *natsserver.Server) bool {
 		}
 	}
 	return true
+}
+
+// registerTestSessionIdentitySource registers source under name until t ends. Every load run reads
+// the registry, so a test that calls it is not parallel.
+func registerTestSessionIdentitySource(t *testing.T, name string, source SessionIdentitySource) {
+	t.Helper()
+	RegisterSessionIdentitySource(name, source)
+	t.Cleanup(func() {
+		sessionIdentitySources.Lock()
+		defer sessionIdentitySources.Unlock()
+		sessionIdentitySources.sources = slices.DeleteFunc(sessionIdentitySources.sources, func(s namedSessionIdentitySource) bool { return s.name == name })
+	})
+}
+
+// A session identity source reads the run before its authorization is written, and each id it
+// reserves, its prefix and its number from 1, has a NATS user before the servers start. The pool
+// gives each id to one session start alone, and that session registers through real NATS as its own
+// user and reconnects as the same user under the same id. An exhausted or undeclared prefix gets no
+// id, an id no session took is never registered, and an id no source reserved has no user: the
+// workload refuses its connect and NATS refuses its user.
+func TestSessionIdentitySourcesProvisionBeforeNATSStarts(t *testing.T) {
+	// Not parallel: RegisterSessionIdentitySource adds a source every load run reads.
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	w := newLoadWorkload(&ObserverContext{
+		Run: run.effective, WorkDir: t.TempDir(),
+		Recorder: startedRecorder(t, run.store, "session-identities", "pod-1", time.Now().UTC(), ExecutorLoad),
+	}, run.options)
+	w.secret = authTestPassword
+	authDir := filepath.Join(w.oc.WorkDir, "nats", "auth")
+	var asked []*EffectiveRun
+	var authAtSource error
+	registerTestSessionIdentitySource(t, "test-provision", func(r *EffectiveRun) (map[string]int, error) {
+		asked = append(asked, r)
+		_, authAtSource = os.Stat(authDir)
+		return map[string]int{"reserved": 2, "unused": 1}, nil
+	})
+	start := w.opts.StartCluster
+	w.opts.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
+		for _, id := range []string{"reserved-00000001", "reserved-00000002", "unused-00000001"} {
+			if _, ok := auth.User("session-" + id); !ok {
+				return fmt.Errorf("NATS started with no user for %s", id)
+			}
+		}
+		return start(ctx, auth, configs)
+	}
+	_, err := w.prepareCluster(ctx)
+	if w.conn != nil {
+		t.Cleanup(w.conn.Close)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != run.effective || !errors.Is(authAtSource, os.ErrNotExist) {
+		t.Fatalf("the source was asked %d times, of the run: %t, with the authorization's directory at %v; want once, of the run, before the directory was written",
+			len(asked), len(asked) > 0 && asked[0] == run.effective, authAtSource)
+	}
+	listener := run.rig.listener(t)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   w.connectSession,
+		Listeners: map[string]*listenerclient.Client{"stub": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	spec := func(id string) SessionSpec {
+		return SessionSpec{ID: id, Listener: "stub", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}
+	}
+	for _, want := range []string{"reserved-00000001", "reserved-00000002"} {
+		id, err := w.sessionIdentities.next("reserved")
+		if err != nil || id != want {
+			t.Fatalf("the pool gave %q (%v), want %s", id, err, want)
+		}
+		if err := driver.StartSession(ctx, spec(id)); err != nil {
+			t.Fatalf("start session %s as its reserved user: %v", id, err)
+		}
+	}
+	if err := driver.ReconnectSession(ctx, "reserved-00000001"); err != nil {
+		t.Fatalf("reconnect session reserved-00000001 as its own user: %v", err)
+	}
+	connz, err := run.server.Connz(&natsserver.ConnzOptions{Username: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconnected := 0
+	for _, connection := range connz.Conns {
+		if connection.Name != sessionConnectionName("reserved-00000001") {
+			continue
+		}
+		reconnected++
+		if connection.AuthorizedUser != "session-reserved-00000001" {
+			t.Errorf("session reserved-00000001's connection %d is user %q, want session-reserved-00000001", connection.Cid, connection.AuthorizedUser)
+		}
+	}
+	if reconnected == 0 {
+		t.Error("NATS holds no open connection of session reserved-00000001 after its reconnect")
+	}
+	if id, err := w.sessionIdentities.next("reserved"); err == nil || !strings.Contains(err.Error(), `"reserved"`) {
+		t.Errorf("the pool gave %q (%v) past the 2 ids its source reserved, want an error naming the prefix", id, err)
+	}
+	if id, err := w.sessionIdentities.next("undeclared"); err == nil || !strings.Contains(err.Error(), `"undeclared"`) {
+		t.Errorf("the pool gave %q (%v) of a prefix no source reserved, want an error naming the prefix", id, err)
+	}
+	if err := driver.StartSession(ctx, spec("reserved-00000003")); err == nil || !strings.Contains(err.Error(), "no authorization for session reserved-00000003") {
+		t.Errorf("a session no source reserved started (%v), want its connect refused for want of a user", err)
+	}
+	if conn, err := authConnect(run.server.ClientURL(), "session-reserved-00000003"); err == nil {
+		conn.Close()
+		t.Error("NATS admitted a session user no source reserved")
+	} else if !strings.Contains(strings.ToLower(err.Error()), "authorization") {
+		t.Errorf("the unreserved user's connect failed with %v, want an authorization violation", err)
+	}
+	for id, want := range map[string]int{"reserved-00000001": 2, "reserved-00000002": 1, "unused-00000001": 0, "reserved-00000003": 0} {
+		if got := len(run.rig.subscribeTimes(id)); got != want {
+			t.Errorf("the listener took %d registrations of %s, want %d", got, id, want)
+		}
+	}
+}
+
+// A source's error, a prefix no session id can begin with, a count below 0, a prefix two sources
+// reserve, and a reserved id the schedule, a register event or the probe already names are each
+// refused, naming the source, before the run writes its authorization or starts NATS.
+func TestSessionIdentitySourcesRefuseConflictsBeforeWritingAuthorization(t *testing.T) {
+	// Not parallel: RegisterSessionIdentitySource adds sources every load run reads.
+	var first, second map[string]int
+	var firstErr error
+	registerTestSessionIdentitySource(t, "test-first", func(*EffectiveRun) (map[string]int, error) { return first, firstErr })
+	registerTestSessionIdentitySource(t, "test-second", func(*EffectiveRun) (map[string]int, error) { return second, nil })
+	for _, row := range []struct {
+		name          string
+		first, second map[string]int
+		firstErr      error
+		events        []ScheduledEvent
+		probe         bool
+		want          string
+	}{
+		{name: "a source's error", firstErr: errors.New("no run file to count"), want: "source test-first: no run file to count"},
+		{name: "a prefix that is no single subject token", first: map[string]int{"two.tokens": 1}, want: `source test-first: prefix "two.tokens" cannot begin`},
+		{name: "a prefix no session consumer is named after", first: map[string]int{"a/b": 1}, want: `source test-first: prefix "a/b" cannot begin`},
+		{name: "an empty prefix", first: map[string]int{"": 1}, want: `source test-first: prefix "" cannot begin`},
+		{name: "a count below 0", first: map[string]int{"reserved": -1}, want: `source test-first: prefix "reserved" has count -1`},
+		{name: "a prefix two sources reserve", first: map[string]int{"reserved": 1}, second: map[string]int{"reserved": 1},
+			want: `sources test-first and test-second both reserve prefix "reserved"`},
+		{name: "the schedule's session", first: map[string]int{"load-session": 2}, want: "source test-first reserves load-session-00000001"},
+		{name: "a register event's session", first: map[string]int{"load-event": 1},
+			events: []ScheduledEvent{{Name: "register", Params: map[string]any{"sessions": 1}}}, want: "source test-first reserves load-event-00000001"},
+		{name: "the probe's session", first: map[string]int{"probe": 1}, probe: true, want: "source test-first reserves probe-00000001"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			first, second, firstErr = row.first, row.second, row.firstErr
+			ctx := testwait.Context(t)
+			run := newWorkloadTestRun(ctx, t, row.events)
+			if row.probe {
+				run.effective.Run.Programs = append(run.effective.Run.Programs, RunProgram{
+					Program: programProbe, Generations: []RunGeneration{{InstanceID: "00000001", NATSUser: "probe-00000001"}},
+				})
+			}
+			started := false
+			run.options.StartCluster = func(context.Context, AuthClusterSpec, []string) error {
+				started = true
+				return errors.New("NATS started for a refused reservation")
+			}
+			dir := t.TempDir()
+			w := newLoadWorkload(&ObserverContext{Run: run.effective, WorkDir: dir}, run.options)
+			w.secret = authTestPassword
+			_, err := w.prepareCluster(ctx)
+			if err == nil || !strings.Contains(err.Error(), row.want) || started {
+				t.Fatalf("preparation answered %v and started NATS: %t; want a refusal naming %q before NATS starts", err, started, row.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "nats", "auth")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a refused reservation wrote the authorization: %v", err)
+			}
+		})
+	}
+}
+
+// A source registration with no name, no function or a name already registered panics and
+// registers nothing.
+func TestASessionIdentitySourceWithNoNameOrATakenNameIsRefused(t *testing.T) {
+	// Not parallel: RegisterSessionIdentitySource adds a source every load run reads.
+	source := func(*EffectiveRun) (map[string]int, error) { return nil, nil }
+	registerTestSessionIdentitySource(t, "test-taken", source)
+	registered := func() int {
+		sessionIdentitySources.RLock()
+		defer sessionIdentitySources.RUnlock()
+		return len(sessionIdentitySources.sources)
+	}
+	before := registered()
+	for name, register := range map[string]func(){
+		"no name":      func() { RegisterSessionIdentitySource("", source) },
+		"no function":  func() { RegisterSessionIdentitySource("test-refused", nil) },
+		"a taken name": func() { RegisterSessionIdentitySource("test-taken", source) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("a registration with %s did not panic", name)
+				}
+			}()
+			register()
+		}()
+	}
+	if after := registered(); after != before {
+		t.Errorf("the registry holds %d sources after the refused registrations, want %d", after, before)
+	}
 }

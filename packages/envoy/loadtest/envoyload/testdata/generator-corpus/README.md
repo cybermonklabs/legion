@@ -43,3 +43,15 @@ Its `manifest.json` has the SHA-256 `e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17
 
 `reduce` writes into a new directory, or one that holds nothing but this `README.md`, which it keeps.
 To write the reduction here again, delete every file here but this `README.md` and give `-out loadtest/envoyload/testdata/generator-corpus`.
+
+## The merged generator
+
+The generator as merged to `main`, commit `ed2c0b3a1225d84ea230a69b442dff09de67dc3f`, writes the same corpus from the same `captured-mix.json` at seed 1.
+In one builds Job (run `20261220T022846Z-05755a328490-eaa3`), with that commit checked out as the second tree and the mix staged byte for byte, from that tree's `packages/envoy`:
+
+```sh
+go run ./loadtest/cmd/webhook-corpus -mix /work/tmp/corpus-generation/captured-mix.json -seed 1 -out /work/tmp/corpus-generation/captured
+```
+
+Its `manifest.json` has the SHA-256 `12e41e57d23a211b5c20da3442338871ee8c873cbe9084baa4f0682e40170aeb`, the same as above.
+Then `envoy-corpus reduce` at commit `05755a32849035342c59e3e1397f61753ac83ce6`, with the command above, wrote a reduction whose `manifest.json` has the SHA-256 `e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6` and whose files are the files here, byte for byte.

@@ -18,7 +18,7 @@
  *  refuses an unset BASELINE_SHA before it asks for one. Each driver runs
  *  `require_env … BASELINE_SHA` before `require_commands`, and `--selftest` calls
  *  `baseline_require_sha_or_binary` before it requires anything, so the rows run on a host that
- *  lacks them, CI's `dispatch-ui` job among them. */
+ *  lacks them as on one that has them, in //packages/dispatch:bun_test_harness_cached as by hand. */
 
 import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";

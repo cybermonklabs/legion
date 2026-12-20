@@ -18,8 +18,8 @@ const model = "tests/models/delivery-promise/delivery_promise.qnt"
 
 // outcomes names each trace module of the model, the profile it starts from, the outcome its
 // trace ends in and the actions it takes, in this order, before it stops: a delivered message,
-// each kind of explicit gap, and a delivered message after the owner's restart, a restore of both
-// streams and the rebuild.
+// each kind of explicit gap, and delivery after an owner's restart and restore, including the
+// forced restart after the restore rolls back a fence or the owner key and stops the owner.
 var outcomes = []struct {
 	module, profile, outcome string
 	takes                    []string
@@ -30,6 +30,7 @@ var outcomes = []struct {
 	{"contextRetiredTrace", "absence", "context_retired", nil},
 	{"repositoryWithheldTrace", "authority", "repository_withheld", nil},
 	{"restartTrace", "restartRestore", "delivered", []string{"restartOwner", "restore", "rebuildStep"}},
+	{"forcedRestartTrace", "restartRestore", "delivered", []string{"restartOwner", "restore", "restartOwner", "rebuildStep"}},
 }
 
 func TestEachOutcomeTraceDecodes(t *testing.T) {

@@ -39,15 +39,17 @@ import * as contract from "./dispatch-api";
  * so does a daemon file that starts decoding a JSON member named approval
  * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
  * `packages/daemon/internal/dispatch`, over the daemon trees that test names). In the envoy
- * module, a declaration that starts holding `model.ArtifactReview` fails until the text of an
- * entry's anchor stands inside it (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`), and a
- * non-test file whose strings start naming `artifact_reviews` fails until the text of an entry's
- * anchor stands in the file (`TestEveryEnvoyReviewSelectIsInTheApprovalInventory`), both in
- * `packages/envoy/internal/dispatch/api`. An anchor whose text is empty or not in its file, or
- * whose file is gone, fails the test of the package that owns that file: both envoy arms for an
- * envoy file, the daemon's scan for a daemon file, the deployed scan (`deadAnchors`) in the test
- * of the package whose tree holds the file, and "every anchor of a contracts file cites text that
- * file holds" below for a file of this package. Real parser replay
+ * module, the code-rule analyzer `approvalreaders` (`packages/envoy/internal/lint/approvalreaders`)
+ * refuses a declaration that starts holding `model.ArtifactReview` until the text of an entry's
+ * anchor stands inside it, and a non-test file whose strings start naming `artifact_reviews` until
+ * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
+ * anchors (`approvalreaders.Anchors`), which
+ * `TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys` (`packages/envoy/internal/dispatch/api`)
+ * holds to this file. An anchor whose text is empty or not in its file, or whose file is gone,
+ * fails the check of the package that owns that file: the analyzer and its tests for an envoy
+ * file, the daemon's scan for a daemon file, the deployed scan
+ * (`deadAnchors`) in the test of the package whose tree holds the file, and "every anchor of a
+ * contracts file cites text that file holds" below for a file of this package. Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
@@ -191,10 +193,10 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
  * The five routes that answer the review a person or a plan review gives (G15), each with the API
  * version whose document declares it. The inventory reads them through the two documents the route
  * table generates: the route table writes each route's answer into both documents;
- * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and envoy-go-build's
- * `go run ./cmd/dispatch openapi --check` fail while a committed document is not what the route
- * table writes; and G15's own test fails while a committed document lacks one of these routes or
- * answers its 201 with anything but the review this build writes, or while G15's anchors are not
+ * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and the `dispatch openapi --check` of
+ * `//packages/envoy/cmd/dispatch:openapi_check` fail while a committed document is not what the
+ * route table writes; and G15's own test fails while a committed document lacks one of these routes
+ * or answers its 201 with anything but the review this build writes, or while G15's anchors are not
  * these routes in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
  */
 const REVIEW_ROUTES = [
@@ -206,8 +208,8 @@ const REVIEW_ROUTES = [
 ] as const;
 /**
  * The Go route that declares each route of REVIEW_ROUTES, in its order, relative to `packages/`.
- * Each declares `Response: model.ArtifactReview{}`, which the envoy holding scan
- * (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`) holds to an anchor, G15's.
+ * Each declares `Response: model.ArtifactReview{}`, which the holding arm of the code-rule
+ * analyzer `approvalreaders` holds to an anchor, G15's.
  */
 const REVIEW_ROUTE_FILES = [
   "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",
@@ -442,6 +444,7 @@ describe("the inventory is complete", () => {
         "MyReplyRow",
         "OutgoingReference",
         "ReferenceMember",
+        "StoredVersionAnswer",
       ],
       routes: [
         "GET /api/v1/agents/{session_id}/artifacts 200",
@@ -459,10 +462,12 @@ describe("the inventory is complete", () => {
         "GET /api/v1/projects/{key}/artifacts/{slug} 200",
         "PATCH /api/v1/artifacts/{id} 200",
         "POST /api/v1/agents/{session_id}/artifacts 201",
+        "POST /api/v1/artifacts/{id}/_test/stored-version 200",
         "POST /api/v1/artifacts/{id}/approval-requests 200",
         "POST /api/v1/artifacts/{id}/approval-requests 201",
         "POST /api/v1/artifacts/{id}/edits 200",
         "POST /api/v1/artifacts/{id}/plan-reviews 201",
+        "POST /api/v1/artifacts/{id}/restores 200",
         "POST /api/v1/artifacts/{id}/reviews 201",
         "POST /api/v1/artifacts/{id}/versions 201",
         "POST /api/v1/artifacts/{id}/versions/{number}/reviews 201",
@@ -477,6 +482,7 @@ describe("the inventory is complete", () => {
     expect(answering(V2, V2_SHAPES)).toEqual({
       wrappers: [
         "ApprovalRequestV2",
+        "Artifact",
         "ArtifactReferenceV2",
         "ArtifactUploadV2",
         "ArtifactUploadV2WithDocumentWriteAdvice",
@@ -491,6 +497,7 @@ describe("the inventory is complete", () => {
         "PageOfReferenceRowV2",
         "PageOfVersion",
         "ReferenceRowV2",
+        "StoredVersionAnswer",
       ],
       routes: [
         "GET /api/v2/agents/{session_id}/artifacts 200",
@@ -503,11 +510,13 @@ describe("the inventory is complete", () => {
         "GET /api/v2/issues/{key}/references 200",
         "GET /api/v2/projects/{key}/artifacts 200",
         "PATCH /api/v2/artifacts/{id} 200",
+        "POST /api/v2/_test/artifacts/{id}/stored-version 200",
         "POST /api/v2/agents/{session_id}/artifacts 201",
         "POST /api/v2/artifacts/{id}/approval-requests 200",
         "POST /api/v2/artifacts/{id}/approval-requests 201",
         "POST /api/v2/artifacts/{id}/edits 200",
         "POST /api/v2/artifacts/{id}/plan-reviews 201",
+        "POST /api/v2/artifacts/{id}/restores 200",
         "POST /api/v2/artifacts/{id}/reviews 201",
         "POST /api/v2/artifacts/{id}/versions 201",
         "POST /api/v2/issues/{key}/artifacts 201",

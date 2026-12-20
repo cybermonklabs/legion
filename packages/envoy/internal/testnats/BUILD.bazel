@@ -1,8 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "testnats",
     srcs = [
+        "account_connections.go",
         "buckets.go",
         "callout.go",
         "callout_image.go",
@@ -12,7 +13,6 @@ go_library(
         "cluster_reload.go",
         "connections.go",
         "consumer_creates.go",
-        "consumer_leader.go",
         "consumerstate.go",
         "fill.go",
         "gate.go",
@@ -21,8 +21,6 @@ go_library(
         "hooks.go",
         "image.go",
         "image_cluster.go",
-        "jetstream_unanswered.go",
-        "jsapi.go",
         "leader_reads.go",
         "legacykeys.go",
         "memory.go",
@@ -31,15 +29,14 @@ go_library(
         "nats.go",
         "nkeys.go",
         "ordered_loss.go",
-        "permission_violations.go",
         "process.go",
         "procnet.go",
-        "protocol_relay.go",
         "proxy.go",
         "relay.go",
         "replicating_write.go",
-        "reply_hold_relay.go",
+        "reply_hold.go",
         "responsetimer.go",
+        "routed_subscription.go",
         "serverwrite.go",
         "snapshot.go",
         "socketqueues.go",
@@ -47,6 +44,7 @@ go_library(
         "statistics.go",
         "stream_delete_cleanup.go",
         "streams.go",
+        "timing.go",
         "unanswered_relay.go",
     ],
     embedsrcs = [
@@ -56,9 +54,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -70,7 +66,7 @@ go_library(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -82,7 +78,7 @@ go_library(
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -95,7 +91,7 @@ go_library(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -107,7 +103,7 @@ go_library(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -119,7 +115,7 @@ go_library(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -131,7 +127,7 @@ go_library(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -143,7 +139,7 @@ go_library(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -155,7 +151,7 @@ go_library(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -168,7 +164,7 @@ go_library(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -180,7 +176,7 @@ go_library(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -192,7 +188,7 @@ go_library(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/stallrelay",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
@@ -214,10 +210,9 @@ go_test(
         "closed_address_test.go",
         "cluster_test.go",
         "connections_test.go",
-        "consumer_leader_test.go",
         "consumerstate_test.go",
         "delete_streams_test.go",
-        "gate_test.go",
+        "duplicate_window_live_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
         "handshake_hold_test.go",
@@ -225,36 +220,37 @@ go_test(
         "image_cluster_live_test.go",
         "image_test.go",
         "image_url_test.go",
-        "jetstream_unanswered_test.go",
-        "jsapi_test.go",
         "loopback_test.go",
         "nats_test.go",
         "past_give_up_test.go",
-        "permission_violations_test.go",
+        "proxy_relayed_test.go",
         "proxy_subjects_test.go",
         "proxy_test.go",
         "relay_test.go",
-        "reply_hold_relay_test.go",
         "reply_test.go",
         "responsetimer_test.go",
+        "routes_settled_test.go",
+        "server_version_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
         "start_wait_test.go",
         "statistics_test.go",
+        "statistics_window_test.go",
         "stream_create_test.go",
         "stream_delete_cleanup_test.go",
         "update_stream_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # TestTheTestsRunTheClusteredHubsServerVersion reads HubImage's row of the CI images and
+        # the go.mod of packages/envoy and packages/envoy/infra.
+        "//:.github/ci-images.yaml",  # keep
+        "//:go_work",  # keep
+    ],
+    deadline = 1800,  # keep
     embed = [":testnats"],
-    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    race = "on",  # keep
     deps = [
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -262,109 +258,133 @@ go_test(
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
-        "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],
     }),
 )
 
-# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
+# The tests of testnats_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "testnats_natslive_test",
+    of = "testnats_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
         "nats.go",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
+)
+
+# keep
+go_test_part(
+    name = "testnats_plain_test",
+    of = "testnats_test",
+    args = [],
+    race = "off",
+    tags = [],
 )

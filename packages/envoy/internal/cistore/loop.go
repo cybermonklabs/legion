@@ -43,7 +43,7 @@ type SummaryObserver interface {
 // StartSummaryLoop runs the summary loop in a background goroutine until ctx is
 // cancelled. Each pass emits one `pr.<n>.checks` envelope, carrying its SHA, for
 // each commit of a pull request that has been quiet, none of whose recorded
-// suites holds it (settlementReady) and all of whose check runs are terminal - the pull
+// suites holds it (SettlementReady) and all of whose check runs are terminal - the pull
 // request's current head or not: a head whose push carried GitHub's skip-checks
 // trailer runs no CI, so the settlement that stands for it is the earlier
 // head's, which can settle after the new head arrives. Consumers decide which
@@ -108,7 +108,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				now := clk.Now()
 				passed := max(armed, int64(now.Sub(start)/tick))
 				armed = 0
-				count, next, ok := z.pass(pub, logger, now.UnixMilli())
+				count, next, ok := z.pass(ctx, pub, logger, now.UnixMilli())
 				backlog.observe(count, logger)
 				if ok {
 					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
@@ -223,7 +223,7 @@ const (
 	// verdictHeld: the record is unsettled, ready and a head-gated listener's leftover
 	// (legacyBacklog), which only a change makes otherwise.
 	verdictHeld
-	// verdictStuck: the record is unsettled, not ready (settlementReady) and has been quiet for
+	// verdictStuck: the record is unsettled, not ready (SettlementReady) and has been quiet for
 	// heldAfter, which only a change makes otherwise: the pass names what holds it and files it
 	// idle.
 	verdictStuck
@@ -300,8 +300,9 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {
-		// The settlement episode was given up unanswered (giveUp): the next starts once its
-		// backoff runs out, and after a give-up for good only a change of the record starts one.
+		// The settlement episode was given up unanswered (giveUp, Writer.RetireVerify): the next
+		// starts once its backoff runs out, and after a give-up for good only a change of the
+		// record, a clear of the stop among them (Writer.ClearVerifyStop), starts one.
 		if st.VerifyRetryAt == 0 {
 			return reasonIdle, 0
 		}
@@ -464,10 +465,11 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 // attempted record at now so the next pass looks at it again. A row whose record the bucket's MaxAge
 // has expired reads as no row (Store.cached). Filing a record it holds past heldAfter logs what
 // holds it, once (oweHeldLocked), after the pass's verify waits and settlements (logOwed), since
-// each line reads its record from the bucket. It returns how many records it holds
-// back (verdictHeld) and, when the queue or a verify wait is not empty, the earliest millisecond it
-// has to run again.
-func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
+// each line reads its record from the bucket. Each request it writes or deletes is sent within ctx,
+// the summary loop's (askOwedReads, ask, dropWait), so the loop's end ends a write in flight. It
+// returns how many records it holds back (verdictHeld) and, when the queue or a verify wait is not
+// empty, the earliest millisecond it has to run again.
+func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	z.mu.Lock()
 	keys, reset := z.store.takeChanges()
 	if reset {
@@ -497,7 +499,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	sort.Strings(waits)
 	for _, key := range waits {
 		if wait, waiting := z.waitOf(key); waiting {
-			z.checkVerify(pub, logger, key, wait, now)
+			z.checkVerify(ctx, pub, logger, key, wait, now)
 		}
 	}
 
@@ -509,7 +511,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		if !attempt {
 			continue
 		}
-		z.settle(pub, logger, key, st, now)
+		z.settle(ctx, pub, logger, key, st, now)
 		z.mu.Lock()
 		delete(z.held, key)
 		z.queue.set(key, now)
@@ -517,7 +519,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	}
 
 	z.logOwed(logger)
-	z.askOwedReads(logger, now)
+	z.askOwedReads(ctx, logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if z.queue.Len() > 0 {
@@ -704,7 +706,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // With verify on, only a head whose snapshot was already verified can settle again without a
 // request (resettles). A marked merge-window run re-arms that settled head without changing
 // its verified snapshot, and the new settlement names the run.
-func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
+func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	hash := cached.Hash()
 	if cached.Claim != nil {
@@ -716,7 +718,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 				return
 			}
 			if taken {
-				z.ask(logger, key, state.head(), now, waitFor(state, now))
+				z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
 			}
 			return
 		}
@@ -742,7 +744,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	// ClaimSettlement marked the claim Verify inside its compare-and-swap exactly where it waits
 	// for a GitHub read: verify on, and not a claim that settles the head again (resettles).
 	if state.Claim.Verify {
-		z.ask(logger, key, state.head(), now, waitFor(state, now))
+		z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
 		return
 	}
 	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt, 0, now)

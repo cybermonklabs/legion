@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,11 +54,10 @@ var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, Wr
 type world struct {
 	rig        *fanouttest.Rig
 	partitions uint32
-	// operator may ask anything of JetStream: the reads at each stream's leader, the durables
-	// fan-out never creates, and filler's removal.
-	operator jetstream.JetStream
-	// leader makes the operator's reads at each stream's leader, on the operator's connection.
-	leader *bus.Client
+	// ops are the operator's connections, one to each store account, which may ask anything of its
+	// JetStream: the reads at each stream's leader, the durables fan-out never creates, and filler's
+	// removal.
+	ops fanouttest.Operators
 	// writer stores the test sources and filler; role is the role-service stand-in, which
 	// publishes sender notices; heads writes contexts' heads into envoy_context_records as the
 	// catch-up service writes them, which the bucket's source stores in ENVOY_NOTIFICATIONS.
@@ -69,35 +69,42 @@ type world struct {
 }
 
 // startWorld starts a rig of options whose fan-out user reads through the durables of partitions
-// partitions, makes fan-out's stores, envoy_context_records and its source, and each durable as
-// provisioning does (scan.ConsumerConfig), and starts the stand-in of Cipher, answering project
-// with no repository.
+// partitions, on ENVOY_NOTIFICATIONS and on both buckets, makes fan-out's stores,
+// envoy_context_records and its source, and each durable as provisioning does
+// (scan.ConsumerConfig, scan.ReaderConsumerConfig), and starts the stand-in of Cipher, answering
+// project with no repository.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
+	t.Helper()
+	return startWorldOf(t, partitions, options, nil, fanouttest.ContextHeads)
+}
+
+// startWorldOf is startWorld from placement, a case's starting state of the stores, with
+// envoy_context_records and its source made by heads.
+func startWorldOf(t *testing.T, partitions uint32, options fanouttest.Options, placement nativeaccounts.Placement, heads func(testing.TB, fanouttest.Operators) *fanouttest.Heads) *world {
 	t.Helper()
 	var durables []string
 	for p := range partitions {
 		durables = append(durables, scan.Durable(p))
 	}
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables})
-	operatorConn := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operatorConn, options)
-	heads := fanouttest.ContextHeads(t, operatorConn)
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions, Placement: placement})
+	ops := rig.ConnectOperators(t, 0)
+	options.Partitions = partitions
+	fanouttest.Stores(t, ops, options)
 	w := &world{
 		rig:        rig,
 		partitions: partitions,
-		operator:   jetStream(t, operatorConn),
-		leader:     &bus.Client{Conn: operatorConn},
+		ops:        ops,
 		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		role:       jetStream(t, rig.Connect(t, 1, rig.RoleService)),
 		cipher:     startCipher(t),
-		heads:      heads,
+		heads:      heads(t, ops),
 	}
 	for p := range partitions {
-		if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
+		if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
 			t.Fatalf("create partition %d's durable: %v", p, err)
 		}
 	}
-	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
@@ -135,11 +142,12 @@ func (w *world) config(holder string, settings softlimit.Settings) scan.Config {
 	}
 }
 
-// replica is a running arm, on a connection of its own.
+// replica is a running arm, on a connection of its own through proxy.
 type replica struct {
 	*scan.Arm
 	holder string
 	conn   *natsgo.Conn
+	proxy  *testnats.Proxy
 	cancel context.CancelFunc
 	done   chan error
 	once   sync.Once
@@ -149,13 +157,13 @@ type replica struct {
 // crashes or it drains.
 func (w *world) startArm(t *testing.T, member int, cfg scan.Config) *replica {
 	t.Helper()
-	conn, _ := w.rig.ConnectFanout(t, member)
+	conn, proxy := w.rig.ConnectFanout(t, member)
 	arm, err := scan.New(conn, cfg)
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &replica{Arm: arm, holder: cfg.Holder, conn: conn, cancel: cancel, done: make(chan error, 1)}
+	r := &replica{Arm: arm, holder: cfg.Holder, conn: conn, proxy: proxy, cancel: cancel, done: make(chan error, 1)}
 	go func() { r.done <- arm.Run(ctx) }()
 	t.Cleanup(func() { r.crash(t) })
 	return r
@@ -391,7 +399,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -468,7 +476,7 @@ func (w *world) awaitMarker(t *testing.T, sid, ctx string) {
 func (w *world) checkpoint(t *testing.T, partition uint32) uint64 {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
 	}
@@ -502,7 +510,7 @@ func (w *world) requireCheckpoint(t *testing.T, partition uint32, what string, w
 // consumers is the name of each consumer stream holds, in ascending order.
 func (w *world) consumers(t *testing.T, stream string) []string {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -545,7 +553,7 @@ func (w *world) fill(t *testing.T, stream string, bytes int) {
 // since ENVOY_MAILBOXES refuses a purge: capacity returns.
 func (w *world) purgeFiller(t *testing.T, stream string) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}

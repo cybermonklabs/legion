@@ -95,8 +95,8 @@ type MarkerSource struct {
 	Seq      uint64 `json:"seq,string"`
 }
 
-// FrameCopy is a data copy as a frame carries it. A session copy names its source, and its
-// Envoy-Session-Contexts when its copy carries one; a role copy has neither.
+// FrameCopy is a data copy as a frame carries it. A session copy names its source and its
+// Envoy-Session-Contexts, which every session copy carries; a role copy names neither.
 type FrameCopy struct {
 	PublicationDigest string   `json:"publication_digest"`
 	OriginSubject     string   `json:"origin_subject"`
@@ -107,10 +107,13 @@ type FrameCopy struct {
 }
 
 // FrameGap is a gap as a frame carries it, which names no publication digest, so no reader can
-// take it for a handled message. A session mailbox's gap names only its kind. A session catch-up
-// frame's retention gap before its copy (Frame.GapBefore) names its kind and FirstSeq, the copy's
-// own sequence. A role gap names its form and its gap digest: a scalar gap its covered sequence (a
-// lost gap's is its own marker's sequence), a range gap the descriptor's interval (From, Through].
+// take it for a handled message. A session mailbox's gap names only its kind, but for a
+// context_unknown gap, which also names the context it reports by its ctx (Context, from
+// Envoy-Gap-Context) and its loss identity (Loss, from Envoy-Gap-Loss), whose record key
+// (GapLossRecordKey) the report is kept under. A session catch-up frame's retention gap before its
+// copy (Frame.GapBefore) names its kind and FirstSeq, the copy's own sequence. A role gap names its
+// form and its gap digest: a scalar gap its covered sequence (a lost gap's is its own marker's
+// sequence), a range gap the descriptor's interval (From, Through].
 type FrameGap struct {
 	Kind       string  `json:"kind"`
 	Form       string  `json:"form,omitempty"`
@@ -119,6 +122,8 @@ type FrameGap struct {
 	From       *uint64 `json:"from,omitempty,string"`
 	Through    *uint64 `json:"through,omitempty,string"`
 	Digest     string  `json:"digest,omitempty"`
+	Context    string  `json:"context,omitempty"`
+	Loss       string  `json:"loss,omitempty"`
 }
 
 var (
@@ -137,7 +142,12 @@ var (
 		HeaderNatsTimeStamp,
 		HeaderNatsLastSequence,
 	}, republishKept...)
-	gapHeaders = []string{HeaderGapKind, HeaderGapSeq, HeaderGapFrom, HeaderGapThrough}
+	// lossHeaders are the headers a context_unknown gap marker alone carries.
+	lossHeaders = []string{HeaderGapContext, HeaderGapLoss}
+	gapHeaders  = append([]string{HeaderGapKind, HeaderGapSeq, HeaderGapFrom, HeaderGapThrough}, lossHeaders...)
+	// gapBeforeForbidden are gapHeaders but Envoy-Gap-Kind, which a data copy's frame carries for
+	// the read's retention gap (Frame.GapBefore).
+	gapBeforeForbidden = gapHeaders[1:]
 	// itemHeaders are the stored copy's Envoy- headers a service frame carries over, in the order
 	// it writes them.
 	itemHeaders = append([]string{
@@ -294,8 +304,8 @@ func (r *frameReader) item(f *Frame) (FrameItem, error) {
 	if !isMarker {
 		return r.copyItem(f)
 	}
-	// A role mailbox holds role copies and the role service's gap markers; registration and
-	// rebuild markers are fan-out's, in session mailboxes.
+	// A role mailbox holds role copies and the role service's gap markers; registration, rebuild
+	// and term markers are fan-out's, in session mailboxes.
 	if !slices.Contains(markerKinds, marker) || (f.Mailbox == MailboxKindRole && marker != MarkerGap) {
 		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderMarker)
 	}
@@ -359,7 +369,7 @@ func (r *frameReader) markerSource() (*MarkerSource, error) {
 func (r *frameReader) copyItem(f *Frame) (FrameItem, error) {
 	forbidden := gapHeaders
 	if f.GapBefore != nil {
-		forbidden = []string{HeaderGapSeq, HeaderGapFrom, HeaderGapThrough}
+		forbidden = gapBeforeForbidden
 	}
 	if err := r.forbid(forbidden...); err != nil {
 		return FrameItem{}, err
@@ -392,10 +402,12 @@ func (r *frameReader) copyItem(f *Frame) (FrameItem, error) {
 		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderSourceSeq)
 	}
 	copy.SourceSeq = &sourceSeq
-	if value, ok := r.headers[HeaderSessionContexts]; ok {
-		if copy.SessionContexts, err = sessionContextsOf(value, f.Subject); err != nil {
-			return FrameItem{}, err
-		}
+	contexts, err := r.required(HeaderSessionContexts)
+	if err != nil {
+		return FrameItem{}, err
+	}
+	if copy.SessionContexts, err = sessionContextsOf(contexts, f.Subject); err != nil {
+		return FrameItem{}, err
 	}
 	return FrameItem{Type: ItemTypeCopy, Copy: &copy}, nil
 }
@@ -425,7 +437,24 @@ func (r *frameReader) gap(f *Frame) (*FrameGap, error) {
 		if err := r.forbid(HeaderGapSeq, HeaderGapFrom, HeaderGapThrough); err != nil {
 			return nil, err
 		}
-		return &FrameGap{Kind: kind}, nil
+		if kind != GapKindContextUnknown {
+			if err := r.forbid(lossHeaders...); err != nil {
+				return nil, err
+			}
+			return &FrameGap{Kind: kind}, nil
+		}
+		ctx, err := r.requiredValue(HeaderGapContext, ValidGapContextHeader)
+		if err != nil {
+			return nil, err
+		}
+		loss, err := r.requiredValue(HeaderGapLoss, ValidGapLossHeader)
+		if err != nil {
+			return nil, err
+		}
+		return &FrameGap{Kind: kind, Context: ctx, Loss: loss}, nil
+	}
+	if err := r.forbid(lossHeaders...); err != nil {
+		return nil, err
 	}
 	if kind == GapKindLost {
 		// A lost marker stands for a message outside the current history: its own sequence is the

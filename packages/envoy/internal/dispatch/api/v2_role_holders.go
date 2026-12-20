@@ -29,8 +29,8 @@ import (
 // sessions of one role is refused a coded 400.
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
-const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
-	"deployment defines by name, [] when no session holds a role"
+const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
+	"role the deployment or the issue's plan defines, by name, [] when no session holds a role"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
 // the /api/v1 publication, one session per role and no claim, which the release before serves too,

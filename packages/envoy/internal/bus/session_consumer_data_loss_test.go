@@ -1,13 +1,13 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A one-copy stream that lost the end of its data does not turn the messages a session's consumer
@@ -37,7 +37,7 @@ func TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgai
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	owner, consumers := cutClients(t, uri, nil)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_data_loss"
 	// before is how many messages the stream holds when the consumer is created, and acked how
 	// many the session then takes and acks.

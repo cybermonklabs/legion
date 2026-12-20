@@ -13,11 +13,11 @@
 // lame-duck shutdown or a forced kill of the server it is on, holding it off the hub for the
 // window a plugin's reconnect wait leaves.
 //
-// Its own build tag, and its own CI job (listener-server-change), because one run sends for a
-// minute and then waits out each server's restart and the JetStream catch-up after it, time the
-// package's other CI runs should not carry: envoy-go-race runs cmd/listener's untagged tests under
-// -race and a 30-minute -timeout, and envoy-go runs only the package's natslive tests, its unit
-// step leaving the package to the race job.
+// Its own build tag, and its own Bazel target, listener_serverchange_test (BUILD.bazel), a plain
+// build with a 900 s deadline, because one run sends for a minute and then waits out each server's
+// restart and the JetStream catch-up after it, time the package's other targets should not carry:
+// listener_test and listener_group1_test run cmd/listener's untagged tests under -race and a
+// deadline of 1800 s, and listener_natslive_test runs only the package's natslive tests.
 
 package main
 
@@ -393,7 +393,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		if msg.Reply != "" {
 			// A probe answer that does not go out reads as the probe's silence, which is
 			// connected too, so it is no failure of the soak's.
-			_ = msg.Respond([]byte(bus.RelayReplyDone))
+			_ = msg.Respond([]byte(relayReplyDone))
 		}
 		return
 	}
@@ -406,7 +406,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		s.mu.Unlock()
 		return
 	}
-	for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
+	for _, reply := range []string{relayReplyReceived, relayReplyDone} {
 		// An answer that does not go out leaves the message unacknowledged, and the relay's next
 		// restart at the ack floor sends it again; it is counted, not a failure of its own.
 		if err := msg.Respond([]byte(reply)); err != nil {

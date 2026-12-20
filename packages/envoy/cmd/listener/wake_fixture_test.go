@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 // legionWakeFixture is packages/contracts/fixtures/legion-wake-envelopes.json, read from this
@@ -69,7 +70,7 @@ func wakeFixtureMsgIDForms(t *testing.T, entry legionWakeFixtureEntry) (shared, 
 
 // wakeFixtureFields is raw, a stored envelope, decoded with each field a report makes new written
 // as wakeFixtureMadeNew: the event id and the source event id, which are made of the report's key
-// (keyedEventID), the trace id, issued_at, and its payload's at, the payload decoded. Its dedupe
+// (rolenotice.KeyedEventID), the trace id, issued_at, and its payload's at, the payload decoded. Its dedupe
 // key, the report's key, is written in the key's form (wakeFixtureKeyForm).
 func wakeFixtureFields(t *testing.T, raw json.RawMessage) map[string]any {
 	t.Helper()
@@ -101,7 +102,7 @@ func wakeFixtureFields(t *testing.T, raw json.RawMessage) map[string]any {
 
 // requireWakeFixtureEntry fails the test unless entry is two copies of one report as the listener
 // stores them: the shared copy on the shared wake subject under its key, the envelope's dedupe
-// key, with the event id made of it (keyedEventID) as its event and source event ids, the project
+// key, with the event id made of it (rolenotice.KeyedEventID) as its event and source event ids, the project
 // copy on project A's subject under that key with its subject appended (bus.ForwardMsgID), each
 // envelope's topic the subject that stores it, issued_at the payload's at, and the two one envelope
 // but for their topics.
@@ -118,7 +119,7 @@ func requireWakeFixtureEntry(t *testing.T, what string, entry legionWakeFixtureE
 		t.Fatalf("%s: decode the project copy: %v", what, err)
 	}
 	key := entry.Shared.StreamMessageID
-	if shared.DedupeKey != key || shared.EventID != keyedEventID(key) || shared.SourceEventID != shared.EventID {
+	if shared.DedupeKey != key || shared.EventID != rolenotice.KeyedEventID(key) || shared.SourceEventID != shared.EventID {
 		t.Errorf("%s: the shared copy carries dedupe key %q, event %s and source event %s under msg id %q; want the msg id, and the event id made of it as both",
 			what, shared.DedupeKey, shared.EventID, shared.SourceEventID, key)
 	}

@@ -27,8 +27,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/jsapitap"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -296,6 +298,10 @@ func TestDriverHooksRunOnceAtEachMomentInTheRunsOrder(t *testing.T) {
 				endSettle, settleErrs = s, append(settleErrs, err)
 				return nil
 			})
+			d.On(MomentProgramsStopped, func(_ context.Context, v *DriverView) error {
+				note(driverTestObserver + ":" + string(v.Moment))
+				return nil
+			})
 			return nil
 		},
 		second: func(oc *ObserverContext) error {
@@ -340,6 +346,7 @@ func TestDriverHooksRunOnceAtEachMomentInTheRunsOrder(t *testing.T) {
 		driverTestObserver + ":phase_start:second#0", driverTestObserver + ":phase_start:second#1", driverTestSecond + ":phase_start:second",
 		driverTestObserver + ":producers_stopped", driverTestSecond + ":producers_stopped",
 		driverTestObserver + ":before_end_stop", driverTestSecond + ":before_end_stop",
+		driverTestObserver + ":programs_stopped", driverTestSecond + ":programs_stopped",
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("the hooks ran as\n%v\nwant\n%v", calls, want)
@@ -1633,8 +1640,7 @@ func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) 
 		synctest.Test(t, func(t *testing.T) {
 			server := &sampledConsumerServer{script: map[string][]sampledReply{
 				"STREAM.INFO":            {{}},
-				"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
-				"CONSUMER.LIST offset 1": {{names: []string{"incomplete"}, total: 2, refusal: refusal}},
+				"CONSUMER.LIST offset 0": {{names: []string{"incomplete"}, total: 1, refusal: refusal}},
 			}}
 			w, store := consumerSampler(t, server)
 			defer w.conn.Close()
@@ -1926,10 +1932,10 @@ func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) 
 // alone writes no offered labels in its phase records.
 func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	t.Cleanup(cancel)
 	phase := func(t *testing.T, runID string, observers []string, tc *driverTestCase) map[string]json.RawMessage {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
 		run := driverTestRun(ctx, t, runID, observers, tc, nil)
 		run.options.Schedule = driverTestSchedule(Schedule{
 			Messages: []ProfileMessage{
@@ -2688,8 +2694,25 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 		var native *driverTestNativeAuditSink
 		var unknownErr error
 		clients := map[string]OperationClient{}
+		var identities map[string]OperationIdentity
 		connections := map[string][]driverTestConnection{}
 		tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+			oc.Driver.On(MomentServersServe, func(_ context.Context, v *DriverView) error {
+				if len(v.Generations()) != 0 {
+					return errors.New("the operation identities were not read before the first generation")
+				}
+				identities = v.OperationIdentities()
+				if len(identities) != 3 || identities["listener-next"] != (OperationIdentity{NATSUser: "listener-listener-next-operation", InboxPrefix: "_OPERATION.listener-next"}) {
+					return fmt.Errorf("the pre-start operation identities omit an unstarted generation: %+v", identities)
+				}
+				changed := v.OperationIdentities()
+				delete(changed, "listener-0")
+				changed["listener-1"] = OperationIdentity{}
+				if !reflect.DeepEqual(v.OperationIdentities(), identities) {
+					return errors.New("changing operation identities changed the driver's identities")
+				}
+				return nil
+			})
 			oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
 				_, unknownErr = v.OperationClient(ctx, "listener-9")
 				generations := v.Generations()
@@ -2770,6 +2793,9 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 		run.effective.Run.Checks = []string{"h-v-traffic"}
 		run.effective.Builds[0].Tags = []string{observationBuildTag}
 		run.effective.Run.Audit = &RunAudit{PendingLimits: &AuditPendingLimits{Msgs: 4096, Bytes: 1 << 24}}
+		run.effective.Run.Programs[0].Generations = append(run.effective.Run.Programs[0].Generations, RunGeneration{
+			InstanceID: "listener-next", Address: "127.0.0.1:1", InboxPrefix: "_INBOX.listener-next", NATSUser: "listener-listener-next",
+		})
 		driverTestUseRealListeners(t, run, binary)
 		run.options.AuditConnect = func(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, error) {
 			var ok bool
@@ -2798,6 +2824,9 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 			client, givenClient := clients[id]
 			if !givenClient {
 				t.Fatalf("%s was not exercised through its actual listener control", id)
+			}
+			if identity, ok := identities[id]; !ok || identity.NATSUser != client.NATSUser || identity.InboxPrefix != client.InboxPrefix {
+				t.Errorf("%s's pre-start identity %+v (%t) does not identify its actual native operation client", id, identity, ok)
 			}
 			given, err := url.Parse(client.URL)
 			if err != nil || given.User == nil {
@@ -2889,6 +2918,9 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 				var callErr error
 				tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
 					oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
+						if identities := v.OperationIdentities(); len(identities) != 0 {
+							return fmt.Errorf("a run that declares no operation user gave identities %+v", identities)
+						}
 						_, callErr = v.OperationClient(ctx, "listener-0")
 						return nil
 					})
@@ -2925,4 +2957,567 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 			t.Errorf("the operation user of an instance id that leaves an empty token answered %v", err)
 		}
 	})
+}
+
+// observerSettled waits until every message the servers routed to conn before the call has reached
+// its subscriptions' handlers: the answer to a ping, then the connection's barrier. It publishes
+// nothing, which the observer user's grant would refuse.
+func observerSettled(ctx context.Context, conn *nats.Conn) error {
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	if err := conn.Barrier(func() { close(done) }); err != nil {
+		return err
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestHarnessIdentitiesAttributeAdminAndClosedCensusRequests(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var tap *jsapitap.Recorder
+	var identities []ObserverIdentity
+	var requests map[string][]string
+	var census CensusRead
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentServersServe, func(ctx context.Context, v *DriverView) error {
+			identities = v.HarnessIdentities()
+			changed := v.HarnessIdentities()
+			changed[0] = ObserverIdentity{}
+			if !slices.Equal(v.HarnessIdentities(), identities) {
+				return errors.New("changing harness identities changed the driver's identities")
+			}
+			conn, err := v.ObserverConn(ctx)
+			if err != nil {
+				return err
+			}
+			prefixes := make([]string, 0, len(identities))
+			for _, identity := range identities {
+				prefixes = append(prefixes, identity.InboxPrefix)
+			}
+			tap, err = jsapitap.New(conn, prefixes...)
+			if err != nil {
+				return err
+			}
+			return nil
+		})
+		oc.Driver.On(MomentProducersStopped, func(ctx context.Context, v *DriverView) error {
+			settle, err := v.Settle(ctx)
+			if err != nil {
+				return err
+			}
+			census = settle.Census
+			for {
+				pages, err := v.Connz(ctx, "nats-0")
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(driverTestConnections(t, pages), func(connection driverTestConnection) bool { return connection.user == HarnessUser }) {
+					break
+				}
+				if err := workloadSleep(ctx, 10*time.Millisecond); err != nil {
+					return fmt.Errorf("the census reader stayed connected after its read: %w", err)
+				}
+			}
+			return nil
+		})
+		oc.Driver.On(MomentProgramsStopped, func(ctx context.Context, v *DriverView) error {
+			conn, err := v.ObserverConn(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := conn.RequestWithContext(ctx, "$JS.API.INFO", nil); err != nil {
+				return err
+			}
+			if _, err := v.w.conn.RequestWithContext(ctx, "$JS.API.INFO", nil); err != nil {
+				return err
+			}
+			if err := v.w.conn.FlushWithContext(ctx); err != nil {
+				return err
+			}
+			if err := observerSettled(ctx, conn); err != nil {
+				return err
+			}
+			requests = tap.Subjects()
+			return tap.Close()
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-harness-identities", []string{ObserverCore, driverTestObserver}, tc, nil)
+	run.options.SetupHooks = []NamedSetupHook{{Name: "census-record", Hook: func(ctx context.Context, s *SetupContext) error {
+		bucket, err := s.JetStream.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.CensusBucket, Storage: jetstream.FileStorage})
+		if err != nil {
+			return err
+		}
+		_, err = bucket.Put(ctx, "census/frontier", []byte(`{"frontier":17}`))
+		return err
+	}}}
+	auth := driverTestCaptureAuth(run)
+	end := run.run(ctx, t, "driver-harness-identities")
+	driverTestComplete(t, end)
+	if len(identities) != 3 {
+		t.Fatalf("the harness identities are %+v, want observer, admin and census reader", identities)
+	}
+	for i, identity := range identities {
+		if identity.Account != AccountENVOY || identity.ConnectionName != identity.User {
+			t.Errorf("the harness identity is %+v, want its real account and connection name", identity)
+		}
+		if !slices.ContainsFunc(auth.users, func(user AuthUserSpec) bool {
+			return user.Name == identity.User && user.InboxPrefix == identity.InboxPrefix
+		}) {
+			t.Errorf("the authorization does not register identity %+v", identity)
+		}
+		calls := requests[identity.InboxPrefix]
+		if len(calls) == 0 {
+			t.Errorf("no actual request was attributed to %+v", identity)
+		}
+		for _, other := range identities[i+1:] {
+			if identity.InboxPrefix == other.InboxPrefix || strings.HasPrefix(identity.InboxPrefix, other.InboxPrefix+".") || strings.HasPrefix(other.InboxPrefix, identity.InboxPrefix+".") {
+				t.Errorf("harness identities overlap: %+v and %+v", identity, other)
+			}
+		}
+	}
+	if !census.Found || census.Error != "" || string(census.Value) != `{"frontier":17}` {
+		t.Errorf("the actual census read is %+v, want its stored record", census)
+	}
+	reader := slices.IndexFunc(identities, func(identity ObserverIdentity) bool { return identity.User == HarnessUser })
+	if reader < 0 {
+		t.Fatal("the closed census reader has no registered identity")
+	}
+	for _, subject := range []string{"$JS.API.STREAM.INFO.KV_envoy_census", "$JS.API.DIRECT.GET.KV_envoy_census"} {
+		if !slices.ContainsFunc(requests[identities[reader].InboxPrefix], func(request string) bool { return strings.HasPrefix(request, subject) }) {
+			t.Errorf("the closed census reader's tap records %+v omit %s", requests[identities[reader].InboxPrefix], subject)
+		}
+	}
+}
+
+func TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{})
+	for _, row := range []struct {
+		name                  string
+		audit, early, refused bool
+	}{
+		{name: "normal"},
+		{name: "audit", audit: true},
+		{name: "early", early: true},
+		{name: "early audit", audit: true, early: true},
+		{name: "cleanup failure", refused: true},
+		{name: "audit cleanup failure", audit: true, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			var view *DriverView
+			var conn *nats.Conn
+			var requests *jsapitap.Recorder
+			var acknowledgements *nats.Subscription
+			var spools []*ProcessSpool
+			var stoppedAt time.Time
+			var calls []string
+			var observedAck string
+			var lateWrite error
+			finalized := false
+			cleanup := func(name string) DriverHook {
+				return func(ctx context.Context, v *DriverView) error {
+					calls = append(calls, name)
+					if name == "second observer" {
+						return errors.Join(requests.Close(), acknowledgements.Unsubscribe())
+					}
+					if name != "first" {
+						if row.refused && name == "same observer" {
+							return errors.New("second cleanup failed")
+						}
+						return nil
+					}
+					stoppedAt = time.Now().UTC()
+					if row.early {
+						if _, err := v.Settle(ctx); err == nil {
+							return errors.New("the early-ended workload unexpectedly has a settle")
+						}
+					}
+					for _, spool := range spools {
+						select {
+						case <-spool.Done():
+						default:
+							return fmt.Errorf("%s was not fully spooled before programs_stopped", spool.InstanceID)
+						}
+						if problems := spool.Output().Problems(); len(problems) != 0 {
+							return fmt.Errorf("%s has unfinished output: %v", spool.InstanceID, problems)
+						}
+					}
+					if _, err := conn.RequestWithContext(ctx, "$JS.API.INFO", nil); err != nil {
+						return fmt.Errorf("the observer could not request after program exit: %w", err)
+					}
+					if _, err := v.w.js.CreateStream(ctx, jetstream.StreamConfig{Name: "DRIVER_SHUTDOWN", Subjects: []string{"driver.shutdown"}}); err != nil {
+						return err
+					}
+					consumer, err := v.w.js.CreateOrUpdateConsumer(ctx, "DRIVER_SHUTDOWN", jetstream.ConsumerConfig{
+						Durable: "driver-shutdown", AckPolicy: jetstream.AckExplicitPolicy,
+					})
+					if err != nil {
+						return err
+					}
+					if _, err := v.w.js.Publish(ctx, "driver.shutdown", []byte("shutdown")); err != nil {
+						return err
+					}
+					batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(5*time.Second))
+					if err != nil {
+						return err
+					}
+					for message := range batch.Messages() {
+						if err := message.DoubleAck(ctx); err != nil {
+							return err
+						}
+					}
+					if err := batch.Error(); err != nil {
+						return err
+					}
+					ack, err := acknowledgements.NextMsgWithContext(ctx)
+					if err != nil {
+						return fmt.Errorf("no actual acknowledgement was observed after program exit: %w", err)
+					}
+					observedAck = ack.Subject
+					if err := observerSettled(ctx, conn); err != nil {
+						return err
+					}
+					if !slices.Contains(requests.Subjects()[observerInboxPrefix], "$JS.API.INFO") {
+						return errors.New("the observer's request after program exit was not recorded")
+					}
+					if !row.audit || row.early {
+						_, lateWrite = v.w.oc.Recorder.WriteEventPart(ctx, 0, []json.RawMessage{
+							workloadRaw(workloadEventLine{At: time.Now().UTC(), Kind: "late_event", Value: nil}),
+						})
+					}
+					if row.refused {
+						v.w.driver().On(MomentProgramsStopped, func(context.Context, *DriverView) error {
+							calls = append(calls, "late")
+							return nil
+						})
+						return errors.New("first cleanup failed")
+					}
+					return nil
+				}
+			}
+			tc := &driverTestCase{
+				prepare: func(oc *ObserverContext) error {
+					oc.Driver.On(MomentServersServe, func(ctx context.Context, v *DriverView) error {
+						view = v
+						var err error
+						conn, err = v.ObserverConn(ctx)
+						if err != nil {
+							return err
+						}
+						requests, err = jsapitap.New(conn, observerInboxPrefix)
+						if err != nil {
+							return err
+						}
+						acknowledgements, err = conn.SubscribeSync("$JS.ACK.DRIVER_SHUTDOWN.driver-shutdown.>")
+						return err
+					})
+					oc.Driver.On(MomentFirstGenerationsReady, func(_ context.Context, v *DriverView) error {
+						for _, generation := range v.Generations() {
+							spools = append(spools, generation.Spool)
+						}
+						if row.early {
+							return errors.New("readiness observer failed")
+						}
+						return nil
+					})
+					oc.Driver.On(MomentProgramsStopped, cleanup("first"))
+					oc.Driver.On(MomentProgramsStopped, cleanup("same observer"))
+					return nil
+				},
+				second: func(oc *ObserverContext) error {
+					oc.Driver.On(MomentProgramsStopped, cleanup("second observer"))
+					return nil
+				},
+				finalize: func(*FinalizationInput) (FinalizerResult, error) {
+					finalized = true
+					if !conn.IsClosed() {
+						return FinalizerResult{}, errors.New("the observer is still open in finalization")
+					}
+					return FinalizerResult{Verdict: VerdictPass}, nil
+				},
+			}
+			runID := "driver-shutdown-" + strings.ReplaceAll(row.name, " ", "-")
+			run := driverTestRun(ctx, t, runID, []string{ObserverCore, driverTestObserver, driverTestSecond}, tc, nil)
+			if !row.early && !row.refused {
+				driverTestUseRealListeners(t, run, binary)
+			}
+			if row.audit {
+				driverTestAudit(run)
+			}
+			serverLog := filepath.Join(t.TempDir(), "nats-0.log")
+			run.options.Servers[0].LogFile = serverLog
+			end := run.run(ctx, t, runID)
+			if !slices.Equal(calls, []string{"first", "same observer", "second observer"}) || len(spools) != 2 || observedAck == "" {
+				t.Fatalf("shutdown ran %v over %d spools and observed ack %q; failures %s%s", calls, len(spools), observedAck, workloadRaw(end.Failures), storedProgramOutput(run.store, "listener-"))
+			}
+			if !conn.IsClosed() {
+				t.Error("the observer remained open after shutdown")
+			}
+			if _, err := view.ObserverConn(ctx); err == nil {
+				t.Error("the observer reopened after shutdown")
+			}
+			if (!row.audit || row.early) && (lateWrite == nil || !strings.Contains(lateWrite.Error(), "after the attempt's end began")) {
+				t.Errorf("an ordinary event write in shutdown answered %v, want the recorder's ending refusal", lateWrite)
+			}
+			if row.early || row.refused {
+				if end.Status != StatusIncomplete || finalized {
+					t.Errorf("failed shutdown status %s, finalizer ran %t; failures %s", end.Status, finalized, workloadRaw(end.Failures))
+				}
+			} else {
+				driverTestComplete(t, end)
+				if !finalized {
+					t.Error("the finalizer did not run after successful shutdown")
+				}
+			}
+			if row.refused {
+				// The audit drain and the shutdown evidence both stop the observers; the hooks' errors
+				// belong to the one call that ran them.
+				for _, detail := range []string{"first cleanup failed", "second cleanup failed", "outside an observer's Prepare"} {
+					reported := 0
+					for _, f := range end.Failures {
+						if f.Kind == "workload" && strings.Contains(f.Detail, detail) {
+							reported++
+						}
+					}
+					if reported != 1 {
+						t.Errorf("shutdown failure %q is in %d workload failures, want 1: %s", detail, reported, workloadRaw(end.Failures))
+					}
+				}
+			}
+			var shutdown driverHooksRecord
+			var storedLog bool
+			for _, artifact := range end.Execution.Artifacts {
+				if artifact.Path == filepath.Base(serverLog) {
+					storedLog = true
+				}
+				if artifact.Path != "driver-programs-stopped.json" {
+					continue
+				}
+				raw, err := run.store.ReadObject(ctx, artifact.Object, artifact.ObjectGeneration)
+				if err != nil || json.Unmarshal(raw, &shutdown) != nil {
+					t.Fatalf("the shutdown hook artifact is not readable JSON: %v", err)
+				}
+			}
+			if !storedLog || shutdown.Moment != MomentProgramsStopped || len(shutdown.Hooks) != 3 || shutdown.StartedAt.After(stoppedAt) {
+				t.Errorf("shutdown artifact %+v, server log stored %t; want every cleanup hook and the log on every path", shutdown, storedLog)
+			}
+			observer, ok := driverTestProgram(t, end, ProgramObserver)
+			if !ok || observer["ended_at"] == nil {
+				t.Errorf("the final program map does not record the observer's close: %+v", observer)
+			}
+		})
+	}
+}
+
+// storedProgramOutput is every output part the run's spools stored for the instances whose ids
+// start with prefix, each after its object name, for a failure message: a program that ended before
+// readiness says why only there.
+func storedProgramOutput(store memoryStore, prefix string) string {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	var names []string
+	for name := range store.objects {
+		if strings.Contains(name, "output/"+prefix) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&b, "\n%s:\n%s", name, store.objects[name].data)
+	}
+	return b.String()
+}
+
+// Knob session_plugins gives schedule session n the offer's entry at n modulo its length, and each
+// registration a listener takes names it: the sessions' starts, the scheduled registrations of the
+// sessions the second step carries, and the churned session's start again in each step. The record's
+// ledger and each phase's offered labels name the same pairs.
+func TestSessionPluginsFollowEachScheduleSessionThroughCarryAndChurn(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pi, claude := sessionPlugin{Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1"}, sessionPlugin{Plugin: "@sjawhar/claude-envoy", PluginVersion: "1.0.0"}
+	want := map[string]sessionPlugin{scheduleSessionID(0): pi, scheduleSessionID(1): claude, scheduleSessionID(2): pi}
+	type taken struct {
+		session string
+		plugin  sessionPlugin
+		at      time.Time
+	}
+	var mu sync.Mutex
+	var registrations []taken
+	var rec DriverRecord
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+			rec = v.Record()
+			return nil
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-session-plugins", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestSecondPhase(run)
+	run.effective.Run.Knobs = map[string]any{sessionPluginsKnob: []any{
+		map[string]any{"plugin": pi.Plugin, "plugin_version": pi.PluginVersion},
+		map[string]any{"plugin": claude.Plugin, "plugin_version": claude.PluginVersion},
+	}}
+	run.options.Schedule = driverTestSchedule(Schedule{
+		Churn:         []ProfileChurn{{At: 500 * time.Millisecond, Session: 0}},
+		Registrations: []ProfileRegistration{{At: 200 * time.Millisecond, Session: 1, Topics: 1}, {At: 200 * time.Millisecond, Session: 2, Topics: 1}},
+	})
+	run.rig.beforeSubscribe = func(_ *http.Request, body listenerwire.SubscribeRequest) error {
+		mu.Lock()
+		defer mu.Unlock()
+		registrations = append(registrations, taken{body.SessionID, sessionPlugin{Plugin: body.Plugin, PluginVersion: body.PluginVersion}, time.Now().UTC()})
+		return nil
+	}
+	end := run.run(ctx, t, "driver-session-plugins")
+	driverTestComplete(t, end)
+
+	var phases []struct {
+		StartedAt time.Time        `json:"started_at"`
+		EndedAt   time.Time        `json:"ended_at"`
+		Sessions  stepSessions     `json:"sessions"`
+		Stops     []StopTranscript `json:"session_stops"`
+		Offered   []OfferedLabel   `json:"offered_labels"`
+	}
+	if err := json.Unmarshal(end.Phases, &phases); err != nil || len(phases) != 2 {
+		t.Fatalf("the record's phases are %s (%v), want two steps", end.Phases, err)
+	}
+	if carried := phases[1].Sessions; carried.Carried != 3 || carried.Started != 0 {
+		t.Fatalf("the second step came by its sessions as %+v, want all 3 carried", carried)
+	}
+	mu.Lock()
+	seen := slices.Clone(registrations)
+	mu.Unlock()
+	for _, r := range seen {
+		if r.plugin != want[r.session] {
+			t.Errorf("the listener took a registration of %s naming %+v, want %+v", r.session, r.plugin, want[r.session])
+		}
+	}
+	within := func(session string, from, to time.Time) bool {
+		return slices.ContainsFunc(seen, func(r taken) bool { return r.session == session && r.at.After(from) && r.at.Before(to) })
+	}
+	for _, id := range []string{scheduleSessionID(1), scheduleSessionID(2)} {
+		if !within(id, phases[1].StartedAt, phases[1].EndedAt) {
+			t.Errorf("carried session %s made no registration the listener took in the second step %v to %v", id, phases[1].StartedAt, phases[1].EndedAt)
+		}
+	}
+	for i, phase := range phases {
+		if len(phase.Stops) != 1 || phase.Stops[0].SessionID != scheduleSessionID(0) {
+			t.Fatalf("step %d stopped %+v, want the churn of %s", i, phase.Stops, scheduleSessionID(0))
+		}
+		if !within(scheduleSessionID(0), phase.Stops[0].Delete.AnsweredAt, phase.EndedAt) {
+			t.Errorf("step %d's churned session made no registration after its stop at %v", i, phase.Stops[0].Delete.AnsweredAt)
+		}
+		for label, values := range map[string][]string{"plugin": {claude.Plugin, pi.Plugin}, "plugin_version": {claude.PluginVersion, pi.PluginVersion}} {
+			if !slices.ContainsFunc(phase.Offered, func(o OfferedLabel) bool {
+				return o.Metric == "envoy_registrations_total" && o.Label == label && slices.Equal(o.Values, values)
+			}) {
+				t.Errorf("step %d offered labels %+v, want envoy_registrations_total %s %v", i, phase.Offered, label, values)
+			}
+		}
+	}
+	if len(rec.Ledger.Sessions) != 3 {
+		t.Fatalf("the ledger holds sessions %+v, want the run's 3", rec.Ledger.Sessions)
+	}
+	for _, sess := range rec.Ledger.Sessions {
+		if got := (sessionPlugin{Plugin: sess.Plugin, PluginVersion: sess.PluginVersion}); got != want[sess.SessionID] {
+			t.Errorf("the ledger names session %s's plugin %+v, want %+v", sess.SessionID, got, want[sess.SessionID])
+		}
+	}
+}
+
+// A hook pauses the registrations of real sessions on real listeners: the pause returns once each
+// registration sent before it has its answer recorded, none begins while it holds, and the sessions'
+// keep-alive registrations go on once it resumes. A run with no session driver yet refuses a pause.
+func TestTheDriverPausesRealSessionRegistrationsAndResumesThem(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var absentErr error
+	var pausedAt, resumedAt time.Time
+	var registrations []RegistrationTranscript
+	var before, during int
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentServersServe, func(_ context.Context, v *DriverView) error {
+			resume, err := v.PauseRegistrations()
+			absentErr = err
+			if resume != nil {
+				resume()
+				return errors.New("a run with no session driver returned a registration resume function")
+			}
+			return nil
+		})
+		oc.Driver.On(MomentBeforeEndStop, func(ctx context.Context, v *DriverView) error {
+			resume, err := v.PauseRegistrations()
+			if err != nil {
+				return err
+			}
+			defer resume()
+			pausedAt = time.Now().UTC()
+			initial := v.Record().Ledger.Registrations
+			before = len(initial)
+			for _, registration := range initial {
+				if registration.At.After(pausedAt) {
+					return fmt.Errorf("the pause returned before registration %+v had its answer recorded", registration)
+				}
+			}
+			if err := workloadSleep(ctx, 450*time.Millisecond); err != nil {
+				return err
+			}
+			during = len(v.Record().Ledger.Registrations)
+			resumedAt = time.Now().UTC()
+			resume()
+			for {
+				registrations = v.Record().Ledger.Registrations
+				if slices.ContainsFunc(registrations, func(r RegistrationTranscript) bool {
+					return !r.SentAt.Before(resumedAt) && r.Status == http.StatusOK
+				}) {
+					return nil
+				}
+				if err := workloadSleep(ctx, 10*time.Millisecond); err != nil {
+					return fmt.Errorf("no session registered after the driver resumed registrations: %w", err)
+				}
+			}
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-pause-registrations", []string{ObserverCore, driverTestObserver}, tc, nil)
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{
+			{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
+			{ID: 1, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
+			{ID: 2, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
+		}}, nil
+	}
+	driverTestUseRealListeners(t, run, binary)
+	end := run.run(ctx, t, "driver-pause-registrations")
+	driverTestComplete(t, end)
+	if absentErr == nil || !strings.Contains(absentErr.Error(), "no session driver") {
+		t.Errorf("pausing before the run has sessions answered %v, want the named cause", absentErr)
+	}
+	if before < 3 || during != before || resumedAt.Sub(pausedAt) < 450*time.Millisecond {
+		t.Errorf("the pause from %v to %v recorded %d then %d registrations, want at least 3 before and none added", pausedAt, resumedAt, before, during)
+	}
+	for _, registration := range registrations {
+		if !registration.RequestRecorded || registration.SentAt.IsZero() || registration.At.Before(registration.SentAt) {
+			t.Errorf("a real registration lacks its request/answer bracket: %+v", registration)
+		}
+		if !registration.SentAt.Before(pausedAt) && registration.SentAt.Before(resumedAt) {
+			t.Errorf("a real registration began while the driver was paused: %+v", registration)
+		}
+	}
 }

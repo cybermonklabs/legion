@@ -156,20 +156,21 @@ type activation struct {
 }
 
 // admitTransfer is the transfer gate of a registration of session sid, a moved session whose
-// newest move names transferID: it reads the session's transfer key (transferKey) and answers the
-// activation the registration makes, nil for an ordinary registration, or the refusal. A key that
-// is missing, or that holds another transfer id, is refused transfer_pending and raises the alert:
-// the counter envoy_catchup_transfer_key_missing_total and an error log naming the session. Under
-// prepared, committed and aborted the registration is refused transfer_pending; under activated it
-// is ordinary, whatever records of the session have expired; under open whose source_stream is not
+// newest move names transferID, with each read on conn, the registration attempt's connection: it
+// reads the session's transfer key (transferKey) and answers the activation the registration
+// makes, nil for an ordinary registration, or the refusal. A key that is missing, or that holds
+// another transfer id, is refused transfer_pending and raises the alert: the counter
+// envoy_catchup_transfer_key_missing_total and an error log naming the session. Under prepared,
+// committed and aborted the registration is refused transfer_pending; under activated it is
+// ordinary, whatever records of the session have expired; under open whose source_stream is not
 // the digest of ENVOY_NOTIFICATIONS' identity now (native.TransferDigest) it is refused
 // transfer_pending, and under open with that digest it is ordinary when a registration record of
 // the session has already activated the transfer (activationRecorded), and otherwise the
 // activation: the start and floor_unknown are the key's, and the followed subjects those of the
 // transfer's topic keys (transferTopics), refused too_many_topics past
 // listenerwire.CatchupTopicsMax.
-func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*activation, error) {
-	key, held, err := s.transferKey(ctx, sid)
+func (s *Service) admitTransfer(ctx context.Context, conn *bus.Client, sid, transferID string) (*activation, error) {
+	key, held, err := s.transferKey(ctx, conn, sid)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +184,7 @@ func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*a
 	case native.TransferActivated:
 		return nil, nil
 	case native.TransferOpen:
-		identity, err := s.notificationsIdentity(ctx)
+		identity, err := s.notificationsIdentity(ctx, conn)
 		if err != nil {
 			return nil, err
 		}
@@ -194,16 +195,16 @@ func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*a
 		if key.SourceStream != source {
 			return nil, transferPendingRefusal()
 		}
-		recorded, err := s.activationRecorded(ctx, sid, key.TransferID)
+		recorded, err := s.activationRecorded(ctx, conn, sid, key.TransferID)
 		if err != nil || recorded {
 			return nil, err
 		}
-		followed, err := s.transferTopics(ctx, sid, key.TransferID)
+		followed, err := s.transferTopics(ctx, conn, sid, key.TransferID)
 		if err != nil {
 			return nil, err
 		}
 		if len(followed) > listenerwire.CatchupTopicsMax {
-			return nil, refusedWith(listenerwire.CatchupRefusalTooManyTopics)
+			return nil, contextRule(native.ContextRefusalTooManyTopics)
 		}
 		return &activation{
 			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()},
@@ -218,12 +219,12 @@ func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*a
 // envoy_transfers bucket's stream holds it, and false when the key holds none: no write, a delete
 // or a purge. A value that does not decode as a transfer is an error, and the registration is
 // answered unavailable.
-func (s *Service) transferKey(ctx context.Context, sid string) (native.Transfer, bool, error) {
+func (s *Service) transferKey(ctx context.Context, conn *bus.Client, sid string) (native.Transfer, bool, error) {
 	subject, err := native.TransferKeySubject(sid)
 	if err != nil {
 		return native.Transfer{}, false, err
 	}
-	msg, held, err := s.keyValue(ctx, transfersStream, subject)
+	msg, held, err := s.keyValue(ctx, conn, transfersStream, subject)
 	if err != nil || !held {
 		return native.Transfer{}, false, err
 	}
@@ -242,7 +243,7 @@ func (s *Service) transferKey(ctx context.Context, sid string) (native.Transfer,
 // counts toward the topic limit; one whose newest write is a delete or a purge holds no subject. A
 // key under that prefix that is no topic key of the transfer, and a value its key's digest does
 // not name, are errors, and the registration is answered unavailable.
-func (s *Service) transferTopics(ctx context.Context, sid, transferID string) ([]string, error) {
+func (s *Service) transferTopics(ctx context.Context, conn *bus.Client, sid, transferID string) ([]string, error) {
 	// Every topic key of the transfer is the subject of any one of them less its last token, its
 	// topic digest, followed by another digest.
 	some := strings.Repeat("0", 2*sha256.Size)
@@ -251,7 +252,7 @@ func (s *Service) transferTopics(ctx context.Context, sid, transferID string) ([
 		return nil, err
 	}
 	prefix := strings.TrimSuffix(subject, some)
-	status, err := s.store.StreamStatus(ctx, transfersStream, prefix+"*")
+	status, err := conn.StreamStatus(ctx, transfersStream, prefix+"*")
 	if err != nil {
 		return nil, fmt.Errorf("read the topic keys of transfer %s of session %s: %w", transferID, sid, err)
 	}
@@ -261,7 +262,7 @@ func (s *Service) transferTopics(ctx context.Context, sid, transferID string) ([
 		if want, err := native.TransferTopicKeySubject(sid, transferID, topic); err != nil || want != key {
 			return nil, fmt.Errorf("transfer %s of session %s holds %s, which is no topic key of it", transferID, sid, key)
 		}
-		msg, held, err := s.keyValue(ctx, transfersStream, key)
+		msg, held, err := s.keyValue(ctx, conn, transfersStream, key)
 		if err != nil {
 			return nil, fmt.Errorf("read the topic key %s: %w", key, err)
 		}
@@ -279,10 +280,10 @@ func (s *Service) transferTopics(ctx context.Context, sid, transferID string) ([
 }
 
 // notificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata, which its
-// leader answers (bus.Client.StreamStatus): the source stream whose digest a transfer's
+// leader answers on conn (bus.Client.StreamStatus): the source stream whose digest a transfer's
 // source_stream names, and whose digest a registration's registration_stream is.
-func (s *Service) notificationsIdentity(ctx context.Context) (string, error) {
-	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
+func (s *Service) notificationsIdentity(ctx context.Context, conn *bus.Client) (string, error) {
+	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return "", fmt.Errorf("read the stream information of %s: %w", bus.Stream, err)
 	}
@@ -292,23 +293,39 @@ func (s *Service) notificationsIdentity(ctx context.Context) (string, error) {
 	return status.ID, nil
 }
 
-// activationRecorded reports whether a registration record of session sid holds the activation of
-// transfer transferID: each context record of the session, read forward at the leader of
-// ENVOY_NOTIFICATIONS, that is a registration whose transfer member names it.
-func (s *Service) activationRecorded(ctx context.Context, sid, transferID string) (bool, error) {
-	filter := contextFilter(sid)
-	for next := uint64(1); ; {
-		msg, err := s.store.NextBySubject(ctx, bus.Stream, filter, next)
-		if errors.Is(err, bus.ErrNoMessage) {
+// activationRecorded reports whether a head of session sid holds the activation of transfer
+// transferID: each head key of the session (sessionHeads), once its value has landed, whose
+// registration descriptor's transfer member names it. A head that carries lost proves no
+// activation, and a head a later value replaced while it was read is read again.
+func (s *Service) activationRecorded(ctx context.Context, conn *bus.Client, sid, transferID string) (bool, error) {
+	for {
+		last, err := s.bucketLast(ctx, conn)
+		if err != nil {
+			return false, err
+		}
+		heads, err := s.sessionHeads(ctx, conn, sid, last)
+		if err != nil {
+			return false, err
+		}
+		stale := false
+		for _, h := range heads {
+			if h.value == nil || h.value.Lost != "" {
+				continue
+			}
+			landed, err := s.awaitLanding(ctx, conn, h)
+			if err != nil {
+				return false, err
+			}
+			if landed.stale {
+				stale = true
+				break
+			}
+			if transfer := h.value.Registration.Transfer; transfer != nil && transfer.ID == transferID {
+				return true, nil
+			}
+		}
+		if !stale {
 			return false, nil
 		}
-		if err != nil {
-			return false, fmt.Errorf("read the context records of session %s from %d: %w", sid, next, err)
-		}
-		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-		if err == nil && record.Kind == listenerwire.CatchupContextRegistration && record.Transfer != nil && record.Transfer.ID == transferID {
-			return true, nil
-		}
-		next = msg.Sequence + 1
 	}
 }

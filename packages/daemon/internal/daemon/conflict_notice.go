@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -21,8 +23,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		return errors.New("conflict notice executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
-	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.
-	role := claim.Role(slot)
+	role := r.recipientRole(token)
 	notice := *payload.Conflict
 	var issue *record.Issue
 	var pr *record.PullRequest
@@ -36,14 +37,22 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", role, "head", notice.Head}
 	if issue == nil {
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
+		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
+	}
+	// Whether the role is a review role on the issue is read once for the attempt, by the daemon's
+	// reader (supervise.Deps.RoleCommits) of the claim's role, and the delivery takes that answer
+	// (heldMessage.reviews).
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, role)
+	if err != nil {
+		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox conflict notice delivered",
+		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
-			return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := intake.SerializeFacts(ctx, tx); err != nil {
 					return err
 				}
@@ -58,4 +67,17 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 			})
 		},
 	})
+}
+
+// recipientRole is the role of token's claim: the role of the step its agent runs, as the claim's
+// machine holds it, which its pod-update sweep and its delivery gate judge it by (podClaimRoles,
+// supervise.Deps.DeliveryWaits), and, where this daemon supervises no claim of token, its slot's
+// name, which is the role of a claim named for its role. A numbered agent's slot (`critic-2`) names
+// no role, and a row to it is delivered only to a claim this daemon supervises (deliverHeld).
+func (r *outbox) recipientRole(token claim.Token) claim.Role {
+	if role := r.supervisedClaim(token).Claim.Role; role != "" {
+		return role
+	}
+	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.
+	return claim.Role(slot)
 }

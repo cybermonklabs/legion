@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,10 +26,11 @@ import (
 )
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made a CI bucket.
+// testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
+// (bustest.Connect), so Open creates the bucket it finds missing.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 
@@ -42,8 +44,14 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
-	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
+	return openStoreLogging(t, conn, logging.New("test"), append([]Option{WithTTL(ttl)}, options...)...)
+}
+
+// openStoreLogging is openStore whose store logs through logger.
+func openStoreLogging(t testing.TB, conn *natsgo.Conn, logger *logging.Logger, options ...Option) *Store {
+	t.Helper()
+	defaults := []Option{WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
+	st, err := Open(t.Context(), conn, logger, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
@@ -91,7 +99,7 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 		return err
 	}
 	return recordFor(fmt.Sprintf("Record of check %s (run %s, %s) on %s to return", checkName, checkRunID, status, Key(owner, repo, number, sha)), func() error {
-		return errorOf(s.Record(context.Background(), contracts.CIObservation{
+		return s.Record(context.Background(), contracts.CIObservation{
 			Owner:      owner,
 			Repo:       repo,
 			Number:     number,
@@ -102,14 +110,8 @@ func recordCheck(s *Store, owner, repo, number, sha, checkName, checkRunID, url,
 			Status:     status,
 			Conclusion: conclusion,
 			ObservedAt: observedAt,
-		}))
+		})
 	})
-}
-
-// errorOf is the error of a Record or RecordSuite call, for a caller that judges the write alone
-// and not what the record decided.
-func errorOf(_ Decision, err error) error {
-	return err
 }
 
 // assertCheckRuns fails unless the settlement's attempt set is exactly want.
@@ -146,7 +148,7 @@ func maxCheckRunID(runs []CheckRunRef) uint64 {
 
 func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion, appID, observedAt string) error {
 	return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", suiteID, status, Key(owner, repo, number, sha)), func() error {
-		return errorOf(s.RecordSuite(context.Background(), contracts.CIObservation{
+		return s.RecordSuite(context.Background(), contracts.CIObservation{
 			Owner:      owner,
 			Repo:       repo,
 			Number:     number,
@@ -156,7 +158,7 @@ func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion
 			Status:     status,
 			Conclusion: conclusion,
 			ObservedAt: observedAt,
-		}))
+		})
 	})
 }
 
@@ -252,7 +254,7 @@ func TestStateUnmarshalJSONKeepsChecksWithoutRunIDs(t *testing.T) {
 	if state.Generation != 3 || state.EmittedCount != 1 || !state.SettledEmitted || state.SHA == "" {
 		t.Fatalf("other fields lost on decode: %+v", state)
 	}
-	if settlementReady(state) {
+	if SettlementReady(state) {
 		t.Fatalf("all-legacy terminal state is ready: %+v", state)
 	}
 	encoded, err := json.Marshal(state)
@@ -280,7 +282,7 @@ func TestStateUnmarshalJSONMapsLegacyCheckUpdatedAtToObservedAt(t *testing.T) {
 		state.Checks["lint"].ObservedAt != "2026-09-07T03:01:00Z" {
 		t.Fatalf("legacy timestamps were not mapped to observed_at: %+v", state.Checks)
 	}
-	if !settlementReady(state) {
+	if !SettlementReady(state) {
 		t.Fatalf("legacy terminal state is not ready: %+v", state)
 	}
 }
@@ -763,7 +765,7 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 	initial := getState(t, s, owner, repo, pr, sha)
 	// Claimable on its own merits, so the refusal below can only come from the
 	// hash having moved.
-	if !settlementReady(initial) {
+	if !SettlementReady(initial) {
 		t.Fatalf("fixture is not settlement-ready: %+v", initial)
 	}
 	if err := recordCheck(s, owner, repo, pr, sha, "build", "802", "https://example.test/802", "completed", "failure", "2026-09-07T03:01:00Z"); err != nil {

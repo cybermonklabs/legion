@@ -11,6 +11,8 @@ description: >-
   commits: the new version's row in .github/ci-images.yaml first, then .bun-version, the
   `ARG BUN_VERSION` default of packages/daemon/docker/worker.Dockerfile and every `FROM`, with
   the three bun-* rows of .github/ci-tools.yaml moving in that second commit beside .bun-version.
+  That commit keeps the `oven/bun` rows of .github/ci-images.yaml it leaves, and a kept row may
+  go once no pin or `FROM` names it (that file's header says why).
 
   Bun has a second source, because oven-sh/setup-bun reads one: the npm package upstream
   publishes the same binary in, which needs no copy of ours and which every job already reaches
@@ -49,16 +51,16 @@ description: >-
   A run off main passes no-cache, so only a run on main saves: an entry a pull request writes is
   readable by no other pull request.
   ci.yaml runs on no push, so the entry comes from the workflows that do run on main —
-  ci-caches.yaml (its dispatch-builds job), claude-envoy-rebuild.yaml, docs-pages.yaml (through
-  docs-site.yaml), e2e.yaml (its nightly schedule, which GitHub starts from the default branch
-  alone), release.yaml and release-envoy-listener.yaml — and from a dispatch of ci.yaml on main
-  and ci.yaml's daily scheduled run, which GitHub starts on main too.
+  ci-caches.yaml (its dispatch-builds job), docs-pages.yaml (through docs-site.yaml), e2e.yaml
+  (its nightly schedule, which GitHub starts from the default branch alone), release.yaml and
+  release-envoy-listener.yaml — and from a dispatch of ci.yaml on main and ci.yaml's daily
+  scheduled run, which GitHub starts on main too.
   no-cache is setup-bun's only cache input and also skips the restore, so a run off main
   downloads Bun (about 34 MB) instead of restoring it.
-  ci.yaml's tool-fallback and tool-fallback-arm jobs pass it on every ref and every event as
-  well, which is the second term of that expression: both prove what an install reads when the
-  release asset serves nothing, and a Bun the Actions cache restored would be bytes no case of
-  theirs installed.
+  tool-fallback.yaml's tool-fallback and tool-fallback-arm jobs pass it on every ref and every
+  event as well, which is the second term of that expression: both prove what an install reads
+  when the release asset serves nothing, and a Bun the Actions cache restored would be bytes no
+  case of theirs installed.
   `github.job` is the id of the job that called this action, so those two are held out of the
   cache by their own ids and no other job loses an entry.
 
@@ -97,8 +99,8 @@ runs:
     # either way.
     # This step is also where a cached Bun arrives: it restores one into ~/.bun/bin/bun inside
     # itself, from Actions cache hosts no fault proxy of this repository holds.
-    # That is why ci.yaml's two proof jobs turn the cache off here rather than by taking a bun
-    # away before this step: every case of theirs reads what an install served, and a Bun this
+    # That is why tool-fallback.yaml's two proof jobs turn the cache off here rather than by taking
+    # a bun away before this step: every case of theirs reads what an install served, and a Bun this
     # step restored is one no case of theirs installed.
     - id: setup-bun
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

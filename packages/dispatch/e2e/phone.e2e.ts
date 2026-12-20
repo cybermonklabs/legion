@@ -349,7 +349,10 @@ test("a phone sheet trap wraps Shift+Tab from its first control to its last whil
 });
 
 /** The selection bar's bottom edge and the expanded sheet's top edge, in viewport px. */
-async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetTop: number }> {
+type BarAndSheetEdges = { barBottom: number; sheetTop: number };
+
+/** The selection bar's bottom edge and the expanded sheet's top edge, read once each. */
+async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
   // Each caller has seen the bar and the sheet drawn first, so one reading of each box is enough.
   const bar = await actionBar(page).boundingBox();
   // The sheet, which each caller has seen expanded, is read once by the same rule as the bar.
@@ -358,11 +361,48 @@ async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetT
   return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
 }
 
+/**
+ * Grows the expanded sheet by a block `height` px tall, as content that arrives in it does, and
+ * answers the selection bar's bottom edge and the sheet's top edge, in viewport px, read in a
+ * ResizeObserver of the row's own on the sheet. The sheet's own observer (`MarginSheet.tsx`)
+ * publishes the height that places the bar, and this one is made after it, so the browser calls
+ * the two in that order, in the frame that lays the grown sheet out and before that frame paints:
+ * the reading is of the bar where the newly published height puts it, as the painted frame
+ * shows it.
+ */
+function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAndSheetEdges> {
+  return page.getByTestId("margin-sheet").evaluate(
+    (sheet, grow) =>
+      new Promise<BarAndSheetEdges>((resolve, reject) => {
+        const reading = new ResizeObserver(() => {
+          reading.disconnect();
+          const bar = document.querySelector(".dispatch-action-bar");
+          // A bar the page hid (`display: none`) has a box at 0, which no edge rule refuses.
+          if (bar === null || !bar.checkVisibility()) {
+            reject(new Error("the selection bar is not on screen"));
+            return;
+          }
+          resolve({
+            barBottom: bar.getBoundingClientRect().bottom,
+            sheetTop: sheet.getBoundingClientRect().top,
+          });
+        });
+        reading.observe(sheet);
+        const block = document.createElement("div");
+        block.style.height = `${grow}px`;
+        sheet.append(block);
+      }),
+    height
+  );
+}
+
 // With the review panel open, the selection bar docks above the sheet's top edge by the height
 // the sheet publishes (`MarginSheet.tsx`, `styles.css`). The sheet's height follows its content
 // with no render of the sheet - here a block that arrives in it, as a picture loading would - and
 // the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
 // (dispatch://INFRA-5200).
+// SLOW(>=2s): it seeds an issue with a spec, signs in, loads the issue at 390 px, opens the review
+// panel and selects a word in the editor, then grows the sheet and reads both edges again.
 test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
   browser,
 }) => {
@@ -386,15 +426,8 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
 
-    await sheet.evaluate((element) => {
-      const block = document.createElement("div");
-      block.style.height = "240px";
-      element.append(block);
-    });
-    await expect
-      .poll(async () => (await barAndSheetEdges(page)).sheetTop)
-      .toBeLessThan(before.sheetTop - 100);
-    const after = await barAndSheetEdges(page);
+    const after = await growTheSheetAndReadTheEdges(page, 240);
+    expect(after.sheetTop).toBeLessThan(before.sheetTop - 100);
     expect(after.barBottom).toBeLessThanOrEqual(after.sheetTop + 0.5);
   } finally {
     await alice.close();

@@ -52,7 +52,9 @@ import { outage } from "./http-status";
  *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its
  *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
  *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
- *  holds `p0` or `issue-create`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). The
+ *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
+ *  `issue-create` where its person approved it too, and so does a project controller's own token
+ *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
  *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
  *  approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
@@ -416,16 +418,6 @@ export const KNOWN_SESSIONS_MAX = 100;
 export const REFERENCE_TARGETS_MAX = 256;
 
 /**
- * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
- * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
- * in one request: the entries within one screen of the view on its first load, and the next ones
- * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
- * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
- * one number.
- */
-export const HANDOFF_BODIES_MAX_IDS = 20;
-
-/**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
@@ -435,10 +427,13 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
- * /api/v1/definitions` that had called its model, whose 5xx is stored, so a repeat is answered it,
- * or the definition it committed, and the model is not called again. Keys belong to the signed-in
- * login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
+ * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
+ * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
+ * states. A repeat under that key receives the refusal again and never writes the handoff after a
+ * later settle.
+ * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -502,16 +497,30 @@ export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
 export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 
 /**
+ * The code of the `503` a `test` handoff (`POST /api/v1/issues/{key}/handoffs/test`, and `POST
+ * /api/v2/issues/{key}/handoffs` with phase `test`) answers, in a release whose `test` handoff
+ * waits for its issue's check states, when the check states its issue's results changed are not
+ * all published within its wait (30 s): nothing is recorded. It is a verdict, not an outage:
+ * Dispatch stores it under the request's `IDEMPOTENCY_KEY_HEADER`, so a repeat under that key is
+ * answered it again (with `IDEMPOTENCY_REPLAYED_HEADER`) and never writes the handoff once the
+ * states settle later. The caller writes the handoff again under a new key. Generated into Go as
+ * `contracts.CheckStatesUnsettled`, which the server's keyed layer stores.
+ */
+export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
+
+/**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
- * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
- * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
- * page reads as Dispatch's refusal before it asks this rule.
+ * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
+ * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
+ * Dispatch's verdict, and the same key would be answered with it again. The page and the
+ * `dispatch` command both retry by this rule. The page first classifies a Define's stored 5xx
+ * after its model call as Dispatch's refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
+  if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
 }
 
@@ -602,6 +611,29 @@ export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
 
 /** `DELIVERY_DUPLICATE_WINDOW_MS` in whole hours, for text that names the window. */
 export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
+
+/**
+ * The bound on the skew between the clock of an Envoy program that weighs a stored time and the
+ * clock of each NATS server that stored it: five minutes. A program takes a message as gone from
+ * a stream by its stored time only once it is more than the stream's age
+ * (`DELIVERY_DUPLICATE_WINDOW_MS` for the notification stream) and this bound older than its own
+ * clock reads, so a clock that far ahead of the server's still takes no message the stream keeps
+ * as gone. Fan-out and catch-up both read this one declaration, so neither can lower the bound
+ * alone and leave the other's margin short of the skew. `scripts/gen-go.ts` emits it as
+ * `contracts.ClockSkewBound`.
+ */
+export const CLOCK_SKEW_BOUND_MS = 5 * 60 * 1000;
+
+/**
+ * J, the longest time between a publish into a session mailbox and the acknowledgement that
+ * answers it within which fan-out takes its own clock at the acknowledgement's arrival as the
+ * stored message's write time when it names that message as a later copy's predecessor: ten
+ * seconds. The arrival bounds the stored time from above only while the answer comes this soon; an
+ * acknowledgement that comes later is named by the stored time read back at the stream's leader.
+ * Declared beside `CLOCK_SKEW_BOUND_MS`, as the two bounds that rule is weighed with.
+ * `scripts/gen-go.ts` emits it as `contracts.PublishAckWindow`.
+ */
+export const PUBLISH_ACK_WINDOW_MS = 10 * 1000;
 
 /**
  * The cause a delivery attempt records when the listener never answered its send. The listener
@@ -811,12 +843,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * admission held against has joined or rolled away, so that page may no longer write
  * (`RunSchemaAdmission`). The close carries this code and
  * `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON`; what that close waits for, and what a peer too slow
- * to take it reads instead, are in `packages/envoy/cmd/dispatch/README.md`, "Two builds at once",
- * which is the one statement of that rule. The pinned `@hocuspocus/provider` (2.15) stops
- * reconnecting only on 4401, 4403 and 1009 (`HocuspocusProviderWebsocket.ts` `onClose`), so the
- * page reconnects on this code, presents its numbers again and is admitted again: read-only,
- * unless a live process admits it. 412 is HTTP's "Precondition Failed", which the admission the
- * fleet withdrew is. The socket closes with it too once the Identity-Aware Proxy assertion its
+ * to take it reads instead, are in `docs/site/src/content/docs/dispatch/server/processes.md`,
+ * "Stored documents: the document socket, and ygo's encoding" under "Two builds at once".
+ * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so the page reconnects on this code, presents
+ * its numbers again and is admitted again: read-only, unless a live process admits it.
+ * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
+ * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
  * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */

@@ -498,7 +498,7 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 					doubled = append(doubled, axis)
 				}
 			}
-			if got, want := slices.Sorted(slices.Values(doubled)), slices.Sorted(slices.Values(profileAxisNames[:])); !slices.Equal(got, want) {
+			if got, want := slices.Sorted(slices.Values(doubled)), slices.Sorted(slices.Values(listenerProfileAxisNames)); !slices.Equal(got, want) {
 				t.Errorf("%s doubles %v, want each axis once: %v", file, got, want)
 			}
 		}

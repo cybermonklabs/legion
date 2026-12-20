@@ -27,11 +27,13 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/redact",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -48,7 +50,6 @@ go_test(
         "forced_order_quiet_test.go",
         "golden_state_test.go",
         "hold_takeover_test.go",
-        "intake_acks_test.go",
         "intake_backoff_test.go",
         "intake_starting_point_test.go",
         "intake_test.go",
@@ -61,6 +62,7 @@ go_test(
         "setting_write_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
+        "state_token_test.go",
         "tree_test.go",
         "waiting_line_test.go",
         "whole_read_test.go",
@@ -71,10 +73,10 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state-events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
     ],
+    deadline = 3600,  # keep
     embed = [":legion"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -84,12 +86,11 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

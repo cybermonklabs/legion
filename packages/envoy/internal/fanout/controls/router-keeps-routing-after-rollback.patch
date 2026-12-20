@@ -1,0 +1,19 @@
+Control router-keeps-routing-after-rollback of fanout-v-bench-replay: a router that reads a
+restore of envoy_fanout which took its checkpoint back keeps routing from where it was, so an
+owner whose checkpoint went back with it never takes the sources after its restored checkpoint.
+It must fail the router arm's restartFanoutRestore rows:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheRouterArmAgreesWithTheDeliveryPromiseModel$/^restartFanoutRestore(Direct|Topic)Row$' ./internal/fanout/replay/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -261,9 +261,7 @@
+ 		r.deliveries = nil
+ 	}
+ 	r.identity, r.mailboxes = chain.Identity, mailboxes.Identity
+-	if err := r.rewind(ctx); err != nil {
+-		return err
+-	}
++	// Control router-keeps-routing-after-rollback: the router never goes back to a restored checkpoint.
+ 	r.reconnects, r.violation = reconnects, violation
+ 	r.owner.ObserveNotifications(chain)
+ 	return nil

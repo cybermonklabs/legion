@@ -1,13 +1,14 @@
 // Package listenertest is what a test of the Envoy listener process takes rather than copies: the
-// listener's test build (Binary), its start on a port the test holds (Start), a session's stand-in
-// that answers each relay frame by a rule the test gives (StartStandIn), a client of the
-// observation build's control server (Control), which holds the listener at its named barriers and
-// reads its ordered stream of events, the reads, holds and stops of a listener's stream census
-// that the census's process tests share (census.go), and the listener's buckets opened for tests
-// that run without a listener (buckets.go). It is an ordinary package rather than a _test.go file
-// because cmd/listener is package main, whose test helpers no other package can import, and the
-// tests of cmd/listener, of cmd/dispatch and of the programs beside it (the probe) start the same
-// listener.
+// listener's test build (Binary), its start on a port the test holds (Start), on a server provisioned
+// with the buckets a listener copies (Provision), a session's stand-in that answers each relay frame
+// by a rule the test gives (StartStandIn), a client of the observation build's control server
+// (Control), which holds the listener at its named barriers and reads its ordered stream of events,
+// and the reads, holds and stops of a listener's stream census that the census's process tests
+// share (census.go). It is an ordinary package rather than a _test.go file because cmd/listener is
+// package main, whose test helpers no other package can import, and the tests of cmd/listener, of
+// cmd/dispatch and of the programs beside it (the probe) start the same listener. It also opens the
+// listener's buckets for tests that run without a listener (OpenCIStore, OpenRoleRegistry,
+// OpenSessionRegistry).
 //
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.
@@ -68,14 +69,14 @@ func Binary(t testing.TB, build Build) string {
 
 // listenerDir is the checkout's cmd/listener, found from this file's own path: under go test
 // runtime.Caller names the source on disk, and under Bazel it names the file from the workspace
-// root, whose checkout is the directory of the .bazelrc the runfiles link to (testcheckout).
+// root, whose checkout is the directory of the .bazelversion the runfiles link to (testcheckout).
 func listenerDir() (string, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		return "", errors.New("this test binary carries no path for listenertest.go")
 	}
 	if !filepath.IsAbs(file) {
-		pins, err := filepath.EvalSymlinks(testcheckout.Runfile(".bazelrc"))
+		pins, err := filepath.EvalSymlinks(testcheckout.Runfile(".bazelversion"))
 		if err != nil {
 			return "", fmt.Errorf("find the checkout the runfiles link to: %w", err)
 		}
@@ -118,6 +119,11 @@ type Options struct {
 	// commands there, as the census records' holds do, is given the read end of an os.Pipe, which
 	// the test closes once Start returns and writes its commands to the other end.
 	Stdin *os.File
+	// Unprovisioned starts the listener on the server as the test left it. Without it Start
+	// provisions the server first (Provision), since no listener creates a bucket it copies: a test
+	// sets it when it provisions the server itself, because the listener's own grant does not let
+	// Start do it, or when it means the listener to start on a server holding no bucket.
+	Unprovisioned bool
 }
 
 // Listener is a listener process a test started, serving /v1 on the loopback port Port of URL.
@@ -137,13 +143,17 @@ type Listener struct {
 // Start starts a listener as options say, on a loopback port the test holds from that moment,
 // which the process inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the
 // port before it serves; PORT names the same port, which the listener checks against the socket.
-// With Options.Observe it waits for the line that names the control server's address, and fails
-// the test when the listener exits first.
+// It provisions the server first (Provision) unless Options.Unprovisioned. With Options.Observe it
+// waits for the line that names the control server's address, and fails the test when the listener
+// exits first.
 func Start(t testing.TB, options Options) *Listener {
 	t.Helper()
 	binary := options.Binary
 	if binary == "" {
 		binary = Binary(t, Build{})
+	}
+	if !options.Unprovisioned {
+		Provision(t, options.NATSURL, options.Env)
 	}
 	held := cmdtest.HoldPort(t)
 	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)

@@ -9,8 +9,7 @@ import (
 
 // hooks are the points at which a test of this package watches a replica's work or holds it, so a
 // test makes a reader busy, a read slow or an answer late on purpose rather than by timing luck. The
-// package's own tests set them on a Config (export_test.go); in production every function is nil
-// and retentionTTL and visibilityFreshness are zero, and the service runs as if none were there.
+// package's own tests set them on a Config (export_test.go); production leaves them unset.
 // Each function is called on the run's own goroutine, with the run's context, which a stop ends,
 // or with the narrower bound its point runs under; a hook that holds the run returns once that
 // context ends.
@@ -57,11 +56,23 @@ type hooks struct {
 	// stored here lands after those reads, so the service's write is refused and decides again on
 	// it.
 	recordWriting func(ctx context.Context, subject string)
+	// bucketWriting is called by writeHead and storeFenced just before their append to
+	// envoy_context_records, after every read the append is conditional on, with the key's subject:
+	// a test holds the attempt there across a writer hold and restore of the bucket.
+	bucketWriting func(ctx context.Context, subject string)
 	// noticePublishing is called once a dead-letter record that names a notice is durable, before
 	// the service publishes the notice under the nonce that record holds, with the dead-letter
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
 	// duplicate of.
 	noticePublishing func(ctx context.Context, subject string)
+	// admissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
+	// stored bytes, after the reading's instant is taken and before the read: a record stored here
+	// is read by a reading that started before it.
+	admissionReading func(ctx context.Context)
+	// landingReading is called in a landing wait (awaitLanding) before each read of the head
+	// subject's newest record, with the subject and the revision the wait is for, so a test makes
+	// the wait read once a record has landed.
+	landingReading func(ctx context.Context, subject string, revision uint64)
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -69,6 +80,10 @@ type hooks struct {
 	// a test sets the window to the stored times of the pass records and the newest message it
 	// writes, which only waiting moves; zero keeps the 60 seconds.
 	visibilityFreshness time.Duration
+	// unansweredGrace takes the place of unansweredWriteGrace in the resolution of an unanswered
+	// ordinary write, so a test need not wait 30 seconds for a write it held back; zero keeps it.
+	unansweredGrace time.Duration
+	pinnedURLs      []string
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -129,8 +144,26 @@ func (h hooks) recordWrites(ctx context.Context, subject string) {
 	}
 }
 
+func (h hooks) bucketWrites(ctx context.Context, subject string) {
+	if h.bucketWriting != nil {
+		h.bucketWriting(ctx, subject)
+	}
+}
+
 func (h hooks) noticeDue(ctx context.Context, subject string) {
 	if h.noticePublishing != nil {
 		h.noticePublishing(ctx, subject)
+	}
+}
+
+func (h hooks) admissionReads(ctx context.Context) {
+	if h.admissionReading != nil {
+		h.admissionReading(ctx)
+	}
+}
+
+func (h hooks) landingReads(ctx context.Context, subject string, revision uint64) {
+	if h.landingReading != nil {
+		h.landingReading(ctx, subject, revision)
 	}
 }

@@ -1,5 +1,5 @@
 {
-  "description": "The ordered role catch-up (src/envoy-native-catchup.ts and native's catchup.go): requests on roleCatchupSubject (decodeRoleCatchupRequest, encodeRoleCatchupRequest) and their refusals, the catch-up frames of the first request in one chain, which buildServiceFrame makes, and answers to that request (decodeRoleCatchupAnswer, encodeRoleCatchupAnswer), each gap decoded with its gap digest, and their refusals. A sequence is a decimal string.",
+  "description": "The ordered role catch-up (src/envoy-native-catchup.ts and native's catchup.go): requests on roleCatchupSubject (decodeRoleCatchupRequest, encodeRoleCatchupRequest) and their refusals, the catch-up frames of the first request in one chain, which buildServiceFrame makes, and answers to that request (decodeRoleCatchupAnswer, encodeRoleCatchupAnswer), each gap decoded with its gap digest, and their refusals. A sequence is a decimal string. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal.",
   "requests": [
     {
       "name": "a request from a context of the holder's session naming project INFRA and its role, at the requested position 20",
@@ -72,6 +72,12 @@
     {
       "name": "a field the request does not name",
       "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"from\":null}"
+    },
+    {
+      "name": "a role holding an encoded surrogate",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architectSPLICE\",\"position\":20}",
+      "splice": { "at": "SPLICE", "bytes": [237, 160, 128] },
+      "reason": "not UTF-8"
     }
   ],
   "frames": [
@@ -374,6 +380,12 @@
     {
       "name": "an answer of another version",
       "encoded": "{\"v\":2,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[]}"
+    },
+    {
+      "name": "a mailbox_stream_id holding a byte that is not UTF-8",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdeSPLICE\",\"last_seq\":27,\"gaps\":[]}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "reason": "not UTF-8"
     }
   ]
 }

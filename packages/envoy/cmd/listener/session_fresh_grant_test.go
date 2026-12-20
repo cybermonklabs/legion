@@ -27,7 +27,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	register := func(t *testing.T, sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
@@ -48,7 +48,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 		outcome, refusal, unlock := delivery.consumerFor(ctx, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
 		unlock()
 		return refusal, outcome
 	}
@@ -65,8 +65,8 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	t.Run("a refused read", func(t *testing.T) {
 		t.Setenv("NATS_NKEY_SEED", seed)
 		refusal, _ := register(t, "ses_refused_read")
-		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
-			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, refusedNoGrant)
+		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
+			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, deliveryReasonNoGrant)
 		}
 	})
 }

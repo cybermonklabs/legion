@@ -3,6 +3,7 @@
 package envoyload
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,14 +14,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -28,31 +33,62 @@ import (
 // nativeTestProject is the project of the test's contexts and of the sender's direct mail.
 const nativeTestProject = "INFRA"
 
-// On a three-server cluster of the native path's two accounts (fanouttest.StartRig), the run's own
-// setup (ApplyNativeSetup) makes fan-out's stores, envoy_context_records with its source and the
-// scan arm's durable, and cmd/fanoutproto runs the scan arm as a process. The native driver starts
-// a sender and a recipient that follows a team topic: each registers its context through the head
-// key of envoy_context_records and reads its live subject through the session account's import.
-// The sender's direct message to the recipient and its publish on the followed topic each reach
-// the recipient as a frame of its own context's mailbox, in mailbox order, answered done; the
-// recipient's position in envoy_session_positions names the last frame it handled, and its
-// presence is stored.
 func TestTheNativeDriverDeliversAFollowedTopicAndADirectMessageWithReceipts(t *testing.T) {
+	for _, layout := range []string{NativeLayoutScan, NativeLayoutRouter} {
+		t.Run(layout, func(t *testing.T) { nativeDriverDelivers(t, NativeSetup{Layout: layout, Partitions: 2}) })
+	}
+}
+
+func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
+	t.Helper()
 	const sender, recipient = "ses_native_sender", "ses_native_recipient"
 	const topic = "notifications.team.native-driver"
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{scan.Durable(0)}, SessionIDs: []string{sender, recipient}})
-	operator := rig.Connect(t, 0, rig.Operator)
-	if _, err := ApplyNativeSetup(testwait.Context(t), operator, NativeSetup{Layout: NativeLayoutScan, Partitions: 1}, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
+	sessions := map[string]testnats.CatchupUser{}
+	var users []nativeaccounts.Session
+	for _, sid := range []string{sender, recipient} {
+		seed, public := testnats.User(t)
+		sessions[sid] = testnats.CatchupUser{Seed: seed, Public: public}
+		users = append(users, nativeaccounts.Session{ID: sid, NKey: public})
+	}
+	durables := []string{router.Durable()}
+	if setup.Layout == NativeLayoutScan {
+		durables = nil
+		for p := range setup.Partitions {
+			durables = append(durables, scan.Durable(p))
+		}
+	}
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: setup.Partitions, Sessions: users})
+	operators := rig.ConnectOperators(t, 0)
+	if _, err := ApplyNativeSetup(testwait.Context(t), operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
 		t.Fatalf("the run's native setup: %v", err)
 	}
-	startFanoutProto(t, rig)
+	for _, bucket := range nativeaccounts.ReaderBuckets {
+		stream := "KV_" + bucket
+		for p := range setup.Partitions {
+			if _, err := operators.JetStream(stream).Consumer(testwait.Context(t), stream, scan.ReaderDurable(bucket, p)); err != nil {
+				t.Fatalf("reader %s partition %d before fan-out starts: %v", bucket, p, err)
+			}
+		}
+	}
+	fanout, _ := rig.ConnectFanout(t, 1)
+	refusal, cancel := context.WithTimeout(testwait.Context(t), 250*time.Millisecond)
+	defer cancel()
+	if err := nativeAPI(refusal, fanout, "$JS.API.STREAM.CREATE.benchmark_forbidden", map[string]any{
+		"name": "benchmark_forbidden", "subjects": []string{"benchmark.forbidden"},
+	}, nil); err == nil {
+		t.Fatal("fan-out created a stream from its JetStream-disabled serving account")
+	}
+	startFanoutProto(t, rig, setup)
 
-	writer := rig.Connect(t, 1, rig.Writer)
 	ops, err := NewNATSNativeOps(NATSNativeOpsConfig{
 		Live: func(sid, ctx string) (*nats.Conn, error) {
-			return rig.Connect(t, 2, rig.Session(t, sid, ctx)), nil
+			prefix, err := native.SessionReplyPrefix(sid, ctx)
+			if err != nil {
+				return nil, err
+			}
+			return rig.Connect(t, 2, sessions[sid], nats.CustomInboxPrefix(prefix)), nil
 		},
-		Store:   writer,
+		Stores: operators.Conn,
 		Project: nativeTestProject,
 	})
 	if err != nil {
@@ -102,12 +138,8 @@ func TestTheNativeDriverDeliversAFollowedTopicAndADirectMessageWithReceipts(t *t
 	if err != nil {
 		t.Fatalf("the recipient's context: %v", err)
 	}
-	js, err := jetstream.New(operator)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	for name, want := range map[string]int64{native.MailboxStream: 64 << 20, "ENVOY_NOTIFICATIONS": 32 << 20} {
-		stream, err := js.Stream(testwait.Context(t), name)
+	for name, want := range map[string]int64{native.MailboxStream: 64 << 20, bus.Stream: 32 << 20} {
+		stream, err := operators.JetStream(name).Stream(testwait.Context(t), name)
 		if err != nil {
 			t.Fatalf("read the setup's stream %s: %v", name, err)
 		}
@@ -115,7 +147,7 @@ func TestTheNativeDriverDeliversAFollowedTopicAndADirectMessageWithReceipts(t *t
 			t.Errorf("%s's hard limit is %d, want the setup's M %d", name, got, want)
 		}
 	}
-	positions, err := js.KeyValue(testwait.Context(t), native.PositionsBucket)
+	positions, err := operators.JetStream("KV_"+native.PositionsBucket).KeyValue(testwait.Context(t), native.PositionsBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", native.PositionsBucket, err)
 	}
@@ -138,7 +170,7 @@ func TestTheNativeDriverDeliversAFollowedTopicAndADirectMessageWithReceipts(t *t
 	if position.Outcome != native.OutcomeHandled || position.SourceStreamID != last.StreamID || position.MailboxSeq == 0 {
 		t.Errorf("the recipient's position is %+v; want the handled copy of source %d", position, last.StreamSeq)
 	}
-	presence, err := js.KeyValue(testwait.Context(t), native.PresenceBucket)
+	presence, err := operators.JetStream("KV_"+native.PresenceBucket).KeyValue(testwait.Context(t), native.PresenceBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", native.PresenceBucket, err)
 	}
@@ -155,10 +187,7 @@ func TestTheNativeDriverDeliversAFollowedTopicAndADirectMessageWithReceipts(t *t
 	}
 }
 
-// startFanoutProto runs cmd/fanoutproto's scan arm with one partition as fan-out's storage user of
-// rig, beside a stand-in of Cipher that answers every project with no repository, until the test
-// ends.
-func startFanoutProto(t *testing.T, rig *fanouttest.Rig) {
+func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
 	t.Helper()
 	cipher := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/project-repositories" {
@@ -180,11 +209,11 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig) {
 	cmd := exec.Command(binary)
 	unbounded := strconv.FormatUint(1<<50, 10)
 	cmd.Env = []string{
-		"ENVOY_FANOUT_LAYOUT=scan",
+		"ENVOY_FANOUT_LAYOUT=" + setup.Layout,
 		"ENVOY_FANOUT_NATS_URLS=" + strings.Join(rig.URLs(), ","),
 		"ENVOY_FANOUT_CREDENTIALS_FILE=" + seed,
 		"ENVOY_FANOUT_HOLDER=native-driver-test",
-		"ENVOY_FANOUT_PARTITIONS=1",
+		"ENVOY_FANOUT_PARTITIONS=" + strconv.FormatUint(uint64(setup.Partitions), 10),
 		"ENVOY_FANOUT_CONTEXT_CAP=8",
 		"ENVOY_FANOUT_PROJECTS=" + nativeTestProject,
 		"ENVOY_FANOUT_CIPHER_URL=" + cipher.URL,

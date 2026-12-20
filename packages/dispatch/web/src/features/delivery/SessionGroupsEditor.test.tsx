@@ -9,12 +9,14 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
+import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { deliveryTimelineQuery } from "../../api/queries";
 import type { Agent, DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { namesValues } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
@@ -59,8 +61,13 @@ function renderEditor(
   } = {}
 ): DrawnEditor {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agent registry, as the shell's poller last read it: none listed unless a test says so.
-  queryClient.setQueryData(["agents"], values.agents ?? []);
+  const listed = values.agents ?? [];
+  seedChunk(
+    queryClient,
+    namesValues({ sessions: listed.map((agent) => agent.session_id) }),
+    listed
+  );
+  answerStatesRequests(listed);
   const editor = (shown: readonly DeliverySessionGroup[]) => {
     const drawn = (
       <SessionGroupsEditor

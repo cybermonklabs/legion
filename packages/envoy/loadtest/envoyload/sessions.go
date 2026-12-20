@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The session driver (README.md, "The session driver"): Sessions is the one interface through which
@@ -24,8 +25,9 @@ import (
 const SlowRecipientInterval = 10 * time.Second
 
 // DefaultRegistrationInterval is how often a session registers again when its spec names no
-// interval: the pi plugin's heartbeat.
-const DefaultRegistrationInterval = 90 * time.Second
+// interval: the plugin's heartbeat. The plugin reads SESSION_HEARTBEAT_MS of packages/contracts,
+// outside this module, and contracts.SessionHeartbeat is the Go constant generated from it.
+const DefaultRegistrationInterval = contracts.SessionHeartbeat
 
 // AnswerPolicy is how a simulated session answers each relay frame. Each frame draws one word at
 // the shares, which sum to 1: bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone
@@ -100,6 +102,8 @@ type SessionSpec struct {
 	Topics               []string
 	Policy               AnswerPolicy
 	RegistrationInterval time.Duration
+	Plugin               string
+	PluginVersion        string
 	Contexts             []SessionContext
 }
 
@@ -108,6 +112,41 @@ type SessionSpec struct {
 type SessionContext struct {
 	Projects []string
 	Follows  []string
+}
+
+const sessionPluginsKnob = "session_plugins"
+
+type sessionPlugin struct {
+	Plugin        string
+	PluginVersion string
+}
+
+// Reject padded values rather than offering labels unlike the listener's trimmed counters.
+func sessionPlugins(v any) ([]sessionPlugin, error) {
+	if v == nil {
+		return nil, nil
+	}
+	entries, ok := v.([]any)
+	if !ok || len(entries) == 0 {
+		return nil, fmt.Errorf("%v is not a list of plugin and plugin_version pairs", v)
+	}
+	offer := make([]sessionPlugin, 0, len(entries))
+	for i, entry := range entries {
+		fields, isMap := entry.(map[string]any)
+		plugin, isPlugin := fields["plugin"].(string)
+		version, isVersion := fields["plugin_version"].(string)
+		pair := sessionPlugin{Plugin: plugin, PluginVersion: version}
+		switch {
+		case !isMap || len(fields) != 2 || !isPlugin || !isVersion:
+			return nil, fmt.Errorf("entry %d %v is not a mapping of a plugin and a plugin_version, each a string", i, entry)
+		case plugin == "" || version == "" || plugin != strings.TrimSpace(plugin) || version != strings.TrimSpace(version):
+			return nil, fmt.Errorf("entry %d names plugin %q and plugin_version %q: each must be a value with no space at either end", i, plugin, version)
+		case slices.Contains(offer, pair):
+			return nil, fmt.Errorf("entry %d repeats plugin %q at plugin_version %q", i, plugin, version)
+		}
+		offer = append(offer, pair)
+	}
+	return offer, nil
 }
 
 // FrameTranscript is one relay frame a session read and its answer. Context is the native
@@ -142,7 +181,7 @@ type RegistrationTranscript struct {
 	SessionID        string
 	ListenerInstance string
 	ListenerAddr     string
-	// At is when the session took the answer, or the call failed.
+	// At is when the session took the answer, or the call failed or its context ended.
 	At     time.Time
 	Topics []string
 	// ResumeSeq and ResumeStreamID are the resume point the registration sent, 0 and "" for none.
@@ -152,9 +191,23 @@ type RegistrationTranscript struct {
 	GapAnswer     bool
 	ConsumerStart uint64
 	// Status is 200 for an answer the listener took, the status of a refusal, and 0 for a call that
-	// got no answer; Err is the failure, "" for none.
+	// got no answer, one its context ended among them; Err is the failure, "" for none.
 	Status int
 	Err    string
+	// RequestRecorded distinguishes a recorded request from an older transcript with no request
+	// fields. For an accepted registration, SentAt and At bracket the listener's count and entry
+	// write; a call that got no answer can still be admitted after At. ResumePresent keeps a
+	// literal zero resume distinct from an absent one.
+	RequestRecorded  bool
+	SentAt           time.Time
+	Plugin           string
+	PluginVersion    string
+	ClientInstanceID string
+	ResumePresent    bool
+	// KeepAlive marks the session's own registration (registerEvery), and KeepAliveLagMS is how
+	// long after it came due its request was sent; every other registration has neither.
+	KeepAlive      bool    `json:",omitempty"`
+	KeepAliveLagMS float64 `json:",omitempty"`
 }
 
 // GapTracker counts one session's gap notices as its client reads them
@@ -260,8 +313,8 @@ type StorageToReceiptSummary struct {
 
 // DeliveryAccounting counts a phase's deliveries. Registrations are the sessions' registration
 // answers, whose gap the client reads beside each frame's Envoy-Gap. OnLost, nil for none, takes
-// each delivery the count finds lost, as it counts it: drop_after_storage sets it to keep the lost
-// identities beside the frames its filter rejected, and every other count leaves it nil.
+// each delivery the count finds lost, as it counts it: a step's own count sets it to keep the lost
+// identities in its phase record, and the settle's polls, which count only to wait, leave it nil.
 type DeliveryAccounting struct {
 	Registrations []RegistrationTranscript
 	OnLost        func(LostDelivery)

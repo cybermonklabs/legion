@@ -86,14 +86,17 @@ func TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently(t *testing.T
 	}
 }
 
+// claimProcessLifetimeVersion is the migration that adds the claims' process and start columns,
+// which the store's read of a claim names.
+const claimProcessLifetimeVersion = 20261207224058
+
 // The upgrade knows no historic observation or queue time. The way back drops all eight new
 // columns before an earlier writer runs; rolling forward never reuses a process or start fact
 // that writer could not have cleared.
 func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testing.T) {
 	t.Parallel()
-	const version = 20261207224058
 	st := emptyStore(t)
-	migrateThrough(t, st, version-1)
+	migrateThrough(t, st, claimProcessLifetimeVersion-1)
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, death_charged, last_turn_start, last_turn_end)
 		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, '', '', 'working',
@@ -112,7 +115,7 @@ func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testi
 	}
 	execAll(t, st, `update claims set process_ended_at = now(), process_ended_generation = 1, process_ended_incarnation = 'process-1',
 		process_turn_start = now(), process_turn_closed_at = now(), process_turn_end_before = now(), start_owed_since = now(), start_owed_generation = 1`)
-	block := wayBackOf(t, version, "the release that records process and start lifetimes")
+	block := wayBackOf(t, claimProcessLifetimeVersion, "the release that records process and start lifetimes")
 	for _, run := range []string{"first", "second"} {
 		execAll(t, st, block)
 		if got := rowsAsText(t, st, columns); !reflect.DeepEqual(got, []string{"0"}) {

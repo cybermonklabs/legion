@@ -35,6 +35,7 @@ const (
 // directories as one recorded before the deployment named that user, which is the file the
 // launch carries (tmux's launch).
 func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
+	t.Parallel()
 	ompDirs := []string{paneHome, paneData}
 	claudeDirs := []string{paneHome, paneData, claimsClaude}
 	for _, tc := range []struct {

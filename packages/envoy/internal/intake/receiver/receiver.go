@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -58,12 +59,33 @@ const (
 	TooLarge Reason = "too_large"
 	// Method is a 405 with Allow: POST: any method but POST.
 	Method Reason = "method"
+	// HeadersTooLarge is a 431: a request line and headers above the public server's bound
+	// (maxRequestHeaderBytes) or above net/http's 500 header values, which net/http answers before
+	// any handler runs (Server).
+	HeadersTooLarge Reason = "headers_too_large"
+	// Malformed is any other answer net/http writes before any handler runs, to a request it
+	// cannot read as HTTP: 400 for a malformed request line or header, 417 for an Expect other
+	// than 100-continue, 501 for a transfer coding it does not support and 505 for a protocol
+	// version it does not serve (Server).
+	Malformed Reason = "malformed"
 )
+
+// NoRoute is the route label of a refusal whose request line names neither route's path, or whose
+// request line the receiver did not read (requestConnection).
+const NoRoute delivery.Route = "none"
 
 // Reasons is every reason the receiver refuses for, which every test of a refusal walks.
 func Reasons() []Reason {
-	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method}
+	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method, HeadersTooLarge, Malformed}
 }
+
+// loggedUnverified is the most of an unverified X-GitHub-Delivery a refusal line carries: the
+// signature covers no header, and the public server reads up to 48 KiB of them, so a line written
+// before the signature checks holds no more than a GitHub delivery id with room to spare.
+const loggedUnverified = 128
+
+// unverifiedSender is id as a refusal line before its signature checks carries it.
+func unverifiedSender(id string) string { return id[:min(len(id), loggedUnverified)] }
 
 // The receiver's metrics.
 const (
@@ -97,8 +119,13 @@ const UnverifiedHook = "unverified"
 // a write for want of room.
 var ErrStoreFull = errors.New("intake receiver: the store is full")
 
-// Store is where the receiver stores a delivery. An error that is ErrStoreFull is a full store,
-// one that is context.DeadlineExceeded a timeout, and any other a store's error.
+// ErrRefused is the error a Store answers when the store itself refuses a write for any other
+// reason, so the write is known not to be stored.
+var ErrRefused = errors.New("intake receiver: the store refused the write")
+
+// Store is where the receiver stores a delivery. An error that is ErrStoreFull or ErrRefused is
+// the store's own refusal, or a refusal before anything was sent, and nothing of the write is
+// stored. Any other error, a timeout's or a lost connection's, leaves unknown whether it was.
 type Store interface {
 	// PutBody puts body as the object name of the body store, and returns once the store has
 	// acknowledged it whole.
@@ -135,7 +162,7 @@ type Config struct {
 // Receiver holds the route table's shared body budget and observations.
 type Receiver struct {
 	config               Config
-	github, slack        *bodybudget.BodyBudget
+	github, slack        *bodybudget.Partition
 	deliveries, refusals *metrics.Counter
 	answers              *metrics.Histogram
 }
@@ -195,7 +222,9 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	defer func() {
 		r.answers.Observe(r.config.Clock.Now().Sub(start).Seconds(), [2]string{"route", string(route)})
 	}()
-	sender, hook := request.Header.Get("X-GitHub-Delivery"), UnverifiedHook
+	// Before its signature checks, a GitHub request's sender's id is bounded in its refusal line
+	// (unverifiedSender); a signed one's is whole.
+	sender, hook := unverifiedSender(request.Header.Get("X-GitHub-Delivery")), UnverifiedHook
 	if route == delivery.Slack {
 		sender = ""
 	}
@@ -249,7 +278,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			refuse(BadSignature, nil)
 			return
 		}
-		hook = delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
+		sender, hook = request.Header.Get("X-GitHub-Delivery"), delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
 	} else if !verify.Slack(r.config.SlackSecret, body, request.Header.Get("X-Slack-Request-Timestamp"), request.Header.Get("X-Slack-Signature"), r.config.Clock.Now()) {
 		refuse(BadSignature, nil)
 		return
@@ -297,7 +326,15 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if len(body) > delivery.InlineLimit {
 		d.Object = delivery.ObjectName(identity, d.Attempt)
 	}
+	// R6 keeps the event in a header only where a header carries it whole.
+	if !delivery.HeaderKeeps(d.Event) {
+		d.Event = ""
+	}
 	msg, err := d.Message()
+	if errors.Is(err, delivery.ErrHeaderBlock) && d.Event != "" {
+		d.Event = ""
+		msg, err = d.Message()
+	}
 	if err != nil {
 		refuse(StoreError, err)
 		return
@@ -314,6 +351,9 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	type result struct {
 		duplicate bool
 		err       error
+		// unanswered is an error that is no refusal of the store's own (refused), a timeout or a
+		// lost connection, after which the write may still be stored.
+		unanswered bool
 	}
 	stored := make(chan result, 1)
 	// The worker owns the body charge until both calls end, even if a faulty store
@@ -321,20 +361,24 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	owned = false
 	go func() {
 		defer release()
+		// A body put or a publish the store refused (refused) stores nothing, so the attempt's
+		// object goes, as it does after a duplicate acknowledgement; after any other error the
+		// store may hold the write, and the object stays for the processor's reclaim.
 		if d.Object != "" {
 			if err := r.config.Store.PutBody(ctx, d.Object, body); err != nil {
-				if !ambiguous(ctx, err) {
+				if refused(err) && ctx.Err() == nil {
 					r.deleteObject(ctx, d.Object)
 				}
-				stored <- result{err: err}
+				stored <- result{err: err, unanswered: !refused(err)}
 				return
 			}
 		}
 		duplicate, err := r.config.Store.Publish(ctx, msg)
-		if d.Object != "" && !ambiguous(ctx, err) && (err != nil || duplicate) {
+		unanswered := err != nil && !refused(err)
+		if d.Object != "" && ctx.Err() == nil && (duplicate || (err != nil && !unanswered)) {
 			r.deleteObject(ctx, d.Object)
 		}
-		stored <- result{duplicate: duplicate, err: err}
+		stored <- result{duplicate: duplicate, err: err, unanswered: unanswered}
 	}()
 	var answer result
 	select {
@@ -343,7 +387,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		refuse(StoreTimeout, ctx.Err())
 		return
 	}
-	if ambiguous(ctx, answer.err) || r.config.Clock.Now().Sub(start) >= bound {
+	if answer.unanswered || ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound {
 		refuse(StoreTimeout, answer.err)
 		return
 	}
@@ -380,9 +424,8 @@ func stringField(payload map[string]json.RawMessage, key string) string {
 	return value
 }
 
-func ambiguous(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, nats.ErrTimeout)
-}
+// refused reports whether err is the store's own refusal of a write (Store).
+func refused(err error) bool { return errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) }
 
 func (r *Receiver) deleteObject(ctx context.Context, name string) {
 	if err := r.config.Store.DeleteBody(ctx, name); err != nil {
@@ -395,9 +438,7 @@ func (r *Receiver) count(route delivery.Route, hook, outcome string) {
 }
 
 func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, hook string, reason Reason, err error) {
-	r.count(route, hook, "refused")
-	r.refusals.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"reason", string(reason)})
-	r.config.Logger.Warn(RefusedLine, "sender_id", sender, "route", route, "hook", hook, "reason", reason, "error", err)
+	r.record(route, sender, hook, reason, err)
 	status := http.StatusServiceUnavailable
 	switch reason {
 	case Method:
@@ -412,4 +453,29 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 		w.Header().Set("Retry-After", "1")
 	}
 	http.Error(w, "intake refused: "+string(reason), status)
+}
+
+// RefusedByServer records an answer of status that net/http writes before any handler runs
+// (Server): a refusal like each other, with the hook "unverified", under the route its
+// connection's first request line names where the receiver read that line whole, and NoRoute for
+// any other path and any other request (requestConnection).
+func (r *Receiver) RefusedByServer(route delivery.Route, status int) {
+	reason, err := serverRefusal(status)
+	r.record(route, "", UnverifiedHook, reason, err)
+}
+
+// serverRefusal is the reason and the error of an answer of status that net/http wrote before any
+// handler ran: HeadersTooLarge for its 431, and Malformed for any other.
+func serverRefusal(status int) (Reason, error) {
+	if status == http.StatusRequestHeaderFieldsTooLarge {
+		return HeadersTooLarge, fmt.Errorf("net/http refused its request line and headers: above %d bytes or 500 values", maxRequestHeaderBytes)
+	}
+	return Malformed, fmt.Errorf("net/http answered %d %s before any handler ran", status, http.StatusText(status))
+}
+
+// record counts a refusal and writes its line.
+func (r *Receiver) record(route delivery.Route, sender, hook string, reason Reason, err error) {
+	r.count(route, hook, "refused")
+	r.refusals.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"reason", string(reason)})
+	r.config.Logger.Warn(RefusedLine, "sender_id", sender, "route", route, "hook", hook, "reason", reason, "error", err)
 }

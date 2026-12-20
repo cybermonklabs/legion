@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -33,7 +34,11 @@ import (
 //     newer_write: the delete at the revision the read answered is refused, where a delete at any
 //     revision would remove the heartbeat;
 //   - the control, a user holding KVRead alone, has its stop refused naming the key's subject, and
-//     the entry stays.
+//     the entry stays;
+//   - against a stand-in of the stream's JetStream API (startStandIn), which answers the stop's read
+//     with the process's entry and captures no publish, a delete the server answers "no
+//     responders" is refused when a stream info then shows the bucket's stream gone, and an outage
+//     when it shows the stream standing, as one electing a leader answers no publish either.
 func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
 	daemonSeed, daemonKey := testnats.User(t)
@@ -176,5 +181,30 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, revision, entryOf(t, sid, first).Revision, "the refused stop's entry")
+	})
+
+	t.Run("a delete no stream answers is refused only once the stream is gone", func(t *testing.T) {
+		gone := `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+		standing := infoPage(1, 0, subjectsPerPage, "n1", first.Key)
+		// stopOnStandIn is the stop of the process of ses_a's first instance against a stand-in
+		// whose stream info answers the read with that key alone and then answers stream, and its
+		// error. The stand-in stores each entry at the moment it answers, so the process's end, a
+		// minute on, comes after the entry.
+		stopOnStandIn := func(t *testing.T, stream string) error {
+			t.Helper()
+			s := startStandIn(t)
+			s.serve(t, infoPage(1, 0, subjectsPerPage, "n1", first.Key), stream)
+			stop := presence.StopConditions{ClientInstanceID: first.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute)}
+			_, err := presence.StopIf(ctx, s.client, "ses_a", stop)
+			return err
+		}
+		err := stopOnStandIn(t, gone)
+		var refused *presence.Refused
+		require.ErrorAs(t, err, &refused, "the delete while the stream is gone")
+		require.ErrorIs(t, err, natsgo.ErrNoResponders)
+		err = stopOnStandIn(t, standing)
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the delete while the stream stands")
+		require.ErrorIs(t, err, natsgo.ErrNoResponders)
 	})
 }

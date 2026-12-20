@@ -37,7 +37,7 @@ func treeArchitectsRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 		t.Fatalf("the route's read of %s: %v", key, err)
 	}
 	if issue != nil {
-		if entry, err = records.OpenStep(ctx, tx, key); err != nil {
+		if entry, err = openStepNow(ctx, tx, records, key); err != nil {
 			t.Fatalf("the route's read of %s's open step: %v", key, err)
 		}
 	}
@@ -184,7 +184,7 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				// The same owner gives the new run a plan whose task has the same id.
 				todo := intake.DispatchIssue{Key: child.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
 					Title: child.Key, Parent: "LEGION-208", Rank: "V"}
-				if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
 					t.Fatalf("the person's todo: %v", err)
 				}
 				now := issueOf(t, pool, engine, child.Key)

@@ -8,11 +8,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // claimRace has every id in ids claim role through handler at the same moment, and returns each
@@ -64,6 +69,122 @@ func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count in
 	return ids
 }
 
+// claimRaceDeps is the claim route's deps over client, registry and sessions, as main wires them
+// (withRoleClaimDrain), with the route's bounds (holdRouteBounds) and the delivery configuration's
+// bounds (holdDeliveryBounds) held: the claim's budget (listenerSendRequestBudget) and each
+// takeover record's window (takeoverRecordWindow) would otherwise be armed on the machine's clock,
+// and the rows on these deps assert what the claims answer and not how soon
+// (TestTheClaimRaceDepsClaimOutlastsAStallPastItsBudget,
+// TestTheClaimRaceDepsTakeoverRecordOutlastsItsWindow).
+func claimRaceDeps(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *listenerDeps {
+	t.Helper()
+	d := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
+		client:   client,
+		registry: registry,
+		sessions: sessions,
+	}))
+	holdDeliveryBounds(d.delivery)
+	return d
+}
+
+// claimStallRig is a holder's claim of role through claimRaceDeps, landed, and the route the
+// claimant's claim of it is sent through; a row sets its faults before that claim.
+type claimStallRig struct {
+	d       *listenerDeps
+	handler http.HandlerFunc
+}
+
+func newClaimStallRig(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry, holder, claimant, role string) *claimStallRig {
+	t.Helper()
+	rig := &claimStallRig{d: claimRaceDeps(t, client, registry, sessions)}
+	rig.d.delivery.takeoverFaults = &takeoverFaultHooks{}
+	for _, id := range []string{holder, claimant} {
+		if err := sessions.Put(id, session.SessionEntry{MachineID: "test-machine"}); err != nil {
+			t.Fatalf("register %s: %v", id, err)
+		}
+	}
+	rig.handler = roleSetHandler(rig.d, "test-machine", logging.New("test"))
+	if answer := rig.claim(holder, role); answer.Code != http.StatusOK {
+		t.Fatalf("%s's claim of %s answered %d %s, want 200", holder, role, answer.Code, answer.Body.String())
+	}
+	return rig
+}
+
+func (rig *claimStallRig) claim(sessionID, role string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	rig.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+		strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))))
+	return recorder
+}
+
+// A claim through the race rows' deps (claimRaceDeps) that the machine stalls past the route's
+// budget lands and is answered 200. The stall falls inside the claim's try, after its takeover
+// record and before its write (beforeClaimTry), and lasts the whole budget, armed when the route
+// took the request; on the machine's clock the budget ends there, which answers 503 "the message
+// bus did not answer: context deadline exceeded".
+func TestTheClaimRaceDepsClaimOutlastsAStallPastItsBudget(t *testing.T) {
+	t.Parallel()
+	const holder, claimant, role = "ses_stall_holder", "ses_stall_claimant", "claim-stall"
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	rig := newClaimStallRig(t, setupPublishTestClient(t), registry, sessions, holder, claimant, role)
+	// The claimant's claim reads the holder's, so its try writes a takeover record of the holder
+	// and then reaches the seam.
+	var stalls atomic.Int32
+	setTakeoverFaults(t, *rig.d.delivery, takeoverFaultSet{beforeClaimTry: func(r, _ string) error {
+		if r == role && stalls.Add(1) == 1 {
+			time.Sleep(listenerSendRequestBudget)
+		}
+		return nil
+	}})
+	if answer := rig.claim(claimant, role); answer.Code != http.StatusOK {
+		t.Fatalf("%s's claim of %s, stalled past the route's budget, answered %d %s, want 200", claimant, role, answer.Code, answer.Body.String())
+	}
+	if stalls.Load() == 0 {
+		t.Fatal("the claim's try reached no stall, so this row stalled nothing past the budget")
+	}
+	if got, err := registry.RoleHolder(role); err != nil || got != claimant {
+		t.Fatalf("%s is held by %q (%v), want %s", role, got, err, claimant)
+	}
+}
+
+// A claim through the race rows' deps (claimRaceDeps) whose takeover record the bus answers only
+// past the record's window (takeoverRecordWindow) lands and is answered 200. The replies of the
+// row's own server are held (FreezeReplies) from just before the window is armed
+// (claimRecordWrite) until a quarter second past the window; on the machine's clock the window
+// ends first, and the claim answers 503 role_claim_not_written. The hold ends before the two
+// unanswered pings after which a client calls its connection stale (bus.WithSilentCutDetection).
+func TestTheClaimRaceDepsTakeoverRecordOutlastsItsWindow(t *testing.T) {
+	t.Parallel()
+	const holder, claimant, role = "ses_record_holder", "ses_record_claimant", "claim-record-stall"
+	srv, uri := testnats.Start(t)
+	registry, sessions := setupSessionsTestOn(t, uri, nil, nil)
+	rig := newClaimStallRig(t, setupPublishTestClientOn(t, uri), registry, sessions, holder, claimant, role)
+	var stalls atomic.Int32
+	thawed := make(chan struct{})
+	setTakeoverFaults(t, *rig.d.delivery, takeoverFaultSet{claimRecordWrite: func(r, _ string) error {
+		if r == role && stalls.Add(1) == 1 {
+			thaw := srv.FreezeReplies(t)
+			go func() {
+				defer close(thawed)
+				time.Sleep(takeoverRecordWindow + 250*time.Millisecond)
+				thaw()
+			}()
+		}
+		return nil
+	}})
+	answer := rig.claim(claimant, role)
+	if stalls.Load() == 0 {
+		t.Fatal("the claim wrote no takeover record, so this row held no reply past the record's window")
+	}
+	<-thawed
+	if answer.Code != http.StatusOK {
+		t.Fatalf("%s's claim of %s, its takeover record answered past the record's window, answered %d %s, want 200", claimant, role, answer.Code, answer.Body.String())
+	}
+	if got, err := registry.RoleHolder(role); err != nil || got != claimant {
+		t.Fatalf("%s is held by %q (%v), want %s", role, got, err, claimant)
+	}
+}
+
 // Sessions claiming one role at the same moment make as many honest claims, and POST /v1/roles/set
 // documents exactly two answers for them: the 200 of a claim that landed, and, for a soft claim a
 // live holder holds, the 409 naming that holder. A 500 is not one of them. While the claim's write
@@ -92,11 +213,7 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
-				client:   setupPublishTestClient(t),
-				registry: registry,
-				sessions: sessions,
-			})
+			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			ids := registerClaimants(t, sessions, claimants)
 
 			codes, bodies := claimRace(t, roleSetHandler(d, "test-machine", logging.New("test")), ids, tc.role, tc.soft)
@@ -207,11 +324,7 @@ func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
-				client:   setupPublishTestClient(t),
-				registry: registry,
-				sessions: sessions,
-			})
+			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			claimants := tc.racers(t, sessions)
 			requests := make([]string, len(claimants))
 			for i, claimant := range claimants {

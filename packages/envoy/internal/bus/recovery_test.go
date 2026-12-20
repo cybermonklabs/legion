@@ -320,7 +320,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe core role lane: %v", err)
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush core publisher: %v", err)
 	}
 
@@ -329,7 +329,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 		if err := publisher.Publish("notifications.role.recovery", []byte("recovered")); err != nil {
 			t.Fatalf("publish to recovered core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush recovered core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -373,7 +373,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0
@@ -406,7 +406,7 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -987,7 +987,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	// the publisher's, so the server holds both queue members before the first
 	// publish. Core NATS drops a message with no subscriber.
 	for name, client := range map[string]*bus.Client{"first": first, "second": second} {
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush %s subscription: %v", name, err)
 		}
 	}
@@ -996,7 +996,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 			t.Fatalf("publish queue test message: %v", err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush queue test messages: %v", err)
 	}
 	waitFor(t, "one queue delivery per role event", func() bool {

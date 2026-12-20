@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -244,39 +245,46 @@ func TestAnOwnerRefusesARouteBelowTheRouterTermItLastRead(t *testing.T) {
 }
 
 // The router reads through one durable of ENVOY_NOTIFICATIONS and no other consumer of it, keeps
-// no consumer of ENVOY_MAILBOXES, and reads each of the presence and positions buckets through one
-// tail reader, whatever the sessions: with one session's context registered and with twenty-five
-// sessions' across every partition, ENVOY_NOTIFICATIONS' consumers are exactly router.Durable(),
-// ENVOY_MAILBOXES has none, and each bucket has one consumer.
+// no consumer of ENVOY_MAILBOXES, and each partition's owner reads the presence and positions
+// buckets only through its reader durables, which provisioning made, creating none, whatever the
+// sessions: with one session's context registered and with twenty-five sessions' across every
+// partition, ENVOY_NOTIFICATIONS' consumers are exactly router.Durable(), ENVOY_MAILBOXES has none,
+// and each bucket's consumers are exactly scan.ReaderDurable of each partition.
 func TestTheRouterKeepsOneDurableWhateverTheSessions(t *testing.T) {
 	const partitions = 4
 	w := startWorld(t, partitions, fanouttest.Options{})
 	if router.Durable() != "envoy-fanout-router" {
 		t.Fatalf("router.Durable() = %q, want envoy-fanout-router", router.Durable())
 	}
+	var presence, positions []string
+	for p := range uint32(partitions) {
+		presence = append(presence, scan.ReaderDurable(native.PresenceBucket, p))
+		positions = append(positions, scan.ReaderDurable(native.PositionsBucket, p))
+	}
+	slices.Sort(presence)
+	slices.Sort(positions)
 	arm, _ := w.startArm(t, 0, w.config("replica-a", unbounded))
 	testwait.Until(t, "the replica to run the router and every partition", func() (string, bool) {
 		owned := arm.Owned()
 		return fmt.Sprintf("routing %t, partitions %v", arm.Routing(), owned), arm.Routing() && len(owned) == partitions
 	})
 	type objects struct {
-		notifications, mailboxes []string
-		presence, positions      int
+		notifications, mailboxes, presence, positions []string
 	}
 	read := func() objects {
 		return objects{
 			notifications: w.consumers(t, bus.Stream),
 			mailboxes:     w.consumers(t, native.MailboxStream),
-			presence:      len(w.consumers(t, "KV_"+native.PresenceBucket)),
-			positions:     len(w.consumers(t, "KV_"+native.PositionsBucket)),
+			presence:      w.consumers(t, "KV_"+native.PresenceBucket),
+			positions:     w.consumers(t, "KV_"+native.PositionsBucket),
 		}
 	}
 	require := func(what string) {
 		t.Helper()
 		got := read()
-		if !slices.Equal(got.notifications, []string{router.Durable()}) || len(got.mailboxes) != 0 || got.presence != 1 || got.positions != 1 {
-			t.Fatalf("with %s: ENVOY_NOTIFICATIONS' consumers are %v, ENVOY_MAILBOXES' %v, and the presence and positions buckets hold %d and %d consumers; want exactly [%s], none, and one each",
-				what, got.notifications, got.mailboxes, got.presence, got.positions, router.Durable())
+		if !slices.Equal(got.notifications, []string{router.Durable()}) || len(got.mailboxes) != 0 || !slices.Equal(got.presence, presence) || !slices.Equal(got.positions, positions) {
+			t.Fatalf("with %s: ENVOY_NOTIFICATIONS' consumers are %v, ENVOY_MAILBOXES' %v, and the presence and positions buckets' %v and %v; want exactly [%s], none, %v and %v",
+				what, got.notifications, got.mailboxes, got.presence, got.positions, router.Durable(), presence, positions)
 		}
 	}
 

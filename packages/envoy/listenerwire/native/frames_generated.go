@@ -9,11 +9,14 @@ import "regexp"
 
 // The domain tags of the native digests (digest.go, gap.go, header.go).
 const (
-	PublicationDigestTag = "envoy-publication-digest-v1"
-	CopyIDTag            = "envoy-copy-id-v1"
-	GapDigestTag         = "envoy-gap-digest-v1"
-	GapRangeDigestTag    = "envoy-gap-range-digest-v1"
-	FanoutMarkerIDTag    = "envoy-fanout-marker-id-v1"
+	PublicationDigestTag     = "envoy-publication-digest-v1"
+	CopyIDTag                = "envoy-copy-id-v1"
+	GapDigestTag             = "envoy-gap-digest-v1"
+	GapRangeDigestTag        = "envoy-gap-range-digest-v1"
+	FanoutMarkerIDTag        = "envoy-fanout-marker-id-v1"
+	RegistrationMarkerIDTag  = "envoy-registration-marker-id-v1"
+	GapLossRecordKeyTag      = "envoy-gap-loss-record-key-v1"
+	GapChallengeRecordKeyTag = "envoy-gap-challenge-record-key-v1"
 )
 
 // PublicationIDKind is the kind byte of a publication id, which the publication digest hashes
@@ -64,6 +67,7 @@ const (
 	HeaderOriginSubject                          = "Envoy-Origin-Subject"
 	HeaderOriginProject                          = "Envoy-Origin-Project"
 	HeaderMailboxStreamID                        = "Envoy-Mailbox-Stream-Id"
+	HeaderMailboxPredecessor                     = "Envoy-Mailbox-Predecessor"
 	HeaderSourceStreamID                         = "Envoy-Source-Stream-Id"
 	HeaderSourceSeq                              = "Envoy-Source-Seq"
 	HeaderRolePredecessor                        = "Envoy-Role-Predecessor"
@@ -75,6 +79,8 @@ const (
 	HeaderGapFrom                                = "Envoy-Gap-From"
 	HeaderGapThrough                             = "Envoy-Gap-Through"
 	HeaderGapFirstSeq                            = "Envoy-Gap-First-Seq"
+	HeaderGapContext                             = "Envoy-Gap-Context"
+	HeaderGapLoss                                = "Envoy-Gap-Loss"
 	HeaderSessionContexts                        = "Envoy-Session-Contexts"
 )
 
@@ -103,10 +109,12 @@ const (
 	ItemTypeGap               = "gap"
 	MarkerRegistration        = "registration"
 	MarkerRebuildComplete     = "rebuild_complete"
+	MarkerTerm                = "term"
 	MarkerGap                 = "gap"
 	GapKindRetention          = "retention"
 	GapKindStreamReplaced     = "stream_replaced"
 	GapKindRepositoryWithheld = "repository_withheld"
+	GapKindContextUnknown     = "context_unknown"
 	GapKindExpired            = "expired"
 	GapKindLost               = "lost"
 	GapFormScalar             = "scalar"
@@ -118,14 +126,16 @@ const (
 )
 
 var (
-	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap}
+	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerTerm, MarkerGap}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
-	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld}
+	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown}
 	// roleGapKinds are the kinds of a role message's gap.
 	roleGapKinds = []string{GapKindExpired, GapKindLost, GapKindRetention}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 	catchupGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindExpired, GapKindLost}
-	receiptRefusals = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
+	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
+	coveredCopyStates = []string{CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost}
+	receiptRefusals   = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
 )
 
 // The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is
@@ -138,7 +148,7 @@ var (
 // (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
-// 82,589 bytes under its 4,608-byte header block, its subject not counted.
+// 83,154 bytes under its 4,608-byte header block, its subject not counted.
 const (
 	SubjectMaxBytes                    = 4032
 	NatsMaxControlLineBytes            = 4096
@@ -148,16 +158,18 @@ const (
 	ProjectKeyMaxBytes                 = 10
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
-	FanoutCopyHeaderBaseBytes          = 4715
+	FanoutCopyHeaderBaseBytes          = 4778
 	RoleCopyHeaderMaxBytes             = 4496
-	SessionContextsMaxIDs              = 870
+	SessionContextsMaxIDs              = 869
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
+	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
-	NotificationsSourceLimitMinBytes   = 87197
+	NotificationsSourceLimitMinBytes   = 87762
+	MailboxPredecessorTimeMaxMs        = 9223372036854
 )
 
 // The words of a role receipt answer (receipt.go).
@@ -170,9 +182,9 @@ const (
 	ReceiptRefusalOtherPair   = "other_pair"
 )
 
-// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey
-// and of the topic digest, and the version every form of the context operation carries
-// (context_records.go).
+// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey,
+// of the topic digest and of a binding's history, and the version every form of the context
+// operation carries (context_records.go).
 const (
 	ContextHeadKeyToken      = "h"
 	ContextSyncKey           = "h.sync"
@@ -182,11 +194,13 @@ const (
 	ContextStagedKeyToken    = "staged"
 	ContextKeyTag            = "envoy-context-key-v1"
 	TopicDigestTag           = "envoy-topic-v1"
+	ContextHistoryTag        = "envoy-context-history-v1"
 	ContextChangeVersion     = 1
 )
 
-// The words of the context operation's forms: a change's kind, a refusal answer's word and a part
-// request item's kind, whose byte on the wire is its index in contextPartKinds plus one.
+// The words of the context operation's forms: a change's kind, a refusal answer's word, a
+// challenge's reason and a part request item's kind, whose byte on the wire is its index in
+// contextPartKinds plus one.
 const (
 	ContextChangeRegistration       = "registration"
 	ContextChangeFollow             = "follow"
@@ -201,22 +215,27 @@ const (
 	ContextRefusalAuthorityMismatch = "authority_mismatch"
 	ContextRefusalRetired           = "retired"
 	ContextRefusalUnknown           = "unknown"
+	ContextChallengeRetired         = "retired"
+	ContextChallengeUnknown         = "unknown"
 	ContextPartTopicText            = "topic_text"
 	ContextPartStagedAuthorityPart  = "staged_authority_part"
 )
 
 var (
-	contextChangeKinds = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
-	contextRefusals    = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
-	contextPartKinds   = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
+	contextChangeKinds      = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
+	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
+	contextChallengeReasons = []string{ContextChallengeRetired, ContextChallengeUnknown}
+	contextPartKinds        = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
 )
 
 // The encoded maxima of the context operation's forms, each derived in
 // src/envoy-native-context-records.ts, and the most topics a manifest names.
 const (
 	ContextCommitAnswerMaxBytes = 293
+	ContextBindingMaxBytes      = 517
+	ContextChallengeMaxBytes    = 632
 	ContextPartRequestMaxBytes  = 524288
-	ContextManifestMaxBytes     = 42609
+	ContextManifestMaxBytes     = 43144
 	ContextManifestMaxTopics    = 512
 	ContextPartAnswerMaxBytes   = 81
 	ContextRefusalMaxBytes      = 120
@@ -242,4 +261,8 @@ const (
 
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
-var streamIDPattern = regexp.MustCompile("^[A-Za-z0-9._-]{1,64}$")
+var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$`)

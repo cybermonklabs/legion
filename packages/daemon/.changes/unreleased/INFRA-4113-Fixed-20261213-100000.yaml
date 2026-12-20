@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Explicit compatibility proofs can retain an older native plugin turn through the canonical support build and the candidate build without replacing its workflow ordering.
+  Broker boot recovery treats an already-fixed merge base as a positive comparison and checks the original availability failure with a separate unpaced-registration control using the same broker-client sources.
+time: 2026-12-13T10:00:00Z
+custom:
+    Issue: INFRA-4113

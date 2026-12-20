@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/kvchunk/kvchunktest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

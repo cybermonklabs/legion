@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the fifth rule of `check-private-names.sh`, the deployment's own term list
+# Tests for the fourth rule of `check-private-names.sh`, the deployment's own term list
 # (PRIVATE_NAME_TERMS), and for the masking and event handling that came with it: a planted term
 # refused in a line and in a path, in any case and by grep's own case folding, its absence passing;
 # a path, a named target and another command's message masked so the log never prints a term or a
@@ -16,7 +16,7 @@
 # the last case runs the guard over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names-terms.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_private_names_terms_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print every term the cases below expand.
@@ -228,6 +228,8 @@ else
   run_check "$root" docs
   chmod 700 "$root/docs/${planted^^}/locked"
   check "a search that could not read every file exits 2" "$(is "$status" 2)"
+  check "names the find that failed" \
+    "$(contains "$out" '^check-private-names: find failed over the named paths, so their files are unknown$')"
   check "passes on the command's message" "$(contains "$out" 'docs/<name>/locked')"
   check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 fi
@@ -253,22 +255,20 @@ check "xtrace in SHELLOPTS: fails on its hits" "$(is "$status" 1)"
 check "xtrace in SHELLOPTS: prints no spelling of a term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: an allowed host of the committed rules is no exception for a term"
-# Each line passes the committed rules: a reserved example host, a host under the reserved example
-# tailnet, and the NATS client's property in the bundle that vendors it.
+# Each line passes the committed rules: a reserved example host, and the NATS client's property in
+# the bundle that vendors it, each an exception to the host rule.
 root=$(fixture term-allowed-hosts)
 allowed_example="flax.$internal.$example_host_suffix"
-allowed_tailnet="mill.$tailnet_example.$tailnet_suffix"
 allowed_property="this.$internal.drain"
-printf 'Point it at %s.\nOr at %s.\n' "$allowed_example" "$allowed_tailnet" > "$root/docs/notes.md"
+printf 'Point it at %s.\n' "$allowed_example" > "$root/docs/notes.md"
 mkdir -p "$root/$(dirname "$vendored_nats")"
 printf '        %s(sv);\n' "$allowed_property" > "$root/$vendored_nats"
 git -C "$root" add docs "$vendored_nats"
 run_check "$root"
-check "under the placeholder list, all three pass" "$(is "$status" 0)"
-run_check_as pull_request "$(printf '%s\n' "$allowed_example" "$allowed_tailnet" "$allowed_property")" "$root"
+check "under the placeholder list, both pass" "$(is "$status" 0)"
+run_check_as pull_request "$(printf '%s\n' "$allowed_example" "$allowed_property")" "$root"
 check "listed as terms, they fail" "$(is "$status" 1)"
 check "the reserved example host is named" "$(contains "$out" "docs/notes.md:1: names a term of the deployment's own list")"
-check "the example tailnet host is named" "$(contains "$out" "docs/notes.md:2: names a term of the deployment's own list")"
 check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
 
 echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"
@@ -458,11 +458,11 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci-job-lint.yaml's private-names job, docs-site.yaml's build job, the packed plugin's check in
-# ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs run a pull request's own
-# workflow files, on its events and on the merge queue's group, so they hold no private-name terms
-# and no release credential (the first three receive only the three cache secrets, the pr-title
-# jobs no secret) and say so;
+# ci.yaml's private-names and pr-title jobs, pr-title.yaml's job, docs-site.yaml's build job and
+# the Bazel tests //.github/scripts:check_private_names, //packages/claude-envoy:pack (the packed
+# plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
+# test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
+# only the four R2 cache secrets, the others no secret), so they run public-only and say so;
 # private-names.yaml's job reads the list, with the base branch's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
@@ -488,8 +488,6 @@ check "says a public-only run holds no list" \
   "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds')"
 check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-run_public_only pull_request "key:WIDGET" "$root"
-check "a list of key: lines alone: exits 2 too" "$(is "$status" 2)"
 export PRIVATE_NAME_PUBLIC_ONLY=maybe
 run_check_as pull_request - "$root"
 unset PRIVATE_NAME_PUBLIC_ONLY

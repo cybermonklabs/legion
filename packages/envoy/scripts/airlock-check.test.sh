@@ -2,7 +2,8 @@
 # Exercises k7's required operator inputs before it creates a work directory or starts a stack.
 # A stand-in mktemp stops the accepted run at that boundary, without network calls or builds.
 # Then, under fakes, k7's fixture and consumer boundary (airlock/k7-consumers.sh), and k8a's
-# broker start, k6's az wrapper and the run's result line, each read out of airlock-check.sh.
+# broker start, k6's az wrapper, k15's fuzz worker count and the run's result line, each read out
+# of airlock-check.sh.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -776,6 +777,111 @@ label="control: k8_named does not read another kind's line as the copy's"
 check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' && echo yes || echo no)" = no
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
+
+# --- fuzz_workers, read out of airlock-check.sh and run on its own under a stand-in go: k15's fuzz
+# takes the count `models cpus` prints, and a command that fails or prints no count is no fuzz,
+# with the reason, never a fuzz with Go's own count.
+fuzz_dir="$work/fuzz-workers"
+mkdir -p "$fuzz_dir/bin" "$fuzz_dir/work"
+cat >"$fuzz_dir/bin/go" <<'EOF'
+#!/usr/bin/env bash
+# The stand-in go: `go -C <dir> run ./models/cmd/models cpus` answers as FAKE_GO_CPUS says: fail
+# exits 1 with no count, count-then-fail prints 8 and exits 1, anything else is printed.
+[[ "$1 $3 $4 $5" == "-C run ./models/cmd/models cpus" ]] || { echo "unexpected go $*" >&2; exit 64; }
+case "$FAKE_GO_CPUS" in
+  fail)
+    echo 'build failed' >&2
+    exit 1
+    ;;
+  count-then-fail)
+    echo 8
+    echo 'exited after the count' >&2
+    exit 1
+    ;;
+esac
+printf '%s\n' "$FAKE_GO_CPUS"
+EOF
+chmod +x "$fuzz_dir/bin/go"
+definition="$(sed -n '/^fuzz_workers() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no fuzz_workers()\n'; exit 1; }
+eval "$definition"
+fuzz_workers_with() { # <what the stand-in go does>: fuzz_workers' status and output
+  status=0
+  output="$(PATH="$fuzz_dir/bin:$PATH" FAKE_GO_CPUS="$1" ENVOY_DIR="$fuzz_dir/envoy" WORK_DIR="$fuzz_dir/work" fuzz_workers)" || status=$?
+}
+fuzz_workers_with 8
+label="fuzz_workers prints the count models cpus prints"
+check test "$status:$output" = "0:8"
+fuzz_workers_with fail
+label="fuzz_workers fails, naming the failure, when models cpus fails"
+passed=false
+[[ "$status" -eq 1 && "$output" == *"build failed"* ]] && passed=true
+check "$passed"
+fuzz_workers_with junk
+label="fuzz_workers fails, naming what it read, when models cpus prints no count"
+passed=false
+[[ "$status" -eq 1 && "$output" == *junk* ]] && passed=true
+check "$passed"
+fuzz_workers_with 0
+label="fuzz_workers refuses a count of 0"
+check test "$status" -eq 1
+fuzz_workers_with count-then-fail
+label="fuzz_workers fails when models cpus exits non-zero, though it printed a count"
+passed=false
+[[ "$status" -eq 1 && "$output" == *"exited after the count"* ]] && passed=true
+check "$passed"
+
+# --- k8_named's check of the malformed copy, read out of airlock-check.sh and run on its own
+# under set -euo pipefail, with a printf that writes its text's first line and stalls before the
+# rest, as a loaded runner can leave a writer: a parse position on the first line of several is
+# read as named. Piped from printf, grep -q left at that first line, the stalled writer's next
+# write met a pipe with no reader, and pipefail read the position as absent.
+stall_dir="$work/stalled-printf"
+mkdir -p "$stall_dir"
+cat >"$stall_dir/printf.sh" <<'EOF'
+printf() {
+  if [ "$#" -eq 2 ] && [ "$1" = '%s' ] && [[ $2 == *$'\n'* ]]; then
+    builtin printf '%s\n' "${2%%$'\n'*}" || return
+    sleep 0.3
+    builtin printf '%s' "${2#*$'\n'}"
+  else
+    builtin printf "$@"
+  fi
+}
+EOF
+definition="$(sed -n '/^k8_named() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_named()\n'; exit 1; }
+printf '%s\n' "$definition" >"$stall_dir/k8_named.sh"
+status=0
+output="$(bash -c 'set -euo pipefail; source "$1"; source "$2"; k8_named malformed "$3"' _ \
+  "$stall_dir/printf.sh" "$stall_dir/k8_named.sh" $'parse error at line 3 column 7\nthe profiles file holds no kind' 2>&1)" || status=$?
+label="k8_named reads the malformed copy's parse position on its first line, however slowly the output is written"
+check test "$status" -eq 0
+
+# --- k8_some_answer_lacks, read out of airlock-check.sh and run on its own under set -euo
+# pipefail: k8's two reads of the brokers' answers, where an empty answer a trailing ";" or line
+# leaves counts as one that lacks the text, as the pipeline it replaced counted it.
+definition="$(sed -n '/^k8_some_answer_lacks() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_some_answer_lacks()\n'; exit 1; }
+printf '%s\n' "$definition" >"$stall_dir/k8_some_answer_lacks.sh"
+lacks() { # <answers> <text>: 0 when some answer lacks the text
+  bash -c 'set -euo pipefail; source "$1"; k8_some_answer_lacks "$2" "$3"' _ "$stall_dir/k8_some_answer_lacks.sh" "$1" "$2"
+}
+for row in \
+  "1|200 served=true reason=; 200 served=true reason=|every answer was served" \
+  "0|200 served=true reason=; 403 served=false reason=judge-out-of-range|one answer was not served" \
+  "0|200 served=true reason=;;|a trailing empty answer" \
+  "1||no answer at all"; do
+  IFS='|' read -r want answers what <<<"$row"
+  status=0
+  lacks "$answers" 'served=true' || status=$?
+  label="k8_some_answer_lacks answers $want for $what"
+  check test "$status" -eq "$want"
+done
+status=0
+lacks $'200 served=true reason=\n\n' 'served=true' || status=$?
+label="k8_some_answer_lacks counts an empty last line as an answer that lacks the text"
+check test "$status" -eq 0
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.

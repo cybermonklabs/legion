@@ -19,6 +19,7 @@ import (
 // this read, records the timeout it met. The stand-in here waits gh's handshake timeout before it
 // prints the line, and curl answers, as it did in the busy pods where gh's handshakes stalled.
 func TestTheGuardTellsTheHostOfAGhReadThatRunsToGhsOwnHandshakeTimeout(t *testing.T) {
+	t.Parallel()
 	handshake := http.DefaultTransport.(*http.Transport).TLSHandshakeTimeout
 	stalls := "sleep " + strconv.Itoa(int(handshake.Seconds())) + "\n" + ghTLSTimeout
 	var told []string

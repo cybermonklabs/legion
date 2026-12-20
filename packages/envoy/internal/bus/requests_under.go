@@ -14,6 +14,8 @@ import (
 // (whileConnected), so a request sent on a connection that then drops ends with the connection
 // rather than at its MaxWait. A caller must not pass nats.MaxWait to these methods: nats.go refuses
 // a context and a wait together. Every other method is js's own and is not bounded by ctx.
+// The embedded context keeps its unwatched marker: the reconnect ensure must not acquire a watch
+// just because its caller added the run's per-request context here.
 func requestsUnder(ctx context.Context, js nats.JetStreamContext) nats.JetStreamContext {
 	return contextRequests{JetStreamContext: js, ctx: ctx}
 }
@@ -49,4 +51,8 @@ func (r contextRequests) ConsumerInfo(stream, consumer string, opts ...nats.JSOp
 
 func (r contextRequests) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	return r.JetStreamContext.UpdateConsumer(stream, cfg, r.with(opts)...)
+}
+
+func (r contextRequests) ConsumerNames(stream string, opts ...nats.JSOpt) <-chan string {
+	return r.JetStreamContext.ConsumerNames(stream, r.with(opts)...)
 }

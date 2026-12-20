@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -40,15 +41,28 @@ type Hooks struct {
 	// RecordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after its reads, with the record's subject.
 	RecordWriting func(ctx context.Context, subject string)
+	// BucketWriting is called just before each append of a head key or of a topic text, authority
+	// part or staged part key, after the reads the append is conditional on, with the key's subject.
+	BucketWriting func(ctx context.Context, subject string)
 	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
 	// its notice is published, with the dead-letter subject.
 	NoticePublishing func(ctx context.Context, subject string)
+	// AdmissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
+	// stored bytes, after the reading's instant is taken and before the read.
+	AdmissionReading func(ctx context.Context)
+	// LandingReading is called in a landing wait before each read of the head subject's newest
+	// record, with the subject and the revision the wait is for.
+	LandingReading func(ctx context.Context, subject string, revision uint64)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
 	// record may have been stored for the visibility it names to decide a scope, zero for 60
 	// seconds.
 	VisibilityFreshness time.Duration
+	// UnansweredGrace is how long after its attempt ended an unanswered ordinary write that no
+	// read-back finds may still be stored, zero for 30 seconds.
+	UnansweredGrace time.Duration
+	PinnedURLs      []string
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
@@ -64,10 +78,49 @@ func SetHooks(cfg *Config, h Hooks) {
 		readSettled:         h.ReadSettled,
 		readHears:           h.ReadHears,
 		recordWriting:       h.RecordWriting,
+		bucketWriting:       h.BucketWriting,
 		noticePublishing:    h.NoticePublishing,
+		admissionReading:    h.AdmissionReading,
+		landingReading:      h.LandingReading,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
+		unansweredGrace:     h.UnansweredGrace,
+		pinnedURLs:          slices.Clone(h.PinnedURLs),
 	}
+}
+
+// HandlersRunning is how many of s's endpoint handlers run now.
+func HandlersRunning(s *Service) int64 { return s.inFlight.Load() }
+
+// FlushForTest flushes s's answering and storage connections: each flush returns once the server has
+// read every operation the connection sent before it, so a proxy between them has passed them all.
+func FlushForTest(ctx context.Context, s *Service) error {
+	s.mu.Lock()
+	clients := []*bus.Client{s.answer, s.store}
+	if s.pinnedClient != nil {
+		clients = append(clients, s.pinnedClient)
+	}
+	s.mu.Unlock()
+	for _, client := range clients {
+		if err := client.Flush(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AdmissionReadForTest takes one reading of ENVOY_NOTIFICATIONS's stored bytes through s's admission,
+// as an admit whose reading is missing or old does, and answers the bytes of s's ordinary writes that
+// no reading reflects after it.
+func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
+	records, err := s.records()
+	if err != nil {
+		return 0, err
+	}
+	if err := s.readAdmission(ctx, records); err != nil {
+		return 0, err
+	}
+	return records.admission.Unreflected(), nil
 }
 
 // ScopePermits is the scope decision the service makes of a copy or a stored subject of

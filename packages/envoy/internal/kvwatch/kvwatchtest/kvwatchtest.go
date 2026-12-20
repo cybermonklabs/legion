@@ -1,13 +1,16 @@
-// Package kvwatchtest holds the stand-in for time.AfterFunc that a test hands a KV watcher
-// (kvwatch.WithAfterFunc) to keep the watcher's long waits, its scheduled read above all, for the
-// test to fire itself. internal/store's role claim repair tests and cmd/listener's grant guard
-// tests both drive a real role claim watcher this way, and which waits a test keeps follows which
-// waits the watcher arms, so the rule lives here once rather than in a copy per package that a
-// change to those waits must find twice. It is an ordinary package rather than a _test.go file
+// Package kvwatchtest holds the stand-ins a test hands a KV watcher. Waits stands in for
+// time.AfterFunc (kvwatch.WithAfterFunc) to keep the watcher's long waits, its scheduled read
+// above all, for the test to fire itself. internal/store's role claim repair tests and
+// cmd/listener's grant guard tests both drive a real role claim watcher this way, and which waits
+// a test keeps follows which waits the watcher arms, so the rule lives here once rather than in a
+// copy per package that a change to those waits must find twice. HeldStreamRead stands in for the
+// jetstream context a watcher reads its bucket's stream through (bus.NewKeyValue) to hold one
+// read of that stream before its send: kvwatch's own tests of End and internal/bus's drain tests
+// both hold a watcher's End on such a read. It is an ordinary package rather than a _test.go file
 // because Go cannot share test-only code across packages (see internal/cputest's identical
-// reasoning). kvwatch's own tests keep fakes of their own (armed in repair_test.go, pending in
-// probe_test.go) because those keep every wait the watcher arms, the short ones included, for the
-// test to fire, where Waits hands the short waits to time.AfterFunc.
+// reasoning). kvwatch's own tests keep fakes of their own for its waits (armed in repair_test.go,
+// pending in probe_test.go) because those keep every wait the watcher arms, the short ones
+// included, for the test to fire, where Waits hands the short waits to time.AfterFunc.
 package kvwatchtest
 
 import (

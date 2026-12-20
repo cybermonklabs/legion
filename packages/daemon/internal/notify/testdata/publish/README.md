@@ -6,9 +6,13 @@ publish request, saved beside the request that drew it. The requests carry
 `dedupe_key`, `keep: false` and `handoff: false`, and no `source_session`.
 
 The fixtures come from live listeners: every answer the listener at
-`1917c68c619e8ead89046ff83011df4e392d5810` gives that request, and the `receipt_timeout` 504 of
-the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
-receipt: 20 answers, each answer the route's code can give that request (the files and functions
+`1917c68c619e8ead89046ff83011df4e392d5810` gives that request but the two 200s and the two
+lapsed-holder 404s, the `receipt_timeout` 504 of the older listener at
+`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt, and
+`200-holder`, `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` of the listener at
+`e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which answers a role publish's first 200 with the forward it stored, that forward's
+holder epoch (`holder_epoch`) included, and a lapsed holder's 404 with the epoch of the claim it
+names and the moment of the grant that wrote that claim (`claimed_at`): 20 answers, each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
@@ -78,7 +82,7 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `421-host` | A listener that takes no bearer, so it serves loopback and the names in `ENVOY_ALLOWED_HOSTS` alone (`capture.invalid`), sent the `Host` `192.0.2.1:19023`, a documentation address (RFC 5737), on a connection to `127.0.0.1` (the capture program's `-host`): the listener judges the request's `Host`. |
 | `413-body` | A payload of 4.5 MiB, past the 4 MiB the listener reads of a body. |
 | `200-holder` | A session registered with a consumer of its own and holding the role. |
-| `200-duplicate` | The same dedupe key again, to the same holder. |
+| `200-duplicate` | The same dedupe key again, to the same holder. The request names no session, so it may not read the stored forward, and is answered with the envelope it built itself, which carries no `holder_epoch`. |
 | `404-unclaimed` | A role nobody claimed, in a project that said it answers, whose registry names for the role a session that never registered (gone): without `"handoff": false` the publish would be handed off. |
 | `404-lapsed-unresponsive` | A holder that registered once and was read 330 s later: past the 5-minute live window, inside the 1-hour gone horizon. |
 | `404-lapsed-gone` | A holder whose session record `DELETE /v1/sessions/<id>` removed, in a project that says it answers and whose registry names it, as for `404-unclaimed`. |
@@ -117,24 +121,56 @@ Run it in a build Job, never in an issue pod: it compiles the listener, and runs
 to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to
 be made at, in which `git status` shows no change under `packages/daemon` or `packages/envoy`,
 with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
-directory once both runs passed:
+directory once every run passed.
+In a build Job, set `CAPTURE_OUT` to a directory the Job collects on success and failure.
+Give each command a separate `CAPTURE_WORK` beneath it so the native logs are collected too:
 
 ```sh
-export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
-packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
-packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=/path/to/collected/publish-capture
+CAPTURE_WORK="$CAPTURE_OUT/confirming" packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
+CAPTURE_WORK="$CAPTURE_OUT/receipt" packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+CAPTURE_WORK="$CAPTURE_OUT/epoch" packages/daemon/internal/notify/testdata/publish/capture.sh e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7 200-holder 200-duplicate 404-lapsed-unresponsive 404-lapsed-gone
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
 
 It takes the commit of the listener, and answer ids where it makes only those; with none it makes
 every answer of a listener that confirms a role message before it answers, which is every answer
 but `504-receipt-timeout`. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
-its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
-both listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the
-notify package's test binary (`go test -c`). Every listener and NATS server it starts listens on
-loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
-own and the settings the script gives it. The capture program reads each bearer from a file in
+its own, and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
+`nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for both
+listeners), and, at the checkout's own commit, the capture program and the notify package's test
+binary (`go test -c`); it fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
+`.github/scripts/fetch-ci-tool.sh`. Every listener and NATS server it starts listens on loopback
+alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and
+the settings the script gives it. The capture program reads each bearer from a file in
 `CAPTURE_WORK` (`-token-file`).
+
+A listener of a commit whose tree holds `packages/envoy/internal/testnats/cmd/fixturebuckets`
+creates none of the key-value buckets it copies, and keeps its `/v1` shut until its NATS server
+holds them. For such a commit the script builds that command from the listener's worktree, with
+nothing but `go`, and runs it on each NATS server it starts, before the first listener there: the
+main server (port 4221), the cluster through `n1` (4231, once all three servers answer), the full
+stream's server (4241) and the receipt listener's (4251). It creates each bucket in one copy, the
+copies of a listener that sets no `ENVOY_NATS_REPLICAS`, as no listener the script starts sets it,
+and the marker stream `ENVOY_TEST_FIXTURE`, which the cluster's placement moves to `n1` as it
+moves a bucket. It acts once per server, so each later listener there, a restart included, finds
+the buckets as the run left them. On the main server it connects as `admin`, and the listener's
+own user keeps its publish deny; that URL carries the login, so it reaches the command in its
+environment (`FIXTUREBUCKETS_URL`), never in its arguments.
+A subshell attempts to unset each exported variable listed by `compgen -e` and ignores failures.
+It then exports `FIXTUREBUCKETS_URL` and `PATH=/usr/bin:/bin` and execs the command.
+Readonly exported variables and exported functions can remain.
+This does not guarantee an empty environment.
+Its output goes to `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
+failed provisioning stops the run with that output, in which the command names the server by its
+host and port alone. A commit whose tree holds no `fixturebuckets`, such as either listener above,
+built a listener that creates its own buckets: the script builds no such command for it and starts
+its listeners on bare servers, as when these fixtures were captured. It never builds the command
+from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
+`FIXTUREBUCKETS_URL`, and answers with its usage (`usage: fixturebuckets -url ...`) where the
+variable is set, stops the run at its first provisioning with a message that says so, its output
+kept in that log: the script gives no `fixturebuckets` a server's URL in its arguments, since the
+main server's carries a login, and builds no other `fixturebuckets` for that commit.
 
 Its environment:
 
@@ -144,6 +180,15 @@ Its environment:
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
+  Set it beneath the Job's collected directory, outside the checkout, separately for each command.
+
+Collect `CAPTURE_WORK/logs` on success and failure; the script keeps the native logs there and
+copies none to another directory.
+When a readiness wait reaches its existing bound, it prints the last 40 lines of the native log
+whose path its caller supplied, then exits nonzero.
+Each caller names its process's log directly, such as `logs/open.log` for the open listener,
+without inferring a process from its port; cluster placement names `logs/placement.log`.
+A restarted listener appends to the same named log, keeping its earlier output.
 
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
@@ -164,3 +209,13 @@ after it has written every fixture it could (a listener that answers `400-forwar
 answer the list does not hold, is one); 2 when it refuses to start: no listener commit, no
 `CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
 fails, 1 where the script stops the run itself, else the status of the command that failed.
+
+Beside `LEGION_TEST_PUBLISH_FIXTURES` the script sets `LEGION_TEST_PUBLISH_LISTENER_REVISION` to
+the listener commit it was given, in full. The test holds the fixture in that directory to that
+commit, as its `listener` and in its `command`, rather than to the commit the list pins for its
+answer, and to every other rule of the answer as it holds the fixtures here: a capture is judged
+against the listener it was asked to capture from. The test takes the two variables together or
+not at all. It refuses a directory without a revision, a revision that is not a full lowercase
+commit, and a revision without a directory, so no revision changes the listener a fixture here is
+held to: run without either, the test holds each fixture here to the commit the list pins for its
+answer (`capturedListener`, or `capturedReceiptListener` for `504-receipt-timeout`).

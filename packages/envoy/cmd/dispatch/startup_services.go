@@ -15,10 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -32,6 +35,7 @@ func (startup *startupState) prepareServices() {
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+		// Boot pass with retries.
 		go signIn.Run(ctx)
 	}
 
@@ -40,8 +44,9 @@ func (startup *startupState) prepareServices() {
 		slog.Error("dispatch: load signing key", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass (unleased).
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
 		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
@@ -89,7 +94,7 @@ func (startup *startupState) configureRuntime() {
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
 	requestIdentity, signIn := startup.requestIdentity, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
-	specForm, broker, renames := startup.specForm, startup.broker, startup.renames
+	specForm, broker := startup.specForm, startup.broker
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow := startup.mergeWindow
@@ -135,21 +140,26 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which the three GitHub clients of the process that call with an installation token
-	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
-	// importer and the delivery intakes and reconcile share, the CI reconcile's, and the merge-group
-	// cancel App's (mergeGroupCancelClient), whose installation the reading lists no line of. The
-	// webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
-	// installation, so it counts on nothing.
+	// kind, which every githubapp client of the process counts on, the rate reading reports
+	// (runRateReading) and the GitHub series on /metrics record (api.RegisterGitHubCalls, below):
+	// the API's, which the architecture importer and the delivery intakes and reconcile share, the
+	// CI reconcile's, the merge-group cancel App's (mergeGroupCancelClient), whose installation the
+	// reading lists no line of, and the webhook redelivery sweep's, whose calls the App's JWT signs
+	// and the counter counts under the App, since GitHub charges them to no installation. The
+	// account link's OAuth client (githuboauth) counts on it not at all: GitHub charges none of its
+	// calls to an installation, since its /user read spends the person's own limit and its token
+	// requests and revocation the App's OAuth client's. The access line counts them
+	// (accesslog.GitHubTransport).
 	gitHubCalls := githubrate.NewCounter()
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
+	// Per-process worker.
 	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) pauses on them, so the two share this one Latency.
+	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -167,7 +177,6 @@ func (startup *startupState) configureRuntime() {
 		SpecForm:       &specForm,
 		Embedder:       embedder,
 		Events:         broker,
-		Renames:        renames,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
@@ -186,7 +195,7 @@ func (startup *startupState) configureRuntime() {
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
-	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// Set only when configured: a nil *oidc.VerifierSet in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
@@ -202,17 +211,38 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry prepareStartup built before any NATS client started, which the bank counts into;
-	// the stream's presence sample joins it once connectMessageBus has read the stream.
-	registerStreamMetric(startup.met, startup.presence)
-	built.Metrics = startup.met
+	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
+	// the probe answers from the moment the server does, and a process with no bus simply leaves
+	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
+	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
+	met := metrics.New()
+	registerStreamMetric(met, startup.presence)
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
+		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
+		return int64(entries)
+	})
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_bytes", "Estimated bytes held in the question-blocks cache", func() int64 {
+		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
+		return approxBytes
+	})
+	built.Metrics = met
+	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
+	// first GitHub client is built and the first loop that calls GitHub starts: a call the
+	// counter sees before its recorder is set is in no series.
+	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
+	// serving is closed once this process serves (serve, once the registry of live server processes
+	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
+	// before, since a process that does not serve times no answers read, so it is made here, before
+	// prepareServer starts it.
+	startup.serving = make(chan struct{})
 	startup.built = built
+	startup.met = met
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's
@@ -247,11 +277,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 // documents it leaves owed took 0.17-0.77 s.
 const decidedWordingRestoreTimeout = 30 * time.Second
 
-// repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).
-// The read is of a table of tens of rows, so the bound is reached only when another session
-// holds a lock on that table, and a boot that waited for it would not serve.
-const repoRenamesReadTimeout = 30 * time.Second
-
 // restoreDecidedWordings is the boot's restoration of the wording each decided ask was decided on,
 // where a task of an earlier release reworded it, and its marking owed of each such block ask's own
 // document and copies (docs.Service.RestoreDecidedWordings), bounded by timeout. Each ask it
@@ -278,32 +303,6 @@ func fillReviewContentHashes(ctx context.Context, pool *store.Pool, timeout time
 			result, err := docs.FillReviewContentHashes(ctx, pool)
 			return []any{"filled", result.Filled, "unhashable", result.Unhashable}, err
 		})
-}
-
-// repoRenamePassTimeout bounds the boot's repository rename pass: one short transaction for each
-// line of fields (store.repoRenameLines). A pass that reaches the bound fails the transaction in
-// flight and the lines after it, and the next boot writes what is left. The pass's count of the
-// rows left has a bound of its own after this one, so the summary says what the bound left.
-const repoRenamePassTimeout = 30 * time.Second
-
-// renameRepositories is the boot's pass that writes, in every stored repository field, the new
-// name of each rename pair in place of its old name (store.RewriteRenamedRepositories), bounded by
-// timeout. pairs and readErr are what the boot's read of the pairs answered. A read that failed is
-// one failure of the pass, which then has no pairs and writes nothing, and the rows left on an old
-// name are unknown, since the pairs are. The pass logs its own lines; this logs its summary at
-// every boot, at INFO when nothing failed and no old name is known to be left, and at ERROR
-// otherwise, with left=unknown where nothing counted it. Either way the start goes on, and the
-// next boot tries again.
-func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration) {
-	const summary = "dispatch: rewrote renamed repositories' old names"
-	bootTask(ctx, clock.Real(), timeout, summary, summary, func(ctx context.Context) ([]any, error) {
-		pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
-		if readErr != nil {
-			pass.Failures++
-			pass.Left = store.RepoRenamesLeft{}
-		}
-		return pass.LogArgs(), pass.Err()
-	})
 }
 
 // issueAskRepairBootTimeout bounds the boot's repair of the asks of closed and reopened issues.
@@ -373,9 +372,16 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
+	// which the App's own client id then is, and app.json's where only that file names the App.
+	built.GitHubLink = boot.GitHubLink
+	if built.GitHubLink.ClientID == "" && built.App != nil {
+		built.GitHubLink.ClientID = built.App.ClientID
+	}
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).

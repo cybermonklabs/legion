@@ -1873,19 +1873,23 @@ func requireRankedBy(h *harness, pid int, rule, sizes string, lessParent uint64)
 }
 
 // requireNewRead fails unless the guard's one ended line for pid says newRead of what the reads at
-// the mark read of the processes new to the stay, just before the executable (lines.go).
+// the mark read of the processes new to the stay (lines.go).
 func requireNewRead(h *harness, pid int, newRead string) {
 	h.t.Helper()
-	requireEndedWith(h, pid, " new_read="+newRead+" executable=")
+	requireEndedWith(h, pid, " new_read="+newRead+" ")
 }
 
-// requireEndedWith fails unless the guard has one ended line for pid, and it holds fields.
+// requireEndedWith fails unless the guard has one ended line for pid, and its fields before the
+// executable, whose name may hold any text, hold fields, a space after the last of them.
 func requireEndedWith(h *harness, pid int, fields string) {
 	h.t.Helper()
 	lines := h.log.with(fmt.Sprintf("ended pid=%d ", pid))
-	if len(lines) != 1 || !strings.Contains(lines[0], fields) {
-		h.t.Fatalf("the ended lines of pid %d are %q, want one with %q; the log:\n%s", pid, lines, fields, strings.Join(h.log.all(), "\n"))
+	if len(lines) == 1 {
+		if before, _, _ := strings.Cut(lines[0], ` executable="`); strings.Contains(before+" ", fields) {
+			return
+		}
 	}
+	h.t.Fatalf("the ended lines of pid %d are %q, want one with %q; the log:\n%s", pid, lines, fields, strings.Join(h.log.all(), "\n"))
 }
 
 // requireSizeAsOfKill fails t, and lets it go on, unless kept, the sizes as of a kill (atKill or
@@ -3593,14 +3597,15 @@ type endedChoice struct {
 	lessParent  uint64
 }
 
-// endedChoices are the guard's ended lines in h's log, read as endedChoices, in order.
+// endedChoices are the guard's ended lines in h's log, read as endedChoices, in order, from the
+// fields before the executable, whose name may hold any text.
 func endedChoices(h *harness) []endedChoice {
 	h.t.Helper()
 	var out []endedChoice
 	for _, line := range h.log.with("ended ") {
 		var c endedChoice
-		fields := strings.Fields(strings.TrimPrefix(line, linePrefix+"ended "))
-		for _, field := range fields {
+		before, _, _ := strings.Cut(strings.TrimPrefix(line, linePrefix+"ended "), ` executable="`)
+		for _, field := range strings.Fields(before) {
 			key, value, _ := strings.Cut(field, "=")
 			switch key {
 			case "pid":
@@ -6588,7 +6593,10 @@ func TestMemoryGuardHourlyLine(t *testing.T) {
 // the process by the base name of its executable alone: no argument shows in any line, a token
 // among them, and neither does a control character or a character that does not print. The guard
 // starts at the mark, so no reading of a stay came before the kill and every process is new to it:
-// the line says the new tier chose pid 900, on the sizes of the reading it is sent at.
+// the line says the new tier chose pid 900, on the sizes of the reading it is sent at, no warm-up
+// set among the decision's processes and the decision's first kill. A name that holds spaces,
+// quotes and the text of the line's own fields reads back whole, and the fields before it as the
+// guard wrote them (requireKillNamesAlone).
 func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A1", 18)
 	pod := newFakePod(t)
@@ -6605,7 +6613,7 @@ func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testi
 	if got := h.log.with("started"); !slices.Equal(got, []string{started}) {
 		t.Fatalf("the start lines are %q, want %q", got, started)
 	}
-	ended := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- executable="python3.13"`,
+	ended := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- warm_up=none first=yes executable="python3.13"`,
 		1500*mib, 3600*mib, 3900*mib, 64*mib, podLimit)
 	if got := h.log.with("ended"); !slices.Equal(got, []string{ended}) {
 		t.Fatalf("the kill lines are\n%q\nwant\n%q", got, ended)
@@ -6613,7 +6621,7 @@ func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testi
 	k := h.killed()[0]
 	want := Kill{LauncherMemoryKill: shimwire.LauncherMemoryKill{Guard: h.g.ID(), Sequence: 1, PID: 900, Executable: "python3.13",
 		SizeBytes: 1500 * mib, ReadingBytes: 3600 * mib, CounterBytes: 3900 * mib, LimitBytes: podLimit, At: testStart},
-		Role: "tester", Rule: "new", Sizes: "reading"}
+		Role: "tester", Rule: "new", Sizes: "reading", WarmUp: warmUpNone, First: firstYes}
 	if k != want {
 		t.Fatalf("the report is %+v, want %+v", k, want)
 	}
@@ -6628,13 +6636,20 @@ func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testi
 			t.Fatalf("a line holds an argument, a control character or a rune that does not print: %q", line)
 		}
 	}
+	for _, name := range []string{`my tool`, `a "quoted" name`, `x" new_read=1:1 warm_up=1 first=no executable="y`} {
+		t.Run(name, func(t *testing.T) {
+			requireKillNamesAlone(t, name, newFakePod(t), fakeProcess{exe: "/opt/bin/" + name, args: []string{"tool"}}, name)
+		})
+	}
 }
 
 // requireKillNamesAlone has the guard end fp as pid 900, a child of a protected agent that holds
 // most of pod's memory, at a reading of 3600 MiB and a counter of 3900 MiB, and fails, naming
 // label, unless the kill's line and its report name the process by want alone. The line is matched
-// whole, so it holds none of fp's arguments; hidden are texts of those arguments that no other line
-// of the guard's may hold either.
+// whole, so it holds none of fp's arguments, and read back as a reader of the line reads it: its
+// fields before the first `executable="`, and its name from there to the line's last quote,
+// whatever the name holds. hidden are texts of those arguments that no other line of the guard's
+// may hold either.
 func requireKillNamesAlone(t *testing.T, label string, pod *fakePod, fp fakeProcess, want string, hidden ...string) {
 	t.Helper()
 	fp.pid, fp.ppid, fp.anon = 900, 100, 1500*mib
@@ -6644,10 +6659,16 @@ func requireKillNamesAlone(t *testing.T, label string, pod *fakePod, fp fakeProc
 	h := newHarness(t, pod, protect("tester", 100)).run()
 	defer h.stop()
 	h.requireKilled(900)
-	ended := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- executable="%s"`,
-		1500*mib, 3600*mib, 3900*mib, pod.shmem, podLimit, want)
-	if got := h.log.with("ended"); !slices.Equal(got, []string{ended}) {
+	fields := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- warm_up=none first=yes`,
+		1500*mib, 3600*mib, 3900*mib, pod.shmem, podLimit)
+	ended := fields + ` executable="` + want + `"`
+	got := h.log.with("ended")
+	if !slices.Equal(got, []string{ended}) {
 		t.Fatalf("%s: the kill lines are\n%q\nwant\n%q", label, got, ended)
+	}
+	before, name, _ := strings.Cut(got[0], ` executable="`)
+	if name = name[:strings.LastIndex(name, `"`)]; before != fields || name != want {
+		t.Fatalf("%s: the kill line reads back the fields %q and the name %q, want %q and %q", label, before, name, fields, want)
 	}
 	if k := h.killed()[0]; k.Executable != want {
 		t.Fatalf("%s: the report names %q, want %q", label, k.Executable, want)

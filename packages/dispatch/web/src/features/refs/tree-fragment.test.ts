@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-
 import type { DisplayTree } from "../../api/types";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import { firstWordedBlock, wordsOf } from "./tree-fragment";
 
 /** One run of text, with the marks it is drawn in. */
@@ -96,7 +96,7 @@ test("a chip naming a block that opens with a list reads the first item alone", 
     nameOf({
       answered: true,
       gone: false,
-      reading: { tree },
+      reading: { taskComments: WHOLE_TEXT, tree },
       ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
     })
   ).toBe("Keep the old page");

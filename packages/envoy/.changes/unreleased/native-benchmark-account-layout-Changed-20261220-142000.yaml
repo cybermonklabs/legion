@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The native load harness provisions each store through its owning account and creates the
+  presence and position reader durables for every partition before starting fan-out. Native
+  session operations use those account connections, while live subscriptions use session users.
+  Both scan and router delivery tests use the shared account layout. The benchmark integration
+  retains the listener harness, observation controls and profile endpoint without replacing the
+  current production delivery implementation.
+  The probe, listener load client and role-set handler share the deployed HTTP request type,
+  separate from the native protocol's session-free role claim.
+time: 2026-12-20T14:20:00Z
+custom:
+    Issue: INFRA-8633

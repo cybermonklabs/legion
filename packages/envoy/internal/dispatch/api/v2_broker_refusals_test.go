@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -229,13 +228,32 @@ func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 	}
 }
 
+// cipherRefgenEnv names the runfiles path of the cipher-refgen binary the Bazel target declares:
+// //packages/envoy/cmd/cipher-refgen in its data and its $(rlocationpath) here. Under Bazel the
+// test runs that binary and builds none, so a target that names none fails.
+const cipherRefgenEnv = "CIPHER_REFGEN"
+
 // readBrokerReference reads the refusals and their bodies from the model that generates the
-// broker's HTTP reference. The generator parses the broker's source without running the broker.
+// broker's HTTP reference. The generator parses the broker's source without running the broker,
+// from the repository's files (repositoryRoot): under Bazel the cipher-refgen the target declares
+// (cipherRefgenEnv) over the files its runfiles hold, and under go test the one go run builds from
+// the checkout.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
-	command := exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", filepath.Join(module, "..", ".."))
-	command.Dir = module
+	root := repositoryRoot(t)
+	var command *exec.Cmd
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		binary := os.Getenv(cipherRefgenEnv)
+		if binary == "" {
+			t.Fatalf("under Bazel this test runs the cipher-refgen its target declares, and %s names none: "+
+				"put //packages/envoy/cmd/cipher-refgen in the target's data and its $(rlocationpath) in %s",
+				cipherRefgenEnv, cipherRefgenEnv)
+		}
+		command = exec.Command(filepath.Join(srcdir, filepath.FromSlash(binary)), "--refusals", root)
+	} else {
+		command = exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", root)
+		command.Dir = filepath.Join(root, "packages", "envoy")
+	}
 	output, err := command.Output()
 	if err != nil {
 		var exit *exec.ExitError

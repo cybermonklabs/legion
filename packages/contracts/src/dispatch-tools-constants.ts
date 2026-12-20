@@ -225,9 +225,9 @@ export function uploadStoredName(name: string): string {
 /**
  * The extension that decides the type `dispatch artifact` sends an upload as, or undefined for a
  * name with none, read once from the end of the name Dispatch stores (`uploadStoredName`), in time
- * linear in its length, because the name is the writer's own argument and AskGate reads it on the
- * session's thread. A last part of the digits 0 to 9 alone is a version or a date rather than a
- * type, so it is cut and the part before it read: `rows.jsonl.1` reads as `jsonl`, `x.md.1` as `md`,
+ * linear in its length, because the name is the writer's own argument. A last part of the digits
+ * 0 to 9 alone is a version or a date rather than a type, so it is cut and the part before it
+ * read: `rows.jsonl.1` reads as `jsonl`, `x.md.1` as `md`,
  * and `Plan v1.2` as none. Any other last part is the extension when it holds only Unicode
  * letters, marks and digits, `_`, `-` and `+` (`gz` in x.tar.gz, `jsonl_`, `данные`), and at most
  * 32 of them; else the name has none: `x.`, `notes.md/`, `Dr. Smith's notes`, `notes v2. draft`.
@@ -268,9 +268,7 @@ const MARKDOWN_EXTENSION = /^(md|markdown)$/i;
  * path; and `path` for a name with no extension, sent as the path's type. Dispatch stores a
  * `text/markdown` upload as a document and any other as its bytes, so the name says the kind
  * wherever it has an extension: `--name cases.txt --path cases.md` stores a file (INFRA-4071
- * R15). Inline content goes only under a `markdown` or a `path` name (artifactProblem), and
- * AskGate reviews an upload by the same reading (`uploadIsDocument`,
- * packages/envoy-client/src/askgate-marker.ts).
+ * R15). Inline content goes only under a `markdown` or a `path` name (artifactProblem).
  */
 export function uploadTypeFrom(name: string): "markdown" | "name" | "path" {
   const extension = uploadExtensionOf(name);

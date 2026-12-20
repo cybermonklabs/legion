@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,11 +70,11 @@ const hardLimit = 1 << 20
 type world struct {
 	rig        *fanouttest.Rig
 	partitions uint32
-	// operator may ask anything of JetStream: the reads at each stream's leader, the durable
-	// fan-out never creates, and filler's removal; writer stores the test sources and filler.
-	operator, writer jetstream.JetStream
-	// leader makes the operator's reads at each stream's leader, on the operator's connection.
-	leader *bus.Client
+	// ops are the operator's connections, one to each store account, which may ask anything of its
+	// JetStream: the reads at each stream's leader, the durable fan-out never creates, and filler's
+	// removal; writer stores the test sources and filler.
+	ops    fanouttest.Operators
+	writer jetstream.JetStream
 	// heads writes contexts' heads into envoy_context_records as the catch-up service writes them,
 	// which the bucket's source stores in ENVOY_NOTIFICATIONS.
 	heads *fanouttest.Heads
@@ -82,29 +83,36 @@ type world struct {
 	cipher        *cipherStandIn
 }
 
-// startWorld starts a rig of options whose fan-out user reads through the router's durable, makes
-// fan-out's stores, envoy_context_records and its source, and the durable as provisioning does
-// (router.ConsumerConfig), and starts the stand-in of Cipher, answering project with no
+// startWorld starts a rig of options whose fan-out user reads through the router's durable and the
+// reader durables of partitions partitions, makes fan-out's stores, envoy_context_records and its
+// source, and each durable as provisioning does (router.ConsumerConfig,
+// scan.ReaderConsumerConfig), and starts the stand-in of Cipher, answering project with no
 // repository.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}})
-	operatorConn := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operatorConn, options)
-	heads := fanouttest.ContextHeads(t, operatorConn)
+	return startWorldOf(t, partitions, options, nil)
+}
+
+// startWorldOf is startWorld from placement, a case's starting state of the stores.
+func startWorldOf(t *testing.T, partitions uint32, options fanouttest.Options, placement nativeaccounts.Placement) *world {
+	t.Helper()
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}, Partitions: partitions, Placement: placement})
+	ops := rig.ConnectOperators(t, 0)
+	options.Partitions = partitions
+	fanouttest.Stores(t, ops, options)
+	heads := fanouttest.ContextHeads(t, ops)
 	w := &world{
 		rig:        rig,
 		partitions: partitions,
-		operator:   jetStream(t, operatorConn),
-		leader:     &bus.Client{Conn: operatorConn},
+		ops:        ops,
 		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		heads:      heads,
 		cipher:     startCipher(t),
 	}
-	if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, router.ConsumerConfig()); err != nil {
+	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, router.ConsumerConfig()); err != nil {
 		t.Fatalf("create the router's durable: %v", err)
 	}
-	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
@@ -146,10 +154,11 @@ func (w *world) config(holder string, settings softlimit.Settings) router.Config
 }
 
 // running is a router, an owner or an arm running on a connection of its own until the test ends,
-// it crashes or it drains.
+// it crashes or it drains; an arm's connection runs through proxy.
 type running struct {
 	what   string
 	conn   *natsgo.Conn
+	proxy  *testnats.Proxy
 	cancel context.CancelFunc
 	done   chan error
 	runs   int
@@ -251,13 +260,15 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 // stops their intervals.
 func (w *world) startArm(t *testing.T, member int, cfg router.Config) (*router.Arm, *running) {
 	t.Helper()
-	conn, _ := w.rig.ConnectFanout(t, member)
+	conn, proxy := w.rig.ConnectFanout(t, member)
 	arm, err := router.New(conn, cfg)
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}
 	t.Cleanup(func() { _ = arm.Drain(context.Background()) })
-	return arm, start(t, "the arm of "+cfg.Holder, conn, arm.Drain, arm.Run)
+	r := start(t, "the arm of "+cfg.Holder, conn, arm.Drain, arm.Run)
+	r.proxy = proxy
+	return arm, r
 }
 
 // privateProjects is the project visibility reader the owners take: every project private.
@@ -380,7 +391,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -457,7 +468,7 @@ func (w *world) awaitMarker(t *testing.T, sid, ctx string) {
 func (w *world) checkpointOf(t *testing.T, partition uint32) uint64 {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
 	}
@@ -485,7 +496,7 @@ func (w *world) awaitCheckpoint(t *testing.T, partition uint32, seq uint64) {
 // every delivery acknowledged.
 func (w *world) ackFloor(t *testing.T) uint64 {
 	t.Helper()
-	c, err := w.operator.Consumer(testnats.Context(t), bus.Stream, router.Durable())
+	c, err := w.ops.JetStream(bus.Stream).Consumer(testnats.Context(t), bus.Stream, router.Durable())
 	if err != nil {
 		t.Fatalf("read the router's durable: %v", err)
 	}
@@ -508,7 +519,7 @@ func (w *world) awaitAckFloor(t *testing.T, seq uint64) {
 // consumers is the name of each consumer stream holds, in ascending order.
 func (w *world) consumers(t *testing.T, stream string) []string {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -568,7 +579,7 @@ func (w *world) fill(t *testing.T, bytes int) {
 // sequence, since the stream refuses a purge: capacity returns.
 func (w *world) purgeFiller(t *testing.T) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), native.MailboxStream)
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}

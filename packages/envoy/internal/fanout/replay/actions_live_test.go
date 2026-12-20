@@ -40,6 +40,8 @@ var actions = map[string]row{
 	"expire":        {apply: (*replay).expire},
 	"restore":       {apply: (*replay).restore},
 	"restoreFanout": {apply: (*replay).restoreFanout},
+	// A restore of ENVOY_NOTIFICATIONS alone, which only notificationsRestore traces take.
+	"restoreNotifications": {apply: (*replay).restoreNotifications},
 	// Fan-out's processes.
 	"copyStep":            {apply: (*replay).copyStep},
 	"commitStep":          {apply: (*replay).commitStep},
@@ -64,9 +66,9 @@ var actions = map[string]row{
 }
 
 // TestEveryModelActionHasAReplayRow reads the model's actions from the pinned Quint's parse of its
-// file, and fails for each action a step of deliveryPromise or of a trace module can take that has
-// no row in actions, and for each row no such action has: a new action of the model fails it at
-// the next run of formal-models (delivery-promise).
+// file, and fails for each action a step of any module of the model can take that has no row in
+// actions, and for each row no such action has: a new action of the model fails it at the next run
+// of formal-models (delivery-promise).
 func TestEveryModelActionHasAReplayRow(t *testing.T) {
 	stepActions := modelStepActions(t)
 	var missing, stale []string

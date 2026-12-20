@@ -27,13 +27,15 @@ A timer of this module's own code that a test depends on runs on a clock the tes
   Each tick after a pass is armed only once that pass returned, so a test that sees the next tick armed on its fake knows the pass is done.
 
 - A claim whose caller's context has no deadline runs its rollback or its topic merge in `claimCleanupWindow` on the same timer clock.
-  A delete's history reconciliation (`reconcileDeleted`) runs its `bus.RequestTimeout` bound on that same timer clock.
-  `openOnScanClock` and `coldRegistry` give the registry a timer clock that nothing moves, so those bounds never end under the parallel tests' load, and a case that starts one of the loops or ends a history read gives the registry a timer clock of its own, which it moves.
+  A delete's read-back of the key's newest entry (`reconcileDeleted`, one stream message get from the leader) runs its `bus.RequestTimeout` bound on that same timer clock.
+  `openOnScanClock` and `coldRegistry` give the registry a timer clock that nothing moves, so those bounds never end under the parallel tests' load, and a case that starts one of the loops or ends that read-back gives the registry a timer clock of its own, which it moves.
 
 - A watcher a test builds fires its idle wait and its re-read through kvwatch's own seams (`kvwatch.WithAfterFunc`, `kvwatch.WithNow`), not a shortened `kvwatch.WithScanIdleTimeout`.
   The watcher's `WaitCaughtUp` barrier uses the same `WithAfterFunc` seam: a stalled interest chunk collection keeps the production `kvchunk.WriteBound` in `kvwatchtest.Waits` and fires it once the barrier has armed it, with the manifest still held.
 
 - Each stamp a verdict or a staged window reads (an interest's `UpdatedAt`, a role claim's `ClaimedAt`) comes from the clock the registry reads (`WithClock`, `Registry.now`), a fake.
+  A role claim's holder epoch comes from the registry's epoch clock (`WithEpochClock`, `Registry.epochNow`), the wall clock unless a test sets one: a raise waits for it to pass the epoch it replaces, so a registry whose `Registry.now` stands still still raises.
+  `coldRegistry` points its epoch clock at `Registry.now`, so a test that steers `Registry.now` steers its epochs too.
 
 Connections used by these tests follow [Envoy bus clients and their connections](a-go-test-that-opens-a-nats-client.md#envoy-bus-clients-and-their-connections).
 

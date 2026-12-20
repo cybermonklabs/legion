@@ -68,7 +68,7 @@ func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) s
 	harness := newListenerDeliveryHarness(t)
 	holdHarnessDeliveryBounds(t, &harness)
 	storeSessionHeartbeat(t, harness.client, holder, harness.sessionClock.Now().Add(-since))
-	if _, err := harness.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "test-machine", Role: role}); err != nil {
+	if _, _, err := harness.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	forwards := make(chan *natsgo.Msg, 4)
@@ -117,7 +117,7 @@ func (r staleHolderRig) settled(t *testing.T, role string) (exceptionReason stri
 		if err := json.Unmarshal(message.Data, &exception); err != nil {
 			t.Fatalf("decode the delivery exception envelope: %v", err)
 		}
-		var payload deliveryExceptionPayload
+		var payload listenerwire.RoleLaneException
 		if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
 			t.Fatalf("decode the delivery exception payload: %v", err)
 		}
@@ -258,10 +258,10 @@ func TestAPublishWithKeepFalseToAnUnclaimedRoleIsRefusedAndKeepsNothing(t *testi
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t))
 	// The bounds of the configuration the publish route keeps and drains on hold on a clock
 	// nothing moves, set before the route's deps copy it (publishDeps), and the route's own window
-	// and budget the same way (holdRouteBounds).
+	// and budget the same way (publishDeps holds them).
 	holdHarnessDeliveryBounds(t, &harness)
 
-	refusal, _ := publishThrough(holdRouteBounds(harness.publishDeps(t)),
+	refusal, _ := publishThrough(harness.publishDeps(t),
 		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"the sender redelivers this itself","keep":false}`)
 
 	// The answer #2395 wrote, which this sender still gets: its own queue holds the message, and

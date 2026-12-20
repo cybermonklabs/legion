@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -50,19 +51,12 @@ type handoffRig struct {
 // startGuardAtGiveUp), which keeps its own clock.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	return newHandoffRigOn(t, testnats.URL(t), liveWindow)
-}
-
-// newHandoffRigOn is newHandoffRig over a chosen NATS URL, such as a relay in front of the test
-// server, with any extra bus options appended after the rig's defaults.
-func newHandoffRigOn(t *testing.T, url string, liveWindow time.Duration, connectOptions ...bus.ConnectOption) *handoffRig {
-	t.Helper()
-	opts := append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t)}, connectOptions...)
-	client, err := bus.ConnectOwningStream([]string{url}, opts...)
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -86,7 +80,7 @@ func newHandoffRigOn(t *testing.T, url string, liveWindow time.Duration, connect
 	logger := logging.NewWithWriter("handoff-test", logs)
 	wrapped := newLegionAgentRegistry(agents)
 	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "handoff-test", logger)
 	return &handoffRig{
@@ -828,7 +822,9 @@ func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
 	registry, sessions := answeredSessionStores(t)
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that

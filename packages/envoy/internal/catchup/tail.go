@@ -2,21 +2,14 @@ package catchup
 
 import (
 	"context"
+	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// serveTail is the tail endpoint, the check a library makes on each connect and reconnect and at
-// its heartbeat. It reads the context's record in force first (contextStateOf): a context subject
-// whose record in force is a retirement is refused retired, naming that retirement's sequence, and
-// one that holds no record in force unknown, so the library registers the context again and
-// reports its gap. A registered context is answered the identity of ENVOY_MAILBOXES from its stream
-// metadata, its tail L and the service's time read just before that capture (captureTail). Before
-// the answer, the check reads by leader-routed reads the oldest data item the context owes under
-// that capture, for the oldest-owed gauge (observeOwed), and makes no reader, so a context already
-// current costs a tail comparison and those reads alone. A read that fails is answered
-// unavailable; a failed read of what the context owes is logged and changes no answer.
 func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupTailRequest) (listenerwire.CatchupTailAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTailAnswer, bool) {
 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -25,23 +18,61 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 	if !ok {
 		return refuse(badRequest())
 	}
-	captureCtx, cancel := context.WithTimeout(ctx, requestWait)
+	ctx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
-	state, err := s.contextStateOf(captureCtx, sid, cid)
-	if err == nil {
-		err = state.refusal()
+	for {
+		chain, err := s.readChain(ctx, sid)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		state, err := s.contextStateOf(ctx, sid, cid)
+		if err == nil {
+			err = state.refusal()
+		}
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		taken, err := s.captureTail(ctx, s.store)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		if request.Progress != nil {
+			if err := s.storeProgress(ctx, sid, cid, taken.identity, chain, native.ProgressReport(*request.Progress)); err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+		}
+		// Only a predecessor's copies are judged by the context's scope, so a chain of live sessions
+		// costs no read of the authority parts.
+		var scope contextScope
+		if slices.ContainsFunc(chain, func(row ChainRow) bool { return row.State != PredecessorLive }) {
+			if scope, err = s.authorityScope(ctx, state.head); err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+		}
+		in := &inheritance{sid: sid, cid: cid, identity: taken.identity, tail: taken.tail, requestID: request.RequestID, scope: scope}
+		held, err := s.predecessorMail(ctx, in, chain)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		recoveries, err := listenerwire.DecodeRecoveryChain(native.MailboxStream, taken.identity, taken.metadata)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		result := &listenerwire.CatchupTailResult{MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held)}
+		if restore, ok := recoveries.Restore(); ok {
+			result.RestoredThrough, err = native.DecodeRestoredThrough(taken.identity, taken.tail, strconv.AppendUint(nil, restore.RestoredThrough, 10))
+			if err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+		}
+		current, err := s.captureTail(ctx, s.store)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		if current.identity != taken.identity {
+			continue
+		}
+		s.observeOwed(ctx, sid, cid, request.RequestID, state, taken)
+		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Result: result}, true
 	}
-	if err != nil {
-		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
-	}
-	taken, err := s.captureTail(captureCtx)
-	if err != nil {
-		s.logger.Warn("catch-up answered a tail check unavailable", "subject", req.Subject(), "request_id", request.RequestID, "error", err)
-		return refuse(unavailableRefusal())
-	}
-	s.observeOwed(captureCtx, sid, cid, request.RequestID, state, taken)
-	return listenerwire.CatchupTailAnswer{
-		RequestID: request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at},
-	}, true
 }

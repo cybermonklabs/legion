@@ -38,17 +38,53 @@ func (s *natsStore) DeleteBody(ctx context.Context, name string) error {
 	return s.bodies.Delete(ctx, name)
 }
 
+// Publish sends msg as Delivery.Message built it: its headers already name the stream it expects,
+// so the publish adds no header Message did not count against nats-server's header block.
 func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
-	ack, err := s.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(bus.IntakeDeliveriesStream))
+	ack, err := s.js.PublishMsg(msg, nats.Context(ctx))
 	if err != nil {
 		return false, storeError(err)
 	}
 	return ack.Duplicate, nil
 }
 
+// storeError marks the store's own answers (Store): a refusal for want of room as ErrStoreFull,
+// and as ErrRefused every other error after which nothing of the write can be stored. Those are
+// the server's refusals, a JetStream API error or, for a publish, no stream answering it at all
+// (nats.ErrNoStreamResponse: js.PublishMsg's no-responders answer on every attempt), and the
+// refusals nats.go v1.55.0 makes before it writes anything (refusedBeforeSending). Every other
+// error is left unmarked, since the server may have stored the write: a timeout, a context's end,
+// nats.ErrDisconnected when a reconnect fails a waiting request, nats.ErrConnectionClosed (nats.go
+// returns it both before sending and to a request waiting on its reply), nats.ErrInvalidJSAck and
+// a write error.
 func storeError(err error) error {
-	if stores.Full(err) {
+	var refusal *nats.APIError
+	switch {
+	case stores.Full(err):
 		return errors.Join(ErrStoreFull, err)
+	case errors.As(err, &refusal), errors.Is(err, nats.ErrNoStreamResponse), refusedBeforeSending(err):
+		return errors.Join(ErrRefused, err)
 	}
 	return err
+}
+
+// refusedBeforeSending reports whether err is one of the refusals nats.go v1.55.0 makes before it
+// writes a message to the connection (Conn.publish, RequestMsgWithContext), or bodies.Put's
+// refusal of a name: none can leave anything stored.
+func refusedBeforeSending(err error) bool {
+	for _, before := range []error{
+		nats.ErrMaxPayload,           // the message is above the server's max_payload
+		nats.ErrReconnectBufExceeded, // reconnecting, with no room to buffer it
+		nats.ErrConnectionDraining,
+		nats.ErrBadSubject,
+		nats.ErrHeadersNotSupported,
+		nats.ErrInvalidConnection,
+		nats.ErrInvalidMsg,
+		bodies.ErrName,
+	} {
+		if errors.Is(err, before) {
+			return true
+		}
+	}
+	return false
 }

@@ -1,49 +1,122 @@
-// Package nativeaccounts renders the native path's two accounts as a hub lays them out, with the
-// grants of the users a test cluster and the load harness give them: catch-up's, the daemons',
-// the operator's, a writer's and each session's (Accounts), fan-out's storage user's (FanoutGrant)
-// and a role-service stand-in's (RoleServiceGrant). It imports no testing, so a test helper and a
-// program render the same configuration from one definition.
+// Package nativeaccounts renders the account layout of INFRA-7053 v63 that fan-out's test rig and
+// the load harness run on: each store in its store account, fan-out's users alone in a
+// JetStream-disabled serving account, and every crossing between them a same-name import of the
+// rig's copy of INFRA-7057's layout declaration (Crossings). It imports no testing, so a test
+// helper and a program render the same configuration from one definition.
 package nativeaccounts
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/router"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The two accounts of the native path: a session reaches the store account only through what
-// that account exports, so a reply a session aims at a store's subject lands in the session
-// account, where no store is.
+// CopiedLayout names the layout declaration whose crossings Crossings copies.
+const CopiedLayout = "INFRA-7057 spec v24"
+
+// The store accounts, each with JetStream, holding the stores AccountOf places in it and one
+// operator user that may do anything there. No import carries one store account's operations into
+// another.
 const (
-	// StoreAccount has JetStream and holds every store and every trusted user: the catch-up
-	// service's answering and storage users, each daemon, the operator and the writer.
-	StoreAccount = "STORE"
-	// SessionAccount has JetStream disabled and holds every session user.
+	MailboxesAccount     = "MAILBOXES"
+	NotificationsAccount = "NOTIFICATIONS"
+	PresenceAccount      = "PRESENCE"
+	StoreAccount         = "STORE"
+)
+
+// StoreAccounts are the store accounts, in the order Accounts renders them.
+var StoreAccounts = []string{MailboxesAccount, NotificationsAccount, PresenceAccount, StoreAccount}
+
+// The serving accounts, each with JetStream disabled, whose users reach the stores only through
+// their account's imports.
+const (
+	// FanoutAccount holds fan-out's users and no other identity.
+	FanoutAccount = "FANOUT"
+	// RoleAccount holds the role-service stand-in.
+	RoleAccount = "ROLE"
+	// ServingAccount holds the writer, which stands in for the services that store notifications,
+	// context records, presence and positions.
+	ServingAccount = "SERVING"
+	// SessionAccount holds the session users.
 	SessionAccount = "SESSION"
 )
 
-// The reply families of the store account's users.
+// placement is the store account of each stream that sits outside StoreAccount.
+var placement = map[string]string{
+	native.MailboxStream:          MailboxesAccount,
+	bus.Stream:                    NotificationsAccount,
+	"KV_" + native.PresenceBucket: PresenceAccount,
+	// envoy_context_records sits beside ENVOY_NOTIFICATIONS, whose source stores its heads, until a
+	// case moves it to StoreAccount (Placement).
+	"KV_" + native.ContextRecordsBucket: NotificationsAccount,
+}
+
+// AccountOf is the store account that holds stream: ENVOY_MAILBOXES in MailboxesAccount,
+// ENVOY_NOTIFICATIONS and envoy_context_records in NotificationsAccount, envoy_presence in
+// PresenceAccount, and every other store in StoreAccount.
+func AccountOf(stream string) string {
+	if account, ok := placement[stream]; ok {
+		return account
+	}
+	return StoreAccount
+}
+
+// Placement is a case's starting state of the stores: the store account of each stream it places
+// in another account than AccountOf names, by stream.
+type Placement map[string]string
+
+// Of is the store account that holds stream under p.
+func (p Placement) Of(stream string) string {
+	if account, ok := p[stream]; ok {
+		return account
+	}
+	return AccountOf(stream)
+}
+
+// ContextSourceAPIPrefix is the external API prefix under which the account that holds
+// ENVOY_NOTIFICATIONS reaches the JetStream API of the account that holds envoy_context_records,
+// where a case places them in two accounts, and ContextSourceDeliveries the deliver subjects of the
+// bucket's source consumers, each envoy.context.heads.<epoch>, which cross with it.
 const (
-	// ImportReplies is where nats-server sends the answer to a request that crossed a service
-	// import: it gives the request a reply subject under the importing account's reply prefix, _R_.,
-	// in the exporting account, so the answering user answers an imported request there.
-	ImportReplies = "_R_.>"
-	// EnvoyInboxes holds each direct store-account caller's own reply prefix,
-	// _INBOX_envoy.<kind>.<identity> (native.DaemonReplyPrefix for a daemon), where the answering
-	// user answers a direct request.
-	EnvoyInboxes = "_INBOX_envoy.>"
-	// JetStreamInboxes is nats.go's own inbox family, where JetStream answers a store-account
-	// client that sets no inbox prefix of its own.
-	JetStreamInboxes = "_INBOX.>"
+	ContextSourceAPIPrefix  = "JS.store.API"
+	ContextSourceDeliveries = "envoy.context.heads.>"
 )
+
+// PublicWakeLane is the public wake lane of every project, notifications.legion.<token>.wake, and
+// PrivateWakeLane its private one, private.<project>.notifications.legion.<token>.wake
+// (listenerwire.ProjectWakeSubject), which the provisioning table's row of ENVOY_NOTIFICATIONS
+// captures; fan-out publishes a project's wake on the lane its visibility names, and on no other
+// wake subject.
+var (
+	PublicWakeLane  = contracts.LegionWakeSubject("*")
+	PrivateWakeLane = "private.*." + PublicWakeLane
+)
+
+// NotificationsSubjects are ENVOY_NOTIFICATIONS' subjects as the provisioning table's row declares
+// them: internal/bus's (bus.StreamCarriedSubjects), with the native control families (the copy
+// fences, the context heads, the retirement requests, the authority and dead-letter records and
+// the agent-input cut) and the private wake lane.
+func NotificationsSubjects() []string {
+	return append(bus.StreamCarriedSubjects(),
+		native.CopyFencePrefix+">",
+		native.ContextPrefix+">",
+		native.RetirePrefix+">",
+		native.AuthorityRecordPrefix+">",
+		native.AuthorityPassSubject,
+		native.DeadLetterPrefix+">",
+		native.AgentInputCutSubject,
+		PrivateWakeLane,
+	)
+}
 
 // FanoutInboxPrefix is the inbox prefix of fan-out's storage connections (router.InboxPrefix):
 // every answer to one, JetStream's and a route request's, comes under it, the one reply family
@@ -51,197 +124,476 @@ const (
 const FanoutInboxPrefix = router.InboxPrefix
 
 // fanoutRoutes are the router arm's route requests (router.RouteFamily), which a router publishes
-// and a partition owner subscribes to, and a new owner's tail request, which an owner publishes
-// and the router subscribes to, all as the storage user.
+// and a partition owner subscribes to, as fan-out's user, inside FanoutAccount.
 const fanoutRoutes = router.RouteFamily
+
+// ReaderBuckets are the buckets each partition's owner reads through a reader durable of its own
+// (scan.ReaderDurable), which provisioning makes and fan-out never creates.
+var ReaderBuckets = []string{native.PresenceBucket, native.PositionsBucket}
 
 // jetStreamAPI is the prefix of every subject of JetStream's API.
 const jetStreamAPI = "$JS.API."
 
-// PrivateWakeLane is the private wake lane of every project,
-// private.<project>.notifications.legion.<token>.wake (listenerwire.ProjectWakeSubject), which the
-// provisioning table's row of ENVOY_NOTIFICATIONS captures and fan-out publishes a private
-// project's wake on.
-var PrivateWakeLane = "private.*." + contracts.LegionWakeSubject("*")
+// jetStreamInboxes is nats.go's own inbox family, where a client that sets no inbox prefix of its
+// own takes its answers.
+const jetStreamInboxes = "_INBOX.>"
 
-// Layout is the users of the two accounts, each by its public nkey.
+// Answers is how a service export answers a request that crossed its import.
+type Answers int
+
+const (
+	// OneAnswer is nats-server's singleton response type: the import carries one answer back and
+	// then forgets the request's reply.
+	OneAnswer Answers = iota
+	// Streamed is nats-server's stream response type: the import carries every answer back until
+	// its response threshold, as a pull's batch of messages needs.
+	Streamed
+)
+
+// Crossing is one import of a store account's subject into a serving account, under the same
+// name in both.
+type Crossing struct {
+	// Into is the importing account; From is the store account that exports Subject.
+	Into, From string
+	Subject    string
+	// To is the subject Into imports Subject under, where it is not Subject itself.
+	To string
+	// Answers is how the service export answers, for a service import.
+	Answers Answers
+	// Delivered marks a stream import: the store account's own messages on Subject, such as a
+	// republish, are delivered into Into. A crossing without it is a service import, whose
+	// requests Into's users publish and whose answers come back to them.
+	Delivered bool
+	// Addition marks a crossing CopiedLayout does not declare, which the next version of that
+	// declaration commits to.
+	Addition bool
+	// Ungranted marks an import no user of Into may publish: jetStreamInfo.
+	Ungranted bool
+	// Case marks a crossing between two store accounts that a case's Placement adds: the source of
+	// envoy_context_records into ENVOY_NOTIFICATIONS across accounts (contextSource).
+	Case bool
+}
+
+// jetStreamInfo is JetStream's account information request, $JS.API.INFO, which each serving
+// account whose users ask JetStream anything imports from NotificationsAccount, in the form of
+// INFRA-7057 spec v26, and none of whose users may publish. nats-server v2.15.4 gives an account
+// with JetStream disabled a service import of every subject of JetStream's API from the system
+// account, $JS.API.>, unless one of the account's own imports covers $JS.API.INFO
+// (enableJetStreamInfoServiceImportOnly and serviceImportShadowed, server/jetstream.go and
+// server/accounts.go); that import answers each request of the API the account's narrower imports
+// also carry, 503 "JetStream not enabled for account", ahead of the store account's answer.
+const jetStreamInfo = jetStreamAPI + "INFO"
+
+// Crossings is the rig's copy of the crossings of CopiedLayout's account-layout declaration
+// ("Account graph" and "Candidate allocation and concrete crossing limits"), with each store in the
+// account placement names, for fan-out reading through durables, each by its canonical name, of
+// ENVOY_NOTIFICATIONS and through the reader durables of partitions partitions, and fanoutAccount
+// holding fan-out's users:
+//
+//   - fan-out's (fanoutCrossings), from the account that holds each store, and jetStreamInfo;
+//   - the role-service stand-in's role mailbox copies and sender notices, into RoleAccount, and,
+//     an Addition, its read of each partition's checkpoint in envoy_fanout, checkpoint.<partition>,
+//     where it reads the lowest held source, and jetStreamInfo;
+//   - the writer's publishes into every store it stands in for, into ServingAccount: each subject
+//     of ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, and the keys of envoy_context_records,
+//     envoy_presence, envoy_session_positions and envoy_transfers;
+//   - into SessionAccount, each session's sends on its direct subjects, and the live subjects
+//     ENVOY_MAILBOXES republishes each session copy on, delivered;
+//   - and, where placement puts envoy_context_records outside ENVOY_NOTIFICATIONS' account, the
+//     Case crossings of the bucket's source (contextSource).
+//
+// Every publish and request whose answer comes back crosses as a service import; no stream export
+// carries a write into a store account.
+func Crossings(fanoutAccount string, durables []string, partitions uint32, placement Placement) []Crossing {
+	state := "KV_" + topology.FanoutStateBucket
+	crossings := fanoutCrossings(fanoutAccount, durables, partitions, placement)
+	crossings = append(crossings,
+		Crossing{Into: fanoutAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
+		Crossing{Into: RoleAccount, From: placement.Of(native.MailboxStream), Subject: native.RoleMailboxPrefix + ">"},
+		Crossing{Into: RoleAccount, From: placement.Of(bus.Stream), Subject: bus.KeptTopicPrefix + "session.>"},
+		Crossing{Into: RoleAccount, From: placement.Of(state), Subject: jetStreamAPI + "DIRECT.GET." + state + ".$KV." + topology.FanoutStateBucket + ".checkpoint.*", Addition: true},
+		Crossing{Into: RoleAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
+	)
+	for _, subject := range NotificationsSubjects() {
+		crossings = append(crossings, Crossing{Into: ServingAccount, From: placement.Of(bus.Stream), Subject: subject})
+	}
+	for _, subject := range topology.MailboxFixedSettings().Stream.Subjects {
+		crossings = append(crossings, Crossing{Into: ServingAccount, From: placement.Of(native.MailboxStream), Subject: subject})
+	}
+	for _, bucket := range []string{native.ContextRecordsBucket, native.PresenceBucket, native.PositionsBucket, native.TransfersBucket} {
+		crossings = append(crossings, Crossing{Into: ServingAccount, From: placement.Of("KV_" + bucket), Subject: "$KV." + bucket + ".>"})
+	}
+	crossings = append(crossings,
+		Crossing{Into: SessionAccount, From: placement.Of(bus.Stream), Subject: contracts.AgentTopicPrefix + ">"},
+		Crossing{Into: SessionAccount, From: placement.Of(native.MailboxStream), Subject: native.SessionLivePrefix + ">", Delivered: true},
+	)
+	return append(crossings, contextSource(placement)...)
+}
+
+// contextSource are the Case crossings of ENVOY_NOTIFICATIONS' source of envoy_context_records
+// where placement puts the two in different accounts, none otherwise: the bucket's account's
+// JetStream API, which the source's consumer and its flow control are reached through, under
+// ContextSourceAPIPrefix, and the deliveries of the source's consumers, ContextSourceDeliveries.
+func contextSource(placement Placement) []Crossing {
+	notifications, records := placement.Of(bus.Stream), placement.Of("KV_"+native.ContextRecordsBucket)
+	if notifications == records {
+		return nil
+	}
+	return []Crossing{
+		{Into: notifications, From: records, Subject: jetStreamAPI + ">", To: ContextSourceAPIPrefix + ".>", Case: true},
+		{Into: notifications, From: records, Subject: ContextSourceDeliveries, Delivered: true, Case: true},
+	}
+}
+
+// fanoutCrossings are fan-out's crossings into fanoutAccount, each the least its writes and reads
+// need:
+//
+//   - session copies and markers, and mailbox fences, into ENVOY_MAILBOXES, and copy fences,
+//     retirement requests, authority changes and pass records into ENVOY_NOTIFICATIONS;
+//   - the information and the stored-message reads a stream's leader answers, of both streams;
+//   - the information and next-message requests of each of its durables, whose batches stream
+//     back, and their acknowledgements, in both of nats-server's acknowledgement subject forms;
+//   - the stored-message reads of envoy_context_records' stream at its leader, by which the
+//     head-record adapter reads a context's authority parts and topic texts, the stream's
+//     information, and the conditional writes of its head keys, which fan-out makes for a
+//     registration's confirmation alone;
+//   - its reads of envoy_presence and envoy_session_positions (readerCrossings);
+//   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
+//     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
+//     information, and the direct gets and information of envoy_private_projects;
+//   - and, each an Addition: deletes of single messages of both streams, by sequence, for the fence
+//     versions it replaces; and a project's wake on its public lane, PublicWakeLane, and on its
+//     private one, PrivateWakeLane. No crossing carries its publish to the shared wake lane,
+//     bus.LegionWakeTopic.
+func fanoutCrossings(into string, durables []string, partitions uint32, placement Placement) []Crossing {
+	notifications, mailboxes := bus.Stream, native.MailboxStream
+	contextRecords := "KV_" + native.ContextRecordsBucket
+	state := "KV_" + topology.FanoutStateBucket
+	liveness := "KV_" + topology.FanoutLivenessBucket
+	privateProjects := "KV_" + bus.PrivateProjectsBucket
+	from := func(stream string, answers Answers, subjects ...string) []Crossing {
+		out := make([]Crossing, len(subjects))
+		for i, subject := range subjects {
+			out[i] = Crossing{Into: into, From: placement.Of(stream), Subject: subject, Answers: answers}
+		}
+		return out
+	}
+	added := func(crossings []Crossing) []Crossing {
+		for i := range crossings {
+			crossings[i].Addition = true
+		}
+		return crossings
+	}
+	crossings := slices.Concat(
+		from(mailboxes, OneAnswer,
+			native.SessionMailboxPrefix+">",
+			native.MailboxFencePrefix+">",
+			jetStreamAPI+"STREAM.INFO."+mailboxes,
+			jetStreamAPI+"STREAM.MSG.GET."+mailboxes,
+		),
+		from(notifications, OneAnswer,
+			native.CopyFencePrefix+">",
+			native.RetirePrefix+">",
+			native.AuthorityRecordPrefix+">",
+			native.AuthorityPassSubject,
+			jetStreamAPI+"STREAM.INFO."+notifications,
+			jetStreamAPI+"STREAM.MSG.GET."+notifications,
+		),
+		added(from(mailboxes, OneAnswer, jetStreamAPI+"STREAM.MSG.DELETE."+mailboxes)),
+		added(from(notifications, OneAnswer,
+			jetStreamAPI+"STREAM.MSG.DELETE."+notifications,
+			PublicWakeLane,
+			PrivateWakeLane,
+		)),
+		from(contextRecords, OneAnswer,
+			jetStreamAPI+"STREAM.MSG.GET."+contextRecords,
+			jetStreamAPI+"STREAM.INFO."+contextRecords,
+			"$KV."+native.ContextRecordsBucket+"."+native.ContextHeadKeyToken+".>",
+		),
+	)
+	for _, durable := range durables {
+		crossings = slices.Concat(crossings,
+			from(notifications, OneAnswer, jetStreamAPI+"CONSUMER.INFO."+notifications+"."+durable),
+			from(notifications, Streamed, jetStreamAPI+"CONSUMER.MSG.NEXT."+notifications+"."+durable),
+			// nats-server's acknowledgement subject, $JS.ACK.<stream>.<consumer>.…, and the form its
+			// ack format v2 feature flag turns on, which puts the domain and the account's hash first.
+			from(notifications, OneAnswer,
+				"$JS.ACK."+notifications+"."+durable+".>",
+				"$JS.ACK.*.*."+notifications+"."+durable+".>",
+			),
+		)
+	}
+	crossings = append(crossings, readerCrossings(into, partitions, placement)...)
+	return slices.Concat(crossings,
+		from(state, OneAnswer,
+			"$KV."+topology.FanoutStateBucket+".>",
+			jetStreamAPI+"DIRECT.GET."+state,
+			jetStreamAPI+"DIRECT.GET."+state+".>",
+			jetStreamAPI+"STREAM.INFO."+state,
+			jetStreamAPI+"STREAM.MSG.GET."+state,
+		),
+		from(liveness, OneAnswer,
+			"$KV."+topology.FanoutLivenessBucket+".>",
+			jetStreamAPI+"DIRECT.GET."+liveness,
+			jetStreamAPI+"DIRECT.GET."+liveness+".>",
+			jetStreamAPI+"STREAM.INFO."+liveness,
+		),
+		from(privateProjects, OneAnswer,
+			jetStreamAPI+"DIRECT.GET."+privateProjects,
+			jetStreamAPI+"DIRECT.GET."+privateProjects+".>",
+			jetStreamAPI+"STREAM.INFO."+privateProjects,
+		),
+	)
+}
+
+// readerCrossings are fan-out's reads of envoy_presence and envoy_session_positions through the
+// reader durable of each partition below partitions (scan.ReaderDurable), from the account that
+// holds each bucket: the bucket stream's information, each durable's pulls, whose batches stream
+// back, and, each an Addition, its information and its resets. Its durables take no
+// acknowledgement, so no acknowledgement subject crosses, and fan-out creates none of them, so no
+// consumer create does.
+func readerCrossings(into string, partitions uint32, placement Placement) []Crossing {
+	var out []Crossing
+	for _, bucket := range ReaderBuckets {
+		stream := "KV_" + bucket
+		from := placement.Of(stream)
+		out = append(out, Crossing{Into: into, From: from, Subject: jetStreamAPI + "STREAM.INFO." + stream})
+		for p := range partitions {
+			durable := stream + "." + scan.ReaderDurable(bucket, p)
+			out = append(out,
+				Crossing{Into: into, From: from, Subject: jetStreamAPI + "CONSUMER.INFO." + durable, Addition: true},
+				Crossing{Into: into, From: from, Subject: jetStreamAPI + "CONSUMER.MSG.NEXT." + durable, Answers: Streamed},
+				Crossing{Into: into, From: from, Subject: jetStreamAPI + "CONSUMER.RESET." + durable, Addition: true},
+			)
+		}
+	}
+	return out
+}
+
+// subjects are the subjects of crossings into account that its users may publish.
+func subjects(crossings []Crossing, account string) []string {
+	var out []string
+	for _, c := range crossings {
+		if c.Into == account && !c.Ungranted {
+			out = append(out, c.Subject)
+		}
+	}
+	return out
+}
+
+// FanoutGrant is the grant of each of fan-out's users, reading through durables of
+// ENVOY_NOTIFICATIONS and the reader durables of partitions partitions: it publishes each subject of
+// its crossings (fanoutCrossings) and the router arm's route requests and their answers, under
+// FanoutInboxPrefix, which stay inside its account, and subscribes to its own inbox prefix and to
+// the route requests.
+func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
+	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount), fanoutRoutes, FanoutInboxPrefix+".>")
+	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes}
+}
+
+// RoleServiceGrant is the role-service stand-in's grant: it publishes role mailbox copies and
+// sender notices, the role service's writes fan-out reads or must leave alone, and takes their
+// acknowledgements on nats.go's own inbox.
+func RoleServiceGrant() (publish, subscribe []string) {
+	return subjects(Crossings(FanoutAccount, nil, 0, nil), RoleAccount), []string{jetStreamInboxes}
+}
+
+// WriterGrant is the writer's grant: it publishes into every store it stands in for (Crossings)
+// and takes the acknowledgements on nats.go's own inbox.
+func WriterGrant() (publish, subscribe []string) {
+	return subjects(Crossings(FanoutAccount, nil, 0, nil), ServingAccount), []string{jetStreamInboxes}
+}
+
+// Layout is the users of the accounts, each by its public nkey.
 type Layout struct {
-	// ResponseThreshold is the response threshold of each service export the session account
-	// imports: the setting each export of listenerwire.CatchupSessionExports names
-	// (listenerwire.CatchupResponseThresholdSetting).
-	ResponseThreshold time.Duration
-	// Answerer is the catch-up service's answering user: it publishes only answers, on
-	// ImportReplies and EnvoyInboxes, and subscribes only to the catch-up endpoints and the NATS
-	// Services discovery subjects ($SRV.>).
-	Answerer string
-	// Storage is the catch-up service's storage user, which reads and writes the stores: it
-	// publishes the live subjects, the queue subjects of topology.CatchupRequestsStream with the
-	// acknowledgements of its durable, the context and dead-letter records, the dead-letter notice
-	// on a sender's direct subject, and JetStream's API and KV subjects, and subscribes to
-	// JetStream's answers and under notifications.: a stored read's event-driven wait subscribes
-	// the one subject it reads, never a wildcard, so a publish there tells it to read the store
-	// again.
-	Storage string
-	// Operator may publish and subscribe to anything: the one store-account user that may
-	// subscribe to ImportReplies or >.
-	Operator string
-	// Writer is the writer of stored state: it publishes into every store, ENVOY_NOTIFICATIONS and
-	// ENVOY_MAILBOXES under notifications., the queue subjects and the KV subjects, and to
-	// JetStream's API, and subscribes only to JetStream's answers.
+	// FanoutAccount is the account fan-out's users sit in: FanoutAccount, which Accounts declares
+	// with JetStream disabled and no other user. Accounts refuses a layout that names a store
+	// account or another serving account.
+	FanoutAccount string
+	// Durables are the names of fan-out's durables on ENVOY_NOTIFICATIONS, by their canonical
+	// names: a scan arm's one for each partition, or the router's one.
+	Durables []string
+	// Partitions is the partition count whose reader durables of envoy_presence and
+	// envoy_session_positions fan-out reads through (readerCrossings).
+	Partitions uint32
+	// Fanout are fan-out's users, each held to FanoutGrant.
+	Fanout []string
+	// RoleService is the role-service stand-in, held to RoleServiceGrant, or "" for none.
+	RoleService string
+	// Writer is the writer, held to WriterGrant.
 	Writer string
-	// Ready may only ask JetStream for the account's information.
+	// Operators are the operator users, one for each of StoreAccounts, by account: each may
+	// publish and subscribe to anything in its own account.
+	Operators map[string]string
+	// Ready may only ask JetStream for StoreAccount's information: the user a check that every
+	// server's JetStream answers connects as.
 	Ready string
-	// Daemons are the daemon users, each publishing only its trusted read
-	// (native.DaemonReadSubject) and subscribing only to its reply prefix
-	// (native.DaemonReplyPrefix).
-	Daemons []Daemon
-	// Sessions are the session users of the session account, each publishing only its own
-	// requests under each export (envoy.catchup.v1.*.session.<sid>.>) and subscribing only to its
-	// own live subjects and its own reply prefixes.
+	// Sessions are the session users, each publishing only its own direct subjects
+	// (contracts.AgentSubject) and subscribing only to its own live subjects and its own reply
+	// prefixes (native.SessionLivePrefix and native.SessionInboxPrefix, then <sid>.>).
 	Sessions []Session
-	// StoreUsers are further users of the store account, each held to exactly its grant.
-	StoreUsers []User
+	// Placement is the case's starting state of the stores, nil for AccountOf's.
+	Placement Placement
 }
 
-// Daemon is a daemon user of the store account: the Legion project token it reads for, and its
-// public nkey.
-type Daemon struct {
-	Token, NKey string
-}
-
-// Session is a session user of the session account: its session id and public nkey.
+// Session is a session user of SessionAccount: its session id and public nkey.
 type Session struct {
 	ID, NKey string
 }
 
-// User is a store-account user held to exactly its grant: Publish and Subscribe are the only
-// subjects it may publish and subscribe to.
-type User struct {
-	NKey               string
-	Publish, Subscribe []string
+// account is one account of a rendered layout.
+type account struct {
+	name             string
+	jetStream        bool
+	users            []string
+	exports, imports []string
+	// otherUsers is set once the account holds a user that is none of fan-out's.
+	otherUsers bool
 }
 
-// Accounts is the accounts block of layout:
-//
-//   - StoreAccount, with JetStream, holds the store users, the daemon users and the further users
-//     of layout. No user of it but the operator, and a further user whose grant names them, may
-//     subscribe to ImportReplies or >. It exports each subject of
-//     listenerwire.CatchupSessionExports as a service whose response threshold is
-//     layout.ResponseThreshold, and the live subjects (native.SessionLivePrefix) as a stream.
-//   - SessionAccount, with JetStream disabled, holds the session users. It imports each export
-//     as a same-name wildcard service import, its local subject (to) the export's own, and the
-//     live subjects as a stream.
-//
-// Each user authenticates with its nkey.
-func Accounts(layout Layout) (string, error) {
-	if layout.ResponseThreshold <= 0 {
-		return "", fmt.Errorf("nativeaccounts: the response threshold is a duration above 0, not %v", layout.ResponseThreshold)
-	}
-	for _, key := range []struct{ name, nkey string }{
-		{"answerer", layout.Answerer}, {"storage", layout.Storage}, {"operator", layout.Operator},
-		{"writer", layout.Writer}, {"ready", layout.Ready},
-	} {
-		if key.nkey == "" {
-			return "", fmt.Errorf("nativeaccounts: the %s user names no nkey", key.name)
-		}
-	}
-	live := native.SessionLivePrefix + ">"
-	var exports, imports, sessionRequests []string
-	for _, export := range listenerwire.CatchupSessionExports {
-		if export.ResponseThresholdSetting != listenerwire.CatchupResponseThresholdSetting {
-			return "", fmt.Errorf("nativeaccounts: the session export %s takes its response threshold from %s, which a layout is not given", export.Subject, export.ResponseThresholdSetting)
-		}
-		under, ok := strings.CutSuffix(export.Subject, ">")
-		if !ok {
-			return "", fmt.Errorf("nativeaccounts: the session export %s does not end in >, so it names no subjects under a session id", export.Subject)
-		}
-		exports = append(exports, fmt.Sprintf("{ service: %q, response_threshold: %q }", export.Subject, layout.ResponseThreshold.String()))
-		imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", StoreAccount, export.Subject, export.Subject))
-		sessionRequests = append(sessionRequests, under)
-	}
-	exports = append(exports, fmt.Sprintf("{ stream: %q }", live))
-	imports = append(imports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", StoreAccount, live))
+// ErrFanoutWithJetStream is wrapped by Accounts' refusal of a layout that puts fan-out's users in
+// an account with JetStream, where a client may have JetStream store an answer on a captured
+// subject.
+var ErrFanoutWithJetStream = errors.New("nativeaccounts: fan-out's users sit in an account with JetStream")
 
-	store := []string{
-		UserEntry(layout.Answerer,
-			[]string{ImportReplies, EnvoyInboxes},
-			[]string{native.CatchupPrefix + ">", "$SRV.>"}),
-		UserEntry(layout.Storage,
-			[]string{
-				live,
-				topology.CatchupRequestsSubjects,
-				// The acknowledgements of the queue's durable, in nats-server's subject form
-				// $JS.ACK.<stream>.<consumer>.… and in the form its ack format v2 feature flag turns
-				// on (FeatureFlagJsAckFormatV2, server/consumer.go in v2.15.1), which puts the domain
-				// and the account's hash first.
-				"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
-				"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
-				native.ContextPrefix + ">",
-				native.DeadLetterPrefix + ">",
-				// The dead-letter notice goes to the sender's direct subject,
-				// notifications.agent.<project>.<sender sid>.
-				contracts.AgentSubject("*", "*"),
-				"$JS.API.>",
-				"$KV.>",
-			},
-			[]string{JetStreamInboxes, "notifications.>"}),
-		fmt.Sprintf("{ nkey: %q }", layout.Operator),
-		UserEntry(layout.Writer,
-			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},
-			[]string{JetStreamInboxes}),
-		UserEntry(layout.Ready, []string{"$JS.API.INFO"}, []string{JetStreamInboxes}),
+// Accounts is the accounts block of layout: each of StoreAccounts with JetStream, holding its
+// operator, StoreAccount also the ready user, and each serving account with JetStream disabled
+// holding its users, fan-out's in layout.FanoutAccount alone. The accounts cross only through
+// Crossings: each store account exports each subject a serving account imports from it, to those
+// importers alone, and each serving account imports it under its own name. It refuses a layout
+// whose fan-out account has JetStream (ErrFanoutWithJetStream) or holds another identity.
+func Accounts(layout Layout) (string, error) {
+	if len(layout.Fanout) == 0 {
+		return "", errors.New("nativeaccounts: a layout names no fan-out user")
 	}
-	for _, daemon := range layout.Daemons {
-		read, err := native.DaemonReadSubject(daemon.Token)
-		if err != nil {
-			return "", fmt.Errorf("nativeaccounts: a daemon: %w", err)
-		}
-		prefix, err := native.DaemonReplyPrefix(daemon.Token)
-		if err != nil {
-			return "", fmt.Errorf("nativeaccounts: a daemon: %w", err)
-		}
-		store = append(store, UserEntry(daemon.NKey, []string{read}, []string{prefix + ".>"}))
+	if layout.Writer == "" || layout.Ready == "" {
+		return "", errors.New("nativeaccounts: a layout's writer and ready users each need an nkey")
 	}
-	for _, user := range layout.StoreUsers {
-		if user.NKey == "" {
-			return "", errors.New("nativeaccounts: a store user names no nkey")
-		}
-		store = append(store, UserEntry(user.NKey, user.Publish, user.Subscribe))
+	accounts := map[string]*account{}
+	var order []string
+	add := func(name string, jetStream bool) *account {
+		a := &account{name: name, jetStream: jetStream}
+		accounts[name] = a
+		order = append(order, name)
+		return a
 	}
-	var sessions []string
+	for _, name := range StoreAccounts {
+		a := add(name, true)
+		operator := layout.Operators[name]
+		if operator == "" {
+			return "", fmt.Errorf("nativeaccounts: a layout names no operator of %s", name)
+		}
+		a.users = append(a.users, fmt.Sprintf("{ nkey: %q }", operator))
+		a.otherUsers = true
+	}
+	accounts[StoreAccount].users = append(accounts[StoreAccount].users,
+		UserEntry(layout.Ready, []string{jetStreamAPI + "INFO"}, []string{jetStreamInboxes}))
+	for _, name := range []string{RoleAccount, ServingAccount, SessionAccount} {
+		add(name, false)
+	}
+	fanout, ok := accounts[layout.FanoutAccount]
+	switch {
+	case !ok:
+		fanout = add(layout.FanoutAccount, false)
+	case fanout.jetStream:
+		return "", fmt.Errorf("%w: %s has JetStream; fan-out sits alone in a serving account with JetStream disabled", ErrFanoutWithJetStream, layout.FanoutAccount)
+	}
+	publish, subscribe := FanoutGrant(layout.Durables, layout.Partitions)
+	for _, nkey := range layout.Fanout {
+		fanout.users = append(fanout.users, UserEntry(nkey, publish, subscribe))
+	}
+	place := func(name, nkey string, publish, subscribe []string) {
+		a := accounts[name]
+		a.users = append(a.users, UserEntry(nkey, publish, subscribe))
+		a.otherUsers = true
+	}
+	if layout.RoleService != "" {
+		publish, subscribe := RoleServiceGrant()
+		place(RoleAccount, layout.RoleService, publish, subscribe)
+	}
+	writerPublish, writerSubscribe := WriterGrant()
+	place(ServingAccount, layout.Writer, writerPublish, writerSubscribe)
 	for _, session := range layout.Sessions {
 		if !native.ValidNativeSessionID(session.ID) {
 			return "", fmt.Errorf("nativeaccounts: %q is not a session id of the native path", session.ID)
 		}
-		publish := make([]string, len(sessionRequests))
-		for i, under := range sessionRequests {
-			publish[i] = under + session.ID + ".>"
-		}
-		sessions = append(sessions, UserEntry(session.NKey, publish,
-			[]string{native.SessionLivePrefix + session.ID + ".>", native.SessionInboxPrefix + session.ID + ".>"}))
+		place(SessionAccount, session.NKey, []string{contracts.AgentSubject("*", session.ID)},
+			[]string{native.SessionLivePrefix + session.ID + ".>", native.SessionInboxPrefix + session.ID + ".>"})
 	}
-	return fmt.Sprintf(`accounts {
-  %q {
-    jetstream: enabled
-    users = [
-      %s
-    ]
-    exports: [
-      %s
-    ]
-  }
-  %q {
-    jetstream: disabled
-    users = [
-      %s
-    ]
-    imports: [
-      %s
-    ]
-  }
+	if fanout.otherUsers {
+		return "", fmt.Errorf("nativeaccounts: fan-out's account %s holds another identity; fan-out's users sit there alone", fanout.name)
+	}
+
+	if err := cross(accounts, Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement)); err != nil {
+		return "", err
+	}
+	var block strings.Builder
+	block.WriteString("accounts {\n")
+	for _, name := range order {
+		a := accounts[name]
+		jetStream := "disabled"
+		if a.jetStream {
+			jetStream = "enabled"
+		}
+		fmt.Fprintf(&block, "  %q {\n    jetstream: %s\n    users = [\n      %s\n    ]\n", a.name, jetStream, strings.Join(a.users, "\n      "))
+		for _, section := range []struct {
+			name  string
+			items []string
+		}{{"exports", a.exports}, {"imports", a.imports}} {
+			if len(section.items) > 0 {
+				fmt.Fprintf(&block, "    %s: [\n      %s\n    ]\n", section.name, strings.Join(section.items, "\n      "))
+			}
+		}
+		block.WriteString("  }\n")
+	}
+	block.WriteString("}\n")
+	return block.String(), nil
 }
-`, StoreAccount, strings.Join(store, "\n      "), strings.Join(exports, "\n      "),
-		SessionAccount, strings.Join(sessions, "\n      "), strings.Join(imports, "\n      ")), nil
+
+// cross renders crossings into accounts: one export of each subject a store account answers, to
+// every account that imports it, and the same-name import of it in each.
+func cross(accounts map[string]*account, crossings []Crossing) error {
+	type export struct {
+		from, subject string
+		answers       Answers
+		delivered     bool
+		into          []string
+	}
+	var exports []*export
+	for _, c := range crossings {
+		from, into := accounts[c.From], accounts[c.Into]
+		if from == nil || !from.jetStream || into == nil || into.jetStream != c.Case {
+			return fmt.Errorf("nativeaccounts: %s crosses from %s into %s, not from a store account into a serving account, nor a case's from one store account into another", c.Subject, c.From, c.Into)
+		}
+		at := slices.IndexFunc(exports, func(e *export) bool { return e.from == c.From && e.subject == c.Subject })
+		if at < 0 {
+			exports = append(exports, &export{from: c.From, subject: c.Subject, answers: c.Answers, delivered: c.Delivered})
+			at = len(exports) - 1
+		}
+		e := exports[at]
+		if e.answers != c.Answers || e.delivered != c.Delivered {
+			return fmt.Errorf("nativeaccounts: %s of %s is imported both as a stream and as a service, or answered both once and streamed", c.Subject, c.From)
+		}
+		if !slices.Contains(e.into, c.Into) {
+			e.into = append(e.into, c.Into)
+		}
+		if c.Delivered {
+			into.imports = append(into.imports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", c.From, c.Subject))
+		} else {
+			into.imports = append(into.imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", c.From, c.Subject, cmp.Or(c.To, c.Subject)))
+		}
+	}
+	for _, e := range exports {
+		kind, answers := "service", ""
+		if e.delivered {
+			kind = "stream"
+		} else if e.answers == Streamed {
+			answers = `, response_type: "stream"`
+		}
+		accounts[e.from].exports = append(accounts[e.from].exports,
+			fmt.Sprintf("{ %s: %q, accounts: [%s]%s }", kind, e.subject, quoted(e.into), answers))
+	}
+	return nil
 }
 
 // UserEntry is one nkey user of a configuration, with its grant.
@@ -256,105 +608,4 @@ func quoted(subjects []string) string {
 		out[index] = fmt.Sprintf("%q", subject)
 	}
 	return strings.Join(out, ", ")
-}
-
-// FanoutGrant is fan-out's storage user's grant, the permissions a deployment gives fan-out's
-// store-account identity, each the least its writes and reads need, with the durables of
-// ENVOY_NOTIFICATIONS it reads through by their canonical names. It publishes:
-//
-//   - session copies and markers, and mailbox fences, into ENVOY_MAILBOXES, and copy fences,
-//     retirement requests, authority changes and pass records into ENVOY_NOTIFICATIONS;
-//   - the stored-message reads of envoy_context_records' stream at its leader, by which the
-//     head-record adapter reads a context's authority parts and topic texts, the stream's
-//     information, and the conditional writes of its head keys, which fan-out makes for a
-//     registration's confirmation alone;
-//   - its readiness report on the shared wake lane (bus.LegionWakeTopic), and a project's wake on
-//     its public lane, notifications.legion.<token>.wake, and its private one, PrivateWakeLane;
-//   - deletes of single messages of both streams, by sequence, for the fence versions it replaces,
-//     and their information and the stored-message reads a stream's leader answers;
-//   - the information and next-message requests of each of its durables, and their
-//     acknowledgements, in both of nats-server's acknowledgement subject forms;
-//   - the ordered consumers it reads envoy_presence and envoy_session_positions through;
-//   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
-//     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
-//     information, and the direct gets and information of envoy_private_projects;
-//   - the router arm's route requests and their answers, under FanoutInboxPrefix.
-//
-// It subscribes to its own inbox prefix and to the route requests.
-func FanoutGrant(durables []string) (publish, subscribe []string) {
-	notifications, mailboxes := bus.Stream, native.MailboxStream
-	state := "KV_" + topology.FanoutStateBucket
-	liveness := "KV_" + topology.FanoutLivenessBucket
-	privateProjects := "KV_" + bus.PrivateProjectsBucket
-	publish = []string{
-		native.SessionMailboxPrefix + ">",
-		native.MailboxFencePrefix + ">",
-		native.CopyFencePrefix + ">",
-		native.RetirePrefix + ">",
-		native.AuthorityRecordPrefix + ">",
-		native.AuthorityPassSubject,
-		bus.LegionWakeTopic,
-		contracts.LegionWakeSubject("*"),
-		PrivateWakeLane,
-		jetStreamAPI + "STREAM.MSG.DELETE." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.DELETE." + notifications,
-		jetStreamAPI + "STREAM.INFO." + notifications,
-		jetStreamAPI + "STREAM.INFO." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.GET." + notifications,
-		jetStreamAPI + "STREAM.MSG.GET." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
-		jetStreamAPI + "STREAM.INFO.KV_" + native.ContextRecordsBucket,
-		"$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".>",
-	}
-	for _, durable := range durables {
-		publish = append(publish,
-			jetStreamAPI+"CONSUMER.INFO."+notifications+"."+durable,
-			jetStreamAPI+"CONSUMER.MSG.NEXT."+notifications+"."+durable,
-			// nats-server's acknowledgement subject, $JS.ACK.<stream>.<consumer>.…, and the form its
-			// ack format v2 feature flag turns on, which puts the domain and the account's hash first.
-			"$JS.ACK."+notifications+"."+durable+".>",
-			"$JS.ACK.*.*."+notifications+"."+durable+".>",
-		)
-	}
-	for _, bucket := range []string{"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} {
-		publish = append(publish, orderedReads(bucket)...)
-	}
-	publish = append(publish,
-		"$KV."+topology.FanoutStateBucket+".>",
-		jetStreamAPI+"DIRECT.GET."+state,
-		jetStreamAPI+"DIRECT.GET."+state+".>",
-		jetStreamAPI+"STREAM.INFO."+state,
-		jetStreamAPI+"STREAM.MSG.GET."+state,
-		"$KV."+topology.FanoutLivenessBucket+".>",
-		jetStreamAPI+"DIRECT.GET."+liveness,
-		jetStreamAPI+"DIRECT.GET."+liveness+".>",
-		jetStreamAPI+"STREAM.INFO."+liveness,
-		jetStreamAPI+"DIRECT.GET."+privateProjects,
-		jetStreamAPI+"DIRECT.GET."+privateProjects+".>",
-		jetStreamAPI+"STREAM.INFO."+privateProjects,
-		fanoutRoutes,
-		FanoutInboxPrefix+".>",
-	)
-	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes}
-}
-
-// orderedReads are the publishes an ordered consumer of stream sends: the stream's information,
-// the consumer's create, and its delete when it starts over, its pulls, and the answers to the
-// server's flow control of a pushed one.
-func orderedReads(stream string) []string {
-	return []string{
-		jetStreamAPI + "STREAM.INFO." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.DELETE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.MSG.NEXT." + stream + ".>",
-		"$JS.FC." + stream + ".>",
-	}
-}
-
-// RoleServiceGrant is a role-service stand-in's grant: it publishes role mailbox copies and sender
-// notices, the role service's writes fan-out reads or must leave alone, and asks JetStream's API,
-// and takes its answers on nats.go's own inbox.
-func RoleServiceGrant() (publish, subscribe []string) {
-	return []string{native.RoleMailboxPrefix + ">", bus.KeptTopicPrefix + "session.>", jetStreamAPI + ">"}, []string{JetStreamInboxes}
 }

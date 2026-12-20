@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -87,8 +88,6 @@ func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ strin
 }
 
 func (r *recorder) Probe(time.Duration) error { return nil }
-
-func (*recorder) ObservePublishes(bus.PublishObserver) {}
 
 func (r *recorder) sent(eventID string) []string {
 	r.mu.Lock()
@@ -164,7 +163,7 @@ func newRig(t *testing.T) *rig {
 			t.Errorf("shut down the document service: %v", err)
 		}
 	})
-	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	if err := people.Record(context.Background(), "alice"); err != nil {
 		t.Fatalf("record alice: %v", err)
 	}

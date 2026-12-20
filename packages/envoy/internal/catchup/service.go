@@ -2,11 +2,13 @@
 // answers each catch-up verb of a session context (envoy.catchup.v1.<verb>.session.<sid>.<ctx>),
 // a Legion daemon's trusted read (envoy.catchup.v1.read.daemon.<token>) and the operator's replay
 // (envoy.catchup.v1.replay.operator.<identity>), in two or more replicas whose endpoints share one
-// queue group. A replica runs on two connections, each a bus client (bus.Connect) under its own
+// queue group. A replica runs on three connections, each a bus client (bus.Connect) under an
 // identity of the store account, through whose operations it makes every NATS use: the answering
 // client takes the requests and publishes only their answers, on the reply subjects of imported
 // requests (_R_.>) and of direct ones (_INBOX_envoy.>); the storage client reads and writes the
-// stores and publishes the frames, and no request is taken on it.
+// stores and publishes the frames, and no request is taken on it; the pinned client, of the
+// storage identity, never reconnects, so a call made on it after its connection ended sends
+// nothing, and the replica dials its replacement only once it has closed the ended one.
 // The service creates no stream, bucket or durable: it reads each store it uses at start, and
 // starts once each exists.
 //
@@ -53,8 +55,7 @@ const (
 	// server has a stopped replica's last one it offers the request again within this time, inside
 	// the 15 seconds in which a stopped replica's work must resume.
 	maxAckWait = 10 * time.Second
-	// storeRetryWait is how long Start waits before it reads again a store that does not exist yet,
-	// or whose read failed: no event tells the storage identity a store was made.
+	// No event announces a newly provisioned store or a repaired route to NATS.
 	storeRetryWait = time.Second
 	// requestWait bounds each of Start's requests: a read of a store and the flush of the
 	// endpoints' subscriptions.
@@ -78,6 +79,9 @@ type Config struct {
 	// registration (readProfile). New refuses a Config without one, so no program serves
 	// registrations with none bound: cmd/catchup binds the program's reader, and a test its own.
 	ProfileHistory ProfileHistory
+	// Chain reads each session's predecessor chain. A nil reader leaves the service healthy but
+	// makes every tail check and inherited read unavailable.
+	Chain ChainReader
 	// hooks are the points a test of this package watches or holds a replica's work at, which only
 	// the package's own tests set (export_test.go).
 	hooks hooks
@@ -102,10 +106,9 @@ type Service struct {
 	handlers sync.WaitGroup
 	// inFlight is the same count, for the in-flight gauge.
 	inFlight atomic.Int64
-	// hooks are Config's.
-	hooks hooks
-	// history is Config.ProfileHistory.
-	history ProfileHistory
+	hooks    hooks
+	history  ProfileHistory
+	chain    ChainReader
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
@@ -114,6 +117,13 @@ type Service struct {
 	// scope (originVisibility): visibilityFreshness, or a test's window
 	// (hooks.visibilityFreshness).
 	visibilityFreshness time.Duration
+	// unansweredGrace is how long after its attempt ended an unanswered ordinary write that no
+	// read-back finds may still be stored (resolveWrites): unansweredWriteGrace, or a test's
+	// window (hooks.unansweredGrace).
+	unansweredGrace time.Duration
+	// recordIndex makes each search for a change id read only the head records stored since the
+	// subject's previous search.
+	recordIndex *recordIndex
 	// readers holds one token for each request this replica runs, and for the one pull that waits
 	// for a request while a reader is free: at most maxReaders. The queue's consumption puts one in
 	// before each pull (bus.WithSlots) and takes it back once that request's outcome is sent, and a
@@ -149,15 +159,23 @@ type Service struct {
 	started  bool
 	stopping bool
 	// answer and store are the answering and the storage clients; service is the NATS Services
-	// service on answer, and consumption the pull of the queue's durable on store, which Start makes
-	// and Stop ends.
-	answer      *bus.Client
-	store       *bus.Client
-	service     *bus.Service
-	consumption *bus.Consumption
+	// service on answer, consumption the pull of the queue's durable on store, and retirements the
+	// pull of catchup-retirements on store, which Start makes and Stop ends. collecting closes once
+	// the replica's collection (runCollection), which Start begins and the stop channel ends, has
+	// returned. pinnedClient is the pinned client standing now, nil while the watcher (keepPinned)
+	// dials its replacement, and pinnedWatching closes once that watcher has returned.
+	answer         *bus.Client
+	store          *bus.Client
+	pinnedClient   *bus.Client
+	pinnedWatching chan struct{}
+	service        *bus.Service
+	consumption    *bus.Consumption
+	retirements    *bus.Consumption
+	collecting     chan struct{}
 	// pageBytes is the byte bound of one stored-read page: Settings.PageBytes, or where that is
 	// unset the page budget of one source at the deployed source limit, which Start reads.
-	pageBytes int64
+	pageBytes   int64
+	sourceLimit int64
 }
 
 // New is a catch-up service of cfg, not yet started. It refuses Settings that break the table's
@@ -179,9 +197,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	retentionTTL := cfg.hooks.retentionTTL
 	if retentionTTL == 0 {
-		ttl, err := time.ParseDuration(native.FanoutCopyTTL)
+		ttl, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
 		if err != nil {
-			return nil, fmt.Errorf("read a session copy's TTL %q: %w", native.FanoutCopyTTL, err)
+			return nil, fmt.Errorf("read a session copy's TTL: %w", err)
 		}
 		retentionTTL = ttl
 	}
@@ -194,9 +212,12 @@ func New(cfg Config) (*Service, error) {
 		startDone:           make(chan struct{}),
 		hooks:               cfg.hooks,
 		history:             cfg.ProfileHistory,
+		chain:               cfg.Chain,
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
+		unansweredGrace:     cmp.Or(cfg.hooks.unansweredGrace, unansweredWriteGrace),
 		readers:             make(chan struct{}, maxReaders),
+		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)
@@ -220,10 +241,11 @@ type startRefusal struct{ err error }
 func (r *startRefusal) Error() string { return r.err.Error() }
 func (r *startRefusal) Unwrap() error { return r.err }
 
-// Start connects the service's two clients, waits for both to connect and for each store the
-// service reads, then serves its endpoints and starts taking requests from the queue's durable
-// (consume), and returns nil once it does. Until then Health is starting and names what it waits
-// for: a connection, or a store that does not exist yet or whose read failed, which it reads again
+// Start connects the service's three clients, waits for each to connect and for each store the
+// service reads, then serves its endpoints, starts taking requests from the queue's durable
+// (consume) and owner retirements from catchup-retirements, begins its collection, and returns nil
+// once it does. Until then Health is starting and names what it waits for: a connection, or a
+// store that does not exist yet or whose read failed, which it reads again
 // every second. No wait gives up, since the stores are their owners' to make. It refuses to start,
 // with an error naming what it refused, a queue durable whose AckWait is longer than 10 seconds, a
 // durable catchup-retirements that is not the one it takes retirement requests through, a
@@ -238,6 +260,9 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.started = true
 	s.mu.Unlock()
+	if s.chain == nil {
+		s.logger.Warn("catch-up has no chain reader bound")
+	}
 	defer close(s.startDone)
 	ctx, cancel := serviceboot.FromStop(ctx, s.stop)
 	defer cancel()
@@ -252,14 +277,14 @@ func (s *Service) Start(ctx context.Context) error {
 func (s *Service) start(ctx context.Context) error {
 	// The answering identity may not read ENVOY_NOTIFICATIONS' subjects, and makes no stored
 	// publish of an envelope, so its client reads none of them.
-	answer, err := s.connect(ServiceName+"-answer", AnswerCredentialsFileSetting, s.settings.AnswerCredentialsFile, bus.WithoutStreamSubjects())
+	answer, err := s.connect(s.settings.NATSURLs, ServiceName+"-answer", AnswerCredentialsFileSetting, s.settings.AnswerCredentialsFile, bus.WithConnectInBackground(), bus.WithoutStreamSubjects())
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.answer = answer
 	s.mu.Unlock()
-	store, err := s.connect(ServiceName+"-store", StoreCredentialsFileSetting, s.settings.StoreCredentialsFile)
+	store, err := s.connect(s.settings.NATSURLs, ServiceName+"-store", StoreCredentialsFileSetting, s.settings.StoreCredentialsFile, bus.WithConnectInBackground())
 	if err != nil {
 		return err
 	}
@@ -275,6 +300,9 @@ func (s *Service) start(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := s.startPinned(ctx); err != nil {
+		return err
+	}
 	budget, err := senderbudget.New(store, senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
 	if err != nil {
 		return &startRefusal{err}
@@ -289,17 +317,42 @@ func (s *Service) start(ctx context.Context) error {
 	if err := s.consume(ctx, store); err != nil {
 		return err
 	}
+	if err := s.consumeRetirements(ctx); err != nil {
+		return err
+	}
+	s.startCollection(ctx)
 	s.report(listenerwire.HealthHealthy, "")
 	return nil
 }
 
-// connect is a bus client of Settings.NATSURLs as the identity whose user nkey seed the file at
-// path holds, the value of setting, connected in the background (bus.Connect,
-// bus.WithConnectInBackground): nats.go connects it in place and reconnects it for as long as it
-// stays open, and the client dials a new connection in place of one that closes. Its environment
-// is the seed alone, so it reads no other variable of the process. options are the client's own
-// beside the ones every client of the service takes.
-func (s *Service) connect(name, setting, path string, options ...bus.ConnectOption) (*bus.Client, error) {
+// startCollection runs the replica's collection (runCollection) until the stop channel closes, on a
+// context that outlives Start's own: collection runs whether or not any partition owner does, its
+// first pass one collectionEvery after the start and then every hour. A replica runs no pass at its
+// start, so a rolling restart of every replica does not read the whole bucket from each of them at
+// once.
+func (s *Service) startCollection(ctx context.Context) {
+	collectCtx, stop := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+	collecting := make(chan struct{})
+	s.mu.Lock()
+	s.collecting = collecting
+	s.mu.Unlock()
+	go func() {
+		defer close(collecting)
+		defer stop()
+		first := time.NewTimer(collectionEvery)
+		defer first.Stop()
+		select {
+		case <-collectCtx.Done():
+			return
+		case <-first.C:
+		}
+		_ = s.runCollection(collectCtx)
+	}()
+}
+
+// Only the named seed enters the client's environment, so ambient process credentials cannot
+// change the identity of any of the service's connections.
+func (s *Service) connect(urls []string, name, setting, path string, options ...bus.ConnectOption) (*bus.Client, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s names a file that cannot be read: %w", setting, redact.File(err))
@@ -312,9 +365,9 @@ func (s *Service) connect(name, setting, path string, options ...bus.ConnectOpti
 		}
 		return "", false
 	}
-	client, err := bus.Connect(s.settings.NATSURLs, append([]bus.ConnectOption{
+	client, err := bus.Connect(urls, append([]bus.ConnectOption{
 		bus.WithName(name), bus.WithEnvironment(lookup), bus.WithRemoteNATSAuthorization(true),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
+		bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
 	}, options...)...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", setting, err)
@@ -322,7 +375,6 @@ func (s *Service) connect(name, setting, path string, options ...bus.ConnectOpti
 	return client, nil
 }
 
-// connected returns once client is connected, or ctx's error once ctx ends first.
 func connected(ctx context.Context, client *bus.Client) error {
 	for {
 		changed := client.ConnectionChanged()
@@ -348,9 +400,10 @@ type storeRead struct {
 // waiting for each until it exists (awaitStore): ENVOY_MAILBOXES, whose identity and tail every
 // capture reads; ENVOY_NOTIFICATIONS, whose source limit sets the stored-read page bound
 // (takePageBytes), with the server's max_payload as the source limit of a stream that sets none,
-// and its durable catchup-retirements (retirementsDurable); ENVOY_CATCHUP_REQUESTS and its durable,
-// which the queue's consumption pulls and whose AckWait, at most maxAckWait, paces each run's
-// in-progress acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
+// and its durable catchup-retirements (retirementsDurable); the bucket envoy_context_records, which
+// holds every context's record and head; ENVOY_CATCHUP_REQUESTS and its durable, which the queue's
+// consumption pulls and whose AckWait, at most maxAckWait, paces each run's in-progress
+// acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
 // envoy_sender_budget, whose stream must allow the per-message TTL every write of a sender's budget
 // record carries.
 func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
@@ -372,6 +425,7 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 		{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
 			return retirementsDurable(ctx, store)
 		}},
+		{"bucket " + native.ContextRecordsBucket, exists(contextRecordsStream)},
 		{"stream " + topology.CatchupRequestsStream, exists(topology.CatchupRequestsStream)},
 		{"durable " + topology.CatchupRequestsDurable + " of stream " + topology.CatchupRequestsStream, func(ctx context.Context) error {
 			durable, err := store.ConsumerState(ctx, topology.CatchupRequestsStream, topology.CatchupRequestsDurable)
@@ -410,17 +464,20 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 // storage client: one read of the durable's info (bus.Client.ConsumerState), and never a create or
 // an update, since storage provisions the durable beside the queue's. A durable that does not exist
 // is bus.ErrNoConsumer, which the start waits out as it waits for every store. One that exists but
-// is not what the service takes the partition owners' retirement requests through, a pull durable
-// that takes an explicit acknowledgement of each and filters on topology.CatchupRetirementsSubjects
-// alone, refuses the start, naming the durable and what it is.
+// is not what the service takes the partition owners' retirement requests through refuses the
+// start, naming the durable and what it is: a pull durable that takes an explicit acknowledgement
+// of each request, filters on topology.CatchupRetirementsSubjects alone, holds one request in
+// flight (MaxAckPending 1) so retirements apply in order, waits 30 seconds for an acknowledgement
+// and redelivers without limit, so no retirement is dropped after failed attempts.
 func retirementsDurable(ctx context.Context, store *bus.Client) error {
 	durable, err := store.ConsumerState(ctx, bus.Stream, topology.CatchupRetirementsDurable)
 	if err != nil {
 		return err
 	}
-	if !durable.Pull || !durable.AckExplicit || !slices.Equal(durable.FilterSubjects, []string{topology.CatchupRetirementsSubjects}) {
-		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t and filters on %q: the service takes the partition owners' retirement requests only through a pull durable that takes an explicit acknowledgement of each and filters on %s alone, which storage provisions and the service never creates or changes",
-			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.FilterSubjects, topology.CatchupRetirementsSubjects)}
+	if !durable.Pull || !durable.AckExplicit || !slices.Equal(durable.FilterSubjects, []string{topology.CatchupRetirementsSubjects}) ||
+		durable.MaxAckPending != 1 || durable.AckWait != 30*time.Second || durable.MaxDeliver != -1 {
+		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires a pull durable with explicit acknowledgement, filter %s alone, MaxAckPending 1, AckWait 30s and unlimited MaxDeliver -1, which storage provisions and the service never creates or changes",
+			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.FilterSubjects, durable.MaxAckPending, durable.AckWait, durable.MaxDeliver, topology.CatchupRetirementsSubjects)}
 	}
 	return nil
 }
@@ -506,6 +563,7 @@ func (s *Service) takePageBytes(maxMsgSize int32, maxPayload int64) error {
 	}
 	s.mu.Lock()
 	s.pageBytes = pageBytes
+	s.sourceLimit = sourceLimit
 	s.mu.Unlock()
 	return nil
 }
@@ -553,12 +611,12 @@ func (s *Service) report(status, why string) {
 }
 
 // Health is the service's health now: starting until Start serves the endpoints and consumes the
-// queue, naming what it waits for; healthy while it serves them with both connections connected,
+// queue, naming what it waits for; healthy while it serves them with all three connections connected,
 // and degraded while one is not; unhealthy after Start refused to start; and degraded once Stop
 // begins.
 func (s *Service) Health() listenerwire.Health {
 	s.mu.Lock()
-	health, answer, store := s.health, s.answer, s.store
+	health, answer, store, pinned := s.health, s.answer, s.store, s.pinnedClient
 	s.mu.Unlock()
 	if health.Status != listenerwire.HealthHealthy {
 		return health
@@ -566,8 +624,8 @@ func (s *Service) Health() listenerwire.Health {
 	for _, client := range []struct {
 		what   string
 		client *bus.Client
-	}{{"the answering connection", answer}, {"the storage connection", store}} {
-		if !client.client.Connected() {
+	}{{"the answering connection", answer}, {"the storage connection", store}, {"the pinned connection", pinned}} {
+		if client.client == nil || !client.client.Connected() {
 			return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: client.what + " to NATS is not connected"}
 		}
 	}
@@ -603,12 +661,15 @@ func (s *Service) Handler() http.Handler {
 }
 
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
-// request's waits and every run end at once (a stored read's wait answers its page with its bound
-// ended, and a run hands its request back to the durable, so another replica takes it at once),
-// and waits for Start to return; then it stops the endpoints, so no new request reaches a handler,
-// waits for each request's handler to answer, stops the queue's consumption, which pulls no more
-// and returns once each run has acknowledged its request or handed it back to the durable, and
-// drains both clients. ctx bounds it: at ctx's end it closes both clients and returns ctx's error.
+// request's waits, every run and the collection end at once (a stored read's wait answers its page
+// with its bound ended, and a run hands its request back to the durable, so another replica takes
+// it at once), and waits for Start to return; then it stops the endpoints, so no new request reaches
+// a handler, waits for each request's handler to answer and for the collection to return, stops the
+// queue's and the owner retirements' consumptions, which pull no more and return once each handler
+// has acknowledged its message or handed it back to the durable, waits for the pinned watcher
+// (keepPinned), and drains the three clients. ctx bounds it: once Start has returned, at ctx's end
+// it closes each client and returns ctx's error; a pinned dial still running then installs nothing
+// and closes the client it gets.
 // A second Stop waits for the requests the first left running.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
@@ -627,7 +688,7 @@ func (s *Service) Stop(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
-	service, consumption, answer, store := s.service, s.consumption, s.answer, s.store
+	service, consumption, retirements, collecting, pinnedWatching, answer, store, pinned := s.service, s.consumption, s.retirements, s.collecting, s.pinnedWatching, s.answer, s.store, s.pinnedClient
 	s.service = nil
 	s.mu.Unlock()
 	var errs []error
@@ -638,25 +699,33 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	answered := make(chan struct{})
 	go func() {
-		if consumption != nil {
-			// The bus logs each outcome that failed to send, and the durable delivers each such
-			// request again, as it does one a stopped replica did not answer.
-			_ = consumption.Stop()
+		// The bus logs each outcome that failed to send, and the durable delivers each such
+		// message again, as it does one a stopped replica did not answer.
+		for _, c := range []*bus.Consumption{consumption, retirements} {
+			if c != nil {
+				_ = c.Stop()
+			}
 		}
 		s.handlers.Wait()
+		if collecting != nil {
+			<-collecting
+		}
+		if pinnedWatching != nil {
+			<-pinnedWatching
+		}
 		close(answered)
 	}()
 	select {
 	case <-answered:
 	case <-ctx.Done():
-		for _, client := range []*bus.Client{answer, store} {
+		for _, client := range []*bus.Client{answer, store, pinned} {
 			if client != nil {
 				client.Close()
 			}
 		}
 		return errors.Join(append(errs, ctx.Err())...)
 	}
-	for _, client := range []*bus.Client{answer, store} {
+	for _, client := range []*bus.Client{answer, store, pinned} {
 		if err := s.drain(ctx, client); err != nil {
 			errs = append(errs, err)
 		}
@@ -664,7 +733,6 @@ func (s *Service) Stop(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// stopped reports whether Stop has begun.
 func (s *Service) stopped() bool {
 	select {
 	case <-s.stop:

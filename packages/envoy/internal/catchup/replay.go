@@ -70,7 +70,7 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplay
 	if err != nil {
 		return listenerwire.CatchupFramesResult{}, err
 	}
-	taken, err := s.captureTail(ctx)
+	taken, err := s.captureTail(ctx, s.store)
 	if err != nil {
 		return listenerwire.CatchupFramesResult{}, err
 	}
@@ -79,7 +79,7 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplay
 		request: listenerwire.CatchupQueuedRequest{
 			SessionID: request.SessionID,
 			ContextID: request.ContextID,
-			Request:   listenerwire.CatchupCatchupRequest{RequestID: request.RequestID, MailboxSeq: &after},
+			Request:   &listenerwire.CatchupCatchupRequest{RequestID: request.RequestID, MailboxSeq: &after},
 		},
 		filter:   mailbox,
 		live:     live,

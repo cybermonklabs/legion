@@ -10,14 +10,20 @@ In the text moved here, "this workflow" and "this file" refer to
 
 ## What the push paths list, and why
 
-Every file packages/envoy/docker/Dockerfile builds from: the Go module and the Dockerfile
+Every file packages/envoy/docker/Dockerfile builds from: the Go module, the Dockerfile and its own
+ignore file, Dockerfile.dockerignore, which BuildKit reads in place of the root .dockerignore
 (packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
-the SPA and the Go contracts from, the context's .dockerignore, and this workflow. A commit touching
-only one of them would otherwise publish no image, so no pin could name it.
+the SPA and the Go contracts from, and this workflow. A commit touching only one of them would
+otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
-build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
-this release's binaries, and release-envoy-infra.yaml releases it.
+build reads. Of the envoy-infra module (packages/envoy/infra), which release-envoy-infra.yaml
+releases, the image builds /usr/local/bin/envoy-infra from go.mod, go.sum and non-test Go sources.
+The image's build stage makes a workspace of the Envoy and envoy-infra modules alone for that
+build, and reads no go.work of the repository.
+The root .dockerignore stays on the list
+for the merge window's image (packages/envoy/docker/merge-window.Dockerfile), which this workflow
+also builds from the root context and which has no ignore file of its own.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -76,7 +82,10 @@ The arguments of the one version computation, shared by release_build (which dec
 and release_publish (which confirms it, --expect, inside the concurrency group): every notices
 script changes an artifact this release publishes, and the target lists decide the archives, so they
 take a patch release; packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it
-and nothing this workflow publishes compiles it in.
+and no archive this workflow releases compiles it in. The image does, as /usr/local/bin/envoy-infra:
+a push that changes only the module's files the image builds from publishes the image under its
+commit and moves `latest`, as every push matching the push paths does, and cuts no legion-envoy-v
+release.
 
 ## What the targets job reads and derives, and why it is a build job
 
@@ -98,6 +107,80 @@ script of this repository but release-push.sh (.github/scripts/check-release-cre
 targets job holds contents: read alone, so it may run one - which makes it a build job, hence the
 tripwire last, as in build, docker, merge_window_docker, intake_receiver_docker and release_build.
 
+## Why build, docker and dispatch_grant restore go-envoy and save nothing
+
+Every actions/setup-go step of this workflow sets `cache: false`. With its default cache it looks
+for a go.sum at the repository's root, finds none (each module's go.sum is under its own
+directory), warns `Restore cache failed: Dependencies file is not found in
+/home/runner/work/legion/legion. Supported file pattern: go.mod`, and restores and saves nothing,
+as it did in every job until this change (release_build's job 154156893844, for one). build, docker
+and dispatch_grant restore go-envoy instead, before their first go command, since Go's module files
+are read-only and a restore after one misses, and save nothing; one anchored setup-go step serves
+all three, since the restore's key carries the Go version it sets up. release_build's own cache is
+[go-agent-secrets](#go-agent-secrets-release_builds-own-go-cache).
+
+go-envoy is .github/workflows/ci-caches.yaml's family, filled again on every push to main
+([ci-caches.md](ci-caches.md#the-go-families-their-readers-and-their-runners)), and each of these
+jobs asks for its newest entry with the key and paths the fill writes, which
+.github/scripts/check-workflow-files.sh's rule 14 holds. It is the fill's build of the listener and
+of the two test commands, so build's amd64 leg compiles only what changed since that fill, and
+dispatch-grant finds 303 of its 304 packages and the smoke test 353 of its 495 there. go-envoy-test
+holds 491 of the smoke test's 495, but its x86_64 entry is 1.3 GB: restoring it took 42 and 45 s,
+against 6 s for go-envoy's, which left the smoke test 13 s to build. These jobs save nothing.
+Measured in scratch runs 50050460593, 50053436377, 50055992913 and 50057852434, each job beside a
+copy of itself as it was (restore + build step, against the build step with setup-go's default
+cache; the docker rows time `go test -c` of the smoke test alone, the part a cache changes, and their
+first sample is from a copy restoring go-envoy-test, so it is left out):
+
+| Job | Before | After |
+|---|---|---|
+| build (amd64) | 38, 27, 38, 36 s | 7 + 13, 4 + 10, 6 + 17, 7 + 15 s |
+| build (arm64) | 57, 43, 44, 47 s | 7 + 32, 7 + 33, 7 + 41, 5 + 25 s |
+| dispatch_grant | 18, 24, 23, 19 s | 8 + 1, 6 + 1, 8 + 1, 7 + 0 s |
+| docker's smoke test build (amd64) | 42, 41, 50 s | 6 + 13, 7 + 10, 6 + 11 s |
+| docker's smoke test build (arm64) | 35, 26, 36 s | 3 + 21, 3 + 10, 5 + 21 s |
+
+Which runs can write the entries these jobs read is
+[the section below](#why-no-pull-requests-content-reaches-a-release-through-the-go-caches).
+
+## Why no pull request's content reaches a release through the Go caches
+
+| Job | Restores | Saves |
+|---|---|---|
+| build, both legs (ubuntu-24.04) | go-envoy | nothing |
+| docker, each leg | go-envoy of the leg's runner | nothing |
+| release_build | go-agent-secrets, by its exact key | go-agent-secrets, when that key missed |
+| dispatch_grant | go-envoy | nothing |
+| docker_push, merge_window_push, image_index, merge_window_index, attest, merge_window_attest, release_publish | nothing (`cache-mode: none`) | nothing (`cache-mode: none`) |
+
+ref, targets, merge_window_docker and release_names run no Go.
+
+
+A run restores the
+entries of its own ref and of the default branch; a pull request's run saves under its merge ref,
+`refs/pull/<n>/merge`, which only that pull request's re-runs read, and a merge group's run under
+its own `gh-readonly-queue/main/…` branch, which main's runs do not read (docs.github.com,
+"Dependency caching reference", "Restrictions for accessing a cache"). Only a run on main writes
+main's scope, and only a run of push, workflow_dispatch, repository_dispatch, delete,
+registry_package, page_build or schedule may: one of any other event, pull_request_target and
+workflow_run among them, gets read-only access unless its workflow declares a write-capable
+`cache-mode` (the same page, "Cache access for low-trust workflow triggers"). This repository's
+pull_request_target and workflow_run workflows, private-names.yaml, quality-report-post.yaml and
+image-candidate.yaml, declare none, and image-candidate.yaml's job sets `cache-mode: none`. So each
+entry these jobs restore on main was saved by a run on main from one of those trusted events: the
+fills of ci-caches.yaml, release_build itself (which runs on main alone, by the ref job, and so
+reads and writes main's scope alone), or any other job such a run starts, with the dependency code
+it runs, since a job may save under any key unless its `cache-mode` forbids it. build, docker and
+dispatch_grant take go-envoy's newest entry by prefix, so they trust every such job, as
+release.yaml's legion_build already does for go-daemon and release-envoy-infra.yaml's build for
+go-envoy-infra; release_build takes go-agent-secrets by its exact key alone. Before this change
+these jobs built with no cache at all. No entry is changed once saved (the same page, "`cache`
+action usage").
+The jobs that hold a credential restore and save nothing: each sets `cache-mode: none`, which
+.github/scripts/check-release-credentials.sh's rule 1c requires, so what any entry holds reaches
+the deploy key, the write token and the OIDC token by no path but the bytes a build job hands over,
+which release_publish checks (release-push.sh handed).
+
 ## What the envoy archive holds, and why the binary is stamped
 
 The build job's archive holds envoy-listener and THIRD_PARTY_NOTICES, the license of every Go module
@@ -118,10 +201,15 @@ the standalone receiver from the same revision with the same builder settings.
 None pushes: each leg writes its image as an OCI archive and hands it over with its digest,
 two artifacts per leg. docker_push, merge_window_push or intake_receiver_push pushes it on main.
 Each leg hands its digest over as a file of its own because a matrix job output would retain only
-one leg's value. The worker and receiver build, push and index jobs publish no Envoy image, and a
-failed build in either lane publishes no index of its own. `release_publish` requires
-`merge_window_attest` to succeed, so any failure or skip in the worker lane stops that run's
-`latest` move and `legion-envoy-v*` release; the receiver lane does not hold Envoy publication.
+one leg's value. The worker and receiver build, push and index jobs publish no Envoy image.
+A worker or receiver build failure publishes no index for that image.
+`release_publish` requires `merge_window_attest` and `intake_receiver_attest` to succeed, so any
+failure or skip in the worker or receiver lane stops that run's `latest` move and
+`legion-envoy-v*` release. The release carries the receiver's image as it carries the worker's,
+and the receiver is deployed from the release, so a release whose receiver image has no
+attestation is not published. The receiver lane runs on main exactly where the worker lane does
+(intake_receiver_push has merge_window_push's `needs` and `if:`), so the gate stops no release
+for a lane that had no reason to run.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -148,10 +236,11 @@ step reuses this build's layers from the same builder: the job builds the image 
 ## What the smoke test's 5-minute bound covers
 
 5m bounds only what the test does: start both containers behind the test's own 60 s health wait, and
-assert. The docker job pre-pulls nothing, so unlike envoy-smoke it also pulls NATS
-(testnats.HubImage), unretried. envoy-smoke has measured 1.82 s, 3.16 s and 1.88 s, and a loaded
-devbox 2.2–20.7 s across four runs; the bound is deliberate headroom over those plus that pull, not
-a build budget.
+assert. The docker job pre-pulls nothing, so unlike `//packages/envoy/internal/smoke:smoke_test` in
+ci.yaml's test-x86_64 legs, which pull the test images first, it also pulls NATS
+(testnats.HubImage), unretried. The envoy-smoke job measured the test at 1.82 s, 3.16 s and 1.88 s,
+and a loaded devbox at 2.2–20.7 s across four runs; the bound is deliberate headroom over those plus
+that pull, not a build budget.
 
 ## What mode=min provenance attaches, and what the two env settings drop
 
@@ -219,8 +308,8 @@ the digest files are empty.
 
 The three index jobs use the same steps, each with its own image name and artifact prefix.
 Each joins its native manifests into a commit-tagged index and passes the index's digest to its
-attestation job. `release_publish` reads only the Envoy index's digest, and requires both `attest`
-and `merge_window_attest` to succeed.
+attestation job. `release_publish` reads only the Envoy index's digest, and requires `attest`,
+`merge_window_attest` and `intake_receiver_attest` to succeed.
 Each needs its image's push job, so it runs on main alone, once both legs are in the registry.
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
@@ -275,6 +364,71 @@ token or the OIDC token, which release_publish holds on a VM of its own. Only ma
 workflow_dispatch from any other branch builds, smoke-tests and stops there, and
 image-candidate.yaml pushes its `envoy:<sha>` image afterwards.
 
+## release_build's time limit
+
+release_build's limit was 10 minutes. In main's runs from 49936824673 to 50034098173 it ran 17
+times and 6 of those hit the limit (jobs 153928634603, 153940834290, 154001273693, 154010812965,
+154064222811 and 154243297746); the 11 that finished took 208 to 597 s. Attempt 1 of run
+50034098173 (ee08e5c5, job 154243297746) was cancelled at 615 s in its Go build, and that commit was
+released as legion-envoy-v40.7.0 only after a re-run (job 154269547398, 530 s). The checkout took
+160 to 594 s, fold-notes 122 to 185 s and the Go build, with no cache, 126 to 174 s (the sections
+below say why each was that long). In scratch run 50055992913, the job as it is now took 277 s with
+no go-agent-secrets entry (checkout and fetch 36 s, fold-notes 18 s, the Go build 191 s, the save
+9 s), beside 519 s for its copy as it was; in run 50057852434 it took 121 s on the entry run
+50055992913 had saved (restore 13 s, Go build 31 s), beside 651 s for the copy as it was, past the
+old limit. The limit is 15 minutes, about three times that cold run, which comes after every change
+of the module files (about two a day): the Go build, the one step left that the change does not
+shorten, varied from 126 to 210 s between the runs above.
+
+## Why the release jobs fetch only the run's history and the release tags
+
+actions/checkout with `fetch-depth: 0` fetches every branch and every tag
+(`+refs/heads/*:refs/remotes/origin/*` and `+refs/tags/*:refs/tags/*`): 10,335 branches and 6,555
+tags on 2026-12-17. That fetch took release_build 160 to 594 s in main's runs from 49936824673
+to 50034098173, and release_publish 214 and 243 s in runs 50009796299 and 49997383722, against 6 to
+35 s for the depth-1 checkouts of the same runs. Neither job reads more than the run's history and
+the legion-envoy-v* tags:
+
+- `release-push.sh version` (release_build's Determine next version, and release_publish's
+  Confirm the version) reads the legion-envoy-v* tags (newest_tag, and pushed_tag's
+  `git tag --contains HEAD`) and the commits from the newest one to HEAD, which release-bump.sh
+  logs over the release's paths.
+- `release-push.sh fold-notes` reads HEAD's tree, the commits HEAD holds that no lower
+  legion-envoy-v* tag holds (group_commits), and for each fragment the commit in HEAD's history
+  that added it (added_in_group).
+- release_publish's Determine latest reads main as it is now and its history, which it fetches
+  itself (`git fetch --no-tags origin main`). Its job holds the `release-envoy-listener` concurrency group from
+  its first step, so Confirm the version reads the tags as they are inside the group.
+  `release-push.sh tag` fetches the tags again (`git fetch origin 'refs/tags/*:refs/tags/*'`, the
+  tags alone, which is what `--tags` adds without the remote's branches beside it) before it tags,
+  and the two-build step reads the newest legion-envoy-v* tag merged into this commit.
+
+So both jobs check out the run's commit at depth 1, as every other job of this workflow does, and
+then run one identical step, one YAML anchor: it fetches the run's commit with `--unshallow` and
+the legion-envoy-v* tags, with `--filter=blob:none`, which leaves out every file version but the
+checkout's and makes the clone a partial one from there on. Every such tag is fetched, also one on a
+commit after this run's (as on a re-run of an older run), as the full fetch gave them, so the version
+step bumps from the same tag. Two steps can read an old file version, and each fetches the few it
+reads from the same anonymous remote: fold-notes' rename check (`git diff-tree -M`, for a fragment
+its release added) fetches the deleted files of that commit (release-push.sh, added_in_group), as
+release.yaml's legion_build has done since it cloned with `filter: blob:none`; and Tag release's
+`git push`, when main moved past the run's commit so that no tag the remote holds is on its line,
+sends the commits since the nearest ref it holds and fetches their files to do so. The checkout
+itself keeps its files: with `filter: blob:none` on
+the checkout, git fetched the 35,901 files of the commit after the depth-1 fetch, which took 47 s
+of a 51 s checkout in scratch run 50050460593 against 6 to 35 s for the depth-1 checkouts above.
+`release-push.sh tag` used to run `git fetch --tags origin`, which fetches the remote's refspec
+beside the tags: actions/checkout sets that refspec to every branch, so in a clone of one history it
+would have fetched the 10,335 branches (78.6 s from a devbox).
+
+In scratch runs 50055992913 and 50057852434 on 2026-12-17, each job beside a copy of itself as it
+was: release_build's checkout and fetch took 30 + 6 and 29 + 6 s against 211 and 249 s for the full
+checkout, and release_publish's took 8 + 4 and 27 + 5 s against 243 and 267 s, after which its
+Determine latest fetch, Confirm the version and `release-push.sh tag` took 1, 0 to 1 and 5 s. Both
+shapes' version steps bumped legion-envoy-v40.7.0 to 40.7.1. From a devbox at ee08e5c5 the narrow
+fetch took 5.7 to 7.1 s and brought all 7,211 commits of HEAD and every legion-envoy-v* tag, against
+126.6 s for every branch and tag without old file versions and 69.1 s for this history with them.
+
 ## Why the version is read first, before setup-go
 
 release_build reads the version first, before setup-go: no dependency code has run and no cache has
@@ -291,6 +445,40 @@ that ships it, so fold-notes renders the ones this release's own commits first a
 ones its tag will hold. A release no fragment belongs to renders no file, and the `notes` line
 fold-notes prints says which of the two it was, since release_publish cannot look into the artifact
 before it downloads it.
+
+fold-notes finds each fragment's adding commit with one path-limited walk of HEAD's history, 1,499
+walks on 2026-12-17, since every fragment a release shipped stays; that took release_build 122 to
+185 s in main's runs above. It now writes HEAD's commit graph with changed-path filters first, so
+each walk skips the tree diff of a commit that touched no such path (release-push.sh, fold-notes;
+one fragment's walk over 2,285 commits diffed the trees of 35, by git's trace2 `bloom` statistics).
+In scratch runs 50055992913 and 50057852434, where a step before fold-notes wrote the graph, fold-notes
+took 18 and 20 s, against 144 and 177 s in the same runs' copies of the job as it was, and in run
+50073475709, where fold-notes writes it itself, 20 s; all rendered the same file (sha256
+2c7a34ac…). In that run release_publish's Determine latest fetch took 1 s and `release-push.sh tag`
+5 s, ending with origin/main the clone's one remote-tracking ref and 6,555 tags.
+
+## go-agent-secrets, release_build's own Go cache
+
+No fill builds cmd/cipher and cmd/cipher-helper for linux/amd64, linux/arm64, darwin/amd64 and
+darwin/arm64 with CGO_ENABLED=0, and go-envoy-test's objects are linux/amd64's with cgo, which every
+package that reaches `net` keys apart, so that entry would bring release_build its modules, about
+10 s of downloads, for a 1.3 GB restore. So release_build keeps go-agent-secrets of its own. The key
+is the Go version and the hash of every file that decides the build's modules and targets: the root
+go.work and go.work.sum, each workspace module's go.mod and go.sum, scripts/go-third-party-notices.sh
+(whose GO_LICENSES_VERSION is go-licenses' module) and the two target lists. release_build restores
+it by that exact key alone and saves it only when the key missed, after deleting the module zips no
+build reads (`go-cache-working-set.sh zips`, as the fills do;
+[ci-caches.md](ci-caches.md#why-the-fills-delete-the-module-zips)). A restore by prefix would carry
+every earlier module version into each new entry
+(docs/solutions/github/only-main-saves-an-actions-cache-restore-and-save-steps-gated-on-the-ref-because-cache-mode-takes-no-expression-INFRA-584.md,
+rule 4). The key's files changed in 27 commits of main on 12 of the 14 days before 2026-12-17
+(`git log --first-parent --since=2026-12-03 --until=2026-12-17 ee08e5c5 -- <the key's files>`), so
+the family takes about two cold builds and two new entries a day, each of 449,088,363 bytes (scratch
+run 50055992913's save, after it deleted 79 module zips, 122 MB). No job deletes the entry a new key
+replaces: it stays until GitHub's 7-day idle eviction, up to about 13 entries and 5.8 GB, and it is
+read by no run again, so at the repository's limit it is among the first GitHub evicts
+([ci-caches.md](ci-caches.md#the-cache-footprint-on-main-and-the-storage-limit)). Which runs can
+write it is [above](#why-no-pull-requests-content-reaches-a-release-through-the-go-caches).
 
 ## Why the agent-secrets archives are static and wrapped in one directory
 
@@ -323,7 +511,7 @@ is inside the grant its broker gives that user.
 
 The document is the module's own code run, so dispatch_grant is a build job: contents: read alone,
 no secret, and the tripwire last. It is a job of its own rather than a step of release_build,
-whose 10-minute limit it would share: release_build took 2 min 6 s, 2 min 23 s and 6 min 56 s in
+whose limit it would share: release_build took 2 min 6 s, 2 min 23 s and 6 min 56 s in
 main's runs 47651135877, 47642134779 and 47635154283 (2026-12-06). dispatch_grant runs after
 release_build succeeds and chooses a release, as release_names does, so a run that cuts no release
 renders no document. Its `if:` calls `always()` and tests release_build's result before reading
@@ -344,7 +532,8 @@ only when it succeeds. `latest` still moves, since the image carries no changelo
 release_publish moves `latest` and, when release_build decided a release, publishes it: confirms the
 version against the tags inside the concurrency group, checks what build, release_build and
 dispatch_grant handed over, writes SHA256SUMS, tags the commit, attests the host binaries, creates
-the GitHub release and dispatches ci.yaml's two-build job at the tag beside the release before it.
+the GitHub release, tags the release's own Envoy index with the version and dispatches ci.yaml's
+two-build job at the tag beside the release before it.
 When another run took the version first, it publishes nothing and sees to it that a run releases
 this commit ("Confirm the version"). It runs no Go, no bun and no built binary, only
 release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinned actions of its
@@ -356,12 +545,14 @@ docker_push and image_index publish the immutable `envoy:<sha>` index in paralle
 jobs, outside release_publish's group; release_publish serializes only moving tags and releases.
 Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
 from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
-pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest and
-merge_window_attest to succeed. The release's own Envoy and merge-window indexes therefore have
-GitHub build-provenance attestations before its `legion-envoy-v*` tag and release are published.
-A failure or skip in either chain skips release_publish, so that run moves no `latest` tag and
-publishes no release. Any index already pushed stays in the registry. A rerun of failed jobs or a
-later run on main can release the commit. Once both attestations succeed, `latest` moves whatever
+pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest,
+merge_window_attest and intake_receiver_attest to succeed. The release's own Envoy, merge-window
+and receiver indexes therefore have GitHub build-provenance attestations before its
+`legion-envoy-v*` tag and release are published.
+A failure or skip in any of the three chains skips release_publish, so that run moves no `latest`
+tag and publishes no release. Any index already pushed stays in the registry. A rerun of failed
+jobs or a later run on main can release the commit. Once the three attestations succeed, `latest`
+moves whatever
 release_build did;
 the release steps run only on its success, release_names' and dispatch_grant's, and once
 "Confirm the version" finds no other run took the version. release_publish needs targets too: it
@@ -387,9 +578,11 @@ from the last tag to HEAD.
 ## What each scope of release_publish is for
 
 In release_publish, packages: write moves the `latest` tag to the newest already-published image
-(`docker buildx imagetools create`, in Advance latest image); contents: write creates and uploads
+(`docker buildx imagetools create`, in Advance latest image) and tags the release's Envoy index with
+its version (Tag the Envoy image with the release version); contents: write creates and uploads
 the GitHub release (`release-push.sh release`); id-token and attestations: write are for the
-agent-secrets provenance attestation; actions: write lists this workflow's runs and starts a new one
+agent-secrets provenance attestation, and attestations: write also lets the version step read the
+index's attestation; actions: write lists this workflow's runs and starts a new one
 when another run took the version (`release-push.sh restart`), and lets the Fill the cache of the
 earlier Dispatch builds with this release step dispatch ci-caches.yaml, and the Run the two-build
 job at this release step dispatch ci.yaml, with `gh workflow run`. The
@@ -399,7 +592,7 @@ scopes.
 ## How Confirm the version decides, and what a lost race does
 
 release_build decided the version outside release_publish's concurrency group, from the tags as they
-were then. Inside it, with the tags "Determine latest" fetched, the same computation must give the
+were then. Inside it, with the tags the job fetched at its start, the same computation must give the
 same version (or the tag an earlier attempt pushed for this commit), and only then do the release
 steps after it run (`release`). When another run took the tag first, release-push.sh version
 --expect says so in a notice and exits 3 when nothing of this commit is left to release, or 4 when
@@ -431,30 +624,55 @@ SHA256SUMS is then written over them, and the tag and the explicit lists go to t
 host binaries' archives are the attestation's subjects, every handed file and SHA256SUMS the
 release's files.
 
+## Why the Envoy image carries its release version
+
+A pin reader that follows the image's releases, such as the deployment repository's Renovate check,
+needs a tag that sorts by release and that names the release's own index, the digest that attest
+attested. The commit tags name that index but do not sort. `latest` sorts by nothing and names
+another digest: Advance latest image writes a new index with the `org.opencontainers.image.revision`
+annotation, whose digest differs from the attested index even though it lists the same platform
+manifests, and that new index has no attestation.
+
+So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image with the release
+version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
+the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
+which with one source writes a copy of the source's manifest rather than a new index, and fails
+unless the tag names that same digest. It tags only the index this run built and attested, never a
+newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit
+`legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
+of the Dispatch release it is paired with, not a release order of its own. `latest` and its
+annotation stay as they are for their readers. A failure of this step leaves the release whole. A
+failed attestation check comes before any registry write, so this attempt writes no version tag,
+though one that an earlier attempt of the same release wrote stays. From `imagetools create` on, a
+failure can leave the tag written: a client error after the registry accepted the write, a failed
+read-back, or a digest mismatch, which leaves the tag naming another digest.
+
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
 The release just tagged is the previous build every pull request and merge group from now on
-resolves for ci.yaml's dispatch-two-builds job, and that job only restores it: the fill of this push
-in .github/workflows/ci-caches.yaml ran before the tag existed and built the release before. So the
+resolves for the release-comparison targets of ci.yaml's test-x86_64 legs, and those legs only
+restore it: the fill of this push in .github/workflows/ci-caches.yaml ran before the tag existed
+and built the release before. So the
 step asks ci-caches.yaml on main to fill the Dispatch builds alone (`only: dispatch-builds`). A
 workflow_dispatch made with release_publish's GITHUB_TOKEN creates a run, and actions: write lets
 the token make it. Plain gh, as release_publish runs no script but release-push.sh
 (check-release-credentials.sh rule 1). A refused dispatch costs builds, not the release, so it warns
 and the job goes on.
 
-## Why release_publish dispatches the two-build job at the tag it pushed
+## Why release_publish dispatches the release comparison at the tag it pushed
 
 The deployment repository moves Dispatch from the release its server runs to the next one only
 on a proof that the two builds serve one database and one message bus side by side: a ci.yaml run
-at the new release's commit whose dispatch-two-builds job passed with the earlier release as its
-previous build. The merge group's run seldom is that proof: its job runs only when Bazel reached
-one of its targets from the group's change, and it pairs the change with the newest release at
-the group's base, which can be older than the release before. So once the release is published,
-the step reads the release before it, the newest
+at the new release's commit whose two-build tests passed with the earlier release as their
+previous build. The merge group's run seldom is that proof: those tests run only when Bazel reached
+one of them from the group's change, and they pair the change with the newest release at
+the group's base, which can be older than the release before.
+So once the release is published, the step reads the release before it, the newest
 legion-envoy-v* tag in the history of this commit that does not name this commit, and runs `gh
 workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that release's commit>`. The
-run is at the release's own commit, the job runs whole, and nothing else of
-ci.yaml runs but the jobs every dispatch runs. A workflow_dispatch made with release_publish's
+run is at the release's own commit and selects every `release-comparison` target.
+Only `targets` and `test-x86_64` start; no aggregate ci-ok verdict is owed.
+A workflow_dispatch made with release_publish's
 GITHUB_TOKEN creates a run, and actions: write lets the token make it, as for ci-caches.yaml
 above. It is the job's last step and runs once the release step succeeded, also when the
 changelog step after that failed: a refused dispatch fails the step, naming the command a person

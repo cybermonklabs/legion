@@ -28,6 +28,7 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/pgdsn",
     ],
 )
@@ -52,6 +53,7 @@ go_test(
         "systemprompt_test.go",
         "variant_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":runtime"],
     tags = ["x86_64"],
     deps = [

@@ -34,8 +34,11 @@ harness_test(
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
         "//packages/envoy/testparallel:all_files",
     ],
+    # x86_64: test-rules.sh fetches the linux-amd64 promtool archive and refuses any other machine,
+    # and main's CI places a test on an x86_64 leg by this tag (ci-job-targets.md).
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )

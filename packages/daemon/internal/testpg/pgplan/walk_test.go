@@ -276,6 +276,16 @@ func TestEqualityOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
 		{"(md5(c.session) = '6b1a'::text)", "md5(session)", true},
 		{"(other_issue = $1)", "issue", false},
 		{"(issue >= $1)", "issue", false},
+		// record.HeldTodoWake's held read through outbox_project_todo, generic and custom, as
+		// PostgreSQL 18 writes it: the pair pins both columns.
+		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "project", true},
+		{"((ROW(project, next_at) >= ROW('LEGION'::text, '2100-01-01 00:00:00+00'::timestamp with time zone)) AND (ROW(project, next_at) <= ROW('LEGION'::text, '2100-01-01 00:00:00+00'::timestamp with time zone)))", "next_at", true},
+		{"((ROW(o.project, o.next_at) >= ROW('a(b'::text, $2)) AND (ROW(o.project, o.next_at) <= ROW('a(b'::text, $2)))", "project", true},
+		// One bound, two different rows, or another column pins nothing.
+		{"(ROW(project, next_at) >= ROW($1, $2))", "project", false},
+		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $3)))", "project", false},
+		{"((ROW(project, next_at) > ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "project", false},
+		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "issue", false},
 	} {
 		if got := equalityOn(c.cond, c.column); got != c.want {
 			t.Errorf("equalityOn(%q, %q) = %t, want %t", c.cond, c.column, got, c.want)

@@ -35,19 +35,27 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 		bucket  = "reconnecting-sends"
 	)
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	// The rows' sends take no bound: each fails at once while NATS reconnects, which is what the row
+	// reads. The ensure before the stop is waited for under the shared wait's context, and made again
+	// when it sent nothing because the session consumers' client read its connection down
+	// (madeAgainOnceBack).
 	ctx := context.Background()
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+	ensured := testwait.Context(t)
+	if err := madeAgainOnceBack(ensured, func() error {
+		_, err := consumers.Ensure(ensured, session, []string{agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("ensure the session's consumer: %v", err)
 	}
 	publishStored(t, owner, agent, "held")
@@ -55,7 +63,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	msg := next(t, pull)
 	// A context of the caller's own, as the listener opens its spent-proof bucket through one
 	// (cmd/listener/brokerauth.go): nothing names its requests until a bucket call is handed it.
-	handed, err := owner.Conn.JetStream()
+	handed, err := owner.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open a JetStream context of the test's own: %v", err)
 	}
@@ -64,8 +72,9 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 
 	srv.Stop(t)
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "both connections to start reconnecting", func() bool {
-		return owner.Conn.IsReconnecting() && consumers.client.Connection().IsReconnecting()
+	testwait.Until(t, "both connections to start reconnecting (the last read is the owner's status, then the session consumers')", func() ([2]nats.Status, bool) {
+		read := [2]nats.Status{owner.Conn.Status(), consumers.client.Connection().Status()}
+		return read, read[0] == nats.RECONNECTING && read[1] == nats.RECONNECTING
 	})
 
 	for _, row := range []struct {
@@ -114,8 +123,12 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 			return err
 		}, want: named, refused: true},
 		{what: "a bucket's create step through a context its caller handed it", send: func() error {
-			return createBucket(ctx, owner.Conn, readsRefusals(owner.Conn, namedJetStream(owner.Conn, handed)),
+			sent, err := createBucket(ctx, owner.Conn, readsRefusals(owner.Conn, namedJetStream(owner.Conn, handed)),
 				&nats.KeyValueConfig{Bucket: bucket + "-created"})
+			if sent || !errors.Is(err, ErrNoServerVersion) {
+				t.Errorf("the create step sent = %t, error = %v, want no send and ErrNoServerVersion", sent, err)
+			}
+			return err
 		}, want: named},
 	} {
 		t.Run(row.what, func(t *testing.T) {
@@ -150,7 +163,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T) {
 	// Not parallel: its connected rows' reads have a wall-clock bound, ConnLockWait.
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -190,8 +203,9 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 
 	for _, end := range ends {
 		t.Run("connected, "+end.what, func(t *testing.T) {
-			live, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
+			// The control's bound is the shared wait's, not a span of the row's own: a loaded machine
+			// only delays a call made while the connection is up.
+			live := testwait.Context(t)
 			started := false
 			_, answered, err := Bounded(live, conn, func() (struct{}, error) {
 				started = true
@@ -207,7 +221,8 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 	}
 
 	srv.Stop(t)
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the connection to start reconnecting", conn.IsReconnecting)
+	testwait.Until(t, "the connection to start reconnecting (the last read is its status)",
+		func() (nats.Status, bool) { status := conn.Status(); return status, status == nats.RECONNECTING })
 
 	for _, end := range ends {
 		t.Run("reconnecting, "+end.what, func(t *testing.T) {
@@ -224,13 +239,18 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 // needs its connection lock to remove the pending reply, but a reconnect can still hold it.
 func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithPromptReconnect())
+	client, hold := heldHandshakeClient(t, answered(t, WithPromptReconnect())...)
 	conn := client.Connection()
 	const prefix = "held-read"
 	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		t.Fatalf("open the JetStream context: %v", err)
 	}
+	// The client owns conn, so a context JetStreamOn builds ends a read at the drop the hold makes
+	// (TestALegacyJetStreamWrapperRequestEndsAtTheDrop), before cancel. The unwatched context, the
+	// stream ensure's (unwatchedJetStream), keeps the path this row is for: namedRequests' naming of
+	// a read its context ended while nats.go holds the reconnect's handshake.
+	js = unwatchedJetStream(js)
 
 	guard, release := clock.WithShownDeadline(testwait.Context(t))
 	t.Cleanup(release)

@@ -25,8 +25,7 @@ import (
 
 // provisioningTokenRequest is one installation token request a provisioning mint made: the
 // installation it was addressed to, and the permissions its body named. Every mint of this
-// daemon names permissions, so they are never nil in a request a provisioning mint made; no
-// mint names a repository, the installation deciding what its token reaches (INFRA-2543).
+// daemon names permissions, so they are never nil in a request a provisioning mint made.
 type provisioningTokenRequest struct {
 	installation string
 	permissions  map[string]string
@@ -160,12 +159,12 @@ func exchangeBody(t *testing.T, r *http.Request) map[string]string {
 
 // mintedToken answers a token request with token, as GitHub's own answer is shaped: the
 // permissions it asked for, which GitHub names in every answer it makes and the mint holds its
-// answer to (appauth's narrowedTo), over the whole installation, which is what GitHub answers a
-// body naming no repository with.
+// answer to (appauth's narrowedTo), over a selection of the repositories the request named
+// (appauth's heldTo). It lists none of them, which no mint reads as wider than it asked.
 func mintedToken(w http.ResponseWriter, token string, permissions map[string]string) {
 	// A map of strings always marshals, and json.Marshal sorts its keys.
 	held, _ := json.Marshal(permissions)
-	fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"repository_selection":"all","permissions":%s}`,
+	fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"repository_selection":"selected","repositories":[],"permissions":%s}`,
 		token, time.Now().Add(time.Hour).Format(time.RFC3339), held)
 }
 
@@ -185,17 +184,15 @@ func provisioningRefusal(w http.ResponseWriter) {
 // clone, a fetch and a repository cache need (INFRA-1254, INFRA-513).
 // Four installations, one per case, so no case's mints or cached leases reach another's:
 //
-//   - one granted writeSet, the implement App's write set less issues, security events and
-//     attestations: the one request names the reading set cut to that grant (readingSet) and no
-//     repository, and that token is served;
+//   - one granted writeSet, an installation grant wider than the implement App's write set in
+//     statuses, less issues, security events and attestations: the one request names the reading
+//     set cut to that grant (readingSet) and no repository, and that token is served;
 //   - one not granted Actions: the mint asks for what the installation is granted of the reading
 //     set, so the one request leaves actions out and the adapter is served that token, with no
 //     second call;
 //   - one that refuses the reading request: the refusal is returned as it came and nothing else
-//     is minted. It once fell back to the App's own write token for that owner, from when a
-//     request named the repository and a 422 could mean the installation did not reach it; no
-//     request names a repository now (INFRA-2543), so that write token would reach the owner's
-//     whole installation, and a refused reading lease fails the mint rather than hand it out;
+//     is minted: the App's own write token would be a wider credential, handed to the process
+//     that provisions a pod, so a refused reading lease fails the mint rather than hand it out;
 //   - one in GitHub's trouble (a 500): the error is returned as it came, with no second mint and
 //     nothing logged.
 func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
@@ -221,9 +218,8 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 		"metadata": "read", "checks": "read", "statuses": "read"}
 	withoutActions := map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read",
 		"checks": "read", "statuses": "read"}
-	// writeSet is what each installation below is granted, bar the one its own case takes a
-	// permission from: the implement App's write set less issues, security events and
-	// attestations.
+	// writeSet is an installation grant wider than the implement App's write set in statuses,
+	// less issues, security events and attestations.
 	writeSet := map[string]string{"actions": "write", "checks": "read", "contents": "write",
 		"metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
 	withoutActionsGranted := map[string]string{"checks": "read", "contents": "write",

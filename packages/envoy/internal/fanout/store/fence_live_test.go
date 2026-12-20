@@ -4,6 +4,8 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -162,6 +165,34 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store the role gap marker: %v", err)
 	}
+	cellSubjects := map[string]string{
+		bus.Stream:           "notifications.envoy.writer.role-service.0",
+		native.MailboxStream: "notifications.envoy.mailbox.writer.role-service.0",
+	}
+	// The role service's writer cells are a family of ENVOY_NOTIFICATIONS that fan-out's rig does
+	// not declare, so the stream captures it here; ENVOY_MAILBOXES' mailbox family captures its cell.
+	notifications, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	withCells := notifications.CachedInfo().Config
+	withCells.Subjects = append(withCells.Subjects, "notifications.envoy.writer.role-service.>")
+	if _, err := w.ops.JetStream(withCells.Name).UpdateStream(testnats.Context(t), withCells); err != nil {
+		t.Fatalf("capture the role service's writer cells in %s: %v", bus.Stream, err)
+	}
+	cellSentinels := map[string][]uint64{}
+	for _, fence := range fenceKinds {
+		body := w.messageAt(t, fence.stream, fence.of(a).Seq).Data
+		// The second sentinel has the exact body cleanup is to delete on our own subject.
+		// Its foreign subject alone must protect it; no role-service codec is under test.
+		for _, data := range [][]byte{[]byte(`{"sentinel":"role-service subject isolation"}`), body} {
+			ack, err := w.ops.JetStream(fence.stream).Publish(testnats.Context(t), cellSubjects[fence.stream], data)
+			if err != nil {
+				t.Fatalf("store the role-service subject-isolation sentinel in %s: %v", fence.stream, err)
+			}
+			cellSentinels[fence.stream] = append(cellSentinels[fence.stream], ack.Sequence)
+		}
+	}
 
 	below := map[string]uint64{}
 	for _, fence := range fenceKinds {
@@ -176,6 +207,7 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 			t.Fatalf("%s's new version is at %d, want it just above the test message at %d", fence.name, v.seq, below[fence.name])
 		}
 		w.requireStored(t, fence.stream, "the test message just below "+fence.name+"'s new version", below[fence.name])
+		w.requireStored(t, fence.stream, "the role-service subject-isolation sentinels", cellSentinels[fence.stream]...)
 		if got := w.versions(t, fence.stream, fence.subject(1)); len(got) != 1 || got[0].seq != others[fence.name][0].seq {
 			t.Fatalf("partition 1's %s holds %+v, want its one version at %d untouched", fence.name, got, others[fence.name][0].seq)
 		}
@@ -318,4 +350,150 @@ func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *tes
 			w.requireStored(t, fence.stream, "the writer's message beside the fence", belowA, belowB)
 		})
 	}
+}
+
+// A delete before a store that never gets an answer stores nothing. A's refresh stores its new
+// version and stops before it deletes the one it replaced, which stays beside the new version. B
+// takes the partition over, and its first write, the delete of A's leftover, is held back, and so
+// is that delete sent again: B's install fails unavailable (store.ErrUnavailable), and the fence
+// holds A's two versions alone, none of B's, so an install that stored after the unanswered delete
+// is seen with three versions. B sends no delete of A's newest version. Once the held deletes go
+// on, A's leftover is gone and A's newest version stays.
+func TestAnUnansweredDeleteBeforeAStoreStoresNothing(t *testing.T) {
+	w := startWorld(t)
+	for i, fence := range fenceKinds {
+		t.Run(fence.name, func(t *testing.T) {
+			p := uint32(i)
+			a, _, aProxy := w.acquire(t, 0, config(p, holderA))
+			installed := w.requireVersions(t, fence.stream, fence.subject(p), 1)[0]
+			held := aProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
+			ctx, cancel := context.WithCancel(testnats.Context(t))
+			refreshed := make(chan error, 1)
+			go func() { refreshed <- a.RefreshFences(ctx) }()
+			testwait.Receive(t, "A's delete of the version its refresh replaced to leave A", held.Held())
+			leftover := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)
+			cancel()
+			if err := testwait.Receive(t, "A's stopped refresh to end", refreshed); err == nil {
+				t.Fatalf("A's refresh completed with its delete held back")
+			}
+
+			b, _, bProxy := w.contender(t, 1, config(p, holderB))
+			takeKey(t, b)
+			fence.before(t, b)
+			heldLeftover := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
+			heldNewest := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(leftover[1].seq))
+			if err := fence.install(b, testnats.Context(t)); !errors.Is(err, store.ErrUnavailable) {
+				t.Fatalf("B's install with its delete of A's leftover unanswered: %v, want NATS unavailable", err)
+			}
+			if got := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1); got[0].seq != installed.seq || got[1].seq != leftover[1].seq {
+				t.Fatalf("B's unavailable install left %+v, want A's two versions alone, at %d and %d", got, installed.seq, leftover[1].seq)
+			}
+			select {
+			case <-heldNewest.Held():
+				t.Fatalf("B sent a delete of A's newest version at %d after its delete of A's leftover went unanswered", leftover[1].seq)
+			default:
+			}
+
+			heldLeftover.Release()
+			testwait.Until(t, "B's held delete of A's leftover to remove it", func() ([]version, bool) {
+				got := w.versions(t, fence.stream, fence.subject(p))
+				return got, len(got) == 1 && got[0].seq == leftover[1].seq
+			})
+		})
+	}
+}
+
+// Every condition fan-out writes under keeps it across its account's imports, as fan-out's storage
+// user sends it, so a write under a stale condition is refused: once owner A has refreshed both
+// fences, a control record in ENVOY_NOTIFICATIONS conditional on the copy-fence version the refresh
+// replaced, a copy conditional on the mailbox-fence version it replaced, and a new version of
+// either fence over the version it replaced (each on Nats-Expected-Last-Subject-Sequence); the
+// confirmation of a context's head key on a revision below the key's newest; and the delete of a
+// message of either stream that a delete took already. Each write under its current condition,
+// through the same import, is stored.
+func TestEveryConditionHoldsAcrossTheImport(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, aJS, _ := w.acquire(t, 0, config(p, holderA))
+	client := &bus.Client{Conn: aJS.Conn()}
+	ctx := testnats.Context(t)
+	write := func(stream, subject, condition string, seq uint64) error {
+		_, err := client.PublishIfLastSubjectSequence(ctx, stream, bus.SubjectWrite{Subject: subject, Data: []byte(`{"test":"condition"}`)}, condition, seq)
+		return err
+	}
+	replacedCopy, replacedMailbox := a.CopyFence(), a.MailboxFence()
+	if err := a.RefreshFences(ctx); err != nil {
+		t.Fatalf("A's refresh of its fences: %v", err)
+	}
+	copyFence, mailboxFence := a.CopyFence(), a.MailboxFence()
+	mailbox := mailboxOf(t, sid(p), ctxN(1))
+	for _, row := range []struct {
+		what, stream, subject, condition string
+		replaced, current                uint64
+	}{
+		{"a control record under the copy fence", bus.Stream, native.RetirementRequestSubject(p), copyFence.Subject, replacedCopy.Seq, copyFence.Seq},
+		{"a copy under the mailbox fence", native.MailboxStream, mailbox, mailboxFence.Subject, replacedMailbox.Seq, mailboxFence.Seq},
+		{"a version of the copy fence", bus.Stream, copyFence.Subject, "", replacedCopy.Seq, copyFence.Seq},
+		{"a version of the mailbox fence", native.MailboxStream, mailboxFence.Subject, "", replacedMailbox.Seq, mailboxFence.Seq},
+	} {
+		requireRefusedByFence(t, fmt.Sprintf("%s on the version at %d the refresh replaced", row.what, row.replaced), write(row.stream, row.subject, row.condition, row.replaced))
+		if err := write(row.stream, row.subject, row.condition, row.current); err != nil {
+			t.Fatalf("%s on its current version at %d: %v", row.what, row.current, err)
+		}
+	}
+
+	heads := fanouttest.ContextHeads(t, w.ops)
+	c := heads.Context("ses_condition", "infra", false, project)
+	c.Register("notifications.team.alpha")
+	headKey, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+	if err != nil {
+		t.Fatalf("the head key's subject: %v", err)
+	}
+	records := w.ops.Leader(store.ContextRecordsStream)
+	stored, err := records.LastBySubject(ctx, store.ContextRecordsStream, headKey)
+	if err != nil {
+		t.Fatalf("read the head key at its leader: %v", err)
+	}
+	requireRefusedByFence(t, fmt.Sprintf("the head key's confirmation on revision %d, below its newest", stored.Sequence-1),
+		write(store.ContextRecordsStream, headKey, "", stored.Sequence-1))
+	if again, err := records.LastBySubject(ctx, store.ContextRecordsStream, headKey); err != nil || again.Sequence != stored.Sequence {
+		t.Fatalf("the head key after the refused confirmation is at %d, %v; want its revision %d", again.Sequence, err, stored.Sequence)
+	}
+	if err := write(store.ContextRecordsStream, headKey, "", stored.Sequence); err != nil {
+		t.Fatalf("the head key's confirmation on its revision %d: %v", stored.Sequence, err)
+	}
+
+	for _, stream := range []string{bus.Stream, native.MailboxStream} {
+		seq := w.beside(t, stream, p)
+		if err := deleteAs(t, client, stream, seq); err != nil {
+			t.Fatalf("delete the message at %d of %s: %v", seq, stream, err)
+		}
+		if err := deleteAs(t, client, stream, seq); err == nil {
+			t.Fatalf("a delete of the message at %d of %s, which a delete took already, was answered as done", seq, stream)
+		}
+	}
+}
+
+// deleteAs deletes the message at seq of stream as client, by the request fan-out sends, and
+// returns the stream's refusal.
+func deleteAs(t *testing.T, client *bus.Client, stream string, seq uint64) error {
+	t.Helper()
+	reply, err := client.Conn.RequestWithContext(testnats.Context(t), deleteSubject(stream), []byte(deleteRequestOf(seq)+`"no_erase":true}`))
+	if err != nil {
+		t.Fatalf("send the delete of %d of %s: %v", seq, stream, err)
+	}
+	var answer struct {
+		Success bool                `json:"success"`
+		Error   *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		t.Fatalf("decode the answer to the delete of %d of %s: %v", seq, stream, err)
+	}
+	if answer.Error != nil {
+		return answer.Error
+	}
+	if !answer.Success {
+		t.Fatalf("the delete of %d of %s was answered %s", seq, stream, reply.Data)
+	}
+	return nil
 }

@@ -134,8 +134,11 @@ chmod -R go-w,a+rX -- "${listed[@]}" "${always[@]}"
 # The packages this tarball carries whole (`bundled`, above) ship with the modes they have in the
 # install store, which `files` does not name and the loop above therefore does not reach. Each
 # loses group and other write here too, so the published modes of a community skill's files and its
-# scripts are the same whoever packs. The store is this checkout's own, and the change only drops
-# write for others.
+# scripts are the same whoever packs. Only the paths whose mode that changes are touched: under
+# Bazel the store is the read-only install of an external repository, whose modes are already
+# these, and chmod fails on a read-only file system even where it would change nothing. Links are
+# left alone, since a chmod of one changes what it points at.
 if [ "${#bundled[@]}" -gt 0 ]; then
-  chmod -R go-w,a+rX -- "${bundled[@]}"
+  find -H "${bundled[@]}" ! -type l \( -perm /022 -o ! -perm -444 -o \( -type d ! -perm -111 \) -o \( -type f -perm /111 ! -perm -111 \) \) -print0 |
+    xargs -0 -r chmod go-w,a+rX --
 fi

@@ -35,11 +35,10 @@ go_test(
         "walk_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":pgplan"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
         "x86_64",
     ],  # keep
     deps = [

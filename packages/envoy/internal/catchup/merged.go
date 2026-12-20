@@ -2,7 +2,6 @@ package catchup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,11 +29,11 @@ type mergedView struct {
 	sid, ctx, mailbox string
 	// identity is the mailbox stream identity the read captured, which a floor is held to.
 	identity string
-	// scope is N's scope, each context record of N naming the same, since N's id hashes it.
+	// scope is N's scope, which N's authority parts hold, since N's id hashes it.
 	scope contextScope
-	// cut is the sequence of N's registration in force, registrationStream the registration's
+	// cut is the position of N's registration in force, registrationStream the registration's
 	// registration_stream, the digest of the ENVOY_NOTIFICATIONS identity the cut counts in, and
-	// accepted the topics it accepted.
+	// accepted the topics of its accepted set, read from their texts.
 	cut                uint64
 	registrationStream string
 	accepted           []string
@@ -55,16 +54,16 @@ type mergedView struct {
 // registration in force (registrationInForce), whose scope, cut and accepted topics the view
 // holds (viewOf).
 func (s *Service) mergedView(ctx context.Context, sid, cid, identity string) (*mergedView, error) {
-	registration, cut, err := s.registrationInForce(ctx, sid, cid)
+	reg, err := s.registrationInForce(ctx, sid, cid)
 	if err != nil {
 		return nil, err
 	}
-	return viewOf(sid, cid, identity, registration, cut)
+	return viewOf(sid, cid, identity, reg)
 }
 
 // viewOf is the view of context cid of session sid under identity whose registration in force is
-// registration, stored at cut.
-func viewOf(sid, cid, identity string, registration listenerwire.CatchupContextRecord, cut uint64) (*mergedView, error) {
+// reg.
+func viewOf(sid, cid, identity string, reg registration) (*mergedView, error) {
 	mailbox, err := native.SessionMailboxSubject(sid, cid)
 	if err != nil {
 		return nil, err
@@ -74,10 +73,10 @@ func viewOf(sid, cid, identity string, registration listenerwire.CatchupContextR
 		ctx:                cid,
 		mailbox:            mailbox,
 		identity:           identity,
-		scope:              scopeOfRecord(registration),
-		cut:                cut,
-		registrationStream: registration.RegistrationStream,
-		accepted:           registration.Topics,
+		scope:              reg.scope,
+		cut:                *reg.descriptor.Seq,
+		registrationStream: reg.descriptor.Stream,
+		accepted:           reg.topics,
 		floors:             map[string]uint64{},
 	}, nil
 }
@@ -208,7 +207,7 @@ func (s *Service) floor(ctx context.Context, v *mergedView, owner string) (uint6
 	if floor, ok := v.floors[owner]; ok {
 		return floor, nil
 	}
-	position, held, err := s.position(ctx, v.sid, owner)
+	position, held, err := s.position(ctx, s.store, v.sid, owner)
 	if err != nil {
 		return 0, fmt.Errorf("read the position of context %s: %w", owner, err)
 	}
@@ -236,48 +235,88 @@ func directTo(subject, sid string) bool {
 	return ok && session == sid
 }
 
-// registrationInForce is the registration in force of context cid of session sid and its sequence
-// in ENVOY_NOTIFICATIONS, which is its cut, read from the context's state by the rule in force
-// (recordInForce, registrationOf).
-func (s *Service) registrationInForce(ctx context.Context, sid, cid string) (listenerwire.CatchupContextRecord, uint64, error) {
-	subject, err := native.ContextSubject(sid, cid)
-	if err != nil {
-		return listenerwire.CatchupContextRecord{}, 0, err
-	}
-	state, err := s.recordInForce(ctx, subject, sid, cid)
-	if err != nil {
-		return listenerwire.CatchupContextRecord{}, 0, err
-	}
-	return s.registrationOf(ctx, subject, sid, cid, state)
+// registration is a context's registration in force as its head names it, with what a reader takes
+// from the keys beside the head: the topic of each digest of its accepted set, from that topic's
+// text, and the scope its authority parts hold.
+type registration struct {
+	descriptor listenerwire.CatchupHeadRegistration
+	topics     []string
+	scope      contextScope
 }
 
-// registrationOf is the registration in force of context cid of session sid, whose record subject
-// is subject and whose state is state, and its sequence in ENVOY_NOTIFICATIONS, which is its cut:
-// the record in force when that is a registration, and the registration it names, read at the
-// stream's leader, when it is a follow or an unfollow. A context whose subject holds no record in
-// force is refused unknown, and one whose record in force is a retirement retired, naming that
-// record's sequence.
-func (s *Service) registrationOf(ctx context.Context, subject, sid, cid string, state contextState) (listenerwire.CatchupContextRecord, uint64, error) {
-	if err := state.refusal(); err != nil {
-		return listenerwire.CatchupContextRecord{}, 0, err
-	}
-	if state.record.Kind == listenerwire.CatchupContextRegistration {
-		return state.record, state.seq, nil
-	}
-	named := state.registrationSeq()
-	msg, err := s.store.NextBySubject(ctx, bus.Stream, subject, named)
-	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
-		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("read the registration %d of %s: %w", named, subject, err)
-	}
-	if err != nil || msg.Sequence != named {
-		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("the record %d of %s names the registration %d, which the subject does not hold", state.seq, subject, named)
-	}
-	registration, err := contextRecordOf(msg, sid, cid)
+// registrationInForce is the registration in force of context cid of session sid, read from its
+// head in force (contextStateOf, registrationOf).
+func (s *Service) registrationInForce(ctx context.Context, sid, cid string) (registration, error) {
+	state, err := s.contextStateOf(ctx, sid, cid)
 	if err != nil {
-		return listenerwire.CatchupContextRecord{}, 0, err
+		return registration{}, err
 	}
-	if registration.Kind != listenerwire.CatchupContextRegistration {
-		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("the record %d of %s names the record %d as its registration, which is a %s", state.seq, subject, named, registration.Kind)
+	return s.registrationOf(ctx, state)
+}
+
+// registrationOf is the registration in force of a context whose head in force is state's, which
+// contextStateOf confirmed: a context with no registration in force is refused as the tail check
+// refuses it. A text or a part the registration names that the bucket does not hold fails the read,
+// since no collection deletes one while its registration is in force.
+func (s *Service) registrationOf(ctx context.Context, state contextState) (registration, error) {
+	if err := state.refusal(); err != nil {
+		return registration{}, err
 	}
-	return registration, named, nil
+	h := state.head
+	reg := registration{descriptor: h.value.Registration}
+	if reg.descriptor.Seq == nil {
+		return registration{}, fmt.Errorf("the registration %s of %s.%s names no position", reg.descriptor.ID, h.sid, h.cid)
+	}
+	for _, digest := range reg.descriptor.Accepted {
+		key, err := native.ContextTopicKeySubject(h.sid, h.cid, digest)
+		if err != nil {
+			return registration{}, err
+		}
+		msg, held, err := s.keyValue(ctx, s.store, contextRecordsStream, key)
+		if err != nil {
+			return registration{}, fmt.Errorf("read the topic text %s: %w", key, err)
+		}
+		if !held {
+			return registration{}, fmt.Errorf("the registration %s names the topic %s, whose text %s the bucket does not hold", reg.descriptor.ID, digest, key)
+		}
+		topic, err := listenerwire.DecodeCatchupTopicText(msg.Data)
+		if err != nil {
+			return registration{}, fmt.Errorf("the topic text %s: %w", key, err)
+		}
+		if proved, err := native.TopicDigest(topic); err != nil || proved != digest {
+			return registration{}, fmt.Errorf("the topic text %s does not hash to its key's digest", key)
+		}
+		reg.topics = append(reg.topics, topic)
+	}
+	scope, err := s.authorityScope(ctx, h)
+	if err != nil {
+		return registration{}, err
+	}
+	reg.scope = scope
+	return reg, nil
+}
+
+// authorityScope is the scope h's context's authority parts hold, its h.value.Parts parts read at
+// the leader of the bucket's stream, which together hash to the context id.
+func (s *Service) authorityScope(ctx context.Context, h head) (contextScope, error) {
+	parts := make([][]byte, 0, h.value.Parts)
+	for n := range h.value.Parts {
+		key, err := native.ContextAuthorityKeySubject(h.sid, h.cid, n)
+		if err != nil {
+			return contextScope{}, err
+		}
+		msg, held, err := s.keyValue(ctx, s.store, contextRecordsStream, key)
+		if err != nil {
+			return contextScope{}, fmt.Errorf("read the authority part %s: %w", key, err)
+		}
+		if !held {
+			return contextScope{}, fmt.Errorf("the head of %s.%s names %d authority parts, and the bucket does not hold %s", h.sid, h.cid, h.value.Parts, key)
+		}
+		parts = append(parts, msg.Data)
+	}
+	scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(h.sid, h.cid, parts)
+	if err != nil {
+		return contextScope{}, err
+	}
+	return contextScope{scope: scope, readOnly: readOnly, projects: projects}, nil
 }

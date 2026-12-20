@@ -29,7 +29,9 @@ go_test(
         "mocks_test.go",
         "pulumitest_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":pulumitest"],
+    race = "on",  # keep
     deps = [
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",

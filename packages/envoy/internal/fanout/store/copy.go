@@ -209,8 +209,11 @@ type Marker struct {
 	Kind    string
 	Mailbox string
 	// Registration is a registration marker's registration record, its position in
-	// ENVOY_NOTIFICATIONS.
-	Registration protocol.Position
+	// ENVOY_NOTIFICATIONS, and RegistrationOrigin and RegistrationRevision the registration identity
+	// its head names (protocol.Write).
+	Registration         protocol.Position
+	RegistrationOrigin   string
+	RegistrationRevision uint64
 	// RecoveryID is a rebuild_complete marker's recovery.
 	RecoveryID string
 	// Gap is a gap marker's stream identity and the first sequence it covers.
@@ -222,7 +225,7 @@ type Marker struct {
 func markerOf(write protocol.Write) Marker {
 	m := Marker{Kind: write.Marker, Mailbox: write.Mailbox}
 	if write.Marker == native.MarkerRegistration {
-		m.Registration = write.Source
+		m.Registration, m.RegistrationOrigin, m.RegistrationRevision = write.Source, write.RegistrationOrigin, write.RegistrationRevision
 	} else {
 		m.Gap = write.Source
 	}
@@ -231,17 +234,28 @@ func markerOf(write protocol.Write) Marker {
 
 // StoreMarker stores m into its mailbox, under the id native.FanoutMarkerID derives from its kind,
 // its kind's inputs and its mailbox, so a marker stored again is the same message, and answers the
-// sequence of ENVOY_MAILBOXES that holds it. A stopped owner stores nothing and answers its stop.
+// sequence of ENVOY_MAILBOXES that holds it. A registration marker names ENVOY_NOTIFICATIONS'
+// identity in the writer's chain of recovery records as the one its pair was resolved under. A
+// stopped owner stores nothing and answers its stop.
 func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) {
 	in := native.FanoutMarker{
-		Kind:           m.Kind,
-		MailboxSubject: m.Mailbox,
-		SourceStreamID: m.Registration.StreamID,
-		SourceSeq:      m.Registration.Seq,
-		RecoveryID:     m.RecoveryID,
-		GapStreamID:    m.Gap.StreamID,
-		GapFirstSeq:    m.Gap.Seq,
-		FencePartition: uint64(w.owner.cfg.Partition),
+		Kind:                 m.Kind,
+		MailboxSubject:       m.Mailbox,
+		SourceStreamID:       m.Registration.StreamID,
+		SourceSeq:            m.Registration.Seq,
+		RegistrationOrigin:   m.RegistrationOrigin,
+		RegistrationRevision: m.RegistrationRevision,
+		RecoveryID:           m.RecoveryID,
+		GapStreamID:          m.Gap.StreamID,
+		GapFirstSeq:          m.Gap.Seq,
+		FencePartition:       uint64(w.owner.cfg.Partition),
+	}
+	if m.Kind == native.MarkerRegistration {
+		notifications, err := w.notificationsIdentity(ctx)
+		if err != nil {
+			return 0, err
+		}
+		in.NotificationsStreamID = notifications
 	}
 	markerID, err := native.FanoutMarkerID(in)
 	if err != nil {
@@ -374,8 +388,12 @@ var errForeignDuplicate = errors.New("store: answered as a duplicate of a messag
 // where a writer hold may have come since the last read and admitting it through the owner's
 // admission of ENVOY_MAILBOXES as mw's class says, and answers the sequence that holds it. A
 // duplicate answer counts as stored only once a read at the stream's leader of the answered
-// sequence finds mw's own mailbox subject and mw's digest or marker identity there; otherwise it is
-// errForeignDuplicate, counted.
+// sequence finds mw's own mailbox subject and mw's digest or marker identity there; another
+// message found at that sequence is errForeignDuplicate, counted. A stream answers a duplicate from
+// the dedupe map of messages it stored, naming the sequence it stored the first at (nats-server
+// v2.15.4, jetstream_batching.go), so that sequence is committed and a read that answers no message
+// there decides nothing (ErrUndecided): mw stays unstored under its copy id, and its next store
+// reads again.
 func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce string) (uint64, error) {
 	if err := w.readAfterHold(ctx); err != nil {
 		return 0, err
@@ -406,12 +424,13 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		admitted.Stored()
 		return ack.Sequence, nil
 	}
-	msg, err := w.client.NextBySubject(ctx, native.MailboxStream, mw.mailbox, ack.Sequence)
+	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
+		return 0, fmt.Errorf("store: %w: the read of the message %s on %s was answered as a duplicate of, at %d, answered no message: %w", ErrUndecided, mw.id, mw.mailbox, ack.Sequence, err)
 	case err != nil:
 		return 0, fmt.Errorf("store: read the message %s on %s was answered as a duplicate of, at %d: %w", mw.id, mw.mailbox, ack.Sequence, err)
-	case msg.Sequence == ack.Sequence && mw.ours(msg):
+	case msg.Subject == mw.mailbox && mw.ours(msg):
 		admitted.Stored()
 		return ack.Sequence, nil
 	}
@@ -493,6 +512,17 @@ func (w *CopyWriter) firstStored(ctx context.Context, position protocol.Position
 		return protocol.Position{}, err
 	}
 	return protocol.Position{StreamID: w.streams.notifications.FirstStored(position.StreamID, position.Seq), Seq: position.Seq}, nil
+}
+
+// notificationsIdentity is ENVOY_NOTIFICATIONS' identity in its chain of recovery records, read
+// again first where a writer hold may have come since the last read.
+func (w *CopyWriter) notificationsIdentity(ctx context.Context) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.readAfterHold(ctx); err != nil {
+		return "", err
+	}
+	return w.streams.notifications.Identity, nil
 }
 
 // readMailboxIdentity reads ENVOY_MAILBOXES' identity from its metadata

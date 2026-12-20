@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"log/slog"
-	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -56,12 +55,12 @@ type intakeTuning struct {
 	// real clock or a fake (INFRA-3149's ruling,
 	// dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
 	callClock intakeClock
-	// headWriteMaxDeliveries is how many deliveries an envelope whose head row could not be stored
-	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries, or
-	// headWriteMaxDeliveriesBuild in a test build that set it (headWriteMaxDeliveriesOf).
+	// headWriteMaxDeliveries is how many deliveries an envelope whose own write failed (a head row
+	// that could not be stored, or a settlement's mark that could not be written) gets before
+	// deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
 	headWriteMaxDeliveries uint64
-	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope
-	// whose head row could not be stored, which deliver hands back with that delay
+	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope whose
+	// own write failed (a head row or a settlement's mark), which deliver hands back with that delay
 	// (intakeDelivery.handBackOwn): headWriteRedeliverAfter. It is the server's own span (a delayed
 	// negative acknowledgement), which no clock of this module reaches, so a row that waits for the
 	// hand-back's redelivery sets it short, where no verdict of the row reads its length.
@@ -118,11 +117,11 @@ type intakeTuning struct {
 	// The loop arms a retry timer only after Pass returns. A test must observe the clock itself
 	// to synchronize with timer arming. Nil outside tests.
 	settingsWaiting atomic.Pointer[func(retrying bool)]
-	// counts is where the intake's deliveries count each acknowledgement they send their durable,
-	// and the give-ups among them (IntakeCounts): StartIntakes' and NewHeldDurable's, which the
-	// server registers on the registry /metrics serves. Nil counts nothing, as for a test's tuning
-	// that sets none.
-	counts *IntakeCounts
+	// recordWatchAttached, when set, runs each time the CI record watch has started its watch of
+	// the bucket and before it marks every issue with an open head (recordWatch.watch), so a test
+	// writes between the two or waits for an attach rather than for a span of the clock. Nil
+	// outside tests.
+	recordWatchAttached atomic.Pointer[func()]
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger
 	// as it is at that moment, which is what those lines went to before, so a program that sets
@@ -141,7 +140,7 @@ func newIntakeTuning() *intakeTuning {
 		stopBudget:              intakeStopBudget,
 		clock:                   clock.Real(),
 		callClock:               clock.Real(),
-		headWriteMaxDeliveries:  headWriteMaxDeliveriesOf(headWriteMaxDeliveriesBuild),
+		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
 		log:                     slog.Default(),
@@ -149,29 +148,6 @@ func newIntakeTuning() *intakeTuning {
 	tuning.callWait.Store(int64(bus.ConnLockWait))
 	tuning.drainWait.Store(int64(natsgo.DefaultDrainTimeout))
 	return tuning
-}
-
-// headWriteMaxDeliveriesBuild is a test build's bound on the deliveries of an envelope whose head
-// row could not be stored, as strconv.ParseUint reads it, which l-v-acks (cmd/dispatch's
-// TestEachAcknowledgementIsCountedWhereItIsSent) sets with -ldflags
-// "-X github.com/sjawhar/envoy/internal/dispatch/delivery.headWriteMaxDeliveriesBuild=3", so the
-// intake of a Dispatch process gives such an envelope up within a few hand-backs. It is empty in
-// every other build, whose intakes take headWriteMaxDeliveries.
-var headWriteMaxDeliveriesBuild string
-
-// headWriteMaxDeliveriesOf is production's tuning's headWriteMaxDeliveries in a build whose
-// headWriteMaxDeliveriesBuild is build: headWriteMaxDeliveries where build is empty, and the
-// count build names otherwise. A build that set it to anything but a positive count is a broken
-// build, and stops.
-func headWriteMaxDeliveriesOf(build string) uint64 {
-	if build == "" {
-		return headWriteMaxDeliveries
-	}
-	bound, err := strconv.ParseUint(build, 10, 64)
-	if err != nil || bound == 0 {
-		panic("delivery.headWriteMaxDeliveriesBuild is " + strconv.Quote(build) + ", which is no positive count")
-	}
-	return bound
 }
 
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {

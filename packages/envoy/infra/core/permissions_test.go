@@ -135,31 +135,9 @@ var sessionConsumerPublish = []string{
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
 
-// namesRead is the read of a page of the stream's consumer names that a start's migration of the
-// role lanes off a stream lists its consumers with (bus.StreamConsumerNamesSubject), which
-// ListenerPermissions adds after the session consumers' calls and DispatchPermissions last; the
-// host set, the session's set and the edge set hold none of it.
-const namesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
-
-// censusPublish are the census bucket's calls the listener's census store makes (natsgrant.Census),
-// which ListenerPermissions alone adds after the read of the stream's consumer names: the bucket's
-// KV calls with its create and the keeper's raise, and the purge of its stream that the marker pass sends.
-var censusPublish = []string{
-	"$JS.API.STREAM.INFO.KV_envoy_census",
-	"$JS.API.STREAM.CREATE.KV_envoy_census",
-	"$JS.API.STREAM.UPDATE.KV_envoy_census",
-	"$JS.API.DIRECT.GET.KV_envoy_census.>",
-	"$JS.API.STREAM.MSG.GET.KV_envoy_census",
-	"$KV.envoy_census.>",
-	"$JS.API.CONSUMER.CREATE.KV_envoy_census.>",
-	"$JS.API.CONSUMER.DELETE.KV_envoy_census.>",
-	"$JS.FC.KV_envoy_census.>",
-	"$JS.API.STREAM.PURGE.KV_envoy_census",
-}
-
 // selectionBucketPublish are the session consumers' selection bucket's calls, which the fresh
 // consumer naming mode keeps and the operator alone creates: the record store's leader read and
-// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the census bucket's
+// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the session consumers'
 // calls.
 var selectionBucketPublish = []string{
 	"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
@@ -167,18 +145,18 @@ var selectionBucketPublish = []string{
 }
 
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
-// calls, then the read of the stream's consumer names, then the census bucket's calls, then the
-// selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, []string{namesRead}, censusPublish, selectionBucketPublish)
+// calls, then the selection bucket's.
+var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, selectionBucketPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
 // listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
-// Dispatch's user alone publishes, and GitHub's lane, which the user of the listener that receives
-// GitHub's webhook alone publishes. Each of those two sets takes its own lane off.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"}
+// Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
+// listener that receives GitHub's webhook alone publishes. Each of those sets takes its own lanes
+// off, and Dispatch's set takes the CI lane off too.
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
 
 func TestListenerPermissions(t *testing.T) {
 	t.Parallel()
@@ -199,12 +177,18 @@ func TestListenerHostPermissions(t *testing.T) {
 	}, core.ListenerHostPermissions("example-host-a"))
 }
 
-// The webhook listener's set is the listener-host set with GitHub's lane taken off its deny: the
-// listener that receives GitHub's webhook publishes every GitHub event, and still no Dispatch event.
+// The webhook listener's set is the listener-host set with GitHub's lane and the CI lane taken off
+// its deny, and last in its publish the CI events stream's info and create and the info and creates
+// of ClickHouse's durable, the one the topology table declares on that stream: the listener that
+// receives GitHub's webhook publishes every GitHub event and each workflow_job and workflow_run
+// delivery, creates that stream and that durable when they are absent and never changes the
+// stream, and still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: []string{"notifications.dispatch.>"}},
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
+			Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -363,22 +347,24 @@ func admitsInbox(entry string) bool {
 // call: a listener connecting as it keeps its own durable alone. Its notifications.> subscribe is
 // the set's own, and it admits the session's relay subject, which is why the union adds no entry
 // for it. It keeps the base grant's publish deny, so no session on the host publishes directly on
-// Dispatch's lane or GitHub's. A session on the host can still have a message stored under either
-// lane, by a stream update that adds a subject transform, until the host's sessions connect
-// through the auth service (dispatch://INFRA-840); this test checks the deny alone.
+// Dispatch's lane, GitHub's or the CI lane, and its subscribe denies the CI lane, so no session on
+// the host receives a workflow_job through a subscription or answers the webhook listener's CI
+// publish. A session on the host can still have a message stored under each of the three lanes,
+// by a stream update that adds a subject transform or a republish, until the host's sessions
+// connect through the auth service; this test checks the denies alone.
 func TestHostPermissionsAreTheListenersThenTheSessions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
 		Publish: core.Rules{Allow: append(append([]string{}, listenerBasePublish...), "_INBOX.>", "agentstream.*.frames"), Deny: listenerDeny},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"notifications.>", "agentstream.*.control",
-		)},
+		), Deny: []string{"notifications.ci.>"}},
 	}, core.HostPermissions("example-host-a"))
 }
 
 // Narrowing the session's set to its relay subject does not take notifications.> from the host's
 // or the listener-host's: both name it themselves. It is the reach the sessions sharing a host
-// user keep until dispatch://INFRA-840 gives each session a credential of its own, and the host
+// user keep until the auth service gives each session a credential of its own, and the host
 // listener's own reach over the topics it serves.
 func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T) {
 	t.Parallel()
@@ -388,10 +374,10 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call, and last the read of the stream's consumer names. Its
-// publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch publishing every
-// event there and nothing on GitHub's lane, then the listener's resume lane, which only a listener
-// holding the session consumers' calls writes.
+// entries and no session consumer's call, and last publishes catch-up's removal endpoint for its own
+// identity. Its publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch
+// publishing every event there and nothing on GitHub's lane, then the listener's resume lane, which
+// only a listener holding the session consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -418,7 +404,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.FC.KV_envoy_webhook_redelivery.>",
 		"agentstream.*.control",
 		"dispatch.rooms.>",
-		namesRead,
+		"envoy.catchup.v1.unfollow.dispatch.example-host-a",
 	)
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
@@ -577,8 +563,8 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, "notifications.>", own.Publish.Allow[0])
 	require.Equal(t, listenerDeny, own.Publish.Deny)
 	require.Equal(t, "_INBOX.>", own.Subscribe.Allow[0])
-	// The webhook listener's set takes GitHub's lane off a deny of its own: the next call of
-	// either listener-host set still has its whole deny.
+	// The webhook listener's set takes GitHub's lane and the CI lane off a deny of its own: the
+	// next call of either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
 	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -62,6 +63,97 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	t.Cleanup(func() { conn.Close(context.Background()) })
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The refresh reads before it writes. Waiting for the migration's actual lock request makes the
+// old SHARE-to-ACCESS-EXCLUSIVE upgrade deadlock without relying on the index build's duration.
+func TestMigration0063LetsAnInFlightRefreshFinishBeforeBuilding(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := emptySchemaStore(t, "pool_max_conns=1")
+	s.locking = pgmigrate.Locking{Timeout: testwait.Remaining(t, time.Second).Truncate(time.Millisecond)}
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier, through63 := fstest.MapFS{}, fstest.MapFS{}
+	for _, migration := range migrations {
+		if migration.Version > 63 {
+			continue
+		}
+		data, err := migrationFiles.ReadFile("migrations/" + migration.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := &fstest.MapFile{Data: data}
+		through63["migrations/"+migration.Name] = file
+		if migration.Version < 63 {
+			earlier["migrations/"+migration.Name] = file
+		}
+	}
+	if err := s.migrate(ctx, earlier); err != nil {
+		t.Fatalf("migrate through 0062: %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, `insert into oauth_refresh_tokens
+		(signature, request_id, request, expires_at)
+		values ('refresh', 'family', '{}', now() + interval '1 day')`); err != nil {
+		t.Fatal(err)
+	}
+	var runnerPID uint32
+	if err := s.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&runnerPID); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	refresh, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refresh.Rollback(context.Background())
+	var active bool
+	if err := refresh.QueryRow(ctx, `select active from oauth_refresh_tokens where signature = 'refresh'`).Scan(&active); err != nil || !active {
+		t.Fatalf("read the live refresh token: active %t, error %v", active, err)
+	}
+	migrationCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var migrationErr error
+	go func() {
+		defer close(done)
+		migrationErr = s.migrate(migrationCtx, through63)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		refresh.Rollback(context.Background())
+		<-done
+	})
+	testwait.Until(t, "0063 to queue behind the refresh's read", func() (bool, bool) {
+		select {
+		case <-done:
+			t.Fatalf("migration finished without waiting for the refresh: %v", migrationErr)
+		default:
+		}
+		var blocked bool
+		if err := refresh.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2::int))",
+			holder.PgConn().PID(), runnerPID).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
+	if _, err := refresh.Exec(ctx, `update oauth_refresh_tokens set active = false where signature = 'refresh'`); err != nil {
+		t.Fatalf("write after the refresh's read while 0063 waits: %v", err)
+	}
+	if err := refresh.Commit(ctx); err != nil {
+		t.Fatalf("commit the refresh: %v", err)
+	}
+	testwait.Receive(t, "0063 to commit after the refresh", done)
+	if migrationErr != nil {
+		t.Fatalf("0063 beside a refresh: %v", migrationErr)
+	}
+	if err := s.Pool.QueryRow(ctx, `select active from oauth_refresh_tokens where signature = 'refresh'`).Scan(&active); err != nil || active {
+		t.Fatalf("refresh update after migration: active %t, error %v", active, err)
 	}
 }
 
@@ -489,11 +581,17 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 // broker_schema_migrations, so the step's ALTER TABLE times out at the Store's 100 ms
 // lock_timeout. The test moves the Store's fake clock past the pause of 2 s after the first
 // attempt, ends the holder once the second attempt has timed out too, and wakes the pause of 4 s
-// after it a second late, as a pause on the wall clock wakes after its moment. The pauses then
-// spent 7 s of the budget of 6 s, past its end, so the step makes no third attempt: migrate
-// returns its second attempt's lock timeout (SQLSTATE 55P03), after 2 attempts, and the next start
-// applies the migrations. The table still lacks the identity columns the ALTER adds, the set's
-// table does not exist, and broker_schema_migrations records nothing.
+// after it a second late, as a pause on the wall clock wakes after its moment: once the runner has
+// armed that pause, the test sets the runner's clock a second ahead of the fake
+// (clocktest.WithNow), then moves the fake to the pause's moment, 6 s, so the runner reads 7 s
+// whenever it wakes. The pauses then spent 7 s of the budget of 6 s, past its end, so the step
+// makes no third attempt: migrate returns its second attempt's lock timeout (SQLSTATE 55P03),
+// after 2 attempts, and the next start applies the migrations. The table still lacks the identity
+// columns the ALTER adds, the set's table does not exist, and broker_schema_migrations records
+// nothing. The row once moved the fake alone to 7 s, which flaked: that move fires the pause at
+// 6 s, and the runner can read the fake there before the move goes on to 7 s, so on a loaded
+// machine the pause was charged 4 s, the budget was spent exactly, and the step made a third
+// attempt.
 //
 // In the second row a holder takes the broker's migration lock (holdMigrationLock), which the step
 // waits for without bound; once the step waits behind it, the test moves the fake clock ten
@@ -523,7 +621,9 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		ctx := context.Background()
 		s := emptySchemaStore(t)
 		fake := clocktest.New(time.Unix(0, 0).UTC())
-		s.locking = pgmigrate.Locking{Timeout: 100 * time.Millisecond, RetryBudget: budget, Clock: fake}
+		var late atomic.Int64
+		runner := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(late.Load())) })
+		s.locking = pgmigrate.Locking{Timeout: 100 * time.Millisecond, RetryBudget: budget, Clock: runner}
 		if _, err := s.Pool.Exec(ctx, "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())"); err != nil {
 			t.Fatalf("create an earlier runner's version table: %v", err)
 		}
@@ -551,7 +651,8 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		if err := held.Rollback(ctx); err != nil {
 			t.Fatalf("end the holder's transaction: %v", err)
 		}
-		fake.Set(start.Add(7 * time.Second))
+		late.Store(int64(time.Second))
+		fake.Set(start.Add(6 * time.Second))
 		err = testwait.Receive(t, "migrate to return once the pause after its second attempt woke past the budget", done)
 		t.Logf("migrate returned: %v", err)
 		var pgErr *pgconn.PgError

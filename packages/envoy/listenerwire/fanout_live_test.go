@@ -10,6 +10,7 @@ package listenerwire_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -176,23 +177,18 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 	requireFanoutRefused(t, "a liveness whose holder is one byte past its bound", liveness)
 }
 
-// The checkpoint with every field at its longest, three stream identities of StreamIDMaxBytes,
-// four sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON writes
-// as two and a last pass time with nine fraction digits, encodes to exactly
-// FanoutCheckpointMaxBytes. A recovery id one byte longer is refused.
+// The checkpoint's codec stays version 1, and the checkpoint with every field at its longest
+// encodes to exactly FanoutCheckpointMaxBytes: nine stream identities of StreamIDMaxBytes (the
+// source, the mailboxes, the cut, the applied pass, the lowest held source, the first unlinked
+// position, the first withheld source and both readers' buckets), ten sequences of
+// JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON writes as two and a last
+// pass time with nine fraction digits. A recovery id one byte longer is refused.
 func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	checkpoint := listenerwire.FanoutCheckpoint{
-		SourceStreamID:  maximalStreamID,
-		SourceSeq:       maximalSeq,
-		MailboxStreamID: maximalStreamID,
-		RecoveryID:      wideText(listenerwire.FanoutRecoveryIDMaxBytes),
-		RestoredThrough: &maximalSeq,
-		CutStreamID:     maximalStreamID,
-		CutSeq:          &maximalSeq,
-		LastPassSeq:     &maximalSeq,
-		LastPassAt:      maximalTime,
+	if listenerwire.FanoutCheckpointCodecVersion != 1 {
+		t.Errorf("FanoutCheckpointCodecVersion = %d, want 1", listenerwire.FanoutCheckpointCodecVersion)
 	}
+	checkpoint := largestFanoutCheckpoint()
 	size := fanoutEncodedSize(t, checkpoint)
 	t.Logf("the largest checkpoint encodes to %d bytes", size)
 	if size != listenerwire.FanoutCheckpointMaxBytes {
@@ -201,6 +197,80 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	overRecovery := checkpoint
 	overRecovery.RecoveryID += "r"
 	requireFanoutRefused(t, "a checkpoint whose recovery id is one byte past its bound", overRecovery)
+}
+
+// largestFanoutCheckpoint is the checkpoint with every field at its longest.
+func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
+	return listenerwire.FanoutCheckpoint{
+		SourceStreamID:     maximalStreamID,
+		SourceSeq:          maximalSeq,
+		MailboxStreamID:    maximalStreamID,
+		CoveredCopySeq:     &maximalSeq,
+		RecoveryID:         wideText(listenerwire.FanoutRecoveryIDMaxBytes),
+		RestoredThrough:    &maximalSeq,
+		CutStreamID:        maximalStreamID,
+		CutSeq:             &maximalSeq,
+		PassStreamID:       maximalStreamID,
+		LastPassSeq:        &maximalSeq,
+		LastPassAt:         maximalTime,
+		LowestHeldStreamID: maximalStreamID,
+		LowestHeldSeq:      &maximalSeq,
+		UnlinkedStreamID:   maximalStreamID,
+		UnlinkedSeq:        &maximalSeq,
+		WithheldStreamID:   maximalStreamID,
+		WithheldSeq:        &maximalSeq,
+		PresenceStreamID:   maximalStreamID,
+		PresenceSeq:        &maximalSeq,
+		PositionsStreamID:  maximalStreamID,
+		PositionsSeq:       &maximalSeq,
+	}
+}
+
+// A checkpoint holds each of its pairs whole or not at all: the identity and the sequence of the
+// lowest held source, of the first unlinked position, of the first withheld source and of each
+// reader's position, and the applied pass's identity, sequence and stored time. With every field
+// at its longest it decodes, and with one member of a pair taken out it is refused.
+func TestAFanoutCheckpointRefusesOneHalfOfAPair(t *testing.T) {
+	t.Parallel()
+	raw, err := listenerwire.EncodeFanout(largestFanoutCheckpoint())
+	if err != nil {
+		t.Fatalf("EncodeFanout(the largest checkpoint): %v", err)
+	}
+	var whole map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &whole); err != nil {
+		t.Fatalf("read the largest checkpoint back: %v", err)
+	}
+	for _, pair := range [][]string{
+		{"lowest_held_stream_id", "lowest_held_seq"},
+		{"unlinked_stream_id", "unlinked_seq"},
+		{"withheld_stream_id", "withheld_seq"},
+		{"presence_stream_id", "presence_seq"},
+		{"positions_stream_id", "positions_seq"},
+		{"pass_stream_id", "last_pass_seq", "last_pass_at"},
+	} {
+		for _, out := range pair {
+			half := maps.Clone(whole)
+			delete(half, out)
+			text, err := json.Marshal(half)
+			if err != nil {
+				t.Fatalf("write the checkpoint without %s: %v", out, err)
+			}
+			if got, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](text); err == nil {
+				t.Errorf("a checkpoint holding %v without %s decodes, to %+v", pair, out, got)
+			}
+		}
+		none := maps.Clone(whole)
+		for _, out := range pair {
+			delete(none, out)
+		}
+		text, err := json.Marshal(none)
+		if err != nil {
+			t.Fatalf("write the checkpoint without %v: %v", pair, err)
+		}
+		if _, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](text); err != nil {
+			t.Errorf("a checkpoint holding none of %v is refused: %v", pair, err)
+		}
+	}
 }
 
 // A nonce key's value with a 32-character nonce and a settling sequence of JSONSequenceMax encodes

@@ -2,6 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
+  AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
@@ -10,6 +11,10 @@ import {
 } from "../src/agent-stream";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
+  CHECK_STATES_UNSETTLED,
+  CLOCK_SKEW_BOUND_MS,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -40,15 +45,21 @@ import {
   DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
   DOCUMENT_CLIENT_ID_PARAMETER,
   DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
+  DOCUMENT_DELETED_CLOSE_CODE,
+  DOCUMENT_DELETED_CLOSE_REASON,
   DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
+  DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+  GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
+  GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   HISTORICAL_TREE_BOUNDARIES,
@@ -97,9 +108,12 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
   NO_LIVE_SESSION,
+  NO_ROUTE_RETRY_DELAYS_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
+  PUBLISH_ACK_WINDOW_MS,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
@@ -118,6 +132,7 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
 import {
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
@@ -126,6 +141,7 @@ import {
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
+  MINUTES_ATTRIBUTE_MAX,
 } from "../src/dispatch-api-limits";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -174,13 +190,16 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SERVER_BUSY,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
   GOING_EVENT_NONE,
+  GOING_EVENT_REPLACE,
   GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
   GOING_HIT_RUNE_MAX,
   GOING_MODEL_CALL_MAX,
   GOING_REQUEST_RUNE_MAX,
@@ -215,10 +234,8 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
-  envelopeDecoderImports,
   renderEnvelopeDecoderGo,
   renderEnvelopeTypescript,
-  renderNativeEnvelopeReply,
   renderStatedEnvelopeGo,
 } from "./gen-envelope";
 import {
@@ -226,13 +243,15 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
-import { renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
+import { renderCatchupResolutionVectors, renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
 import { renderEnvoyFanoutGo } from "./gen-go-envoy-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderRoleClaimGo, renderRoleClaimSchema } from "./gen-go-role-claim";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -241,7 +260,10 @@ type ScalarKind = "string" | "integer" | "boolean";
 // The slice of JSON Schema that schemas/envelope.schema.json uses. A property with no `type` is
 // one whose values are not of a single JSON type, such as a mixed literal set; it names the Go
 // type holding it through `x-go-type`, which is hand-written beside the generated file and
-// validates itself.
+// validates itself. An optional string is a Go `string`, whose empty value `omitempty` leaves
+// out; one marked `x-empty-is-present` is one whose empty value its writer sent as a value of its
+// own, apart from leaving the field out, so it is a Go `*string` and a reader that passes the
+// envelope on keeps the difference.
 type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
@@ -252,6 +274,7 @@ type Prop = {
   items?: Prop;
   additionalProperties?: Prop | false;
   "x-go-type"?: string;
+  "x-empty-is-present"?: boolean;
 };
 
 type Schema = {
@@ -345,6 +368,17 @@ const legionStateSubjectText = goConcat(
   ["token"]
 );
 
+// job_recorded is the one case of CHECK_CI_CASES_ENDED that is no conclusion GitHub writes, so it
+// is the one ended case Go takes from the list: Go reads the ended conclusions from cievidence's
+// table (Conclusion.Ended), the one list of GitHub's conclusions in the Envoy module. A list that
+// loses it stops the generator here rather than generating Go whose ended cases miss it.
+const checkCICaseJobRecorded = CHECK_CI_CASES_ENDED.find((ciCase) => ciCase === "job_recorded");
+if (checkCICaseJobRecorded === undefined) {
+  throw new Error(
+    "CHECK_CI_CASES_ENDED holds no job_recorded: the generator writes it into Go as CheckCICaseJobRecorded"
+  );
+}
+
 const keep = `func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -426,6 +460,19 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
 
+// ClockSkewBound is the bound on the skew between an Envoy program's clock and each NATS server's
+// clock: fan-out and catch-up take a message as gone from a stream by its stored time only once it
+// is more than the stream's age and this bound older than their own clock reads. Generated from
+// CLOCK_SKEW_BOUND_MS in packages/contracts, whose doc comment states the rule, so neither program
+// can lower the bound alone.
+const ClockSkewBound = ${CLOCK_SKEW_BOUND_MS} * time.Millisecond
+
+// PublishAckWindow is J, the longest time between a publish into a session mailbox and its
+// acknowledgement within which fan-out takes the acknowledgement's arrival on its own clock as the
+// stored message's write time when it names that message as a later copy's predecessor. Generated
+// from PUBLISH_ACK_WINDOW_MS in packages/contracts, whose doc comment states the rule.
+const PublishAckWindow = ${PUBLISH_ACK_WINDOW_MS} * time.Millisecond
+
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
 // was last seen longer ago than this, and only then may another agent take or release the claim
@@ -499,6 +546,11 @@ const HandoffBodiesMaxIDs = ${HANDOFF_BODIES_MAX_IDS}
 // whatever its size. Generated from HANDOFF_BODIES_MAX_BYTES in packages/contracts so the route
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = ${HANDOFF_BODIES_MAX_BYTES}
+
+// MinutesAttributeMax is the most minutes a write may set a typed block's minutes attribute to, a
+// plan task's size among them, and a write sets at least one. Generated from MINUTES_ATTRIBUTE_MAX
+// in packages/contracts so the server's refusal and the document editor's are one number.
+const MinutesAttributeMax = ${MINUTES_ATTRIBUTE_MAX}
 
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the \`dispatch search\`
@@ -581,34 +633,43 @@ const (
 // The names of the frames one answer's stream carries: text as the answer arrives, item for each
 // thing the answer cites, cut when the answer reached its word cap, changed when the server did
 // not pass the answer on as the model wrote it, none when the model produced no answer text at
-// all, and end and error, the two that end a stream. A text frame carries plain text, every
-// ASCII punctuation byte of it backslash-escaped, which closes markdown's own constructs, so a
-// renderer makes no link, image, tag or code span of any of it; an escape closes none of GFM's
-// literal autolinks, so a word a renderer would link on its own is dropped from the answer
-// rather than sent; and an item frame is where the links of an answer live, each carrying a
-// cited item's own href.
+// all, replace when the server's check refused an answer that had begun to stream or the model
+// began its answer again, which voids every text, item, cut, changed and none frame before it,
+// wait while a model call of the run waits out a 429 the model service answered, with the moment
+// the wait ends, and with none once it ended, and end and error, the two that end a stream. A text
+// frame carries plain text, every ASCII punctuation byte of it backslash-escaped, which closes
+// markdown's own constructs, so a renderer makes no link, image, tag or code span of any of it; an
+// escape closes none of GFM's literal autolinks, so a word a renderer would link on its own is
+// dropped from the answer rather than sent; and an item frame is where the links of an answer
+// live, each carrying a cited item's own href.
 // Generated from GOING_EVENT_TEXT, GOING_EVENT_ITEM, GOING_EVENT_CUT,
-// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_END and GOING_EVENT_ERROR in
-// packages/contracts so the frames the server writes and the frames the page reads cannot drift
-// apart.
+// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_REPLACE, GOING_EVENT_WAIT, GOING_EVENT_END
+// and GOING_EVENT_ERROR in packages/contracts so the frames the server writes and the frames the
+// page reads cannot drift apart.
 const GoingEventText = ${JSON.stringify(GOING_EVENT_TEXT)}
 const GoingEventItem = ${JSON.stringify(GOING_EVENT_ITEM)}
 const GoingEventCut = ${JSON.stringify(GOING_EVENT_CUT)}
 const GoingEventChanged = ${JSON.stringify(GOING_EVENT_CHANGED)}
 const GoingEventNone = ${JSON.stringify(GOING_EVENT_NONE)}
+const GoingEventReplace = ${JSON.stringify(GOING_EVENT_REPLACE)}
+const GoingEventWait = ${JSON.stringify(GOING_EVENT_WAIT)}
 const GoingEventEnd = ${JSON.stringify(GOING_EVENT_END)}
 const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 
-// The codes an error frame carries: the run reached its window without an answer, the deployment
-// has no text model configured, the model service refused or failed, and a post the run was
-// given was deleted after it. Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
-// GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED and GOING_ERROR_ANSWER_WITHDRAWN in
+// The codes an error frame carries: the run's window ended while a model call waited on its reply,
+// the deployment has no text model configured, the model service refused or failed, a post the
+// run was given was deleted after it, and the run ended with no model call waiting on its reply,
+// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
+// model service answered that agentloop did not or could not wait out, left the call no time.
+// Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
+const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
 // Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
@@ -641,9 +702,11 @@ const GoingModelCallMax = ${GOING_MODEL_CALL_MAX}
 // apart.
 const GoingWordsMax = ${GOING_WORDS_MAX}
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it. Generated
-// from GOING_RUN_MS in packages/contracts so the server's window and the page's account of it
-// cannot drift apart.
+// GoingRunWindow is how long one run may take, measured from the POST that started it: its end
+// ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
+// none does: the run waits on the pacer, a read runs out of time, or the window is spent before
+// the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
+// and the page's account of it cannot drift apart.
 const GoingRunWindow = ${GOING_RUN_MS} * time.Millisecond
 
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
@@ -765,6 +828,21 @@ var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
 
+// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
+// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
+// the one such case where the job ended at the head: a run beside which the job recorded a result
+// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
+// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
+// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
+// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
+// a case is of.
+const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
+
+var CheckCICasesNotEnded = []string{
+${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
+
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
 // order a page lists them. Generated from DISPATCH_SIGN_IN_SCOPES in packages/contracts, so the
 // broker that takes a sign-in's scopes, the verifier that reads its tokens and the clients and
@@ -804,6 +882,12 @@ const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
 // Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and \`dispatch artifact\`,
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = ${JSON.stringify(TEXT_REFUSAL_HEADER)}
+
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = ${JSON.stringify(GITHUB_SNIPPET_REPOSITORY_ID_HEADER)}
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = ${JSON.stringify(GITHUB_SNIPPET_VALIDITY_MS_HEADER)}
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,
@@ -895,17 +979,35 @@ const ProjectNameMax = ${PROJECT_NAME_MAX}
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
 // outside the Proof schema, before any sync. The code also closes a browser that hands back the
-// history a rebuild of its document replaced, with a reason of its own. Generated from
-// DOCUMENT_SCHEMA_CLOSE_CODE and DOCUMENT_SCHEMA_CLOSE_REASON in packages/contracts so the server's
-// close and the dashboard's reading of it cannot drift apart.
+// history a rebuild of its document replaced, with DocumentRebuiltCloseReason. Generated from
+// DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON and DOCUMENT_REBUILT_CLOSE_REASON in
+// packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
+const DocumentRebuiltCloseReason = ${JSON.stringify(DOCUMENT_REBUILT_CLOSE_REASON)}
+
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
+// of the document its page read: the page carries a lower count of deletes than the document's
+// own, so it read the document before a delete that has committed since, or the room it joined is
+// stale, loaded before such a delete or holding an update the gate refused. The server sends them
+// in place of any sync when the socket's admission finds the count lower, and on a socket that
+// has joined a room when its token arrives. The page stops the provider, drops its copy of the
+// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
+// reading of it cannot drift apart.
+const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
+const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASON)}
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
-// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
-// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
-// sends either code yet.
+// close a browser whose update the document refuses. The server sends only the update-refused
+// reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
+// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
+// It does not send that refusal for a deletion, a child count or order rule, an update that only
+// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
+// part closes no page. No server sends the other reasons yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
+// Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -930,6 +1032,13 @@ const DocumentBusyCloseReason = ${JSON.stringify(DOCUMENT_BUSY_CLOSE_REASON)}
 // apart.
 const DocumentClientIdParameter = ${JSON.stringify(DOCUMENT_CLIENT_ID_PARAMETER)}
 const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAGE_PREFIX)}
+
+// DocumentUpdateRefusedMessagePrefix starts the Hocuspocus stateless message the server sends
+// after earlier answers and before SyncStatus(0) and the update-refused close. Its payload is a
+// JSON array of numeric [client, clock] pairs, each Yjs client with a refused item once at its
+// smallest refused clock. Older pages ignore it. Generated from
+// DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
+const DocumentUpdateRefusedMessagePrefix = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
@@ -1033,6 +1142,23 @@ const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 const IdempotencyKeyInvalid = ${JSON.stringify(IDEMPOTENCY_KEY_INVALID)}
 const IdempotencyAnswerNotKept = ${JSON.stringify(IDEMPOTENCY_ANSWER_NOT_KEPT)}
+
+// NoRouteRetryDelaysMS are the waits, in milliseconds, before each new attempt of a request a
+// Dispatch process answered with no route, and NoRouteRollingReleaseMessage what a client says
+// once every attempt met such an answer. Generated from NO_ROUTE_RETRY_DELAYS_MS and
+// NO_ROUTE_ROLLING_RELEASE_MESSAGE in packages/contracts so the GitHub link's relay page retries
+// as the page and the dispatch command do.
+var NoRouteRetryDelaysMS = []int{${NO_ROUTE_RETRY_DELAYS_MS.join(", ")}}
+
+const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_MESSAGE)}
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
+// handoff waits for its issue's check states, when the check states its issue's results changed
+// are not all published within its wait: nothing is recorded. The keyed layer stores it under the
+// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
+// handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
+// server's code and the clients' reading of it cannot drift apart.
+const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
@@ -1361,6 +1487,16 @@ const (
 	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
 )
 
+// AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
+// at all, without reading turns.
+const AgentStreamHistoryProbe = ${JSON.stringify(AGENT_STREAM_HISTORY_PROBE)}
+
+// DispatchAgentHistoryProbeHeader is the request header a history probe sends as "true" to be
+// answered 200 with supported:false, rather than 409 AGENT_HISTORY_NO_ANSWER, when the session's
+// reply is missing, timed out or invalid. Generated from DISPATCH_AGENT_HISTORY_PROBE_HEADER in
+// packages/contracts so the server and the dashboard name it once.
+const DispatchAgentHistoryProbeHeader = ${JSON.stringify(DISPATCH_AGENT_HISTORY_PROBE_HEADER)}
+
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.
 const (
@@ -1402,6 +1538,16 @@ function envelopeKind(prop: Prop, req: Set<string>, key: string) {
   // decides what the field reads off the wire and writes back, and validates itself.
   const goType = prop["x-go-type"];
   if (goType) return goType;
+  if (prop["x-empty-is-present"]) {
+    // Only an optional string with no lower bound on its length has an empty value that is
+    // present: a required field is never absent, and a minLength refuses the empty value.
+    if (prop.type !== "string" || req.has(key) || (prop.minLength ?? 0) > 0) {
+      throw new Error(
+        `${key} is x-empty-is-present, which only an optional string with no minLength takes`
+      );
+    }
+    return "*string";
+  }
   if (prop.type === "object") {
     const values = mapValues(prop);
     if (values) {
@@ -1512,7 +1658,12 @@ function renderEnvelope(schema: Schema) {
     ...keys.map((key) => envelopeKind(schema.properties[key], req, key).length)
   );
   const body = keys
-    .map((key) => envelopeField(key, schema.properties[key], req, wide, types))
+    .flatMap((key) => [
+      ...(key === "format"
+        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+        : []),
+      envelopeField(key, schema.properties[key], req, wide, types),
+    ])
     .join("\n");
   const checks = (schema.required ?? [])
     .map((key) => {
@@ -1564,9 +1715,10 @@ function envelopeObjects(schema: Schema) {
 }
 
 // The daemon is a Go module of its own, which cannot import envoy's internal contracts, so the
-// key names and codes its Dispatch client reads a keyed write's answer by are written into its
-// dispatch package as well (packages/daemon/internal/dispatch/keyed_generated.go), from the same
-// constants, so the daemon's reading of Dispatch's keyed layer cannot drift from the server's.
+// key names and codes its Dispatch client reads a keyed write's answer by, and the cap of the
+// handoff body its completion route holds a report to, are written into its dispatch package as
+// well (packages/daemon/internal/dispatch/keyed_generated.go), from the same constants, so the
+// daemon's reading of Dispatch's keyed layer and its handoff cap cannot drift from the server's.
 function renderDaemonKeyed() {
   return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
 
@@ -1589,6 +1741,17 @@ const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
 const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a Dispatch release whose
+// test handoff waits for its issue's check states, when the check states its issue's results
+// changed are not all published within its wait: nothing is recorded. The keyed layer stores it
+// under the request's key, so it is Dispatch's verdict on the request and no answer to retry
+// under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
+const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
+// DispatchHandoffBodyMax is the longest handoff body, in UTF-8 bytes, that Dispatch takes: the
+// most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
+// packages/contracts.
+const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
 `;
 }
 
@@ -1634,34 +1797,23 @@ ${rows.join("\n")}
 // which the listener and its clients import and which imports the standard library and
 // httpoutage alone, and so is the one sentence of a registration's answer that a plugin reads by
 // its words; the generated file imports the standard library alone.
-function renderListenerwireEnvelope(envelope: Schema, native = false) {
-  const schema = native
-    ? {
-        ...envelope,
-        properties: {
-          ...envelope.properties,
-          expects_reply: { ...envelope.properties.expects_reply, "x-go-type": "EnvelopeReply" },
-        },
-      }
-    : envelope;
+function renderListenerwireEnvelope(envelope: Schema) {
   return `// Code generated by scripts/gen-go.ts from schemas/envelope.schema.json and src/subject.ts. DO NOT EDIT.
 
-package ${native ? "native" : "listenerwire"}
+package listenerwire
 
 import (
-  ${envelopeDecoderImports(native)}
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
-${renderEnvelope(schema)}
+${renderEnvelope(envelope)}
 
 ${renderEnvelopeDecoderGo(envelope)}
-
-${
-  native
-    ? `${renderNativeEnvelopeReply(envelope)}${renderStatedEnvelopeGo()}`
-    : `
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
 // notification topic that no stream subject captures yet, that is no role lane and that reaches
@@ -1673,8 +1825,6 @@ ${
 // @legion/envoy-client). A plugin built on other words shows every such warning.
 func UncapturedTopicWarning(topic, sessionID string) string {
 	return ${uncapturedTopicWarningText}
-}
-`
 }
 `;
 }
@@ -1938,6 +2088,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const roleClaimSchema = renderRoleClaimSchema();
 
 const outputs = [
   {
@@ -1952,7 +2103,7 @@ const outputs = [
   },
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
-    rendered: renderListenerwireEnvelope(envelope, true),
+    rendered: renderStatedEnvelopeGo(envelope),
     language: "go",
   },
   {
@@ -1966,7 +2117,7 @@ const outputs = [
     language: "go",
   },
   ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts", name),
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
     rendered,
     language: "go" as const,
   })),
@@ -1996,6 +2147,16 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
     rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../schemas/role-claim.schema.json"),
+    rendered: roleClaimSchema,
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/role_claim_generated.go"),
+    rendered: renderRoleClaimGo(roleClaimSchema),
     language: "go",
   },
   {
@@ -2042,14 +2203,27 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
+    ),
+    rendered: renderCatchupResolutionVectors(),
+    language: "json",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/fanout_generated.go"),
     rendered: renderEnvoyFanoutGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
+    rendered: renderEnvoyNativeRolesGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.
-const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/contracts");
+const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 // The web image starts without Go output directories.
 // Check mode must remain read-only.
 if (!process.argv.includes("--check")) {
@@ -2059,7 +2233,7 @@ const expectedTools = new Set(
   Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
 );
 const toolRoot = process.env.GEN_GO_CHECK_ROOT
-  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/contracts")
+  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/dispatch/toolspec")
   : toolDirectory;
 for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolRoot)) {
   if (expectedTools.has(resolve(toolDirectory, name))) continue;

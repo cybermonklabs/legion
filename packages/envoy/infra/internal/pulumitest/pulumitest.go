@@ -37,8 +37,11 @@ const localRun = "From the repository root, build the listener image, then the h
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
 	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
-	"replay a cached PASS against an image that had since changed. In CI each is a step of the " +
-	"envoy-smoke job; see .github/workflows/ci-job-envoy-smoke.yaml."
+	"replay a cached PASS against an image that had since changed. In CI, a test-x86_64 leg of " +
+	".github/workflows/ci.yaml builds both images (//packages/envoy:smoke_image and " +
+	"//packages/envoy/infra/host/heldportwrapper:heldport_image), fetches the plugin " +
+	"(.github/actions/install-docker-plugin) and runs the tests as " +
+	"//packages/envoy/infra/host:host_pulumilive_test."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that

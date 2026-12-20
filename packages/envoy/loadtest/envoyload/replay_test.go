@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,13 +23,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
 func replayFixtureDirs() (string, string) {
-	return filepath.Join("..", "..", "scripts", "fixtures", "github"), filepath.Join("..", "..", "internal", "webhook", "testdata")
+	return filepath.Join("..", "..", "scripts", "fixtures", "github"), filepath.Join("testdata", "slack")
 }
 
 func replayFixtureCorpus(t *testing.T) (string, CorpusManifest) {
@@ -63,8 +63,8 @@ func TestTheFixtureCorpusIsTheCommittedFixturesByteForByte(t *testing.T) {
 	if !reflect.DeepEqual(manifest, built) || manifest.Schema != 1 || manifest.Source != "fixtures" {
 		t.Fatalf("loaded manifest differs from built manifest: %+v", manifest)
 	}
-	if len(GitHubFixtureEvents) != 30 || len(SlackFixtureEvents) != 5 || len(manifest.Deliveries) != 35 || len(manifest.Files) != 35 {
-		t.Fatalf("fixture coverage: GitHub=%d Slack=%d files=%d deliveries=%d, want 30, 5, 35, 35", len(GitHubFixtureEvents), len(SlackFixtureEvents), len(manifest.Files), len(manifest.Deliveries))
+	if len(GitHubFixtureEvents) != 33 || len(SlackFixtureEvents) != 5 || len(manifest.Deliveries) != 38 || len(manifest.Files) != 38 {
+		t.Fatalf("fixture coverage: GitHub=%d Slack=%d files=%d deliveries=%d, want 33, 5, 38, 38", len(GitHubFixtureEvents), len(SlackFixtureEvents), len(manifest.Files), len(manifest.Deliveries))
 	}
 	github, slack := replayFixtureDirs()
 	byPath := make(map[string]CorpusDelivery)
@@ -183,7 +183,7 @@ func TestTheFixtureCorpusIsTheCommittedFixturesByteForByte(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Source != "fixtures" || len(got.Deliveries) != 35 || !bytes.Equal(files["manifest.json"], raw) {
+		if got.Source != "fixtures" || len(got.Deliveries) != len(manifest.Deliveries) || !bytes.Equal(files["manifest.json"], raw) {
 			t.Fatal("optional byte counts or unknown metadata changed the corpus")
 		}
 		file := manifest.Deliveries[0].BodyFile
@@ -326,24 +326,84 @@ func TestAStagedCorpusFileThatDiffersFromItsManifestIsRefused(t *testing.T) {
 	}
 }
 
-type replayTestSink struct {
-	published atomic.Int64
-	checks    atomic.Int64
+// replayTestRequestKey keys, in a request's context, the number a test server gave the request,
+// which the real handlers pass on to their publisher and CI record.
+type replayTestRequestKey struct{}
+
+// replayTestHandled is what the real handler of one request published and recorded.
+type replayTestHandled struct {
+	envelopes    []contracts.Envelope
+	observations []contracts.CIObservation
 }
 
-func (s *replayTestSink) PublishEachWithin(_ context.Context, _ contracts.Envelope, _ func(string, bool, bool)) error {
-	s.published.Add(1)
+// replayTestSink is the real handlers' publisher and CI record. It keeps what each handler handed
+// it under the number of its request (replayTestRequestKey), and under -1 for a request with none.
+type replayTestSink struct {
+	mu       sync.Mutex
+	requests map[int]*replayTestHandled
+}
+
+func (s *replayTestSink) PublishEachWithin(ctx context.Context, item contracts.Envelope, _ func(string, bool, bool)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	handled := s.request(ctx)
+	handled.envelopes = append(handled.envelopes, item)
 	return nil
 }
 
-func (s *replayTestSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	s.checks.Add(1)
-	return cistore.DecisionNew, nil
+func (s *replayTestSink) Record(ctx context.Context, observation contracts.CIObservation) error {
+	return s.record(ctx, observation)
 }
 
-func (s *replayTestSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	s.checks.Add(1)
-	return cistore.DecisionNew, nil
+func (s *replayTestSink) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
+	return s.record(ctx, observation)
+}
+
+func (s *replayTestSink) record(ctx context.Context, observation contracts.CIObservation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	handled := s.request(ctx)
+	handled.observations = append(handled.observations, observation)
+	return nil
+}
+
+// request is the record of the request ctx carries the number of. The caller holds s.mu.
+func (s *replayTestSink) request(ctx context.Context) *replayTestHandled {
+	number, ok := ctx.Value(replayTestRequestKey{}).(int)
+	if !ok {
+		number = -1
+	}
+	if s.requests == nil {
+		s.requests = map[int]*replayTestHandled{}
+	}
+	handled := s.requests[number]
+	if handled == nil {
+		handled = &replayTestHandled{}
+		s.requests[number] = handled
+	}
+	return handled
+}
+
+// handled is what the handler of request number published and recorded.
+func (s *replayTestSink) handled(number int) ([]contracts.Envelope, []contracts.CIObservation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	handled := s.requests[number]
+	if handled == nil {
+		return nil, nil
+	}
+	return slices.Clone(handled.envelopes), slices.Clone(handled.observations)
+}
+
+// totals is how many envelopes and observations every handler handed the sink.
+func (s *replayTestSink) totals() (published, recorded int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, handled := range s.requests {
+		published += len(handled.envelopes)
+		recorded += len(handled.observations)
+	}
+	return published, recorded
 }
 
 type replayTestClock struct {
@@ -403,18 +463,20 @@ func TestTheReplaySignsEachDeliveryWithTheRunsSecret(t *testing.T) {
 	}))
 	defer server.Close()
 	seenIDs := make(map[string]bool)
-	for _, foreignCount := range []int{0, len(manifest.Deliveries), 7} {
+	// One second at a rate of the corpus's size sends each delivery once.
+	sent := len(manifest.Deliveries)
+	for _, foreignCount := range []int{0, sent, 7} {
 		clock := &replayTestClock{now: time.Now().UTC()}
 		result, err := ReplayCorpus(context.Background(), dir, ReplayConfig{
 			BaseURL: server.URL, GitHubSecret: githubSecret, SlackSecret: slackSecret,
 			ForeignSecret: foreignSecret, ForeignSecretCount: foreignCount,
-			RatePerSec: 35, Duration: time.Second, Seed: 17, Client: server.Client(),
+			RatePerSec: float64(sent), Duration: time.Second, Seed: 17, Client: server.Client(),
 			Now: clock.Now, Sleep: clock.Sleep,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.CorpusName != manifest.Name || result.Sent != 35 || result.ForeignSecretSent != foreignCount || result.ForeignSecret401Count != foreignCount || result.ByStatus[200] != 35-foreignCount || result.ByStatus[401] != foreignCount || result.ByRoute["/webhook/github"] != 30 || result.ByRoute["/webhook/slack"] != 5 || result.LatencySummary.Count != 35 {
+		if result.CorpusName != manifest.Name || result.Sent != sent || result.ForeignSecretSent != foreignCount || result.ForeignSecret401Count != foreignCount || result.ByStatus[200] != sent-foreignCount || result.ByStatus[401] != foreignCount || result.ByRoute["/webhook/github"] != len(GitHubFixtureEvents) || result.ByRoute["/webhook/slack"] != len(SlackFixtureEvents) || result.LatencySummary.Count != sent {
 			t.Fatalf("foreign count %d: %+v", foreignCount, result)
 		}
 		mu.Lock()
@@ -471,8 +533,8 @@ func TestTheReplaySignsEachDeliveryWithTheRunsSecret(t *testing.T) {
 			}
 		}
 	}
-	if sink.published.Load() == 0 || sink.checks.Load() == 0 {
-		t.Fatalf("real handlers did no work: publishes=%d CI records=%d", sink.published.Load(), sink.checks.Load())
+	if published, recorded := sink.totals(); published == 0 || recorded == 0 {
+		t.Fatalf("real handlers did no work: publishes=%d CI records=%d", published, recorded)
 	}
 }
 

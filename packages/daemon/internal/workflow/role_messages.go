@@ -15,12 +15,14 @@ import (
 // whose outbox the message is written to, which differs from issue only for an architect told of
 // an issue below its own. agent is the agent of the running step the recipient works, where the
 // sender names one (tellGateMoved, whose opening each agent's own record of the news settles), ""
-// otherwise.
+// otherwise. worker keeps an explicitly selected task-step recipient, including an ended run;
+// recipients that name none keep the active-worker lookup.
 type roleRecipient struct {
-	issue string
-	role  claim.Role
-	row   string
-	agent claim.Agent
+	issue  string
+	role   claim.Role
+	row    string
+	agent  claim.Agent
+	worker claim.Token
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
@@ -34,33 +36,31 @@ type addressedRole struct {
 	issue string
 }
 
-// addressRoles resolves the claim token of each recipient, the claim of the worker on the
-// recipient's role's step (record.WorkerClaimOf over the recipients' issues' phases rows, read in
-// tx in one statement), in the given order and without duplicates, so a role named twice, or two
-// roles one agent works, is told once. A recipient with no role is a phase no worker holds, and is
-// skipped. workers is the phases rows of one issue where the caller read them in this fact (a
-// ready's, claimReady), nil for none: the recipients of that issue are resolved from them, and only
-// the rows of the other recipients' issues are read.
+// addressRoles resolves each recipient's explicit worker, or the active worker on its role's
+// step (RoleWorker, over the recipients' issues' open runs). An explicit task-step recipient can
+// name an ended run without treating that run as currently working. A recipient that names no
+// worker and has no open run uses the role's own claim, as an architect normally does, in
+// the given order and without duplicates, so a role named twice, or two roles one agent works, is
+// told once. A recipient with no role is a phase no worker holds, and is skipped.
 //
 // A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
 // and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
-// failed read of the rows is the transaction's failure under either policy.
-func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error,
-	workers *stepWorkers) ([]addressedRole, error) {
+// failed read of the runs is the transaction's failure under either policy. runs is the open runs
+// a caller already read in tx for every recipient's issue, so the rows are read once; nil reads
+// them here.
+func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error, runs []record.Run) ([]addressedRole, error) {
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
 	}
-	read := func(issue string) bool { return workers != nil && issue == workers.issue }
-	issues := make([]string, 0, len(recipients))
-	for _, recipient := range recipients {
-		if recipient.role != "" && !read(recipient.issue) && !slices.Contains(issues, recipient.issue) {
-			issues = append(issues, recipient.issue)
+	if runs == nil {
+		issues := make([]string, 0, len(recipients))
+		for _, recipient := range recipients {
+			if recipient.role != "" && recipient.worker == "" && !slices.Contains(issues, recipient.issue) {
+				issues = append(issues, recipient.issue)
+			}
 		}
-	}
-	var entries map[record.PhaseRole]record.PhaseEntry
-	if len(issues) > 0 {
-		if entries, err = e.store.PhaseEntries(ctx, tx, issues); err != nil {
+		if runs, err = e.store.OpenRuns(ctx, tx, issues); err != nil {
 			return nil, err
 		}
 	}
@@ -69,11 +69,10 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 		if recipient.role == "" {
 			continue
 		}
-		var token claim.Token
-		if read(recipient.issue) {
-			token, err = workers.of(recipient.role)
-		} else {
-			token, err = record.WorkerClaimOf(projectToken, recipient.issue, recipient.role, entries)
+		var err error
+		token := recipient.worker
+		if token == "" {
+			token, err = RoleWorker(projectToken, recipient.issue, recipient.role, runs)
 		}
 		if err != nil {
 			if unnamable == nil {

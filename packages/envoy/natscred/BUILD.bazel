@@ -28,7 +28,9 @@ go_test(
         "service_test.go",
         "session_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":natscred"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",

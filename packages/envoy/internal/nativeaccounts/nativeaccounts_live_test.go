@@ -3,27 +3,68 @@
 package nativeaccounts_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Fan-out's storage user confirms a registration as store.Owner.ConfirmRegistration does: it reads
-// envoy_context_records' stream information, from which the head-record adapter reads the bucket
-// source's recovery records, reads the head key at the stream's leader, and writes the confirmed
-// head on the head key, conditional on the registration's revision. The grant holds no other key
-// of the bucket: a write of the context's topic key is refused.
+// layout is a layout whose users are fresh nkeys and whose fan-out's users sit in fanout.
+func layout(t *testing.T, fanout string) nativeaccounts.Layout {
+	t.Helper()
+	key := func() string {
+		_, public := testnats.User(t)
+		return public
+	}
+	operators := map[string]string{}
+	for _, account := range nativeaccounts.StoreAccounts {
+		operators[account] = key()
+	}
+	return nativeaccounts.Layout{
+		FanoutAccount: fanout, Fanout: []string{key()}, RoleService: key(), Writer: key(), Operators: operators, Ready: key(),
+	}
+}
+
+// A layout that puts fan-out's users in any store account, each of which has JetStream, renders no
+// configuration: Accounts refuses it (nativeaccounts.ErrFanoutWithJetStream), so a rig or harness
+// built on it refuses to start. One that puts them beside another identity, the writer's, is
+// refused as well; the layout of fan-out's own account renders it with JetStream disabled.
+func TestALayoutThatPutsFanoutInAJetStreamAccountIsRefused(t *testing.T) {
+	for _, account := range nativeaccounts.StoreAccounts {
+		if accounts, err := nativeaccounts.Accounts(layout(t, account)); !errors.Is(err, nativeaccounts.ErrFanoutWithJetStream) {
+			t.Errorf("fan-out's users in %s rendered %q, %v; want the refusal of an account with JetStream", account, accounts, err)
+		}
+	}
+	if accounts, err := nativeaccounts.Accounts(layout(t, nativeaccounts.ServingAccount)); err == nil || !strings.Contains(err.Error(), "holds another identity") {
+		t.Errorf("fan-out's users beside the writer in %s rendered %q, %v; want the refusal of an account that holds another identity", nativeaccounts.ServingAccount, accounts, err)
+	}
+	accounts, err := nativeaccounts.Accounts(layout(t, nativeaccounts.FanoutAccount))
+	if err != nil {
+		t.Fatalf("the layout with fan-out's users in %s: %v", nativeaccounts.FanoutAccount, err)
+	}
+	if want := `"` + nativeaccounts.FanoutAccount + "\" {\n    jetstream: disabled\n"; !strings.Contains(accounts, want) {
+		t.Fatalf("the layout renders %s without JetStream disabled: %s", nativeaccounts.FanoutAccount, accounts)
+	}
+}
+
+// Fan-out's storage user confirms a registration as store.Owner.ConfirmRegistration does, across
+// its account's imports: it reads envoy_context_records' stream information, from which the
+// head-record adapter reads the bucket source's recovery records, reads the head key at the
+// stream's leader, and writes the confirmed head on the head key, conditional on the registration's
+// revision. The grant holds no other key of the bucket: a write of the context's topic key is
+// refused.
 func TestTheFanoutUserMayWriteTheRegistrationConfirmation(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
-	operator := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operator, fanouttest.Options{})
-	heads := fanouttest.ContextHeads(t, operator)
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{})
+	heads := fanouttest.ContextHeads(t, ops)
 	context := heads.Context("ses_confirm", "infra", false, "INFRA")
 	const topic = "notifications.team.alpha"
 	cut := context.Register(topic)

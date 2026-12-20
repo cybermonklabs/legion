@@ -4,6 +4,7 @@ package catchuptest
 
 import (
 	"cmp"
+	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -167,20 +168,35 @@ func (w *Writer) Marker(sid, ctx, marker, gapKind, ttl string) uint64 {
 // registration record at registrationSeq of ENVOY_NOTIFICATIONS, with the header fan-out writes
 // (native.BuildFanoutMarkerHeader) less its mailbox fence: its Envoy-Source-Stream-Id is
 // ENVOY_NOTIFICATIONS' identity now and its Envoy-Source-Seq the record's sequence, so it is the
-// context's activation point while that record is its registration in force. It returns the
-// sequence the stream stored it at.
+// context's activation point while that record is its registration in force. It names the
+// registration identity that the context's head holds, a null revision read as the head key's
+// revision, as fan-out names the registration it resolved. It returns the sequence the stream
+// stored it at.
 func (w *Writer) RegistrationMarker(sid, ctx string, registrationSeq uint64) uint64 {
 	w.t.Helper()
 	mailbox, err := native.SessionMailboxSubject(sid, ctx)
 	if err != nil {
 		w.t.Fatalf("the mailbox of a registration marker: %v", err)
 	}
+	head := w.Head(sid, ctx)
+	if head.Value == nil {
+		w.t.Fatalf("the head of %s.%s holds no registration for its marker to name", sid, ctx)
+	}
+	identity := head.Value.Registration.Identity
+	revision := head.Revision
+	if identity.Revision != nil {
+		revision = *identity.Revision
+	}
+	notifications := w.NotificationsIdentity()
 	headers, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
-		Kind:            native.MarkerRegistration,
-		MailboxSubject:  mailbox,
-		MailboxStreamID: w.MailboxIdentity(),
-		SourceStreamID:  w.NotificationsIdentity(),
-		SourceSeq:       registrationSeq,
+		Kind:                  native.MarkerRegistration,
+		MailboxSubject:        mailbox,
+		MailboxStreamID:       w.MailboxIdentity(),
+		SourceStreamID:        notifications,
+		SourceSeq:             registrationSeq,
+		RegistrationOrigin:    identity.Origin,
+		RegistrationRevision:  revision,
+		NotificationsStreamID: notifications,
 	})
 	if err != nil {
 		w.t.Fatalf("the header of a registration marker: %v", err)
@@ -279,11 +295,21 @@ func (w *Writer) SetNotificationsIdentity(identity string) {
 // keeping its other metadata, settings and stored messages.
 func (w *Writer) RestoreNotifications(record listenerwire.CatchupRecoveryRecord) {
 	w.t.Helper()
+	w.restore(w.notifications().Config, record)
+}
+
+// RestoreMailboxes is RestoreNotifications for ENVOY_MAILBOXES.
+func (w *Writer) RestoreMailboxes(record listenerwire.CatchupRecoveryRecord) {
+	w.t.Helper()
+	w.restore(w.mailboxes().Config, record)
+}
+
+func (w *Writer) restore(config jetstream.StreamConfig, record listenerwire.CatchupRecoveryRecord) {
+	w.t.Helper()
 	raw, err := listenerwire.EncodeCatchup(record)
 	if err != nil {
-		w.t.Fatalf("encode a recovery record of %s: %v", bus.Stream, err)
+		w.t.Fatalf("encode a recovery record of %s: %v", config.Name, err)
 	}
-	config := w.notifications().Config
 	if config.Metadata == nil {
 		config.Metadata = map[string]string{}
 	}
@@ -346,25 +372,104 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 	return revision
 }
 
-// ContextRecord stores r on its context's subject of ENVOY_NOTIFICATIONS
-// (native.ContextSubject), as the catch-up service or fan-out stores a context record, and returns
-// the sequence the stream stored it at, which is a registration's cut. An r that names no
-// registration_stream names RegistrationStream, that of a registration whose record lands in the
-// stream as it stands now.
+// ContextRecord commits in envoy_context_records the change r describes, in the form the catch-up
+// service commits it, and returns the position of its record in ENVOY_NOTIFICATIONS: a registration
+// as Register commits it, with r's scope, topics, watermark triple and registration_stream, its
+// authority parts stored only where r's context id is their hash; a follow, an unfollow or a
+// retirement as a commit on the head in force, following r's whole topic set, its change's identity
+// under the bucket's identity now with no revision; and an owner's retirement as the partition
+// owner's request takes effect, a retirement with its term on the head's revision when r names the
+// head in force's record, else no write and 0, as a request a later write voided.
 func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	w.t.Helper()
-	subject, err := native.ContextSubject(r.SessionID, r.ContextID)
-	if err != nil {
-		w.t.Fatalf("the subject of a context record: %v", err)
+	if r.Kind == listenerwire.CatchupContextRegistration {
+		return w.Register(Registration{
+			SessionID: r.SessionID, ContextID: r.ContextID, Scope: r.Scope, ReadOnly: r.ReadOnly, Projects: r.Projects,
+			Topics: r.Topics, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.MailboxStreamID, Seq: r.TailSeq, At: r.TailAt}, Transfer: r.Transfer,
+			RegistrationStream: r.RegistrationStream,
+		})
 	}
-	if r.RegistrationStream == "" {
-		r.RegistrationStream = w.RegistrationStream()
+	head := w.Head(r.SessionID, r.ContextID)
+	if head.Value == nil {
+		w.t.Fatalf("a %s of %s.%s, whose head holds no registration", r.Kind, r.SessionID, r.ContextID)
 	}
-	data, err := listenerwire.EncodeCatchup(r)
-	if err != nil {
-		w.t.Fatalf("encode a context record: %v", err)
+	landed := w.Landed(r.SessionID, r.ContextID, head.Revision)
+	value := *head.Value
+	value.StatusBefore = value.Status
+	value.Collect = nil
+	change := listenerwire.CatchupHeadChange{ID: cmp.Or(r.Change, id.New()), Identity: listenerwire.CatchupHeadIdentity{Origin: w.ContextRecordsIdentity()}}
+	switch r.Kind {
+	case listenerwire.CatchupContextFollow, listenerwire.CatchupContextUnfollow:
+		for _, topic := range r.Topics {
+			digest, err := native.TopicDigest(topic)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			key, err := native.ContextTopicKey(r.SessionID, r.ContextID, digest)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			body, err := listenerwire.EncodeCatchupTopicText(topic)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			w.ensureKey(key, body)
+		}
+		after := w.digests(r.Topics)
+		change.Kind = listenerwire.CatchupChangeFollow
+		if r.Kind == listenerwire.CatchupContextUnfollow {
+			change.Kind = listenerwire.CatchupChangeUnfollow
+		}
+		change.Topics = []listenerwire.CatchupHeadTouch{}
+		for _, digest := range mergedDigests(value.Follows, after) {
+			if slices.Contains(value.Follows, digest) != slices.Contains(after, digest) {
+				change.Topics = append(change.Topics, listenerwire.CatchupHeadTouch{T: digest, F: slices.Contains(after, digest), B: slices.Contains(value.Follows, digest)})
+			}
+		}
+		value.Follows = after
+	case listenerwire.CatchupContextRetirement, listenerwire.CatchupContextOwnerRetirement:
+		if r.Kind == listenerwire.CatchupContextOwnerRetirement {
+			current := landed
+			for _, record := range w.Records(r.SessionID, r.ContextID) {
+				if record.Value != nil && record.Value.Change.ID == head.Value.Change.ID {
+					current = record.Seq
+					break
+				}
+			}
+			if r.NamedSeq == nil || *r.NamedSeq != current {
+				return 0
+			}
+			value.Retirement = &listenerwire.CatchupHeadRetirement{Term: cmp.Or(*r.Term, 1), Revision: head.Revision}
+		}
+		value.Status = listenerwire.CatchupStatusRetired
+		change.Kind, change.Topics = listenerwire.CatchupChangeRetirement, []listenerwire.CatchupHeadTouch{}
+	default:
+		w.t.Fatalf("a context record of kind %s", r.Kind)
 	}
-	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+	value.Change = change
+	return w.Landed(r.SessionID, r.ContextID, w.WriteHead(r.SessionID, r.ContextID, value, head.Revision))
+}
+
+// digests is the digest of each of topics, sorted, each once.
+func (w *Writer) digests(topics []string) []string {
+	w.t.Helper()
+	out := make([]string, 0, len(topics))
+	for _, topic := range topics {
+		digest, err := native.TopicDigest(topic)
+		if err != nil {
+			w.t.Fatalf("the digest of %s: %v", topic, err)
+		}
+		out = append(out, digest)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// mergedDigests is every digest of a and b, sorted, each once.
+func mergedDigests(a, b []string) []string {
+	all := append(slices.Clone(a), b...)
+	slices.Sort(all)
+	return slices.Compact(all)
 }
 
 // DeadLetterRecord stores r on its context's dead-letter subject of ENVOY_NOTIFICATIONS
@@ -405,6 +510,25 @@ func (w *Writer) NotificationsIdentity() string {
 	identity := w.notifications().Config.Metadata[bus.StreamIDMetadataKey]
 	if identity == "" {
 		w.t.Fatalf("%s names no identity", bus.Stream)
+	}
+	return identity
+}
+
+// ContextRecordsIdentity is KV_envoy_context_records' identity now, from its stream metadata: the
+// bucket's logical generation, which a commit's identity names as its origin.
+func (w *Writer) ContextRecordsIdentity() string {
+	w.t.Helper()
+	stream, err := w.js.Stream(testnats.Context(w.t), ContextRecordsStream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", ContextRecordsStream, err)
+	}
+	info, err := stream.Info(testnats.Context(w.t))
+	if err != nil {
+		w.t.Fatalf("read %s's information: %v", ContextRecordsStream, err)
+	}
+	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", ContextRecordsStream)
 	}
 	return identity
 }
@@ -515,9 +639,15 @@ func (w *Writer) QueuedRequest(q listenerwire.CatchupQueuedRequest) uint64 {
 	if err != nil {
 		w.t.Fatalf("encode a queued request: %v", err)
 	}
+	requestID := ""
+	if q.Request != nil {
+		requestID = q.Request.RequestID
+	} else if q.Inherited != nil {
+		requestID = q.Inherited.Request
+	}
 	msg := &natsgo.Msg{
 		Subject: topology.CatchupRequestsSubjectPrefix + q.SessionID + "." + q.ContextID,
-		Header:  natsgo.Header{jetstream.MsgIDHeader: []string{q.SessionID + "." + q.ContextID + "." + q.Request.RequestID}},
+		Header:  natsgo.Header{jetstream.MsgIDHeader: []string{q.SessionID + "." + q.ContextID + "." + requestID}},
 		Data:    data,
 	}
 	return w.store(msg)

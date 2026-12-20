@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -39,23 +40,57 @@ func boundByTheDeadline(deadline time.Time) error {
 // boundByTheEnvironment is boundByTheDeadline for a run of this binary as `legion`, by the deadline
 // testDeadlineEnv names; a run that names none keeps the product's bounds.
 func boundByTheEnvironment() error {
-	named, ok := os.LookupEnv(testDeadlineEnv)
-	if !ok {
-		return nil
-	}
-	deadline, err := time.Parse(time.RFC3339Nano, named)
-	if err != nil {
-		return fmt.Errorf("%s=%q is no RFC 3339 time: %w", testDeadlineEnv, named, err)
+	deadline, named, err := namedTestDeadline()
+	if err != nil || !named {
+		return err
 	}
 	return boundByTheDeadline(deadline)
 }
 
-// testDeadlineEnviron is the variable that hands a run of this binary as `legion` the deadline of
-// the binary that started it, for an environment a test builds itself rather than from os.Environ,
-// which already holds it; none under -timeout 0.
-func testDeadlineEnviron() []string {
-	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
-		return []string{testDeadlineEnv + "=" + deadline}
+// namedTestDeadline is the deadline testDeadlineEnv names to this run of the binary, and false
+// where it names none: a test binary under -timeout 0 hands none on, and neither does a test that
+// runs `legion` with the product's own bounds.
+func namedTestDeadline() (time.Time, bool, error) {
+	named, ok := os.LookupEnv(testDeadlineEnv)
+	if !ok {
+		return time.Time{}, false, nil
 	}
-	return nil
+	deadline, err := time.Parse(time.RFC3339Nano, named)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("%s=%q is no RFC 3339 time: %w", testDeadlineEnv, named, err)
+	}
+	return deadline, true, nil
+}
+
+// standInContext is what a stand-in of this binary (ghRelayStandIn, ghRelayCurlStandIn) sends
+// each request under: a context that ends once what is left of the deadline testDeadlineEnv
+// names, less testBoundMargin, has passed, so a stand-in whose answer never comes fails its row by
+// name before go test's alarm panics the binary, and that never ends where no deadline is named.
+// The real gh and curl a stand-in plays put no bound of their own on a request here. A fixed one
+// could end before what its row waits on had happened: the stand-in gh's 20 s ran out while the
+// relay recorded the TLS handshake timeout its own 10 s transport bound had met, on a runner that
+// stalled for about 12 s, and so ended the record before its curl had started
+// (TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus).
+func standInContext() (context.Context, context.CancelFunc, error) {
+	deadline, named, err := namedTestDeadline()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !named {
+		ctx, cancel := context.WithCancel(context.Background())
+		return ctx, cancel, nil
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-testBoundMargin))
+	return ctx, cancel, nil
+}
+
+// legionCopyEnviron is what a run of this binary as `legion` takes from the binary that started it,
+// for an environment a test builds itself rather than from os.Environ, which already holds it:
+// copyGORACE, and the deadline of that binary (testDeadlineEnv), none under -timeout 0.
+func legionCopyEnviron() []string {
+	environ := []string{"GORACE=" + copyGORACE}
+	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
+		environ = append(environ, testDeadlineEnv+"="+deadline)
+	}
+	return environ
 }

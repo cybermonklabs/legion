@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -422,7 +421,7 @@ func requireHandOverOfAGoneSession(t *testing.T, rig *relayRig, sessionID, went 
 // answerReceived answers a frame received and nothing more: the session holds it and has not
 // written it, so the consumer still holds that message for an ack. A frame answered at all is one
 // the relay does not take for unreachable, so the session goes on being relayed.
-func answerReceived(relayedFrame) []string { return []string{bus.RelayReplyReceived} }
+func answerReceived(relayedFrame) []string { return []string{relayReplyReceived} }
 
 // instanceRegistration is the registration of a session in consumer mode at epoch whose client
 // minted the instance id instanceID, as every client that mints one sends on every registration:

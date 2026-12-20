@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -76,7 +77,7 @@ func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, 
 // record with a new nonce, which the notice is published under, and is counted. So the answer
 // comes only once the record is durable and the sender holds its notice.
 func (s *Service) deadLetter(ctx context.Context, sid, cid string, request listenerwire.CatchupDeadLetterRequest) (uint64, error) {
-	refused, err := s.refusedCopy(ctx, sid, request.RequestID, request.MailboxSeq)
+	refused, err := s.refusedCopy(ctx, sid, cid, request.RequestID, request.MailboxSeq)
 	if err != nil {
 		return 0, err
 	}
@@ -131,26 +132,22 @@ type refusedCopy struct {
 	seq      uint64
 	// copy is the copy's digest and origin, as a frame of it names them.
 	copy native.FrameCopy
-	// sender is the copy's stated sender, the envelope's sender.session_id that its publication
-	// digest takes, and "" for a body that names no session id of the native path or is no
-	// envelope; eventID is that envelope's event id.
+	// sender is the copy's stated sender as its publication digest takes it (native.StatedSender),
+	// and "" for a body that is no supported envelope or names no session id of the native path;
+	// eventID is that envelope's event id.
 	sender  string
 	eventID string
 }
 
-// refusedCopy reads the data copy ENVOY_MAILBOXES holds at seq on a mailbox of session sid, at the
-// stream's leader and after the stream's identity (captureTail), and reads it back with the
-// contracts' frame decoder as a catch-up frame of request requestID carries it, so its digest,
-// origin subject and origin project are the ones such a frame names; the copy's sender is its
-// body's. A sequence that holds no message, a message of another session's mailbox, and a marker,
-// a gap or an item the frame builder refuses are refused copy_not_found.
-func (s *Service) refusedCopy(ctx context.Context, sid, requestID string, seq uint64) (refusedCopy, error) {
-	pair, err := s.captureTail(ctx)
+// A predecessor copy is authorized from the current chain and sent_through rather than from a
+// mailbox subject supplied by the caller.
+func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, seq uint64) (refusedCopy, error) {
+	pair, err := s.captureTail(ctx, s.store)
 	if err != nil {
 		return refusedCopy{}, err
 	}
 	notFound := refusedWith(listenerwire.CatchupRefusalCopyNotFound)
-	msg, err := s.store.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+sid+".*", seq)
+	msg, err := s.store.MessageAt(ctx, native.MailboxStream, seq)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return refusedCopy{}, notFound
 	}
@@ -164,12 +161,41 @@ func (s *Service) refusedCopy(ctx context.Context, sid, requestID string, seq ui
 	if err != nil || frame.Mailbox != native.MailboxKindSession || frame.Item.Type != native.ItemTypeCopy || frame.Item.Copy == nil {
 		return refusedCopy{}, notFound
 	}
+	if frame.MailboxSession != sid {
+		chain, err := s.readChain(ctx, sid)
+		if err != nil {
+			return refusedCopy{}, err
+		}
+		index := slices.IndexFunc(chain, func(row ChainRow) bool { return row.Predecessor == frame.MailboxSession })
+		if index < 0 || chain[index].State == PredecessorLive || !msg.Time.Before(chain[index].EffectiveEnd) {
+			return refusedCopy{}, notFound
+		}
+		scope, err := s.scopeOf(ctx, sid, cid)
+		if err != nil {
+			return refusedCopy{}, err
+		}
+		in := &inheritance{sid: sid, cid: cid, identity: pair.identity, tail: pair.tail, requestID: requestID, scope: scope}
+		p, err := s.predecessorOf(ctx, in, chain[index])
+		if err != nil {
+			return refusedCopy{}, err
+		}
+		if seq > p.progress.value.SentThrough {
+			return refusedCopy{}, notFound
+		}
+		eligible, err := s.inheritable(ctx, in, frame.MailboxSession, p.floors, frame)
+		if err != nil {
+			return refusedCopy{}, err
+		}
+		if !eligible {
+			return refusedCopy{}, notFound
+		}
+	}
 	refused := refusedCopy{identity: pair.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy}
-	var envelope listenerwire.Envelope
-	if json.Unmarshal(msg.Data, &envelope) == nil {
-		refused.eventID = envelope.EventID
-		if envelope.Sender != nil && native.ValidNativeSessionID(envelope.Sender.SessionID) {
-			refused.sender = envelope.Sender.SessionID
+	if sender := native.StatedSender(msg.Data); native.ValidNativeSessionID(sender) {
+		refused.sender = sender
+		var envelope listenerwire.Envelope
+		if json.Unmarshal(msg.Data, &envelope) == nil {
+			refused.eventID = envelope.EventID
 		}
 	}
 	return refused, nil
@@ -261,7 +287,7 @@ func (s *Service) deadLetterOf(ctx context.Context, subject string, record liste
 			s.logger.Warn("catch-up passed over a message of a dead-letter subject that is no dead letter of its context", "subject", subject, "seq", msg.Sequence, "error", err)
 			continue
 		}
-		if stored.PublicationDigest == record.PublicationDigest {
+		if stored.MailboxSubject == record.MailboxSubject && stored.MailboxSeq == record.MailboxSeq && stored.MailboxStreamID == record.MailboxStreamID {
 			found = &storedDeadLetter{record: stored, seq: msg.Sequence}
 		}
 	}

@@ -19,6 +19,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    artifactSubscribersV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[subscriber]{}},
 		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(projectDocumentRefusals(envoyListenerRefusals()...)...),
+		Refusals: listRefusals(projectDocumentRefusals(envoyListenerRefusals(documentDeletedRefusal)...)...),
 	}
 })

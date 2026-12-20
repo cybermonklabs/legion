@@ -20,9 +20,10 @@ import (
 // the issue is on the generation its route read (the request's StaleGeneration otherwise; a
 // generation of 0 is a plan given for an issue the route read unrecorded, which planGiven judges),
 // and, for a request about the run of accepting (intake.EnteredRequest), while that run stands
-// (its StaleEntry otherwise). Apply leaves each refusal unspent, so the request made again is
-// judged on the record as it stands then. An issue the record does not hold is the handler's to
-// answer, and nil is answered for every fact that is no architect's request.
+// among the runs of its task at that generation (its StaleEntry otherwise): a run another task
+// started since the route's read refuses nothing. Apply leaves each refusal unspent, so the
+// request made again is judged on the record as it stands then. An issue the record does not hold
+// is the handler's to answer, and nil is answered for every fact that is no architect's request.
 func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
 	request, ok := fact.(intake.ArchitectRequest)
 	if !ok {
@@ -59,11 +60,12 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	if !ok {
 		return nil, nil
 	}
-	now, err := e.store.OpenStep(ctx, tx, issue.Key)
+	read := entered.ReadEntry()
+	now, err := e.store.OpenStep(ctx, tx, issue.Key, issue.Generation, read.Place.Task)
 	if err != nil {
 		return nil, err
 	}
-	if now != entered.ReadEntry() {
+	if now != read {
 		return entered.StaleEntry(now), nil
 	}
 	return nil, nil

@@ -752,12 +752,13 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 // lane sends after the sweep took A-1, is counted in its own column of the table, and fails
 // nothing.
 //
-// CI runs three periods (the envoy-go-claim-model job), which is enough for a refresh to re-read
-// and write a row between a try's answer and its park and for a send to park after a failed read;
-// the full run (ENVOY_MENTION_ORDER_MODEL=full) adds the outage pair at four periods, enough for a
-// claim to lapse and the sweep to hand its send back, and CI guards what only they reach with
-// TestALostRefreshNeverRevivesALapsedClaim and TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim
-// on the database and TestAHandOffAfterTheRetryCheckIsNotDropped on a sender with stub statements.
+// CI runs three periods (//packages/envoy/internal/dispatch/api:api_claim_model_test), which is
+// enough for a refresh to re-read and write a row between a try's answer and its park and for a
+// send to park after a failed read; the full run (ENVOY_MENTION_ORDER_MODEL=full) adds the outage
+// pair at four periods, enough for a claim to lapse and the sweep to hand its send back, and CI
+// guards what only they reach with TestALostRefreshNeverRevivesALapsedClaim and
+// TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim on the database and
+// TestAHandOffAfterTheRetryCheckIsNotDropped on a sender with stub statements.
 // Its runs search one after another: each search keeps every core busy (cmExplore's walkers), and
 // two side by side took no less time.
 func TestTheMentionSenderClaimModel(t *testing.T) {

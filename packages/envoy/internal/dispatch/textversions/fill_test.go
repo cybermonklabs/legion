@@ -226,7 +226,7 @@ func TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon(t *testing.T) {
 // rows of about 100 events, and a sweep of the spec-vector pass that marked its replaced issue
 // versions (SweepToEnd), in the two forms that empty it: `truncate events restart identity`,
 // after which the new log stands below the cursor, and the delete and sequence restart that
-// e2e/seed.ts runs, here refilled past the cursor, so the row at the cursor's id is another
+// e2e/reset.ts runs, here refilled past the cursor, so the row at the cursor's id is another
 // event. The fill finds the reset, empties the table, its marks and its cursor and writes the new
 // log from its first event: no row and no mark of the old log is left, and the new events have
 // exactly their rows.

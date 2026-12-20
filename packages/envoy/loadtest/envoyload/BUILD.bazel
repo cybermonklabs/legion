@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -22,27 +22,35 @@ go_library(
         "faults.go",
         "fetch_prometheus.go",
         "job.go",
+        "job_native.go",
         "judge.go",
         "nats_config.go",
+        "native_setup.go",
         "node.go",
         "offered.go",
         "postgres.go",
         "process_logs.go",
         "profiles.go",
+        "profiles_native.go",
+        "profiles_reserve.go",
         "reads.go",
         "reads_node.go",
         "reads_server.go",
         "recipients.go",
+        "recipients_native.go",
         "replay.go",
         "results.go",
         "routes.go",
         "run.go",
+        "run_native.go",
         "sessions.go",
         "sessions_listener.go",
+        "sessions_native.go",
         "stage.go",
         "storage.go",
         "timings.go",
         "workload.go",
+        "workload_native.go",
     ],
     embedsrcs = [
         "nats/nats.conf.tmpl",
@@ -59,23 +67,37 @@ go_library(
         "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contextstate",
+        "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/nativeaccounts",
         "//packages/envoy/internal/stallrelay",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsgrant",
         "//packages/envoy/programfile",
+        "//packages/envoy/positions",
+        "//packages/envoy/presence",
+        "//packages/envoy/topology",
         "@com_github_google_pprof//profile",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
 go_test(
     name = "envoyload_test",
+    # A whole run of the package took 75 s on a builds Job with a warm go cache; the listener and
+    # probe builds the tests make with the host go take longer on a cold one.
+    timeout = "long",  # keep
     srcs = [
         "api_audit_test.go",
         "auth_test.go",
@@ -94,6 +116,7 @@ go_test(
         "faults_test.go",
         "fetch_prometheus_test.go",
         "job_test.go",
+        "job_native_test.go",
         "judge_test.go",
         "nats_config_test.go",
         "node_test.go",
@@ -101,6 +124,7 @@ go_test(
         "postgres_test.go",
         "process_logs_test.go",
         "profiles_test.go",
+        "profiles_reserve_test.go",
         "reads_node_test.go",
         "reads_server_test.go",
         "reads_test.go",
@@ -110,22 +134,25 @@ go_test(
         "routes_test.go",
         "run_test.go",
         "runs_test.go",
+        "runs_native_test.go",
         "sessions_test.go",
+        "sessions_native_live_test.go",
         "spike_check_test.go",
         "spike_observer_test.go",
         "storage_test.go",
         "workload_test.go",
     ],
-    # Same-package inputs are supplied by go_test's all_files data.
+    # Same-package files come from go_test's test_files, which leaves out the package's top-level
+    # documents: README.md, whose catalogue and checks tables the tests read, is named here.
     data = [
         # keep
+        "README.md",
         ":commands_go_srcs",  # keep
         "//:.github/ci-tools.yaml",
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",
         "//packages/envoy/alerts:delivery.rules.yaml",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:session_relay.go",
-        "//packages/envoy/internal/webhook:slack_fixtures",
         "//packages/envoy/scripts:files_fixtures_github_any",
     ],
     embed = [":envoyload"],
@@ -140,6 +167,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/cmd/envoy-probe/probe",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -148,13 +176,19 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/nativeaccounts",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
@@ -170,6 +204,20 @@ go_test(
     ],
 )
 
+# keep
+go_tagged_test(
+    name = "envoyload_natslive_test",
+    of = "envoyload_test",
+    deadline = 170,
+    env = {},
+    services = [],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The commands these tests build with the host go (cmd/envoy-probe and cmd/listener, through
 # cmdtest.BuildCommand) are source inputs (bazel/go:srcs.bzl), not binaries Bazel builds for the test.
 # keep
@@ -178,6 +226,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/envoy-probe",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/fanoutproto",
     ],
 )
 

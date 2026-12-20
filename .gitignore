@@ -136,9 +136,11 @@ packages/dispatch/.tsbuild/
 
 # Output of 'npm pack'
 *.tgz
-# The upstream Helm archive the envoy-infra provider embeds for the NATS hub, and the load test's
-# NATS renders read (packages/envoy/loadtest/cluster/render-nats.sh, envoyload/nats/render.sh).
+# The upstream Helm archive the envoy-infra provider embeds for the NATS hub.
 !packages/envoy/infra/internal/natschart/nats-*.tgz
+# The nats chart packages/envoy/loadtest/cluster/render-nats.sh renders manifests/nats.yaml from,
+# vendored at the version it pins so that no render downloads it.
+!packages/envoy/loadtest/cluster/nats-*.tgz
 # The upstream editor sources packages/proof-editor installs as proof-sdk-upstream, packed from the
 # sjawhar/proof-sdk commit it pins so no install fetches them (packages/proof-editor/docs/upstream.md).
 !packages/proof-editor/proof-sdk-*.tgz
@@ -156,6 +158,13 @@ packages/dispatch/.tsbuild/
 # parcel-bundler cache (https://parceljs.org/)
 .cache
 .parcel-cache
+
+# Files a build writes beside its output and deletes moments later. While one exists, git status
+# lists it, and a Go build in the same checkout stamps its binary vcs.modified=true. Vite 5 loads an
+# ESM config, this repository's TypeScript one included, through vite.config.<ext>.timestamp-<ms>-
+# <hex>.mjs beside it; `go build -o <out>` learns the umask from a dummy <out>-go-tmp-umask.
+vite.config.*.timestamp-*
+*-go-tmp-umask
 
 # Next.js build output
 .next
@@ -315,8 +324,7 @@ packages/pi-envoy/extensions/.smoke-base-*.ts
 # Python bytecode (scripts/e2e/lib/as-role.py and any other script run or imported locally).
 __pycache__/
 
-# The quality report's command, which the lint job's step "Build the quality report" writes with
-# `go -C tools/quality/cmd/quality build .`.
+# The quality report's command, which `go -C tools/quality/cmd/quality build .` writes.
 /tools/quality/cmd/quality/quality
 
 # Linked worktrees some setups keep at the repository root. Untracked, they made `git add -A`

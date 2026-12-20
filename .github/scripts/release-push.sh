@@ -239,8 +239,8 @@
 #            packages/claude-envoy/legion under the repository's root (`git
 #            rev-parse --show-toplevel`) are replaced by the tar's content, so
 #            a file the tar lacks is deleted; a failed extraction is an
-#            ::error::. ci.yaml's claude-envoy job runs it to pack the build
-#            into the pull request's tarball, in its own disposable checkout.
+#            ::error::. release.yaml's claude_envoy_build runs it to pack the
+#            build into the release's tarball, in its own disposable checkout.
 #            Neither directory is tracked, and nothing a person runs locally
 #            writes them.
 # handed:    check what a build job handed a publish job before the publish job
@@ -278,10 +278,10 @@
 #            check-legion-release-paths.sh, a pull request's release path
 #            check; `legion-assets`, which release.yaml's publish job runs and
 #            which names the archives it checks after them; and
-#            go-release-notices.sh, which writes each
-#            target's notices in lint and in ci-caches.yaml. No other reader
-#            holds a rule of the list: a list this refuses fails lint's notices
-#            step and its release path check, which a change to the list
+#            go-release-notices.sh, which writes each target's notices and
+#            checks Bazel's legion builds (//.github/scripts:go_release_notices).
+#            No other reader holds a rule of the list: a list this refuses fails
+#            that target and check_legion_release_paths, which a change to the list
 #            runs. Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
@@ -330,8 +330,8 @@
 #            `git archive` copy) is an ::error::, never that exit 0. It reads
 #            HEAD's tree alone - no history, no tag, no working tree, no
 #            CHANGELOG.md - so a shallow checkout without the tags is enough
-#            for it. ci.yaml's lint job runs it over
-#            .github/changelog-packages on every pull request, inside a
+#            for it. //.github/scripts:release_push_fold_orphans runs it over
+#            .github/changelog-packages in a test leg of ci.yaml, inside a
 #            required check: a fragment of a package no release and no
 #            documentation page renders is refused there. Each <package-dir>
 #            is a relative path of letters, digits, '.', '_' and '-'; no
@@ -378,6 +378,10 @@
 #            `version` holds its three: `notes=true` when <notes-file> was
 #            written and is not empty, else `notes=false`, which the caller
 #            appends to $GITHUB_OUTPUT. Every log line goes to stderr.
+#            Before it reads the commits, it writes HEAD's commit graph with
+#            changed-path filters into the clone (.git/objects/info): an index
+#            alone, which speeds the walk once per fragment; a write that
+#            fails is a ::warning:: and the same answer.
 # fold-check: render every changelog fragment HEAD holds under each
 #            <package-dir>'s .changes/unreleased/ with changie, writing
 #            nothing, and fail with one ::error:: naming every fragment
@@ -400,10 +404,10 @@
 #            fix merges. The fragments and their refusals are fold-notes', and
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
-#            and refuses naming it where it is not on PATH. ci.yaml's
-#            tooling-checks job runs it over .github/changelog-packages, with
-#            the changie it installs as the test job does for the
-#            release-push.test.sh cases that need it.
+#            and refuses naming it where it is not on PATH.
+#            //.github/scripts:release_push_fold_check runs it over
+#            .github/changelog-packages in a test leg of ci.yaml, with the
+#            changie the leg installs (.github/actions/install-changie).
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
@@ -485,7 +489,7 @@ leak_engine=''
 # it. That rule file alone is run, and no shared check: this job holds no
 # credential for the private repository that publishes the shared one and needs
 # none, since every refusal of the measured window was of this repository's own
-# four classes.
+# classes.
 #
 # <write> names the write in the refusal. It is a fixed phrase, never anything
 # read from the release, so the refusal carries no private name of its own. An
@@ -586,7 +590,7 @@ leak_guard() {
   # name carrying that comment would publish a private name this lane is here
   # to refuse. The daemon's own engine is turned off the same way
   # (packages/daemon/internal/leakguard/rules.go). The cost is that a
-  # legitimate text holding those two words beside a name of one of the four
+  # legitimate text holding those two words beside a name of one of the three
   # classes is refused like any other, and its writer rewrites the name.
   printf '%s' "$material" |
     "$leak_engine" stdin --config "$leak_rules" --no-banner \
@@ -1216,8 +1220,11 @@ case "$command" in
     # The tags are fetched so a tag pushed since the checkout is seen: a
     # re-run, or a second run on this commit, reuses it instead of failing to
     # make it. Nothing is committed and nothing is written: the tag names the
-    # commit the run started on, and the tags record every version.
-    git fetch --tags origin
+    # commit the run started on, and the tags record every version. The tags
+    # alone, which is what `--tags` adds, without the remote's branches beside
+    # them: a checkout that fetched only its own history would otherwise fetch
+    # every branch here.
+    git fetch origin 'refs/tags/*:refs/tags/*'
     if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
       tagged_commit=$(git rev-parse "$tag^{commit}")
       if [ "$tagged_commit" != "$sha" ]; then
@@ -1709,6 +1716,14 @@ case "$command" in
     # refused rather than read as a release with no entries.
     changie_config_at_head "$dir" ||
       fail_error "$dir holds no .changie.yaml at HEAD to render its fragments with"
+    # added_in_group walks HEAD's history once per fragment, and every fragment
+    # a release shipped stays, so the walks are what this command costs:
+    # changed-path filters let each skip the trees of the commits that touched
+    # no such path (release-envoy-listener.yaml's 1,499 fragments took 144 s
+    # without them and 18 s with them). They are an index alone, so a failed
+    # write leaves the walks as they were and the answer the same.
+    git rev-parse HEAD | git commit-graph write --stdin-commits --changed-paths >&2 ||
+      echo "::warning::release-push.sh fold-notes: writing the commit graph of HEAD's history failed, so each fragment's walk reads every tree" >&2
     group_commits "$prefix" "$version"
     # The release's own entries: the fragments the commits of this release
     # first added, which is what its tag will hold and no tag before it does.

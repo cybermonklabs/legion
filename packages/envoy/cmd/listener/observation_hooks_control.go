@@ -98,6 +98,7 @@ func init() {
 	observationStopsWith = observationStopsWithControl
 	observeSessionConsumers = observeSessionConsumersControl
 	observeRunStart = observeRunStartControl
+	observeRelayContext = bus.WithPullOrigin
 	observeRunExit = observeRunExitControl
 	observeRelayBeforeRestart = observeRelayBeforeRestartControl
 	observeRelayAfterRestart = observeRelayAfterRestartControl

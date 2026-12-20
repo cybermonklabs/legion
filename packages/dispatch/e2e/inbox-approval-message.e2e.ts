@@ -28,7 +28,7 @@ import { asUser } from "./users";
  * the replies on the request's own ask and the box a reply is written in, as every ask card does.
  *
  * Every document here is made up: this repository is public, so nothing names a real person, host
- * or project. The seed is built from `e2e/api.ts`, `e2e/seed.ts` and `e2e/users.ts` alone, so this
+ * or project. The seed is built from `e2e/api.ts`, `e2e/reset.ts` and `e2e/users.ts` alone, so this
  * file runs against the commit before the block and fails there.
  *
  * No row is tagged `@phone`: the column is drawn from `READING_PANE_WIDTH`, which the `chromium`

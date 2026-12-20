@@ -29,10 +29,13 @@
 // declaration of documentTextRefusal chooses, dispatch-blocks-api-with-document-text.go or
 // dispatch-blocks-api-without-document-text.go; and the form of the schema glue the checkout's
 // pmdoc declaration of Install chooses, dispatch-blocks-pmdoc-with-install.go or
-// dispatch-blocks-pmdoc-without-install.go, and the form of the block-id glue its declarations of
+// dispatch-blocks-pmdoc-without-install.go, the form of the block-id glue its declarations of
 // Attrs and of Node's ID and SetID choose, dispatch-blocks-pmdoc-with-attribute-map.go or
 // dispatch-blocks-pmdoc-with-attribute-struct.go, through which every read and write of a node's
-// block id here goes), which reach the steps those packages keep unexported.
+// block id here goes, and the form of the fork-copy glue its declaration of UpdateHolding
+// chooses, dispatch-blocks-pmdoc-with-update-holding.go or
+// dispatch-blocks-pmdoc-without-update-holding.go, through which the anchor copies a held tree
+// into its fork), which reach the steps those packages keep unexported.
 // One program serves each checkout's version of those packages: the replay of a case builds it at
 // the commit production Dispatch served at the case's time, the commit the case's block schema is
 // staged from, else at the case's commit.

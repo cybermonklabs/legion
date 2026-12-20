@@ -60,7 +60,7 @@ export function archiveTimeoutMs(value: string): number | null {
 
 /** Sessions whose manifests are read at once, where a run needs every session's. A session's
  *  own competing copies are read one after the other, so this is the bound on manifest reads. */
-const ARCHIVE_READERS = 16;
+export const ARCHIVE_READERS = 16;
 /** A manifest's own name: its group's newest write, the group's version, and its content's. */
 const MANIFEST_NAME = /^(\d+)-[0-9a-f]+-[0-9a-f]+\.json$/;
 /** Oh My Pi's session stem, `<launch instant>_<id>` with any extension: the component of a row's
@@ -126,8 +126,9 @@ interface NamedObject {
   readonly name?: unknown;
 }
 
-/** Where the archive's objects are: a bucket, or a directory laid out as one. */
-interface ObjectStore {
+/** Where the archive's objects are: a bucket, or a directory laid out as one. A test drives
+ *  `archiveOf` over one of its own. */
+export interface ObjectStore {
   /** Every object name that starts with `prefix`, sorted. */
   names(prefix: string): Promise<readonly string[]>;
   /** One object's bytes, at the generation the manifest named where it named one. */
@@ -430,8 +431,10 @@ function archivedRow(name: string, row: ManifestRow): ArchivedRow {
   };
 }
 
-/** `work` over every one of `items`, at most `atOnce` of them running, in the items' own order. */
-async function mapped<T, R>(
+/** `work` over every one of `items`, at most `atOnce` of them running, in the items' own order.
+ *  Each worker takes the next item as its last one ends, so the results come back in the items'
+ *  order whatever order the work ends in. */
+export async function mapped<T, R>(
   items: readonly T[],
   atOnce: number,
   work: (item: T) => Promise<R>
@@ -458,7 +461,9 @@ export interface Archive {
   text(row: ArchivedRow): Promise<string>;
 }
 
-function archiveOf(store: ObjectStore, database: string): Archive {
+/** The archive of `database` in `store`. `openArchive` builds it over a bucket or a directory; a
+ *  test builds it over a store of its own, to see the reads `rows` makes. */
+export function archiveOf(store: ObjectStore, database: string): Archive {
   /** Each session's manifests, `session id -> [its group's newest write, its name]`, once the
    *  whole database's manifests have been listed. */
   let listed: Map<string, [number, string][]> | null = null;

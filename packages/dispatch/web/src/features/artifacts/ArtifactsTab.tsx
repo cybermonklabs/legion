@@ -2,7 +2,6 @@ import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
@@ -42,6 +41,7 @@ import {
   referenceHref,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
@@ -52,7 +52,7 @@ import {
 } from "./CreateDocument";
 import {
   ARTIFACTS_NOT_LOADED,
-  CLOSED_ISSUE_REMOVE_REFUSAL,
+  CLOSED_ISSUE_DELETE_REFUSAL,
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
@@ -243,6 +243,8 @@ function ReferenceLinkRow({
         <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
       ) : (
         <PlainText
+          // refs/heads.go itemExcerpt cuts the name to 240 runes; no ordinals accompany it.
+          taskComments={EMPTY_CUT}
           markdown={row.name}
           source={source}
           surface="artifacts-reference-name"
@@ -380,7 +382,7 @@ const References = memo(function References({
  * One artifact of the issue. Its groups, in this order: the name (the kind's icon, an image's
  * thumbnail, the name, which truncates, and under it the facts - kind, versions, size and when it
  * was updated - which wrap between facts, never inside one); its state (Primary, and the approval
- * chip); and its actions (copy the reference, download, remove). When the row is too narrow a
+ * chip); and its actions (copy the reference, download, delete). When the row is too narrow a
  * group moves to the next line whole.
  */
 function ArtifactRow({
@@ -460,14 +462,15 @@ function ArtifactRow({
             Download version {latestVersion.number}
           </a>
         )}
-        {/* A removal is offered only where the server can take one: a document of this issue
+        {/* A delete is offered only where the server can take one: a document of this issue
             that is neither its spec nor a document that plays a role, since those are refused
-            whatever state they are in (`removalIsOffered`). Every other refusal is the server's,
-            shown on the row. */}
+            whatever state they are in (`removalIsOffered`). A closed issue's is refused here, as
+            Dispatch refuses it. Every other refusal is the server's, shown in the delete's
+            dialog. */}
         {removalIsOffered(artifact) ? (
           <RemoveDocument
             artifact={artifact}
-            refusal={isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null}
+            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
           />
         ) : null}
       </div>

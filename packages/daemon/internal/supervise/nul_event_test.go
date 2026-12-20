@@ -10,6 +10,7 @@ import "testing"
 // names the round as the ask it read named it, and the ask is written from the round the claim
 // recorded, so that answer counts.
 func TestAnEventWithNULAndAnInvalidByteReachesTheClaimAsTheStoreKeepsIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	const want = PodRoundPrefix + "9d3f0c7a-\uFFFD-2b41-\uFFFD-4a39"

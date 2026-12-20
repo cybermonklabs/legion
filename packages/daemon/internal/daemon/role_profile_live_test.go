@@ -48,7 +48,8 @@
 //
 // And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
 // its launched session. The controller reads its default repository's skill references through
-// its own read tool. Peer messages reach no controller model, while a person's message does.
+// its own read tool. A peer's message sent to the controller's session reaches its model, as a
+// person's message does.
 // Under tmux, ordinary sessions provide controls for the superpowers start text and ask tool.
 // The ordinary architect reads the pinned simplification skill and dispatches its complete
 // package persona through the offered generic task agent; that child's own request proves receipt.
@@ -112,6 +113,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The variables the scripts hand the driver beyond the live proofs' own (LEGION_E2E_NATS_URL,
@@ -361,6 +363,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
+		testbuild.ProvisionFixtureBuckets(t, r.natsURL)
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -384,6 +387,13 @@ func roleProfileEnv(t *testing.T, name string) string {
 		t.Fatalf("%s is unset; the proof's script sets it (scripts/e2e/README.md, the role-profile proofs)", name)
 	}
 	return value
+}
+
+// kindBrokerFromEnv is the broker the kind proof's script started (lib/kind-broker.sh):
+// LEGION_E2E_BROKER_URL and LEGION_E2E_BROKER_TOKEN_FILE.
+func kindBrokerFromEnv(t *testing.T) kindBroker {
+	t.Helper()
+	return kindBroker{URL: roleProfileEnv(t, "LEGION_E2E_BROKER_URL"), TokenFile: roleProfileEnv(t, "LEGION_E2E_BROKER_TOKEN_FILE")}
 }
 
 // secretFile writes body into a 0600 file of the run's own named name, and answers its path.
@@ -431,6 +441,7 @@ func (r *roleProfileRun) startNATS() string {
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
+	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	return "nats://" + address
 }
 
@@ -945,6 +956,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		f.Kubernetes = &roleProfileKubernetes{
 			Image: r.image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, RouteConfigMap: roleProfileRouteConfigMap,
 			LeakCheckRepository: setting.Repository.String(), LeakCheckDigest: setting.ManifestSHA256,
+			Broker: kindBrokerFromEnv(t),
 		}
 	}
 	path := writeRoleProfileConfig(t, f)
@@ -1014,13 +1026,13 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 	return environ
 }
 
-// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon.go) builds, from the same
-// options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
+// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon_tmux.go) builds, from the
+// same options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
 // `legion` this checkout's rather than this test binary. It hands no gh bundle source: the panes
 // of this proof push nothing, as a daemon with no GitHub Apps hands none.
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
-	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
+	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
@@ -1076,15 +1088,8 @@ func (l *roleProfileLeg) claudeSettings() {
 	}
 }
 
-// seed records the leg's tree as the daemon's start path leaves it, in one transaction whose
-// commit runs its hooks (seedTransact): the root in planning holding its slot, with its spec's
-// gate approved (as Dispatch shows it too), its architect started as a queued root's promotion
-// starts one and its planner as a mid-phase member's; each worker's child in its own phase on an
-// open pull request at the repository's head, which the stand-in GitHub answers for a reviewer's
-// child alone (pulls), holding a slot, its worker started the same way; and the sub-architect's
-// child in planning, whose architect's claim a previous daemon began launching, which this boot
-// relaunches (role_prompt_rule_live_test.go seeds one alike). No role prompt file is written below
-// the state directory, so every launch runs the composed prompts.
+// Phase copies alone give the production start path no stored task or run identity.
+// Seed the same plan and run rows as a phase transition before starting each role.
 func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	r := l.run
 	t := r.t
@@ -1099,7 +1104,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		}
 	}
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger(), workflowtest.Core)
 	proof := &liveProof{t: t, cfg: l.cfg, board: l.board, st: r.st, records: records, project: l.ptoken}
 	number := int(time.Now().Unix() % 100000)
 	issue := func(key string, at phase.Phase, rank string) record.Issue {
@@ -1118,7 +1123,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	approved := 1
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rootIssue := issue(root, phase.Planning, "A")
-		if err := records.PutIssue(ctx, tx, rootIssue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, rootIssue, rootIssue.Phase); err != nil {
 			return err
 		}
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
@@ -1130,7 +1135,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		if err := startRoles(ctx, tx, records, engine, rootIssue, []claim.Role{claim.RoleArchitect, claim.RolePlanner}); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, issue(sub, phase.Planning, "B")); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, issue(sub, phase.Planning, "B"), phase.Planning); err != nil {
 			return err
 		}
 		if err := proof.admit(ctx, tx, sub); err != nil {
@@ -1141,8 +1146,8 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 				continue
 			}
 			key := l.issue(role.issue)
-			member := issue(key, role.phase, string(rune('A'+role.issue)))
-			if err := records.PutIssue(ctx, tx, member); err != nil {
+			member, err := seedIssueAt(ctx, tx, records, issue(key, role.phase, string(rune('A'+role.issue))), role.phase)
+			if err != nil {
 				return err
 			}
 			number++
@@ -1393,7 +1398,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {
@@ -1717,10 +1722,10 @@ func (r *roleProfileRun) tmuxCommand(socket string, args ...string) *exec.Cmd {
 // ---- the switch -------------------------------------------------------------------------------
 
 // switchMessage sends the controller one peer message through the real listener, from the root
-// architect's own session, then, on the same route and after it, a person's message, which the
-// controller's inbound filter keeps. The person's message reaching the controller's model is the
-// ordered probe: the controller's model must not have been shown the peer message, up to and
-// including the request that shows it the person's.
+// architect's own session to the controller's session, then, on the same route and after it, a
+// person's message. The controller's inbound filter keeps both: a request another agent addresses
+// to the controller reaches its model, as a person's message does. The check passes once a request
+// of the controller's model has shown each of them.
 func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *roleProfileClaim) {
 	r := l.run
 	target, from := l.session(controller.token), l.session(source.token)
@@ -1737,7 +1742,7 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	c.note("sent the controller (session %s) a peer message from %s's session %s, then a person's message on the same route: %v", target, source.token, from, sent)
 	deadline := time.Now().Add(4 * time.Minute)
 	var shownPerson, shownPeer *roleProfileRequest
-	for time.Now().Before(deadline) && shownPerson == nil {
+	for time.Now().Before(deadline) && (shownPerson == nil || shownPeer == nil) {
 		for _, request := range r.standin.requestsSince(mark) {
 			r.mu.Lock()
 			isController := request.claim == controller
@@ -1764,11 +1769,11 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	controller.result.Switch = result
 	switch {
 	case shownPerson == nil:
-		c.failFor(controller, "no request of the controller's model showed the person's message %s within 4m, so the probe that orders the read reached nothing", person)
-	case shownPeer != nil:
-		c.failFor(controller, "the rebuilt controller's model was shown the peer message %s in request #%d (%s), which its inbound filter drops", peer, shownPeer.seq, shownPeer.file)
+		c.failFor(controller, "no request of the controller's model showed the person's message %s within 4m", person)
+	case shownPeer == nil:
+		c.failFor(controller, "no request of the rebuilt controller's model showed the peer message %s, sent to its session, within 4m: its inbound filter must keep a request another agent addresses to it", peer)
 	default:
-		c.note("the rebuilt controller's model was shown the person's message in request #%d and no request of it, that one included, holds the peer message", shownPerson.seq)
+		c.note("the rebuilt controller's model was shown the peer message in request #%d and the person's message in request #%d", shownPeer.seq, shownPerson.seq)
 	}
 }
 
@@ -3026,8 +3031,8 @@ func (c *roleProfileClaim) sent(text string) string {
 // working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
-func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository)
+func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string, _ []string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository, []string{"legion"})
 	if err == nil && lease.Identity.Email == "" {
 		lease.Identity.Email = "1+" + lease.Identity.Name + "@users.noreply.github.com"
 	}

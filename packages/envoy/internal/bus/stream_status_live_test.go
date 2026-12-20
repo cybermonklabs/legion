@@ -103,7 +103,7 @@ func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 	const stream = "STATE_QUEUE"
 	client, js := subjectStream(t, stream, "queue.>")
 	ctx := testwait.Context(t)
-	consumer, err := js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{Durable: "worker", AckPolicy: jetstream.AckExplicitPolicy, AckWait: 7 * time.Second})
+	consumer, err := js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{Durable: "worker", AckPolicy: jetstream.AckExplicitPolicy, AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5})
 	if err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 
 	// The server counts a stored message as pending once its signal reaches the durable, which can
 	// come after the publish's acknowledgement, so the read is asked until it counts the third.
-	want := ConsumerState{AckWait: 7 * time.Second, Pending: 1, Delivered: second, AckFloor: first, Pull: true, AckExplicit: true}
+	want := ConsumerState{AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5, Pending: 1, Delivered: second, AckFloor: first, Pull: true, AckExplicit: true}
 	testwait.Until(t, "ConsumerState to answer the durable's wait and positions", func() (string, bool) {
 		state, err := client.ConsumerState(ctx, stream, "worker")
 		if err != nil {

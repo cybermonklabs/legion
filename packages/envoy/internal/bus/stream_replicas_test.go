@@ -291,7 +291,7 @@ func TestTheStreamTakesTheDeploymentsByteLimitAndKeepsADeployedOne(t *testing.T)
 
 	counting := &countingJetStream{JetStreamContext: js}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3), WithStreamMaxBytes(testStreamMaxBytes)}).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, consumerNamesOn(nil, clusterConn(t, cluster)), &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("start setting %d: %v", testStreamMaxBytes, err)
 	}
 	if writes := counting.written(); len(writes) != 0 {
@@ -522,10 +522,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 // "no suitable peers for placement, peer offline". A stop marks the member offline and keeps its
 // statistics (server/events.go:1728-1734), and a follower's stop leaves the leader leading, the
 // two members left being a quorum, so the leader that counted the follower still places a copy on
-// it. A stopped leader would leave the placement to the member elected next, which holds the
-// stopped member's statistics only if one of its STATSZ has arrived since the route between the
-// two registered, which records none (server/route.go:2375-2388); in a cluster that has just
-// formed, none may have.
+// it.
 func stopAFollower(t *testing.T, cluster *testnats.Cluster) int {
 	t.Helper()
 	cluster.AwaitReady(t)
@@ -604,7 +601,7 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 	startOnCluster(t, cluster, WithReplicas(3))
 	counting := &countingJetStream{JetStreamContext: js}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3), WithStreamMaxBytes(testStreamMaxBytes)}).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, consumerNamesOn(nil, clusterConn(t, cluster)), &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with one server stopped: %v", err)
 	}
 	if _, err := EnsureKeyValue(t.Context(), clusterConn(t, cluster), counting, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
@@ -750,7 +747,7 @@ func TestASecondStartOnASingleServerWritesNothing(t *testing.T) {
 	}
 	counting := &countingJetStream{JetStreamContext: client.JS()}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, consumerNamesOn(client, client.Conn), &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("second start: %v", err)
 	}
 	if _, err := EnsureKeyValue(t.Context(), client.Conn, counting, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
@@ -808,7 +805,7 @@ func TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne(t
 		version  string
 		want     int
 	}{
-		{"a stream with no cap, which the server answers as -1, on the VM hub's 2.15.1", -1, "2.15.1", streamMaxConsumers},
+		{"a stream with no cap, which the server answers as -1, on 2.15.1", -1, "2.15.1", streamMaxConsumers},
 		{"the same stream on 2.10.29, which caps no stream that sets none", -1, "2.10.29", -1},
 		{"a stream whose cap is 0, which the server reads as none too, on 2.15.1", 0, "2.15.1", streamMaxConsumers},
 		{"a stream whose cap is 0 on 2.10.29", 0, "2.10.29", 0},

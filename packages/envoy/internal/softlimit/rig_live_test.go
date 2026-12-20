@@ -55,11 +55,9 @@ const contextCap = 8
 // operator, its test writer and the role-service stand-in reach it.
 type world struct {
 	rig *fanouttest.Rig
-	// operator may ask anything of JetStream: the reads at each stream's leader and the purge of
-	// filler.
-	operator jetstream.JetStream
-	// leader makes the operator's reads at each stream's leader, on the operator's connection.
-	leader *bus.Client
+	// ops are the operator's connections, one to each store account, which may ask anything of its
+	// JetStream: the reads at each stream's leader and the purge of filler.
+	ops fanouttest.Operators
 	// writer stores the test sources, context records and filler.
 	writer jetstream.JetStream
 	// role is the role-service stand-in, which publishes sender notices and the role service's own
@@ -71,15 +69,17 @@ type world struct {
 
 func startWorld(t *testing.T) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
-	operatorConn := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operatorConn, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit})
+	// The reader durables of envoy_presence and envoy_session_positions of the two partitions a
+	// routed owner's test runs on.
+	const readerPartitions = 2
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Partitions: readerPartitions})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit, Partitions: readerPartitions})
 	w := &world{
-		rig:      rig,
-		operator: jetStream(t, operatorConn),
-		leader:   &bus.Client{Conn: operatorConn},
-		writer:   jetStream(t, rig.Connect(t, 2, rig.Writer)),
-		role:     jetStream(t, rig.Connect(t, 1, rig.RoleService)),
+		rig:    rig,
+		ops:    ops,
+		writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
+		role:   jetStream(t, rig.Connect(t, 1, rig.RoleService)),
 	}
 	w.notifications, w.mailboxes = w.streamID(t, bus.Stream), w.streamID(t, native.MailboxStream)
 	return w
@@ -88,7 +88,7 @@ func startWorld(t *testing.T) *world {
 // streamID is stream's identity, from its metadata.
 func (w *world) streamID(t *testing.T, stream string) string {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s's information: %v", stream, err)
 	}
@@ -98,7 +98,7 @@ func (w *world) streamID(t *testing.T, stream string) string {
 // streamBytes is stream's stored bytes, as its leader answers.
 func (w *world) streamBytes(t *testing.T, stream string) uint64 {
 	t.Helper()
-	return leaderBytes(t, w.operator, stream)
+	return leaderBytes(t, w.ops.JetStream(stream), stream)
 }
 
 // statusBytes is the softlimit.Reader of stream's stored bytes through client: the Bytes of the
@@ -225,7 +225,7 @@ func (w *world) fill(t *testing.T, stream string, bytes int) {
 // since ENVOY_MAILBOXES refuses a purge: capacity returns.
 func (w *world) purgeFiller(t *testing.T, stream string) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -309,14 +309,17 @@ func (w *world) registration(t *testing.T, sid, ctx string) protocol.Source {
 	}
 	src := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: []byte(`{"test":"context record"}`)})
 	id := fmt.Sprintf("%032x", src.Seq)
+	// No bucket holds this head, so its identity names a stand-in generation of envoy_context_records.
+	identity := listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}
 	src.Context = &protocol.ContextRecord{
 		Epoch: 1, Revision: src.Seq,
 		Head: &listenerwire.CatchupContextHead{
 			Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-			Registration: listenerwire.CatchupHeadRegistration{ID: id, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}},
-			Follows:      []string{},
-			Change:       listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
-			Parts:        1,
+			Registration: listenerwire.CatchupHeadRegistration{ID: id, Identity: identity, Accepted: []string{},
+				Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: w.mailboxes, At: time.Now().UTC()}},
+			Follows: []string{},
+			Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
+			Parts:   1,
 		},
 		Scope: &protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{project}},
 		Texts: map[string]string{},
@@ -328,7 +331,7 @@ func (w *world) registration(t *testing.T, sid, ctx string) protocol.Source {
 // none there.
 func (w *world) messageAt(t *testing.T, stream string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	msg, err := w.leader.MessageAt(testnats.Context(t), stream, seq)
+	msg, err := w.ops.Leader(stream).MessageAt(testnats.Context(t), stream, seq)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil
 	}
@@ -343,7 +346,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -390,7 +393,7 @@ func (w *world) requireCopies(t *testing.T, what, sid, ctx string, want ...uint6
 func (w *world) checkpoint(t *testing.T, partition uint32) uint64 {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
 	}

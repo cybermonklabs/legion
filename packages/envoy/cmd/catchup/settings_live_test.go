@@ -29,19 +29,23 @@ const unset = "\x00unset"
 // malformed is each row's cases that stop the start naming the row: values its rule refuses, and
 // for a required row its absence.
 var malformed = map[string][]string{
-	catchup.NATSURLsSetting:              {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
-	catchup.AnswerCredentialsFileSetting: {unset, "", "/nonexistent/answer.seed", "<not a seed>"},
-	catchup.StoreCredentialsFileSetting:  {unset, "", "/nonexistent/store.seed", "<an account seed>"},
-	catchup.HealthPortSetting:            {"", "0", "65536", "99999", "-1", "http"},
-	catchup.ContextCapSetting:            {unset, "", "0", "1", "-2", "two", "+3", " 4"},
-	catchup.ClockSkewSetting:             {"", "5", "fast", "-1s"},
-	catchup.ReadBoundSetting:             {"", "5", "slow", "999ms"},
-	catchup.MaxQueueAgeSetting:           {"", "300", "long", "999ms"},
-	catchup.ResponseThresholdSetting:     {"", "1800", "never", "999ms", "21m"},
-	catchup.PageBytesSetting:             {"", "0", "-1", "lots", "1e6"},
-	catchup.DrainLimitSetting:            {"", "30", "forever", "999ms"},
-	bus.SenderMessagesPerMinuteEnvVar:    {"-1", "60001", "many", "1.5"},
-	bus.SenderMessageBurstEnvVar:         {"0", "-3", "burst"},
+	catchup.NATSURLsSetting:               {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
+	catchup.AnswerCredentialsFileSetting:  {unset, "", "/nonexistent/answer.seed", "<not a seed>"},
+	catchup.StoreCredentialsFileSetting:   {unset, "", "/nonexistent/store.seed", "<an account seed>"},
+	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
+	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4"},
+	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s", "1h"},
+	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms"},
+	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms"},
+	catchup.ResponseThresholdSetting:      {"", "1800", "never", "999ms", "21m"},
+	catchup.PageBytesSetting:              {"", "0", "-1", "lots", "1e6"},
+	catchup.DrainLimitSetting:             {"", "30", "forever", "999ms"},
+	bus.SenderMessagesPerMinuteEnvVar:     {"-1", "60001", "many", "1.5"},
+	bus.SenderMessageBurstEnvVar:          {"0", "-3", "burst"},
+	catchup.NotificationsSoftLimitSetting: {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
+	catchup.ReadingAgeSetting:             {unset, "", "0s", "-1s", "2"},
+	catchup.WriterBytesSetting:            {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
+	catchup.LandingWaitSetting:            {"", "0s", "-1s", "soon"},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or
@@ -137,6 +141,24 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	}
 }
 
+// The start refuses an S of one hour by S's own rule, naming S and not R: beside an R of three
+// hours and Q and D at their 5-minute defaults, Q + 2S + D + 1 minute is 2h11m, below R, so no
+// other rule refuses it. An S a second below the hour is taken.
+func TestTheTableRefusesAClockSkewOfOneHourByName(t *testing.T) {
+	environ := validSettings(t)
+	environ[catchup.ClockSkewSetting] = "1h"
+	environ[catchup.ResponseThresholdSetting] = "3h"
+	code, logged := start(t, environ)
+	if code != 2 || !strings.Contains(logged, catchup.ClockSkewSetting) || strings.Contains(logged, catchup.ResponseThresholdSetting) {
+		t.Errorf("the start with S 1h and R 3h exited %d, logging %q; want 2 and a line naming %s and not %s", code, logged, catchup.ClockSkewSetting, catchup.ResponseThresholdSetting)
+	}
+
+	environ[catchup.ClockSkewSetting] = "59m59s"
+	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ClockSkew != time.Hour-time.Second {
+		t.Errorf("the settings with S 59m59s and R 3h read as %+v (%v), want S 59m59s", values, err)
+	}
+}
+
 // validSettings is the program's environment with every required setting valid and every other
 // left at its default but the health port: the NATS servers' address and the health port are each
 // a loopback port the test holds bound (testport.Refused), so a start its settings let through
@@ -159,11 +181,14 @@ func validSettings(t *testing.T) map[string]string {
 		t.Fatalf("read the held health port: %v", err)
 	}
 	return map[string]string{
-		catchup.NATSURLsSetting:              "nats://" + testport.Refused(t),
-		catchup.AnswerCredentialsFileSetting: seedFile("answer.seed"),
-		catchup.StoreCredentialsFileSetting:  seedFile("store.seed"),
-		catchup.HealthPortSetting:            port,
-		catchup.ContextCapSetting:            "2",
+		catchup.NATSURLsSetting:               "nats://" + testport.Refused(t),
+		catchup.AnswerCredentialsFileSetting:  seedFile("answer.seed"),
+		catchup.StoreCredentialsFileSetting:   seedFile("store.seed"),
+		catchup.HealthPortSetting:             port,
+		catchup.ContextCapSetting:             "2",
+		catchup.NotificationsSoftLimitSetting: "1125899906842624",
+		catchup.ReadingAgeSetting:             "1h",
+		catchup.WriterBytesSetting:            "1125899906842624",
 	}
 }
 

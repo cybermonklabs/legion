@@ -1,12 +1,12 @@
 import { goBlankPattern } from "./go-blank";
 
 /**
- * The text rules every module of Envoy's native delivery reads alike: well-formed text and its
- * UTF-8 bytes, Go's white space, the lowercase hexadecimal forms of a digest and of a random id, a
- * whole number, base64, and the reading of a JSON value that every decoder of
- * `src/envoy-native-*.ts` shares. The Go twins are in packages/envoy/listenerwire/native
- * (`json.go` and `digest.go`). `src/index.ts` does not re-export this module: its names are the
- * other modules' building blocks, not a contract.
+ * The text rules every module of Envoy's native delivery reads alike: well-formed text, its UTF-8
+ * bytes and the strict reading of a wire value's bytes as text, Go's white space, the lowercase
+ * hexadecimal forms of a digest and of a random id, a whole number, base64, and the reading of a
+ * JSON value that every decoder of `src/envoy-native-*.ts` shares. The Go twins are in
+ * packages/envoy/listenerwire/native (`json.go` and `digest.go`). `src/index.ts` does not re-export
+ * this module: its names are the other modules' building blocks, not a contract.
  */
 
 /** Whether `text` holds no lone surrogate, so that it has a UTF-8 encoding at all. */
@@ -51,6 +51,19 @@ export function textBytes(text: string): Uint8Array {
     }
   }
   return bytes.subarray(0, at);
+}
+
+/** A decoder that throws for bytes that are not UTF-8 rather than writing U+FFFD for them, and
+ *  keeps a byte order mark as the text it is. */
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** `value`'s text: bytes decoded strictly, or a string that has a UTF-8 encoding. Anything else
+ *  is refused with a TypeError, since a lenient decoder would write U+FFFD for it, a text the wire
+ *  never held. */
+export function wireText(value: string | Uint8Array, what: string): string {
+  if (typeof value !== "string") return STRICT_UTF8.decode(value);
+  if (!isWellFormedText(value)) throw new TypeError(`${what} has no UTF-8 encoding`);
+  return value;
 }
 
 /** The characters Go's `unicode.IsSpace` reports, as the contents of a character class: the class

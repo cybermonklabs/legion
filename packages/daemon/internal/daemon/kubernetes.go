@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -213,15 +214,17 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// it carries every other option; the plan holds it by pointer, as it holds the two holders
 	// above.
 	p.launchRounds = &launchRounds{}
+	// The holder the runtime's repository cache sweep reads the project's pause through, made
+	// here and filled once the pause is built with the workflow (pauseFlag, daemon.run), held by
+	// the plan by pointer as the three holders above are.
+	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
-	// The deployment's roles (plan.deploymentApps), which the runtime's bundle source below is
-	// built over too (sandboxRuntime).
-	opts.DeploymentApps = p.deploymentApps
-	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
-		p.memoryGuardKills, p.volumeReports, nil)
+	opts.Paused = p.pauseFlag.paused
+	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, p.repositories.liveRepositories, cfg.RepositoryRenames,
+		cfg.Project, p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
@@ -448,39 +451,42 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557). An issue pod launcher
 		// whose hello does not say that its guard acts again after a give-up gets issue_pods'
 		// settings at an act share the runtime settles by whether the file sets one.
-		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
-		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:        cfg.LeakCheck,
-		PrepushRepositories:     cfg.PrepushRepositories,
-		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
-		Contracts:               sandboxContracts(),
-		BootTimeout:             cfg.WorkerBootTimeout,
-		RegistrationIntervals:   cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:             busyBackoffFirst,
-		TerminationGrace:        cfg.WorkerStopTimeout,
-		ProbeInterval:           cfg.ProbeInterval,
-		SlowCommandTimeout:      cfg.SlowCommandTimeout,
-		AgentSecrets:            agentSecrets,
-		RepositoryCache:         cache,
-		VolumeTrim:              volumeTrim,
-		Log:                     log,
+		MemoryGuard:            launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:       cfg.LeakCheck,
+		PrepushRepositories:    cfg.PrepushRepositories,
+		Contracts:              sandboxContracts(),
+		BootTimeout:            cfg.WorkerBootTimeout,
+		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:            busyBackoffFirst,
+		TerminationGrace:       cfg.WorkerStopTimeout,
+		ProbeInterval:          cfg.ProbeInterval,
+		SlowCommandTimeout:     cfg.SlowCommandTimeout,
+		AgentSecrets:           agentSecrets,
+		RepositoryCache:        cache,
+		VolumeTrim:             volumeTrim,
+		Log:                    log,
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
 }
 
-// sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
-// daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
-// version.go, the number of the entry from which a pod's shim adopts a
-// task's own branch (api.DaemonAPITaskBranchAdoption), that of the entry from which a pod's
-// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads),
-// and the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
-// already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract.
+// sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against:
+//   - this daemon's contract, which each pod it makes records;
+//   - the floor and first floor of internal/api's version.go;
+//   - the number of the entry from which a pod's shim adopts a task's own branch
+//     (api.DaemonAPITaskBranchAdoption);
+//   - the entry from which a pod's shim and launcher leave a workspace read's merged heads out
+//     (api.DaemonAPIWorkspaceMergedHeads);
+//   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
+//     already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract;
+//   - the capability whose role-init prepares the recorded review commits of a review role a
+//     deployment defines (api.DaemonAPIReviewRoles).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption()}
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -548,11 +554,11 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // before each credential expires; no person approves any of it, a restart included. Every login
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
-// machines' Registrar too (newRegistrar), which registers each role's session for its pod; unset,
-// the Registrar is nil and no registration is ever made. The client itself is returned too,
-// read-only, so the state route can show the login's current status (source.State,
-// cipher.Client.LoginStatus). Never part of launchSecrets, so no pod is ever handed the
-// daemon's key, token or credential. Nil, nil, nil without the block.
+// machines' Registrar too (newRegistrar), which registers each session a machine asks for its pod:
+// every role's; unset, the Registrar is nil and no registration is ever
+// made. The client itself is returned too, read-only, so the state route can show the login's
+// current status (source.State, cipher.Client.LoginStatus). Never part of launchSecrets, so no pod
+// is ever handed the daemon's key, token or credential. Nil, nil, nil without the block.
 func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, supervise.Registrar, *cipher.Client) {
 	k := cfg.Runtime.Kubernetes
 	if k == nil || k.AgentSecrets == nil {
@@ -653,12 +659,17 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 
 // sandboxRuntime builds the Agent Sandbox runtime, whose informers run for ctx (supervision's
 // lifetime), over the worker stream and with the workflow's App tokens as every pod's provisioning
-// token source (the implement App's, minted for the repository's owner) and every tree role's gh
-// bundle (gitHubCredential, a directory for each owner the role's App is installed on, read from
-// GitHub at every bundle, and one for each owner a configured rename moved a repository away
-// from while served answers the name it moved to is served), with the
+// token source (the implement App's, minted for the repository it provisions) and every tree
+// role's gh bundle (appauth.GitHubBundles, minted as the App the role acts as on its issue, which
+// roleApps, the boot's one reader of a claim's App, names: the App of each role the deployment
+// defines, or of the type of a role the plan of the claim's issue defines, read from the store; a
+// directory for each owner of a repository the claim works that the role's App is installed on,
+// read from GitHub at every bundle, the claim's repositories beside the pod's read from the
+// records of dispatchProject (claimRepositoriesOf), and one for each owner a configured rename
+// moved a repository away from while served answers the name it moved to is served), with the
 // controller's own bundle beside it
 // (appauth.ControllerCredential), which a controller's launch and its refresh both ask by owner,
+// naming the repositories live answers (repositories.liveRepositories),
 // and the directory set those directories are compared with (appauth.GitHubDirs), which the
 // runtime reads a running pod's gh projection against — a pod lacking an owner's directory
 // holds no token of that owner (sandbox's movedGhDirs) — the three over two records of what
@@ -693,11 +704,15 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // factory built and put into opts.LeakCheck, so the test checks that reader and not one it built
 // itself (controllerSweepKindRuntime).
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
-	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames, installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
+	serving func(ghrepo.Repository) ghrepo.Repository, live func() []ghrepo.Repository, renames ghrepo.Renames, dispatchProject string,
+	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
-	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
+		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		// The boot's one reader of a role's App, which the credential and each walk's memo of
+		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
+		opts.RoleApps = roleApps
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until
 		// it is recorded.
@@ -711,9 +726,9 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		opts.VolumeReported = reports.report
 		// The shared public leak check each pod's launcher is pushed before any role of the pod
 		// starts, read from the repository the deployment names (opts.LeakCheckSetting) with the
-		// implement App's read lease on its owner (leakCheckToken). A deployment that names none
-		// is pushed none; a daemon with no Apps reads none, and the runtime refuses the start of a
-		// role whose launcher names a tag under a named check with the cause that says so.
+		// implement App's read lease of that repository (leakCheckToken). A deployment that names
+		// none is pushed none; a daemon with no Apps reads none, and the runtime refuses the start of
+		// a role whose launcher names a tag under a named check with the cause that says so.
 		opts.LeakCheck = leakCheckSource(apps, githubAPI, opts.LeakCheckSetting)
 		if leakCheckBuilt != nil {
 			leakCheckBuilt(opts.LeakCheck)
@@ -732,10 +747,10 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
 			opts.Tokens = newImplementTokens(apps, serving)
-			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.DeploymentApps, opts.Log)
-			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
+			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, claimRepositoriesOf(st, dispatchProject), opts.Log)
+			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, live, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
+				return appauth.GitHubDirs(served, renames, installed, left, live, roles, repo)
 			}
 		}
 		rt, err := sandbox.New(ctx, rc, opts)
@@ -797,8 +812,8 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 // runs in, both the session's and never the report's. The runtime's ordered kill-report worker
 // calls it under a bounded context and retries an error independently of the launcher connection.
 // Each launcher's worker runs beside the others and the daemon's own loops, so each attempt
-// applies under a hold mark of its own (store.ForConcurrentWorker): this is a fact source, and a
-// fact source marks its context where it starts (store.ErrNestedAcquire).
+// applies under a hold mark of its own (pg.Worker): this is a fact source, and a fact source
+// marks its context where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is the kill's own identity, the guard's id and its sequence
 // (memoryGuardKillEventID), and never the daemon's receipt: a launcher that wrote a report on a
@@ -823,7 +838,7 @@ func (m *memoryGuardKills) controllerKilled(ctx context.Context, token claim.Tok
 }
 
 // apply applies fact, the intake fact of report, under the kill's own event id
-// (memoryGuardKillEventID) and a hold mark of its own (store.ForConcurrentWorker), which is what
+// (memoryGuardKillEventID) and a hold mark of its own (pg.Worker), which is what
 // killed and controllerKilled share. An apply that fails names the kill's pod in its error: owner
 // is whose pod podUID is, an issue's key or `the controller`.
 func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMemoryKill, fact intake.Fact, owner, podUID string) error {
@@ -836,7 +851,7 @@ func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMe
 		// attempt with the report's identity (sandbox's memoryKilled) while it retries.
 		return errMemoryGuardKillsUnbound
 	}
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.Worker(ctx, pg.ClassSupervise), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
 		return fmt.Errorf("apply the memory guard's kill of pid %d in %s's pod %s: %w", report.PID, owner, podUID, err)
 	}
 	return nil
@@ -882,8 +897,8 @@ func (v *volumeTrimReports) bind(pool *store.Pool, handlers []intake.Handler) {
 // next sweep that ends above the low mark reports the volume again, and a dropped report of a
 // trimmer that switched itself off is not sent again. Every launcher's frame loop runs beside
 // the others and beside the daemon's own loops, so each report applies under a hold mark of its
-// own (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context
-// where it starts (store.ErrNestedAcquire).
+// own (pg.Worker): this is a fact source, and a fact source marks its context
+// where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is unique per report and never per sweep: nothing in the frame numbers a report,
 // and ApplyFact applies one id exactly once — an id built from the report's own contents would
@@ -909,7 +924,7 @@ func (v *volumeTrimReports) report(ctx context.Context, issue, podUID string, re
 		Faults: report.Faults, FaultsOmitted: report.FaultsOmitted, SwitchedOff: report.SwitchedOff,
 	}}
 	eventID := fmt.Sprintf("volume-near-full:%s:%s:%s:%d:%s", issue, podUID, report.Trimmer, report.Episode, rand.Text())
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.Worker(ctx, pg.ClassSupervise), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
 		return fmt.Errorf("apply the volume report of %s's pod %s: %w", issue, podUID, err)
 	}
 	return nil
@@ -945,21 +960,15 @@ func volumeMissing(missing []shimwire.LauncherVolumeMissing) []record.VolumeMiss
 }
 
 // implementTokens is the workflow's implement App as a sandbox's provisioning token source: every
-// pod's workspace-init clones with an installation token minted for the owner of the repository it
-// fetches and narrowed to reading (the read lease's set, appauth's readPermissions, each
-// permission at read: appauth.Tokens.ReadToken), nothing a clone, a fetch or a repository cache
-// could write with. Every refusal is returned as it came, with no second mint: GitHub's trouble
+// pod's workspace-init clones with an installation token naming the repository it fetches alone
+// and narrowed to reading (the read lease's set, appauth's readPermissions, each permission at
+// read: appauth.Tokens.ReadToken), nothing a clone, a fetch or a repository cache could write
+// with. Every refusal is returned as it came, with no second mint: GitHub's trouble
 // (appauth.TransientError, a 5xx or a rate-limited 422), an App with no installation on the owner
-// (appauth.ErrNotInstalled), and an installation that is not granted what the reading lease asks
-// for (appauth.ErrNarrowingRefused) alike.
-//
-// That last one once fell back to the owner's own write token, since a request naming a
-// repository the installation did not reach was refused with the same 422 as a permission it
-// was not granted, and a pod that could not clone was worth a wider token. No request names a
-// repository any longer (INFRA-2543), so the owner's write token now reaches every repository of
-// the owner's installation: a fallback would answer a refused reading lease with the widest
-// credential the daemon holds, handed to the process that provisions a pod. A refused reading
-// lease fails the mint instead.
+// (appauth.ErrNotInstalled), and an installation that refuses the narrowing — a permission it is
+// not granted, or a repository it does not hold (appauth.ErrNarrowingRefused) — alike. A refused
+// reading lease fails the mint: the owner's write token would answer it with a wider credential,
+// handed to the process that provisions a pod.
 //
 // It is the one token source the Sandbox runtime's three mint sites share (runtime/sandbox's
 // provision, its gh credential refresh and its repository cache Secret), so the repository a
@@ -988,7 +997,7 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 	if t.serving != nil {
 		repo = t.serving(repo)
 	}
-	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
+	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{repo.Name()})
 	if err != nil {
 		return "", err
 	}
@@ -1018,12 +1027,10 @@ func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Se
 }
 
 // leakCheckToken mints the token the shared public leak check is read with: the implement App's
-// read lease on repository's owner (appauth.Tokens.ReadToken, whose read permissions hold all a
-// tarball read needs). No request names a repository any longer (INFRA-2543), so the lease reaches
-// every repository that owner's installation holds and the reading permissions are the whole of
-// what keeps it from writing. It mints nothing else: an installation the account has not granted
-// those permissions is refused, with no wider token in its place, since the owner's own write
-// token would add only what a tarball read never uses.
+// read lease naming repository alone (appauth.Tokens.ReadToken, whose read permissions hold all a
+// tarball read needs). It mints nothing else: an installation that refuses that lease is refused,
+// with no wider token in its place, since the owner's own write token would add only what a
+// tarball read never uses.
 //
 // The error's text is the cause sentence's own words after leakguard.RefusalPrefix
 // (leakguard.Source.Token): GitHub refusing the reading permissions (appauth.NarrowingRefused) is
@@ -1032,7 +1039,7 @@ func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Se
 // owner.
 func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		lease, err := apps.ReadToken(ctx, appauth.Implement, repository.Owner())
+		lease, err := apps.ReadToken(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
 		switch {
 		case err == nil:
 			return lease.Token, nil

@@ -1,0 +1,150 @@
+//go:build natslive
+
+package store_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// (dl6) A fence install's read of the versions older than the fence's current one answers no
+// message, as a deposed leader whose prefix ends below them or a failed load answers it: the read
+// decides nothing (store.ErrUndecided), and the install stores nothing, as after a delete no answer
+// comes back for. A's refresh stopped after its store, leaving its older copy-fence version below
+// its newest; B takes the owner key, and its first copy-fence install's read from the fence's first
+// version answers no message. The fence then holds A's two versions alone, never a third of B's.
+// B's next install reads the older version, deletes it before its store, stores its own and deletes
+// the version it replaced: the fence holds B's version alone.
+func TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	subject := native.CopyFenceSubject(p)
+	w.acquire(t, 0, config(p, holderA))
+	leftover, newest := fanouttest.StoreLeftover(t, w.ops.Leader(bus.Stream), w.ops.JetStream(bus.Stream), bus.Stream, subject)
+
+	b, _, proxy := w.contender(t, 1, config(p, holderB))
+	takeKey(t, b)
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(0, subject), 1)
+	installed := b.InstallCopyFence(testnats.Context(t))
+	fanouttest.RequireReplaced(t, "the read of the copy fence's older version", missing)
+	if got := fanouttest.FenceVersions(t, w.ops.Leader(bus.Stream), bus.Stream, subject); len(got) != 2 || got[0] != leftover || got[1] != newest {
+		t.Fatalf("after B's install whose read of the older version answered no message the copy fence holds versions at %v, want A's two alone, at %d and %d", got, leftover, newest)
+	}
+	if !errors.Is(installed, store.ErrUndecided) {
+		t.Fatalf("B's copy-fence install whose read of the older version answered no message: %v, want it undecided", installed)
+	}
+
+	if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's copy-fence install once its read answers: %v", err)
+	}
+	fanouttest.RequireNewVersionAlone(t, w.ops.Leader(bus.Stream), bus.Stream, subject, newest)
+	w.requireVersions(t, bus.Stream, subject, 2)
+}
+
+// (dl7) A copy's store answered as a duplicate counts as stored only once a read of the answered
+// sequence returns the copy, and as a foreign duplicate only once it returns another message there:
+// a read that answers no message, as a deposed leader or a failed load answers it, decides nothing
+// (store.ErrUndecided). The copy of a source is stored; its store again is answered as a duplicate
+// of it, and the read of the answered sequence answers no message: the store is undecided, no nonce
+// key is created, no duplicate is counted foreign, and the mailbox holds the copy once. The next
+// store again reads the copy there and answers its sequence.
+func TestADuplicateReadThatAnswersNoMessageStoresNoCopyUnderANonce(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, proxy := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, a, 0)
+	src := w.storedSource(t, w.source(t, p))
+	w.advanceTo(t, a, src.Seq-1)
+	write := copyTo(src, sid(p), ctxN(1))
+	stored, err := cw.Store(testnats.Context(t), write, src)
+	if err != nil {
+		t.Fatalf("the copy's store: %v", err)
+	}
+
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.SeqRead(stored), 1)
+	_, again := cw.Store(testnats.Context(t), write, src)
+	fanouttest.RequireReplaced(t, "the read of the sequence the duplicate answer named", missing)
+	w.requireOneMessage(t, write.Mailbox, stored)
+	if nonces := w.nonceKeys(t, p); len(nonces) != 0 {
+		t.Fatalf("after the duplicate read that answered no message partition %d's nonce keys are %+v, want none", p, nonces)
+	}
+	if got := cw.ForeignDuplicates(); got != 0 {
+		t.Fatalf("the writer counted %d duplicate answers of a foreign message, want none", got)
+	}
+	if !errors.Is(again, store.ErrUndecided) {
+		t.Fatalf("the copy's store again, whose read of the duplicate answered no message: %v, want it undecided", again)
+	}
+
+	if seq, err := cw.Store(testnats.Context(t), write, src); err != nil || seq != stored {
+		t.Fatalf("the copy's store again once the read answers: %d, %v; want the copy at %d", seq, err, stored)
+	}
+	w.requireOneMessage(t, write.Mailbox, stored)
+}
+
+// (dl4) A rebuild passes its restore boundary, and stores rebuild_complete, only at a read that
+// returns a message above it: the boundary is a sequence the stream committed, so a read at or below
+// it that answers no message, as a deposed leader or a failed load answers it, decides nothing
+// (store.ErrUndecided), and the step is taken again. Owner A copies s1 into a context's mailbox and
+// checkpoints it; ENVOY_MAILBOXES is snapshotted; A copies s2 and s3 and checkpoints s3; the stream
+// is restored from the snapshot, which lacks the copies of s2 and s3. Owner B recovers, and its
+// rebuild's first read answers no message: the step is undecided, and the mailbox holds no
+// rebuild_complete and none of the missing copies. The steps taken again rebuild the copies of s2
+// and s3, and only then store rebuild_complete.
+func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1 := ctxN(1)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	snap := r.snapshot(t, native.MailboxStream)
+	s2 := r.processNew(t, aArm, restoreTopic)
+	s3 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s3)
+	notifications := r.streamID(t, bus.Stream)
+	mailbox := mailboxOf(t, sid(0), c1)
+	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+
+	b, _, proxy := r.acquire(t, 1, config(0, holderB))
+	bw := writerOf(t, b, 0)
+	rec, err := bw.Recover(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("B's recovery: %v", err)
+	}
+	state := aArm.State().Clone()
+	state.Applied = rec.After
+	bArm := r.arm(t, bw, rec.Chain, state)
+	rebuild, err := bw.StartRebuild(testnats.Context(t), rec, bArm)
+	if err != nil {
+		t.Fatalf("start B's rebuild: %v", err)
+	}
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(rec.After.Seq+1, ">"), 1)
+	done, stepped := rebuild.Step(testnats.Context(t))
+	fanouttest.RequireReplaced(t, "the rebuild's first read", missing)
+	if log := r.mailboxLog(t, mailbox); done || slices.Contains(log, native.MarkerRebuildComplete) {
+		t.Fatalf("after the rebuild's read that answered no message, the step reports done %t and %s holds %q, want no rebuild_complete", done, mailbox, log)
+	}
+	if !errors.Is(stepped, store.ErrUndecided) {
+		t.Fatalf("the rebuild's step whose read answered no message: %v, want it undecided", stepped)
+	}
+	for !done {
+		if done, err = rebuild.Step(testnats.Context(t)); err != nil {
+			t.Fatalf("B's rebuild step: %v", err)
+		}
+	}
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration, copyAt(notifications, s1),
+		"gap "+native.GapKindStreamReplaced,
+		copyAt(notifications, s2), copyAt(notifications, s3),
+		native.MarkerRebuildComplete)
+}

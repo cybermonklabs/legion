@@ -6,6 +6,7 @@ go_library(
         "apalache.go",
         "build.go",
         "clock.go",
+        "cpus.go",
         "family.go",
         "fault.go",
         "fault_module.go",
@@ -45,6 +46,7 @@ go_test(
         "check_cancel_test.go",
         "check_concurrency_test.go",
         "clock_test.go",
+        "cpus_test.go",
         "depths_test.go",
         "enforce_limit_test.go",
         "entries_test.go",
@@ -85,6 +87,7 @@ go_test(
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":runner"],
     deps = [
         "//tools/internal/testcheckout",
@@ -111,6 +114,7 @@ go_test_part(
         anchored(["TestActualNestedModelCommand"]),
     ],
     data = ["//:tree"],
+    deadline = 900,
     tags = [
         "no-sandbox",
         "requires-network",

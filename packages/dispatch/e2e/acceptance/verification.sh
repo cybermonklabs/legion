@@ -43,11 +43,11 @@
 #
 # The run reads PROJECT's default repository once, in its setup (`default_repo` on GET
 # /api/v1/projects), since every result it records names a commit the repository of its issue
-# must hold. Dispatch stores a default repository under the name the repository is called today,
-# which is the name Dispatch asks GitHub about and the name this run must drive. Where PROJECT has
-# no default repository, its issues resolve to none, nothing is ever asked about them, and the
-# commits are the synthetic ones below. The reading section then sets a repository of its own as
-# PROJECT's default for the one check that needs a pull request, and the cleanup clears it again.
+# must hold. Dispatch asks GitHub about a default repository by the name it stores, in lower case
+# and with no `.git`, so that is the name this run must drive. Where PROJECT has no default
+# repository, its issues resolve to none, nothing is ever asked about them, and the commits are
+# the synthetic ones below. The reading section then sets a repository of its own as PROJECT's
+# default for the one check that needs a pull request, and the cleanup clears it again.
 # Where PROJECT already has one, every issue this script writes resolves to that repository, so
 # the setup reads the repository's default-branch head from GitHub with gh and every result is
 # recorded at that head: no check stands down. A repository gh cannot read fails the run, naming
@@ -354,12 +354,11 @@ readonly commit_unknown=4444444444444444444444444444444444444444
 # --- setup ---------------------------------------------------------------------------------------
 
 # PROJECT's default repository, read once and read by every section that records a result. Dispatch
-# stores it under the name the repository is called today, the one Dispatch asks GitHub about:
-# GitHub answers 404 for the installation of a name a repository was renamed away from. With one
-# set, every issue of the project resolves to it, so Dispatch asks GitHub whether it holds the
-# commit each result names and refuses the ones it does not. This run therefore records every
-# result at that repository's own default-branch head, which gh reads from GitHub below: no check
-# stands down, and a repository gh cannot read fails the run by name rather than skipping it.
+# asks GitHub about it by the name it stores. With one set, every issue of the project resolves to
+# it, so Dispatch asks GitHub whether it holds the commit each result names and refuses the ones it
+# does not. This run therefore records every result at that repository's own default-branch head,
+# which gh reads from GitHub below: no check stands down, and a repository gh cannot read fails the
+# run by name rather than skipping it.
 get "/api/v1/projects"
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \

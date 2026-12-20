@@ -13,7 +13,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). " +
 			"The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. " +
 			"A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. " +
-			"Other credentials that may write this project may clear the session with null. Dispatch ignores any revision they send. " +
+			"A person, on a credential that holds the person scope, may also clear the session with null, and Dispatch ignores any revision a person sends. " +
+			"A null from any other credential that may write this project is 403 ROLE_HOLDER_FORBIDDEN too. " +
 			"The response gives the current session (or null) and written_at (the time it last changed, or null if it never changed). " +
 			"Revision is the highest accepted daemon revision, or null before the first publication. " +
 			"A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. " +
@@ -30,6 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, actingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
+			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
 	}
 })

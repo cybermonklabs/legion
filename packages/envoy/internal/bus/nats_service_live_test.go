@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,12 +41,11 @@ func addService(t *testing.T, client *Client, config ServiceConfig) *Service {
 type seenRequest struct {
 	subject, reply string
 	data           []byte
-	header         map[string][]string
 	ctx            context.Context
 }
 
 // A service's endpoint hands each request on its subject to its handler, which reads the subject,
-// the reply subject, the body and the headers and answers with a body and headers; an answer may be
+// the reply subject and the body and answers with a body and headers; an answer may be
 // sent after the handler returns, from a goroutine of the handler's own; an answer may be a NATS
 // Services error, its code and description in the error headers and its data as the body. The
 // service answers NATS Services' discovery under its name, version and description, each endpoint
@@ -60,7 +58,7 @@ func TestAServiceEndpointAnswersItsRequests(t *testing.T) {
 	service := addService(t, client, ServiceConfig{Name: "catchup", Version: "1.2.3", Description: "the catch-up service", QueueGroup: "catchup-replicas"})
 	seen := make(chan seenRequest, 4)
 	if err := service.AddEndpoint("echo", "svc.echo", func(ctx context.Context, request *ServiceRequest) {
-		seen <- seenRequest{subject: request.Subject(), reply: request.Reply(), data: request.Data(), header: request.Header(), ctx: ctx}
+		seen <- seenRequest{subject: request.Subject(), reply: request.Reply(), data: request.Data(), ctx: ctx}
 		if err := request.Respond(append([]byte("echo: "), request.Data()...), map[string][]string{"Envoy-Answer": {"yes"}}); err != nil {
 			t.Errorf("Respond: %v", err)
 		}
@@ -98,9 +96,8 @@ func TestAServiceEndpointAnswersItsRequests(t *testing.T) {
 		t.Errorf("svc.echo answered %q with %v, want \"echo: ping\" with Envoy-Answer yes", answer.Data, answer.Header)
 	}
 	request := testwait.Receive(t, "the request the handler read", seen)
-	if request.subject != "svc.echo" || !strings.HasPrefix(request.reply, "_INBOX.") || string(request.data) != "ping" ||
-		!slices.Equal(request.header["Envoy-Ask"], []string{"1"}) {
-		t.Errorf("the handler read %+v, want svc.echo with an inbox reply, the body ping and Envoy-Ask 1", request)
+	if request.subject != "svc.echo" || !strings.HasPrefix(request.reply, "_INBOX.") || string(request.data) != "ping" {
+		t.Errorf("the handler read %+v, want svc.echo with an inbox reply and the body ping", request)
 	}
 
 	answer, err = conn.RequestWithContext(ctx, "svc.later", nil)

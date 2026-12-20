@@ -131,6 +131,11 @@ type Write struct {
 	Settling bool
 	// Marker is a marker's kind: native.MarkerRegistration or native.GapKindRepositoryWithheld.
 	Marker string
+	// RegistrationOrigin and RegistrationRevision are a registration marker's registration identity,
+	// as the head of its registration record names it (listenerwire.CatchupHeadIdentity), a null
+	// revision read as the head key's revision the record holds.
+	RegistrationOrigin   string
+	RegistrationRevision uint64
 	// Revision is a retirement request's head-key revision, which catch-up must still read before
 	// committing the retirement. Fan-out never commits a retirement itself.
 	Revision uint64

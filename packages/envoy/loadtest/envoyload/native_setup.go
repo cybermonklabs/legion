@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -49,20 +50,25 @@ type NativeStreamLimits struct {
 	Mailboxes, Notifications int64
 }
 
-// ApplyNativeSetup applies the native stores from their fixed settings through the provisioning
-// applier, with limits as the reserved streams' byte limits, and declares the arm's durables from
-// its canonical builders, before fanoutproto starts. The context-record bucket's source follows
-// fanouttest.ContextHeads: the server's source stores the heads, with Nats-Stream-Source
-// provenance, rather than a publisher imitating it.
-func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup, limits NativeStreamLimits) ([]reconcile.Change, error) {
+// NativeStoreConnections resolves each stream to its owning store account's connection.
+type NativeStoreConnections func(stream string) *nats.Conn
+
+// ApplyNativeSetup provisions stores and canonical durables before any fan-out process starts.
+// The server source preserves the context heads' Nats-Stream-Source provenance.
+func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, setup NativeSetup, limits NativeStreamLimits) ([]reconcile.Change, error) {
 	if err := setup.Validate(); err != nil {
 		return nil, err
 	}
 	if limits.Mailboxes <= 0 || limits.Notifications <= 0 {
 		return nil, fmt.Errorf("native setup: the reserved streams' hard byte limits %+v must each be above 0", limits)
 	}
-	if conn == nil {
-		return nil, errors.New("native setup: no store-account connection")
+	if connection == nil {
+		return nil, errors.New("native setup: no store-account connections")
+	}
+	for _, stream := range []string{bus.Stream, native.MailboxStream, "KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} {
+		if connection(stream) == nil {
+			return nil, fmt.Errorf("native setup: no connection for %s's owning account", stream)
+		}
 	}
 	identity, err := nativeChangeID()
 	if err != nil {
@@ -72,13 +78,9 @@ func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup, l
 	if err != nil {
 		return nil, err
 	}
-	// Source: fanouttest.declared's ENVOY_NOTIFICATIONS, which no exported setting declares.
 	notifications := topology.Store{Stream: &nats.StreamConfig{
 		Name: bus.Stream,
-		Subjects: append(bus.StreamCarriedSubjects(),
-			native.CopyFencePrefix+">", native.ContextPrefix+">", native.RetirePrefix+">",
-			native.AuthorityRecordPrefix+">", native.AuthorityPassSubject, native.DeadLetterPrefix+">",
-			native.AgentInputCutSubject, "private.*."+contracts.LegionWakeSubject("*")),
+		Subjects: nativeaccounts.NotificationsSubjects(),
 		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
 		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
 		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
@@ -86,17 +88,42 @@ func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup, l
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: mailboxIdentity}
 	mailboxes.Stream.MaxBytes = limits.Mailboxes
-	stores := []topology.Store{notifications, mailboxes,
-		topology.FanoutStateFixedSettings(), topology.FanoutLivenessFixedSettings(),
-		topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings(), topology.TransfersFixedSettings(),
-		// Source: fanouttest.ContextHeads's envoy_context_records, which no exported setting declares.
-		{Bucket: &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket, History: 1, Storage: nats.FileStorage, Replicas: 3}},
+	state := topology.FanoutStateFixedSettings()
+	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
+	for _, row := range []*topology.Store{&state, &presence, &positions} {
+		identity, err := nativeChangeID()
+		if err != nil {
+			return nil, err
+		}
+		config := row.Config()
+		config.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
+		row.Stream, row.Bucket = &config, nil
 	}
-	changes, err := reconcile.Apply(ctx, conn, stores, reconcile.FixedNames)
+	contextIdentity, err := nativeChangeID()
 	if err != nil {
-		return changes, fmt.Errorf("native setup: apply fixed stores: %w", err)
+		return nil, err
 	}
-	js, err := jetstream.New(conn)
+	contextConfig := (topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket, History: 1, Storage: nats.FileStorage, Replicas: 3}}).Config()
+	contextConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: contextIdentity}
+	contextRecords := topology.Store{Stream: &contextConfig}
+	stores := []topology.Store{notifications, mailboxes,
+		state, topology.FanoutLivenessFixedSettings(),
+		presence, positions, topology.TransfersFixedSettings(),
+		contextRecords,
+	}
+	var changes []reconcile.Change
+	for _, row := range stores {
+		conn := connection(row.Name())
+		if conn == nil {
+			return changes, fmt.Errorf("native setup: no connection for %s's owning account", row.Name())
+		}
+		applied, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.FixedNames)
+		changes = append(changes, applied...)
+		if err != nil {
+			return changes, fmt.Errorf("native setup: apply %s in %s: %w", row.Name(), nativeaccounts.AccountOf(row.Name()), err)
+		}
+	}
+	js, err := jetstream.New(connection(bus.Stream))
 	if err != nil {
 		return changes, err
 	}
@@ -114,7 +141,21 @@ func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup, l
 		}
 		changes = append(changes, reconcile.Change{Stream: bus.Stream, Consumer: config.Durable})
 	}
-	if err := applyNativeHeadSource(ctx, conn); err != nil {
+	for _, bucket := range nativeaccounts.ReaderBuckets {
+		stream := "KV_" + bucket
+		readers, err := jetstream.New(connection(stream))
+		if err != nil {
+			return changes, err
+		}
+		for p := range setup.Partitions {
+			config := scan.ReaderConsumerConfig(bucket, p)
+			if _, err := readers.CreateOrUpdateConsumer(ctx, stream, config); err != nil {
+				return changes, fmt.Errorf("native setup: reader %s on %s: %w", config.Durable, stream, err)
+			}
+			changes = append(changes, reconcile.Change{Stream: stream, Consumer: config.Durable})
+		}
+	}
+	if err := applyNativeHeadSource(ctx, connection(bus.Stream)); err != nil {
 		return changes, err
 	}
 	return changes, nil

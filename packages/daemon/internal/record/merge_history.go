@@ -176,7 +176,9 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 // (PullRequest.MergedAsOwn) first, onto any base (pickOwnRow), then not closed unmerged before
 // closed, then matching default_branch, then lowest number; among closed rows, highest number. A
 // schema with no pull_requests.merged_as_own, the release before this one's, ranks by the rest
-// alone.
+// alone. In a plan of several tasks it is the row of the task that holds that branch
+// (record.StoredPlan.TaskOfBranch), which is the issue's merge (the row MergePullRequestRow reads)
+// only where that task merges.
 func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]MergeHistoryRow, error) {
 	schema, err := readMergeSchema(ctx, tx)
 	if err != nil {

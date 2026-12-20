@@ -112,7 +112,8 @@ import (
 	"time"
 )
 
-// The times an owner keeps, each the default of its Config field.
+// The times fan-out keeps: CheckpointEvery, LivenessEvery and FenceRefreshEvery are the defaults of
+// an owner's Config fields, LivenessReadEvery of an arm's ContendEvery; DeleteTimeout is fixed.
 const (
 	// CheckpointEvery is how long an owner leaves its progress uncommitted at most: it commits a
 	// state batch of its pending progress at this interval, and acknowledges a source only once a
@@ -121,10 +122,30 @@ const (
 	// LivenessEvery is how often an owner renews its partition's liveness key, which its bucket
 	// forgets ten seconds after the last write (topology.FanoutLivenessFixedSettings).
 	LivenessEvery = 5 * time.Second
+	// LivenessReadEvery is how often a contender reads each partition's liveness key. An owner that
+	// crashes right after a renewal is seen within the bucket's ten seconds and one read, 11 s,
+	// which leaves a takeover room inside the 15 s in which each partition of a lost replica resumes.
+	LivenessReadEvery = time.Second
+	// DeleteTimeout is how long a fence delete waits for its answer before it is sent again. An
+	// answer slower than it counts as lost (MaxLostDeleteAnswers), so it must stay above the
+	// latency of the stream's delete answers under peak load.
+	DeleteTimeout = 700 * time.Millisecond
 	// FenceRefreshEvery is how often an owner stores a new version of both fences, so the copy fence
 	// never ages out of ENVOY_NOTIFICATIONS, whose age limit is 72 hours.
 	FenceRefreshEvery = 24 * time.Hour
 )
+
+// MaxLostDeleteAnswers is how many fence deletes of one takeover attempt, or of one refresh, may
+// each cost it a DeleteTimeout beyond the deletes of the versions its installs replace: deletes
+// sent before a store, of a crashed owner's leftover, and deletes sent again because no answer
+// came, together. After an 11 s detection, the 15 s bound less 1.05 s for the takeover's 21 other
+// round trips of 0.05 s, the reads at the streams' leaders around its deletes among them, holds
+// four whole DeleteTimeouts: one for each install's delete of the version it replaced, whose answer
+// can come just under the timeout, and two more, so a takeover that meets a leftover and a lost
+// answer, or two lost answers, still resumes within it. Past it NATS is not answering
+// (ErrUnavailable): a delete before a store that gets no answer twice is past it, and the install
+// stores nothing beside the version it could not delete.
+const MaxLostDeleteAnswers = 2
 
 // Why an owner stops, each a StopError's Cause.
 var (
@@ -135,6 +156,10 @@ var (
 	// not store, an older one it could not delete before storing, or the owner revision it could not
 	// confirm before the write or record after it.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
+	// ErrUnavailable is NATS not answering a takeover's or a refresh's fence deletes: more than
+	// MaxLostDeleteAnswers of them came before a store or went unanswered. The fence write it ends
+	// fails with it.
+	ErrUnavailable = errors.New("store: NATS is unavailable")
 	// ErrFenceRefused is the stop at a control record the stream refused because the owner's
 	// copy-fence sequence is no longer current: a retirement request, or an authority change or pass
 	// record.
@@ -144,11 +169,39 @@ var (
 	ErrActivationRefused = errors.New("store: the activation was refused")
 	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
 	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
-	// owner's activation, where either fence no longer holds the owner's own version
-	// (CopyWriter.RecoverInPlace): the replica that acquires the partition next recovers from the
-	// restore at its activation.
+	// owner's activation, where either fence no longer holds the owner's own version, or the owner
+	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace): the replica that
+	// acquires the partition next recovers from the restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
+	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
+	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if
+	// it were absent.
+	ErrDamaged = errors.New("store: a stored record cannot be loaded")
+	// ErrLeftByAge is the stop at a jump of the partition's durable past sources the partition never
+	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
+	// activation recovers from below the stream's first sequence, behind a retention marker.
+	ErrLeftByAge = errors.New("store: undecided sources left the stream by age")
 )
+
+// ErrUndecided is wrapped by the error of a read whose answer decides nothing, so the caller reads
+// again: a "no message" answer where a bound the owner holds proves a message there, and a read
+// that a conditional write refused or could not witness. At nats-server v2.15.4 a deposed stream
+// leader answers leader reads with its older committed prefix for 10 to 20 seconds after it loses
+// quorum, and the server answers "no message" for any error loading a message, not only for an
+// absent one (jsMsgGetRequest, server/jetstream_api.go; getDirectRequest, server/stream.go).
+var ErrUndecided = errors.New("store: the read decides nothing yet")
+
+// DamagedError names a record that the stream stores and no read returns: a delivery past it
+// proves it committed, a read of it by its own sequence answers no message, and the stream's
+// deleted list, read at its leader in an answer that reaches past it, does not list it.
+type DamagedError struct {
+	Stream string
+	Seq    uint64
+}
+
+func (e *DamagedError) Error() string {
+	return fmt.Sprintf("store: %s stores a record at %d that no read returns and its deleted list does not list", e.Stream, e.Seq)
+}
 
 // ErrRecoverInPlace is wrapped by the error of each store of a copy writer that read a restore
 // after a writer hold and has not recovered from it in place yet (CopyWriter.Restored,
@@ -160,8 +213,8 @@ var ErrRecoverInPlace = errors.New("store: a stream was restored since the copy 
 var ErrSuperseded = errors.New("store: a higher term holds the partition")
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
-// ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused or ErrRestored,
-// and Err what failed; errors.Is matches either.
+// ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,
+// ErrDamaged or ErrLeftByAge, and Err what failed; errors.Is matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64

@@ -110,7 +110,7 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 			d, client, held := heldSessionKeptRoleDeps(t)
 			tc.register(t, d, held, tc.holder)
 			if tc.holder != "" {
-				if _, err := d.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
+				if _, _, err := d.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 					t.Fatalf("claim %s for %s: %v", tc.role, tc.holder, err)
 				}
 			}
@@ -308,7 +308,7 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 		// holder is live however long the row takes.
 		d.sessions.StopWatch()
 		storeSessionHeartbeat(t, d.client, holder, held.Now())
-		if _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 		frames := startStandIn(t, testnats.URL(t), holder)
@@ -348,6 +348,9 @@ func TestANoSessionResolutionNeverJudgesTheCachedHolder(t *testing.T) {
 		}
 		return start.Add(2 * time.Millisecond)
 	}
+	// The session registry's clock counts its reads, so the interest registry keeps the harness's
+	// own clock rather than add to them; the row's claim is written by the interest registry itself
+	// (claimRoleFor), and so stamped and judged on that one clock.
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(clock))
 	const holder, role = "ses_cache_lapse", "cache-lapse"
 	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)

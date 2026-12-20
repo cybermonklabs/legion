@@ -37,6 +37,8 @@ var observeSessionConsumers = func(*bus.SessionConsumers) {}
 // observeRunStart records nothing.
 var observeRunStart = func(context.Context, string, <-chan struct{}) {}
 
+var observeRelayContext = func(ctx context.Context, _ bus.PullOrigin) context.Context { return ctx }
+
 // observeRunExit records nothing.
 var observeRunExit = func(context.Context, relayCancelReason) {}
 

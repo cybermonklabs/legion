@@ -1,4 +1,21 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
+
+_STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
+
+# The tests that read config's and natsgrant's declared values with go list -deps -export, the
+# declared go and module proxy, in the tree of the files natscallout_go_list_test declares
+# (declaredValues, source_tree, testcheckout), which runs them alone, in the sandbox.
+# keep
+GO_LIST = [
+    "TestOnlyTheDispatchServiceGetsTheRoomSubjects",
+    "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
+]
+
+_HUB_TIMEOUT = _STORM + [
+    "TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout",
+    "TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout",
+]
 
 go_library(
     name = "natscallout",
@@ -21,6 +38,7 @@ go_library(
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
@@ -44,6 +62,7 @@ go_test(
         "account_test.go",
         "answerkeys_test.go",
         "callout_test.go",
+        "clickhouse_test.go",
         "close_report_test.go",
         "deadline_test.go",
         "decide_test.go",
@@ -66,6 +85,7 @@ go_test(
         "operator_unknown_test.go",
         "ossv_find_test.go",
         "parallel_rule_test.go",
+        "proof_frontier_test.go",
         "publishers_test.go",
         "queue_test.go",
         "race_disabled_test.go",
@@ -80,15 +100,23 @@ go_test(
         "storm_test.go",
         "tokens_test.go",
     ],
+    # The storms that hold a hub to its real authorization timeout (_HUB_TIMEOUT) run in
+    # natscallout_storm_race_test, and the go list tests in natscallout_go_list_test.
+    args = [
+        "-test.skip",
+        anchored(_HUB_TIMEOUT + GO_LIST),
+    ],  # keep
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":natscallout"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    race = "on",  # keep
+    # Its hold and budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL);
+    # storetest skips each when that variable is unset.
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -119,6 +147,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -160,6 +189,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -201,6 +231,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -242,6 +273,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -283,6 +315,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -324,6 +357,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -365,6 +399,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -406,6 +441,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -447,6 +483,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -488,6 +525,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -529,6 +567,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -550,19 +589,103 @@ go_test(
     }),
 )
 
-# The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).
-# The legs' natscallout_test runs it too.
+# The tests of natscallout_test's //go:build natslive files, in its build with that tag. They start
+# none of natscallout_test's servers: as an external target they keep the job's.
+# keep
+go_tagged_test(
+    name = "natscallout_natslive_test",
+    of = "natscallout_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    services = [],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The storms that hold a hub to its real 2 s authorization timeout on the wall clock, in the race
+# build, in a part of their own: natscallout_test skips them (-test.skip). Exclusive, so Bazel runs
+# them alone in their leg: the leg's other tests can take the CPU the hub, its clients and the
+# returning service need inside that timeout.
+# keep
+go_test_part(
+    name = "natscallout_storm_race_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(_HUB_TIMEOUT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 1800,
+    race = "on",
+    # The storms read no database, so they start none of natscallout_test's servers.
+    services = [],
+    tags = ["exclusive"],
+)
+
+# The hub-timeout storms, the auth service's at its full 500 connections among them, alone
+# (exclusive) in the plain build.
 # keep
 go_test_part(
     name = "natscallout_alone_test",
     of = "natscallout_test",
     args = [
         "-test.run",
-        anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
+        anchored(_HUB_TIMEOUT),
     ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 600,
+    services = [],
+    tags = ["exclusive"],
+)
+
+# Every test of the package but the hub-timeout storms, which natscallout_alone_test runs alone in
+# this build, and the go list tests, in a plain build, and after them the database-skip count over
+# this run's log.
+# keep
+go_test_part(
+    name = "natscallout_plain_test",
+    of = "natscallout_test",
+    args = [
+        "-test.skip",
+        anchored(_HUB_TIMEOUT + GO_LIST),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    race = "off",
+    tags = [],
+)
+
+# The go list tests (GO_LIST), in a plain build: go list -deps -export compiles config's and
+# natsgrant's packages with the declared go and module proxy, in the tree of the files declared here
+# (source_tree, testcheckout), in the sandbox, with no server.
+# keep
+go_test_part(
+    name = "natscallout_go_list_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(GO_LIST),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = [
+        ":go_list_go_srcs",
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
+    ],
+    race = "off",
+    services = [],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# The sources natscallout_go_list_test's go list reads: config's and natsgrant's, which
+# natscallout imports.
+# keep
+go_srcs(
+    name = "go_list_go_srcs",
+    deps = [":natscallout"],
 )

@@ -12,7 +12,8 @@
 //
 // A write fails as an outage, which asking again can clear (IsOutage), or as a refusal, which
 // asking again cannot. Among the refusals, a conditional write whose revision is not the key's is
-// a conflict, for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds.
+// a conflict, for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds. A write whose
+// context carries no deadline ends within nats.go's JetStream default timeout (defaultTimeout).
 package kvpublish
 
 import (
@@ -23,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -34,6 +36,12 @@ const (
 	operationHeader = "KV-Operation"
 	deleteOperation = "DEL"
 )
+
+// defaultTimeout bounds a write whose context carries no deadline: the default timeout of nats.go's
+// JetStream client (nats.go v1.55.0 jetstream/jetstream.go:460-461), which bounds each of its
+// requests made under such a context, presence.ReadSession's among them. A publish the
+// connection's grant does not cover draws no reply, so without it such a write would never end.
+const defaultTimeout = 5 * time.Second
 
 // Put publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
 // whatever the key holds, and returns the revision the bucket's stream stored it at.
@@ -70,18 +78,24 @@ func expectedAt(revision uint64) nats.Header {
 	return nats.Header{jetstream.ExpectedLastSubjSeqHeader: []string{strconv.FormatUint(revision, 10)}}
 }
 
-// publish sends msg on conn as a request under ctx and reads its reply as a publish
-// acknowledgement (acknowledged). A publish conn's grant does not cover draws no reply: the server
-// drops it and tells conn alone, by a permissions violation naming the subject, so the request
-// ends only as ctx does, and the violation conn received meanwhile makes that end a refusal
-// (GrantRefusal). Otherwise a request that ends unanswered - no responders, ctx's end, the
-// connection closed - is an outage, and a message the client itself refuses to send is a refusal.
+// publish sends msg on conn as a request under ctx, or within defaultTimeout where ctx carries no
+// deadline, and reads its reply as a publish acknowledgement (acknowledged). A publish conn's grant
+// does not cover draws no reply: the server drops it and tells conn alone, by a permissions
+// violation naming the subject, so the request ends only as its bound does, and the violation conn
+// received meanwhile makes that end a refusal (GrantRefusal). Otherwise a request that ends
+// unanswered - no responders, the end of its bound, the connection closed - is an outage, and a
+// message the client itself refuses to send is a refusal.
 func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
+		defer cancel()
+	}
 	before := conn.LastError()
 	reply, err := conn.RequestMsgWithContext(ctx, msg)
 	if err != nil {
 		err = fmt.Errorf("publish to %s: %w", msg.Subject, err)
-		if violation := GrantRefusal(conn, before, `Publish to "`+msg.Subject+`"`); violation != nil {
+		if violation := GrantRefusal(conn, before, msg.Subject); violation != nil {
 			return 0, fmt.Errorf("%w (%w)", violation, err)
 		}
 		if errors.Is(err, nats.ErrBadSubject) || errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrHeadersNotSupported) {
@@ -143,10 +157,12 @@ func Unavailable(code uint16) bool {
 }
 
 // GrantRefusal is the permissions violation the server sent conn since before, the asynchronous
-// error conn held when the operation began, when its text holds one of fragments: the server's
-// answer to a request conn's grant does not cover, which it drops unanswered. It is nil when conn
-// is nil or holds no such violation.
-func GrantRefusal(conn *nats.Conn, before error, fragments ...string) error {
+// error conn held when the operation began, when it names a publish to one of subjects, each a
+// subject the operation sent a request to: the server's answer to a request conn's grant does not
+// cover, which it drops unanswered. A violation of any other subject is another request's, made
+// on the same connection, and says nothing of the operation's. It is nil when conn is nil or holds
+// no such violation.
+func GrantRefusal(conn *nats.Conn, before error, subjects ...string) error {
 	if conn == nil {
 		return nil
 	}
@@ -156,7 +172,7 @@ func GrantRefusal(conn *nats.Conn, before error, fragments ...string) error {
 		return nil
 	}
 	text := last.Error()
-	if !slices.ContainsFunc(fragments, func(fragment string) bool { return strings.Contains(text, fragment) }) {
+	if !slices.ContainsFunc(subjects, func(subject string) bool { return strings.Contains(text, `Publish to "`+subject+`"`) }) {
 		return nil
 	}
 	return last
@@ -171,10 +187,10 @@ func (e *outage) Unwrap() error { return e.err }
 
 // IsOutage reports whether err, the failure of a write of this package, is one asking again can
 // clear: a request no reply answered with no permissions violation of its subject - no
-// responders, the end of its context, the connection closed - or a stream's refusal whose code is
-// Unavailable. Every other failure is a refusal: a publish the connection's grant does not cover,
-// every other code a stream refuses with, a conflict among them, a reply that is no
-// acknowledgement, and a write refused before it was sent.
+// responders, the end of its context or of defaultTimeout, the connection closed - or a stream's
+// refusal whose code is Unavailable. Every other failure is a refusal: a publish the connection's
+// grant does not cover, every other code a stream refuses with, a conflict among them, a reply
+// that is no acknowledgement, and a write refused before it was sent.
 func IsOutage(err error) bool {
 	var o *outage
 	return errors.As(err, &o)

@@ -66,6 +66,9 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
 	editor := docstest.Dial(t, address, http.Header{"X-Dispatch-User": {dispatchTestLogin}}, artifactID, crdt.New())
+	if _, err := editor.AwaitAuthentication(t, page.token); err != nil {
+		t.Fatalf("authenticate the page editor (%s): %v:\n%s", page, err, server.Output.String())
+	}
 	deadline := time.After(10 * time.Second)
 	for markdown(editor) != want {
 		if err := editor.AskForDocument(); err != nil {
@@ -212,7 +215,9 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 // the previous release registers numbers as well, and the read-only window it opens, if any, is
 // the next row's to drive.
 func TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet(t *testing.T) {
+	t.Parallel()
 	builds := newFirstRolloutBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	page := builds.documentSides(t)[1].page
@@ -235,7 +240,9 @@ func TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet(t
 // left (requirePageAcrossTheDeparture). The row runs whichever the previous release is and skips
 // neither case, since a skip would hide a window that wrongly opens or wrongly stays shut.
 func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	this := builds.documentSides(t)[1]

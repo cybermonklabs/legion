@@ -135,11 +135,6 @@ type requestRecord struct {
 	// refused for the rate, and no other line of the listener carries it.
 	charge  *senderCharge
 	refused *senderRefusal
-	// publication is the request's logical publish (bus.Publishes.BeginReadBack), handed to every
-	// native send of its envelope. published is set where the request first calls its producer's
-	// publish with its envelope (publishing), and only then does finishPublication count it.
-	publication *bus.LogicalPublish
-	published   bool
 }
 
 type requestRecordKey struct{}
@@ -170,22 +165,6 @@ func beginMessageRoute(w http.ResponseWriter, r *http.Request, logger *logging.L
 		rec.start(r, logger, route)
 	}
 	return rec, w
-}
-
-// publishing marks that the request reached its producer's publish with its envelope: the send
-// or topic publish (publishHeld), a role forward (sendToRole), a hand-off's publish
-// (handOffForRequest) or a keep for a role's next holder (keepRoleSend, roleSend.noHolder). From
-// there the request counts its one logical publish, whether that publish stored anything, was
-// refused, sent nothing or went unanswered. A request a route answers before such a call, for its
-// method, its body or any refusal of its own, counts none.
-func (rec *requestRecord) publishing() { rec.published = true }
-
-// finishPublication counts the request's logical publish once, where it reached its producer's
-// publish (publishing). Each route defers it once it hands the request its publication.
-func (rec *requestRecord) finishPublication() {
-	if rec.published {
-		rec.publication.Finish()
-	}
 }
 
 // recordMessageRequests sees answers before the route is reached without reading the body.
@@ -336,8 +315,9 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 }
 
 // refuseRoleNoSourceSession answers a role publish whose keep would tell nobody
-// (roleSend.keepTellsNobody: it names no source session, delivers no Dispatch post and asks for
-// no keep time), to a role with no live holder while ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION is
+// (roleSend.keepTellsNobody: it names no source session, delivers no Dispatch post and is no
+// keep time under Dispatch's source; a Legion daemon's keep time that names no session among them),
+// to a role with no live holder while ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION is
 // unset, with the 404 refuseRoleHolder writes (roleHolderRefusal), whose error also says that
 // nothing was kept and why (noSourceSessionNotKept), and records it under
 // outcomeRoleNoSourceSession, carrying a lapsed holder as refuseRoleHolder does.

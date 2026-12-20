@@ -34,11 +34,14 @@ var catchupPodLabels = map[string]any{
 func withCatchup(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubCatchupArgs {
 	if args.Catchup == nil {
 		args.Catchup = &gcp.ClusteredHubCatchupArgs{
-			Image:          listenerImage,
-			Replicas:       2,
-			AnswerIdentity: gcp.ClusteredHubCatchupIdentityArgs{SeedSecretName: "envoy-catchup-answer-seed", SeedSecretKey: "seed"},
-			StoreIdentity:  gcp.ClusteredHubCatchupIdentityArgs{SeedSecretName: "envoy-catchup-store-seed", SeedSecretKey: "seed"},
-			ContextCap:     8,
+			Image:                  listenerImage,
+			Replicas:               2,
+			AnswerIdentity:         gcp.ClusteredHubCatchupIdentityArgs{SeedSecretName: "envoy-catchup-answer-seed", SeedSecretKey: "seed"},
+			StoreIdentity:          gcp.ClusteredHubCatchupIdentityArgs{SeedSecretName: "envoy-catchup-store-seed", SeedSecretKey: "seed"},
+			ContextCap:             8,
+			NotificationsSoftLimit: 1 << 30,
+			ReadingAge:             "2s",
+			WriterBytes:            1 << 20,
 		}
 	}
 	return args.Catchup
@@ -51,6 +54,7 @@ func withEveryCatchupSetting(c *gcp.ClusteredHubCatchupArgs) *gcp.ClusteredHubCa
 	c.ResponseThreshold = pulumi.StringRef("30m")
 	c.PageBytes = pulumi.IntRef(1048576)
 	c.SenderMessagesPerMinute, c.SenderMessageBurst = pulumi.IntRef(600), pulumi.IntRef(20)
+	c.LandingWait = pulumi.StringRef("15s")
 	return c
 }
 
@@ -128,8 +132,9 @@ func TestACatchupInputOfOneReplicaIsRefusedByName(t *testing.T) {
 }
 
 // catchupSeedRows are the catch-up service's plain string inputs, each holding a seed: the image,
-// each identity's Secret name and key, and the four durations. clusteredSeedRows holds them
-// among the hub's, so TestClusteredNatsHubHasASeedRowForEveryStringInput counts them.
+// each identity's Secret name and key, the reading age and the optional durations.
+// clusteredSeedRows holds them among the hub's, so
+// TestClusteredNatsHubHasASeedRowForEveryStringInput counts them.
 func catchupSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
@@ -153,6 +158,12 @@ func catchupSeedRows() []clusteredSeedRow {
 		{"catchup.maxQueueAge", "catchup.maxQueueAge", "catchup.maxQueueAge", func(a *A, s string) { withCatchup(a).MaxQueueAge = str(s) }},
 		{"catchup.responseThreshold", "catchup.responseThreshold", "catchup.responseThreshold", func(a *A, s string) {
 			withCatchup(a).ResponseThreshold = str(s)
+		}},
+		{"catchup.readingAge", "catchup.readingAge", "catchup.readingAge", func(a *A, s string) {
+			withCatchup(a).ReadingAge = s
+		}},
+		{"catchup.landingWait", "catchup.landingWait", "catchup.landingWait", func(a *A, s string) {
+			withCatchup(a).LandingWait = str(s)
 		}},
 	}
 }
@@ -204,6 +215,8 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 		{"a clock skew that is no duration", func(a *A) { withCatchup(a).ClockSkew = str("five minutes") }, "catchup.clockSkew",
 			[]string{`catchup.clockSkew "five minutes" must be a Go duration`, "at least 0s"}},
 		{"a negative clock skew", func(a *A) { withCatchup(a).ClockSkew = str("-1s") }, "catchup.clockSkew", []string{`catchup.clockSkew "-1s"`}},
+		{"a clock skew of one hour", func(a *A) { withCatchup(a).ClockSkew = str("1h") }, "catchup.clockSkew",
+			[]string{`catchup.clockSkew "1h" must be a Go duration`, "at least 0s and below 1h0m0s"}},
 		{"a read bound below a second", func(a *A) { withCatchup(a).ReadBound = str("500ms") }, "catchup.readBound",
 			[]string{`catchup.readBound "500ms"`, "at least 1s"}},
 		{"a queue age below a second", func(a *A) { withCatchup(a).MaxQueueAge = str("0s") }, "catchup.maxQueueAge", []string{`catchup.maxQueueAge "0s"`}},
@@ -221,14 +234,33 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 			[]string{"catchup.senderMessagesPerMinute 60 with catchup.senderMessageBurst 2001 is an effective burst of 2001", "set a burst of 2000 or less"}},
 		{"a sender rate above 2,000 with no burst", func(a *A) { withCatchup(a).SenderMessagesPerMinute = pulumi.IntRef(2001) }, "catchup.senderMessagesPerMinute",
 			[]string{"catchup.senderMessagesPerMinute 2001 with catchup.senderMessageBurst unset", "set a burst of 2000 or less"}},
+		{"no notifications soft limit", func(a *A) { withCatchup(a).NotificationsSoftLimit = 0 }, "catchup.notificationsSoftLimit",
+			[]string{"catchup.notificationsSoftLimit 0 must be at least 1"}},
+		{"a negative notifications soft limit", func(a *A) { withCatchup(a).NotificationsSoftLimit = -1 }, "catchup.notificationsSoftLimit",
+			[]string{"catchup.notificationsSoftLimit -1 must be at least 1"}},
+		{"no reading age", func(a *A) { withCatchup(a).ReadingAge = "" }, "catchup.readingAge",
+			[]string{`catchup.readingAge "" must be a Go duration above 0`}},
+		{"a zero reading age", func(a *A) { withCatchup(a).ReadingAge = "0s" }, "catchup.readingAge",
+			[]string{`catchup.readingAge "0s" must be a Go duration above 0`}},
+		{"a negative reading age", func(a *A) { withCatchup(a).ReadingAge = "-1s" }, "catchup.readingAge",
+			[]string{`catchup.readingAge "-1s" must be a Go duration above 0`}},
+		{"no writer bytes", func(a *A) { withCatchup(a).WriterBytes = 0 }, "catchup.writerBytes",
+			[]string{"catchup.writerBytes 0 must be at least 1"}},
+		{"negative writer bytes", func(a *A) { withCatchup(a).WriterBytes = -1 }, "catchup.writerBytes",
+			[]string{"catchup.writerBytes -1 must be at least 1"}},
+		{"an invalid landing wait", func(a *A) { withCatchup(a).LandingWait = str("soon") }, "catchup.landingWait",
+			[]string{`catchup.landingWait "soon" must be a Go duration of at least 1ms`}},
+		{"a landing wait below a millisecond", func(a *A) { withCatchup(a).LandingWait = str("500us") }, "catchup.landingWait",
+			[]string{`catchup.landingWait "500us" must be a Go duration of at least 1ms`}},
 	})
 }
 
-// Only the settings the component decides and the context cap are rendered without the optional
-// inputs, in the table's order: the hub's client Service as the store account's servers, the two
-// seed files, the health port and the drain limit, which the pod's grace holds. Each optional
-// setting is rendered exactly when given, after them in the table's order
-// (TestTheCatchupDeploymentRunsAtLeastTwoReplicasWithItsTwoIdentities's golden holds them all).
+// Only the settings the component decides, the context cap and the three required soft-limit
+// settings are rendered without the optional inputs, in the table's order: the hub's client
+// Service as the store account's servers, the two seed files, the health port and the drain
+// limit, which the pod's grace holds. Each optional setting is rendered exactly when given, in the
+// table's order (TestTheCatchupDeploymentRunsAtLeastTwoReplicasWithItsTwoIdentities's golden holds
+// them all).
 func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 	t.Parallel()
 	names := func(c *gcp.ClusteredHubCatchupArgs) ([]string, map[string]any) {
@@ -245,14 +277,18 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 	require.Equal(t, []string{
 		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE", "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE",
 		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_DRAIN_LIMIT",
+		"ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT", "ENVOY_CATCHUP_READING_AGE", "ENVOY_CATCHUP_WRITER_BYTES",
 	}, order)
 	require.Equal(t, map[string]any{
-		"ENVOY_CATCHUP_NATS_URLS":               "nats://envoy-nats.envoy.svc.cluster.local:4222",
-		"ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE": "/var/run/secrets/envoy/answer-seed",
-		"ENVOY_CATCHUP_STORE_CREDENTIALS_FILE":  "/var/run/secrets/envoy/store-seed",
-		"ENVOY_CATCHUP_HEALTH_PORT":             "8080",
-		"ENVOY_CATCHUP_CONTEXT_CAP":             "8",
-		"ENVOY_CATCHUP_DRAIN_LIMIT":             "30s",
+		"ENVOY_CATCHUP_NATS_URLS":                "nats://envoy-nats.envoy.svc.cluster.local:4222",
+		"ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE":  "/var/run/secrets/envoy/answer-seed",
+		"ENVOY_CATCHUP_STORE_CREDENTIALS_FILE":   "/var/run/secrets/envoy/store-seed",
+		"ENVOY_CATCHUP_HEALTH_PORT":              "8080",
+		"ENVOY_CATCHUP_CONTEXT_CAP":              "8",
+		"ENVOY_CATCHUP_DRAIN_LIMIT":              "30s",
+		"ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT": "1073741824",
+		"ENVOY_CATCHUP_READING_AGE":              "2s",
+		"ENVOY_CATCHUP_WRITER_BYTES":             "1048576",
 	}, env)
 
 	order, env = names(withEveryCatchupSetting(withCatchup(&gcp.ClusteredNatsHubArgs{})))
@@ -261,11 +297,15 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_CLOCK_SKEW", "ENVOY_CATCHUP_READ_BOUND",
 		"ENVOY_CATCHUP_MAX_QUEUE_AGE", "ENVOY_CATCHUP_RESPONSE_THRESHOLD", "ENVOY_CATCHUP_PAGE_BYTES", "ENVOY_CATCHUP_DRAIN_LIMIT",
 		"ENVOY_SENDER_MESSAGES_PER_MINUTE", "ENVOY_SENDER_MESSAGE_BURST",
+		"ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT", "ENVOY_CATCHUP_READING_AGE", "ENVOY_CATCHUP_WRITER_BYTES",
+		"ENVOY_CATCHUP_LANDING_WAIT",
 	}, order)
 	for name, want := range map[string]string{
 		"ENVOY_CATCHUP_CLOCK_SKEW": "1m", "ENVOY_CATCHUP_READ_BOUND": "2m", "ENVOY_CATCHUP_MAX_QUEUE_AGE": "3m",
 		"ENVOY_CATCHUP_RESPONSE_THRESHOLD": "30m", "ENVOY_CATCHUP_PAGE_BYTES": "1048576",
 		"ENVOY_SENDER_MESSAGES_PER_MINUTE": "600", "ENVOY_SENDER_MESSAGE_BURST": "20",
+		"ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT": "1073741824", "ENVOY_CATCHUP_READING_AGE": "2s",
+		"ENVOY_CATCHUP_WRITER_BYTES": "1048576", "ENVOY_CATCHUP_LANDING_WAIT": "15s",
 	} {
 		require.Equal(t, want, env[name], name)
 	}

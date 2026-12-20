@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -33,6 +34,10 @@ import (
 // ContextCap is the context cap of the program's environment Environ writes.
 const ContextCap = 4
 
+// UnboundedSoftLimit is the soft limit S and the writer bytes B_w of the admission Environ gives a
+// service, far past any stream a test fills, so no write of a test that sets none is refused.
+const UnboundedSoftLimit = 1 << 50
+
 // Stores are the declarations of every store the catch-up service reads at start, in the order it
 // reads them, as fresh values a test may change before it makes them (Create):
 //
@@ -45,6 +50,10 @@ const ContextCap = 4
 //     partition owners' retirement requests), with its identity under the same key, and no
 //     max_msg_size, so its source limit is the server's max_payload; and its durable
 //     catchup-retirements, as topology declares it and storage provisions it.
+//   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
+//     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, and
+//     its identity under the same key; its head keys and h.sync reach ENVOY_NOTIFICATIONS through
+//     the source of epoch 1 (HeadSource), which Create attaches once the bucket's stream exists.
 //   - ENVOY_CATCHUP_REQUESTS and its durable, as topology declares them for two replicas.
 //   - envoy_transfers, a test fixture of the move tool's bucket: one version for each key, and no
 //     age limit.
@@ -87,6 +96,28 @@ func Stores() []topology.Store {
 			Owner:     "test fixture",
 			Source:    "internal/bus StreamCarriedSubjects, with the native families the parent design stores in ENVOY_NOTIFICATIONS; its durable from topology",
 		},
+		{
+			Stream: &natsgo.StreamConfig{
+				Name:              ContextRecordsStream,
+				Subjects:          []string{"$KV." + native.ContextRecordsBucket + ".>"},
+				Retention:         natsgo.LimitsPolicy,
+				MaxMsgsPerSubject: 1,
+				MaxMsgs:           -1,
+				MaxBytes:          -1,
+				MaxMsgSize:        -1,
+				Discard:           natsgo.DiscardNew,
+				AllowRollup:       true,
+				DenyDelete:        true,
+				AllowDirect:       true,
+				AllowMsgTTL:       true,
+				Duplicates:        2 * time.Minute,
+				Storage:           natsgo.FileStorage,
+				Replicas:          3,
+				Metadata:          map[string]string{consumernames.StreamIdentityMetadataKey: id.New()},
+			},
+			Owner:  "test fixture",
+			Source: "the parent design's envoy_context_records: one version for each key, no age expiry and message TTLs for its deletion markers, in the form nats.go makes a bucket's stream, and the stream's identity",
+		},
 		topology.CatchupRequestsFixedSettings(2),
 		{
 			Bucket: &natsgo.KeyValueConfig{
@@ -107,14 +138,12 @@ func Stores() []topology.Store {
 // leads before Create goes on (AwaitStreamApplied), then each of its consumers.
 //
 // The meta leader places a stream's copies only on members whose JetStream statistics it holds,
-// and a route's registration between two members forgets them until that member's next STATSZ
-// (testnats.Cluster.AwaitStatistics). A cluster's route pools are dialled again in its first
-// seconds, about a second after a pool closes as a duplicate, so a member can lose a peer's
-// statistics after the cluster's start, and after an earlier wait, has seen them held. So the
-// create goes once every member holds every member's statistics, and one that the meta leader
-// refuses all the same for a peer it holds offline (placementRefused), as a pool registered
-// between the wait and the create leaves it, goes again once they are held again: a refused
-// create made nothing.
+// and a route's registration between two members forgets them until that member's next STATSZ.
+// testnats.Cluster.AwaitReady waits until the meta leader holds every running member's statistics,
+// and the routes it settles keep them for a later create unless every pool connection between two
+// members drops. So the create goes once AwaitReady returns, and one that the meta leader refuses
+// all the same for a peer it holds offline (placementRefused) goes again once AwaitReady returns
+// again: a refused create made nothing.
 func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
 	t.Helper()
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
@@ -123,7 +152,7 @@ func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store
 	}
 	config := store.Config()
 	testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
-		cluster.AwaitStatistics(t)
+		cluster.AwaitReady(t)
 		_, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t)))
 		if placementRefused(err) {
 			return err, false
@@ -139,6 +168,9 @@ func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store
 		if _, err := admin.AddConsumer(config.Name, &durable, natsgo.Context(testnats.Context(t))); err != nil {
 			t.Fatalf("make the durable %s of %s: %v", durable.Durable, config.Name, err)
 		}
+	}
+	if config.Name == ContextRecordsStream {
+		AttachHeadSource(t, cluster, 1, 1)
 	}
 }
 
@@ -176,9 +208,9 @@ func EndpointSubjects() []string {
 }
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, a
-// file holding each of the answering and the storage users' seeds, and the context cap ContextCap,
-// then each name=value of extra, whose entry for a name wins over one before it
-// (catchup.ReadSettings).
+// file holding each of the answering and the storage users' seeds, the context cap ContextCap, and
+// an admission of ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each
+// name=value of extra, whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
 	t.Helper()
 	urls := make([]string, len(cluster.Servers))
@@ -198,6 +230,9 @@ func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []
 		catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer", cluster.Answerer.Seed),
 		catchup.StoreCredentialsFileSetting + "=" + seedFile("store", cluster.Storage.Seed),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
+		catchup.NotificationsSoftLimitSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
+		catchup.ReadingAgeSetting + "=" + time.Hour.String(),
+		catchup.WriterBytesSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
 	}
 	return append(environ, extra...)
 }
@@ -219,7 +254,7 @@ func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*cat
 	if err != nil {
 		t.Fatalf("the catch-up settings for the cluster: %v", err)
 	}
-	config := catchup.Config{Settings: values, ProfileHistory: NewHistories()}
+	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains()}
 	if configure != nil {
 		configure(&config)
 	}

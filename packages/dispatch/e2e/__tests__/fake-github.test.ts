@@ -70,6 +70,39 @@ assert.equal(counters.paths["/repos/acme/widgets/pulls/7/commits"], 3);
 assert.deepEqual(counters.check_runs, {});
 await fetch(origin + "/__fixture/repos", {method: "PUT", body: JSON.stringify(seed)});
 assert.deepEqual((await get("/__fixture/requests")).paths, {});
+const putFixture = (path, body) => fetch(origin + path, {
+  method: "PUT", body: JSON.stringify(body)
+});
+const failedPath = "/repos/acme/widgets/pulls/7";
+await putFixture("/__fixture/faults", [
+  {route: "pull", key: "acme/widgets#7", count: 1, status: 503}
+]);
+assert.equal((await fetch(origin + failedPath)).status, 503);
+assert.equal((await get("/__fixture/requests")).paths[failedPath], 1,
+  "a faulted request must count by pathname");
+await putFixture("/__fixture/requests", {});
+await putFixture("/__fixture/gate", {installation: 1, route: "pull_commits", status: 403});
+const gated = {headers: {Authorization: "Bearer ghs_fake_1"}};
+const firedPath = "/repos/acme/widgets/pulls/7/commits";
+assert.equal((await fetch(origin + firedPath, gated)).status, 403);
+const heldPath = "/repos/acme/widgets/pulls/8";
+const held = fetch(origin + heldPath, gated);
+let during;
+// Read the fake's own arrival log while the held response cannot finish yet.
+do {
+  during = await get("/__fixture/requests");
+} while (!during.log.some((entry) => entry.gate === "held"));
+assert.equal(during.paths[firedPath], 1, "the request firing the gate must count");
+assert.equal(during.paths[heldPath], 1, "a held request must count before release");
+assert.equal((await fetch(origin + "/__fixture/gate/release", {method: "POST"})).status, 200);
+assert.equal((await held).status, 200);
+await get("/healthz");
+const after = await get("/__fixture/requests");
+assert.equal(after.paths[heldPath], 1, "releasing a request must not count it twice");
+assert.equal(after.paths["/healthz"], 1);
+assert.ok(Object.keys(after.paths).every((path) => !path.startsWith("/__fixture/")));
+await putFixture("/__fixture/requests", {});
+assert.deepEqual((await get("/__fixture/requests")).paths, {});
 console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters");
 process.exit(0);`,
       ],

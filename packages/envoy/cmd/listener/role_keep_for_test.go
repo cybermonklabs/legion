@@ -199,11 +199,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		publish := listener.cfg.keepPublish
 		t.Cleanup(func() { listener.cfg.keepPublish = publish })
 		var keepForSeen time.Duration
-		listener.cfg.keepPublish = func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 			if subject == laneSubject {
 				keepForSeen = keep.For
 			}
-			return publish(ctx, caller, subject, item, msgID, keep)
+			return publish(ctx, subject, item, msgID, keep)
 		}
 		answer := postMessage(mux, "publish", token, mustJSON(t, map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "For the next holder", "keep_for": "3h",
@@ -267,9 +267,10 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	})
 }
 
-// TestAKeepForFromAnotherCallerThanDispatchIsRefused checks the principal, duration and route
-// restrictions before either route writes a frame or keeps a copy.
-func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
+// TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused checks the principal, duration and route
+// restrictions before either route writes a frame or keeps a copy; a Legion daemon's own token is
+// TestADaemonsTokenAsksForAKeepTime's.
+func TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	useDispatchPrincipal(d, rigDispatchPrincipal)
@@ -359,7 +360,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	const lapsedRole = "connected-only-lapsed"
 	const liveRole = "connected-only-live"
 	const holder = "ses_connected_only_holder"
-	if _, err := d.registry.SetRole("ses_connected_only_lapsed", "test-machine", lapsedRole, false); err != nil {
+	if _, _, err := d.registry.SetRole("ses_connected_only_lapsed", "test-machine", lapsedRole, false); err != nil {
 		t.Fatalf("create the lapsed role's claim: %v", err)
 	}
 	frames := startStandIn(t, testnats.URL(t), holder)

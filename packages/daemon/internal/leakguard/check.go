@@ -289,7 +289,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 const PrivateCopyBase = "/var/run/legion/private"
 
 // RoleStateBase is where a guard keeps a repository's private or internal visibility answer for
-// privateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
+// PrivateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
 // directory, which `legion launcher role-init` binds back at this path inside that role's own
 // mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of the
 // pod reaches it, though every role runs as one user; the controller's pod mounts its one role's

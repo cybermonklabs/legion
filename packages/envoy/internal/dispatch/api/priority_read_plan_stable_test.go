@@ -34,9 +34,15 @@ const prioritiesReadPlanRatio float64 = planBuffersRatio
 // its time on both plans, their ratio, and both plans. Buffers are what a plan reads, not how
 // fast the machine reads them, so the bound holds on any machine.
 func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
-	// Not parallel: it holds shared-buffer counts of its own statements to a ratio, and the
-	// shared buffers and their caching are the whole Postgres server's, which the package's
-	// parallel tests use at the same time, as TestPrioritiesReadKeepsItsPlans says.
+	// Not parallel: its margin is no more than the three shared buffers that a catalog lookup
+	// alone added to a node's count, the case TestThePrioritiesReadWalksIssuesOnceOnTheCorpus
+	// records. On the corpus (PostgreSQL 18.6, 2026-12-14), the live priorities statement read 3
+	// shared buffers on each plan, in the full read and in the summary with PRDA named, against its
+	// bound of at most 2 times: a margin of 3 buffers. Its full statements read 2428 against 2489
+	// and its summary statements 397 against 1012. A test beside it would change the catalog the
+	// server shares: the package's parallel tests create and drop databases on the same Postgres
+	// server all the time, and one catalog lookup in a node's count takes the live priorities
+	// statement to its bound.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
@@ -132,10 +138,13 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 // connection (PostgreSQL 18.6, 2026-11-25). Those three were neither the relations' read nor the
 // walk's, and the hold counted them as the walk's.
 func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
-	// Not parallel: it holds shared-buffer counts, as the two other corpus tests that hold them
-	// (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
-	// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed) are not; the merge base's comparison
-	// holds none and runs in parallel.
+	// Not parallel: its margin is under the three shared buffers that a catalog lookup alone
+	// added to a node's count, the case the comment above records. On the corpus (PostgreSQL 18.6,
+	// 2026-12-14), the walk read 3962 shared buffers against main's walk's 3962 under each plan,
+	// with no project named and with PRDA named: a margin of 0 buffers. A test beside it would
+	// change the catalog the server shares: the package's parallel tests create and drop databases
+	// on the same Postgres server all the time, and with a margin of 0 buffers one catalog lookup in
+	// a node's count fails the test.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)

@@ -115,8 +115,9 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			}),
 		},
 		"registration marker": marker(
-			store.Marker{Kind: native.MarkerRegistration, Registration: source.Position()},
-			native.FanoutMarker{Kind: native.MarkerRegistration, SourceStreamID: notifications, SourceSeq: source.Seq}),
+			store.Marker{Kind: native.MarkerRegistration, Registration: source.Position(), RegistrationOrigin: recordsOrigin, RegistrationRevision: 1},
+			native.FanoutMarker{Kind: native.MarkerRegistration, SourceStreamID: notifications, SourceSeq: source.Seq,
+				RegistrationOrigin: recordsOrigin, RegistrationRevision: 1, NotificationsStreamID: notifications}),
 		"rebuild_complete marker": marker(
 			store.Marker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"},
 			native.FanoutMarker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"}),
@@ -301,12 +302,12 @@ func TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL(t *testing.T) {
 
 	subject := stateSubject(key)
 	sent := make(chan *natsgo.Msg, 1)
-	sub, err := w.operatorConn.ChanSubscribe(subject, sent)
+	sub, err := w.ops.Conn(stateStream).ChanSubscribe(subject, sent)
 	if err != nil {
 		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
-	if err := w.operatorConn.Flush(); err != nil {
+	if err := w.ops.Conn(stateStream).Flush(); err != nil {
 		t.Fatalf("flush the subscription to %s: %v", subject, err)
 	}
 	w.advanceTo(t, a, src.Seq)
@@ -331,7 +332,7 @@ func TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL(t *testing.T) {
 		_, seq, held := w.stateAt(t, key)
 		return seq, !held
 	})
-	stream, err := w.operator.Stream(testnats.Context(t), stateStream)
+	stream, err := w.ops.JetStream(stateStream).Stream(testnats.Context(t), stateStream)
 	if err != nil {
 		t.Fatalf("open %s: %v", stateStream, err)
 	}
@@ -358,7 +359,7 @@ func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
 	subject := sourceSubjectOf(p)
 	notifications := w.streamID(t, bus.Stream)
 
-	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}

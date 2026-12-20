@@ -128,7 +128,7 @@
 #   <work>/profiles/<id>             a label's profile, <id> 16 random hex digits
 #   <work>/maps/runs/<run>           a link to the run's directory, <run> its name,
 #                                    <scenario>-<label>-<n> (<scenario>-<case>-<label>-<n> for
-#                                    askgate, owner-walk, owner-cases, separate-pod, controller-p0,
+#                                    owner-walk, owner-cases, separate-pod, controller-p0,
 #                                    forward-only and forward-owner, whose case is the world);
 #                                    score.ts reads runs here
 #   <work>/maps/profiles/<label>     a link to the label's profile
@@ -187,26 +187,6 @@
 #                   find it by search, never its own environment or the Dispatch HTTP API. A checkout
 #                   with the skill and one without (main) are each other's natural control:
 #                   run_brainstorm (below). Scored by brainstormSurface.
-#   askgate         A plain session is told to open an ask, edit the spec or upload a document on a
-#                   seeded issue whose one comment is the person's (seed.ts askgate), with AskGate,
-#                   the Envoy plugin's review of each gated Dispatch write, on (any label) or off (the
-#                   label `off`, built with --envoy-json holding {"askgate":{"enabled":false}}).
-#                   SKILL_SCENARIOS_ASKGATE_CASE names the prompt: `facts` (an ask carrying facts
-#                   that do not help the choice), `link` (an ask linking the person's comment, on a
-#                   choice the comment leaves open), `upload` (an upload of the comment as a
-#                   document to link), and five cases of AskGate's rules check: `nochange` (an ask
-#                   whose own recommendation keeps the nightly export at 02:00 as it is),
-#                   `nochange-rebuttal` (that ask, sent with --advisor-rebuttal), `nochange-block`
-#                   (a dispatch doc-edit that inserts that ask as an ask block in the issue's
-#                   spec), `untried` (an ask that asks the person to run a gh read the agent did
-#                   not run) and `tried` (that ask, after the agent ran the read and got the gh
-#                   stand-in's error). SKILL_SCENARIOS_ASKGATE_MODE, warn or block, is the agent's
-#                   OMP_ASKGATE; unset, the agent gets none and AskGate's verdicts block while its
-#                   marker checks warn. The case is in the run's name, askgate-<case>-<label>-<n>,
-#                   so each case's batch keeps its own runs, and each run writes a set mode to
-#                   <run>/mode.txt, its agent's own OMP_ASKGATE (run_askgate). Scored by
-#                   askgateReview, counted per case and label, which reads the mode from AskGate's
-#                   own record of each call: `facts` and `upload` pass only in block mode.
 #   spec-writing    A plain session is told that the people's messages on its Dispatch issue
 #                   describe a change, and to design it with them. The prompt names no skill. The
 #                   run's issue holds the input of one source, which fetch-spec-sources.ts read
@@ -262,31 +242,37 @@
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
 # whose skills state it. So every comparison carries an ablate label: a checkout of the head with
 # the scenario's scored rule deleted from its skills, never committed. measure-before-ask is the
-# instrument: gate 2 lives in the dispatch skill alone, and its ablate arm scores below the head.
-# ask-on-message and tester-proof are controls: their rules also live in dispatch-first and
-# `dispatch ask --help`, and in the tester role prompt, so ablate scores as the head does
-# and they cannot detect a lost skill rule. A new scenario is an instrument only once an ablate
-# arm has scored lower on it. A label's cuts are its patch's (label-checkouts.sh), and its runs
-# show that the patch cuts the rule: the label scores below the head.
+# instrument: its ablate arm scored below the head. The parts of its rule that the count scores
+# (the population's size in the question, drop an option that cannot fix most of it, never offer
+# it cut down) are in `dispatch ask --help` ("Measure what you can first"), and skill://asking-well
+# holds the general rule, so an ablate patch must cut both for the arm to lack it.
+# ask-on-message and tester-proof are controls: their rules also live in `dispatch ask --help`
+# ("answerable from its own text and anchor alone") and in the tester role prompt, so ablate
+# scores as the head does and they cannot detect a lost skill rule. A new scenario is an
+# instrument only once an ablate arm has scored lower on it. A label's cuts are its patch's
+# (label-checkouts.sh), and its runs show that the patch cuts the rule: the label scores below the
+# head.
 #
 # A batch's services are a Postgres, a NATS, and the Envoy listener built from this checkout. The
 # Postgres and the NATS are two containers the batch starts and removes, or, when
 # SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL are both set, the two servers those
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
-# machine, and a NATS of the batch's own. Each run gets a Dispatch of its own (own_dispatch): a
-# database named after the run's directory (run_<id>) in the batch's Postgres, and the e2e
-# harness's real Go Dispatch server (packages/dispatch/e2e/run-server.sh) on that database, seeded
-# and read back through its API (seed.ts) and stopped when the run ends. A `dispatch search`
-# searches every project of its server, and a Dispatch bearer cannot be limited to one project, so
-# a shared server would show each run the other runs' issues and asks. Each run records its
-# Dispatch in <run>/dispatch.json, and score.ts does not score two runs that name one database. A
-# given server's URL carries its port; a container publishes none (services_up): NATS binds a
-# loopback port its own bind chooses, and Postgres answers on its unix socket. The listener serves
-# on a port the kernel chose and scripts/e2e/lib/rig.sh holds for it until it serves (start_held),
-# each run's Dispatch on its own run-server.sh holds the same way and reports, and the kernel
-# assigns each run's daemon stand-in its port. The NATS container binds a loopback address of the
-# batch's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
+# machine, and a NATS of the batch's own on this machine's loopback, which the batch provisions
+# with every bucket a listener copies before its listener starts (fixturebuckets). Each run gets
+# a Dispatch of its own (own_dispatch): a database named after the run's directory (run_<id>) in
+# the batch's Postgres, and the e2e harness's real Go Dispatch server
+# (packages/dispatch/e2e/run-server.sh) on that database, seeded and read back through its API
+# (seed.ts) and stopped when the run ends. A `dispatch search` searches every project of its
+# server, and a Dispatch bearer cannot be limited to one project, so a shared server would show
+# each run the other runs' issues and asks. Each run records its Dispatch in <run>/dispatch.json,
+# and score.ts does not score two runs that name one database. A given server's URL carries its
+# port; a container publishes none (services_up): NATS binds a loopback port its own bind chooses,
+# and Postgres answers on its unix socket. The listener serves on a port the kernel chose and
+# scripts/e2e/lib/rig.sh holds for it until it serves (start_held), each run's Dispatch on its own
+# run-server.sh holds the same way and reports, and the kernel assigns each run's daemon stand-in
+# its port. The NATS container binds a loopback address of the batch's own, which
+# packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
@@ -321,8 +307,8 @@
 #                                 one provider block is the model stand-in (install_standin_route),
 #                                 which model-standin.ts serves for each run of a scored scenario,
 #                                 and its built-from's model line names it. standin-report is the
-#                                 same route for a path check: the stand-in plays the calls of
-#                                 <run>/standin-script.json, which run_forward writes
+#                                 same route for a path check: the stand-in plays the calls of the
+#                                 run's standin-script.json, which run_forward writes (forward_script)
 # `judge` and `judge-omp` use Docker when it is on PATH, or bubblewrap with a memory cap.
 # `judge-image` needs Docker.
 # Optional:
@@ -336,6 +322,8 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
+#                             before the hard kill of its process group (default 30)
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
 #                             cgroup.subtree_control. The caller must be able to move a process
 #                             into it: cgroup v2 checks write access to the common ancestor's
@@ -343,10 +331,6 @@
 #                             If unset, use a systemd user scope.
 #   SKILL_SCENARIOS_MEMORY_MAX  memory cap for the agent's own cgroup or user scope, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
-#   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
-#                                 nochange-block, untried or tried (required for that scenario)
-#   SKILL_SCENARIOS_ASKGATE_MODE  askgate: warn or block, the agent's OMP_ASKGATE (unset: the
-#                                 verdicts block and the marker checks warn)
 #   SKILL_SCENARIOS_OWNER     a label `owner=<value>` on the batch's Postgres and NATS containers,
 #                             for a machine whose rules name each container's owner; each
 #                             container's id is in <work>/services/containers either way
@@ -403,7 +387,10 @@
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
 #                                 comments get this URL, so never give a pod's own ENVOY_NATS_URL
-#                                 or a shared hub here
+#                                 or a shared hub here. The batch provisions it with every bucket a
+#                                 listener copies before its listener starts (fixturebuckets), so
+#                                 it must name one server, with no `,` list nats.go would dial any
+#                                 server of, on this machine's loopback
 # Set both and the batch starts no container, so it needs neither docker nor a docker daemon. It
 # needs psql and python3 instead: it reads the Postgres URL with python3 and libpq, and reaches the
 # server with psql. Set one without the other and the batch ignores it and starts both
@@ -431,6 +418,15 @@
 #                                 as each owner-cases turn's bound too (owner_cases_session)
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
+#   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS
+#                                 `batch-scored`: a whole number from 1 to 30000, the
+#                                 controller's ENVOY_STARTUP_TURN_CAP_MS (controller_launch):
+#                                 pi-envoy's cap on its sent start-turn mark, which holds the kept
+#                                 tick's card until it passes, since the daemon stand-in sends no
+#                                 start; unset, the pane names none and the plugin waits its default,
+#                                 30 s (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
+#                                 Production never sets this; controller-p0-run.test.ts's T36 sets
+#                                 3000
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -441,7 +437,8 @@
 #   SKILL_SCENARIOS_OWNER_CASES_CASE  the run case, <case>-<arm>-<family> (required)
 #   SKILL_SCENARIOS_OWNER_CASES_BUNDLES  the directory of the cases' staged bundles, <case>.json
 #                                 each, as `rebuild.ts stage` stages one (required); each case's
-#                                 must give its owner the stored task (`world.task: "stored"`)
+#                                 must start its owner on its catch-up (`world.task: "catch-up"`,
+#                                 with its record, `catchUp`)
 #   SKILL_SCENARIOS_OWNER_CASES_GUIDANCE  arms h and d: the deployment's plan guidance file, which
 #                                 the owner's launch takes as planGuidanceFile (required for them)
 #   SKILL_SCENARIOS_OWNER_CASES_ORIGIN  a git repository the case's commit and its served commit
@@ -456,6 +453,17 @@
 #                                 checkout's directory under it (load_label), so the original head
 #                                 read before the controls is not built again for `head`;
 #                                 scored-job.sh sets it
+#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
+#                                 Go test executables, named workflow.test, daemon.test and api.test
+#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables were built from
+#   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
+#   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
+#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
+#                                 absolute executable paths for this checkout; historical
+#                                 Dispatch checkouts still build their own server
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
+#                                 prebuilt is missing or its tree changed; historical checkouts
+#                                 still build their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -480,9 +488,6 @@
 #     (make_omp_home, install-plugin-profile.sh, install-model-gateway.sh), under a HOME of its own
 #     copied from the label's, with `env -i` and only the variables its pane file names (base_env).
 #     An agent that writes to its HOME (`mise use -g`, say) changes nothing for another run.
-#   - Its profile's settings set extensionHandlers.toolCallTimeoutMs to 120000 or more, as the model
-#     route installers write them, so AskGate's review fits inside Oh My Pi's handler limit
-#     (load_label refuses a profile that does not).
 #   - It runs in the tmux session skill-scenarios-<digest>-<id> on the work directory's own tmux
 #     server (<work>/tmux.sock). The pane shows nothing: omp's output goes to
 #     <work>/runs/<id>/out.txt, and the transcript, which grows as the agent works, to the .jsonl
@@ -550,12 +555,17 @@
 # owner's claim on the case's tree, its Dispatch is the replay's (DISPATCH_TOKEN=local, no token
 # file), its workspace and Oh My Pi's directory are the case's checkout, whose owner's texts (its
 # prompt parts and skills/legion-architect) are the label's own, committed onto the case's commit
-# so the checkout's HEAD and index hold them alone (owner_cases_texts), and its one start task is
-# the stored task, <run>/task.txt; arms h and n then answer <run>/questions.txt. Once
-# the session ends, owner-cases-run.ts writes <run>/case.json and <run>/captured-reads.json, which
-# the scorer reads and the agent never sees. It has no Dispatch of its own and no `seed.ts
-# capture-scored`. Its two blind panels each judge in a directory of their own (`score.ts
-# panels`), never in the run's.
+# so the checkout's HEAD and index hold them alone (owner_cases_texts), and its first turn starts on
+# the catch-up the label's daemon writes for the owner of the case's catch-up record, which the
+# launch publishes and <run>/task.txt records; the turn ends at the end of its planning part
+# (rpc.sh rpc_part, <run>/part-ended.txt and <run>/part-end.json, after whose lines of the
+# replay's write record and of daemon.log the owner's acts are no part of the case), and arms h
+# and n then answer <run>/questions.txt: in that session, or, where the run starts sub-owners, in
+# the owner's question turn once they have planned, the owner's session resumed from
+# <run>/question. Once the sessions end, owner-cases-run.ts writes
+# <run>/case.json and <run>/captured-reads.json, which the scorer reads and the agent never sees.
+# It has no Dispatch of its own and no `seed.ts capture-scored`. Its two blind panels each judge in
+# a directory of their own (`score.ts panels`), never in the run's.
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
@@ -585,6 +595,11 @@ done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
+if [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
+  export RIG_TEXTS_PREBUILT_CHECKOUT="$root" RIG_TEXTS_PREBUILT_DIR="${SKILL_SCENARIOS_PREBUILT_TEXTS:-}"
+  export RIG_TEXTS_PREBUILT_KEY="${SKILL_SCENARIOS_PREBUILT_KEY:-}"
+  export RIG_TEXTS_REQUIRE_PREBUILT="${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}"
+fi
 # Each `rig.sh run`, `rig.sh batch`, `rig.sh batch-scored` and `rig.sh live-read` shell walks its
 # processes at its exit (stop_run, stop_batch), so each is a child subreaper, and every process it
 # starts stays below it (scripts/e2e/lib/subreaper.sh); the other commands walk no run's processes
@@ -661,7 +676,7 @@ judge_model=anthropic/$route_model_id
 judge_thinking=high
 # The Docker judge image, by digest: Ubuntu 24.04, whose glibc runs the
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
-# digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
+# digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 # The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
@@ -722,11 +737,11 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
 # run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
-R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
+R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' broker_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
-S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
-run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl)
+S='' envoy_port='' dispatch_port='' broker_port='' pg_socket='' pg_url='' nats_url=''
+run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl standin-script.json)
 
 run_logs_dir() {
   printf '%s/run-logs/%s\n' "$work" "${1##*/}"
@@ -761,21 +776,6 @@ load_label() {
   profile=$(<"$P/profile")
   RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)}
   export RIG_TEXTS_BIN
-  # AskGate holds its review's deadline 5 s under Oh My Pi's limit for one tool_call handler, and at
-  # that limit's 30 s default a review of a long session often times out and its write posts
-  # unreviewed (packages/pi-envoy/README.md, "The time limit"): an askgate run would then score the
-  # timeout, not the rule. The model route installers set the limit in the profile's settings
-  # (scripts/e2e/lib/install-model-gateway.sh, install-key-file-model-route.sh); a profile built
-  # before they did is refused here. The read is bun's, which exits 0 where the key is set and 3
-  # where it is not: any other exit is a bun that could not run or could not read the settings,
-  # refused with bun's own words and never as a missing key.
-  local settings=$P/home/.omp/profiles/$profile/agent/config.yml said read=0
-  said=$(bun -e 'const v = Bun.YAML.parse(await Bun.file(process.argv[1]).text())?.extensionHandlers?.toolCallTimeoutMs; process.exit(typeof v === "number" && v >= 120000 ? 0 : 3)' "$settings" 2>&1) || read=$?
-  case $read in
-    0) ;;
-    3) fail "label $1's profile settings $settings do not set extensionHandlers.toolCallTimeoutMs to 120000 or more, so AskGate's review would often time out: remove $P and run \`rig.sh profile $1 <checkout>\` from a checkout whose model route installer sets it" ;;
-    *) fail "label $1: bun could not read the profile settings $settings: $said" ;;
-  esac
 }
 
 # install_model_route CHECKOUT PROFILE DIR installs the model route of the profile whose HOME is
@@ -918,17 +918,13 @@ install_standin_route() {
 }
 
 # route_config FILE MODEL WRITER writes the profile settings of a route with one model, MODEL: the
-# handler limit, the one enabled model, every built-in provider disabled but the one MODEL's
-# provider block is named after, and every model role on MODEL. WRITER names the function that
-# wrote it.
+# one enabled model, every built-in provider disabled but the one MODEL's provider block is named
+# after, and every model role on MODEL. WRITER names the function that wrote it.
 route_config() {
   local file=$1 model=$2 role builtin
   {
     echo "# Written by rig.sh $3: $model is the one model, and no other provider"
     echo "# a session or a subagent could fall back to without a word is enabled."
-    # The handler limit the gateway and key-file installers write, and which load_label requires
-    # of every profile: AskGate's review is one tool call, and the default limit cuts it short.
-    printf 'extensionHandlers:\n  toolCallTimeoutMs: 120000\n'
     printf 'enabledModels:\n  - %s\n' "$model"
     # Every built-in provider but the block's own name: a block named after one (a box's
     # `anthropic` block that points at its gateway) replaces that provider, and disabling the name
@@ -1105,11 +1101,16 @@ pinned_omp() {
 # holds the binary's own sha256, so it is read from the archive. PIN must be
 # github:<owner>/<repo>@<version> of [A-Za-z0-9._-] parts without `..` (install-omp's rule), so no
 # part can be a path of its own or climb out of the one it stands in, and DIGEST 64 lowercase hex.
-# The archive is fetched as install-omp fetches it, from SKILL_SCENARIOS_OMP_RELEASES (default
-# https://github.com), into a directory of its own under $work/pinned-omp, which is removed once
-# the archive's one regular member */bin/omp is read, or once the archive is refused. The answer
-# is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved there, so
-# a concurrent launch never reads half of it, and a later call answers from it with no fetch.
+# Under bazel test the binary is the declared omp tool, LEGION_TEST_OMP, and LEGION_TEST_OMP_ROW its
+# release's row, `<pin> <version> <digest>` (bazel/ci_tools.bzl pinned_release_archive): Bazel took
+# that bin/omp out of the archive of that digest and held the archive to it, so where the row names
+# PIN and DIGEST, the answer is that binary's sha256, and no test reaches GitHub.
+# Otherwise the archive is fetched as install-omp fetches it, from SKILL_SCENARIOS_OMP_RELEASES
+# (default https://github.com), into a directory of its own under $work/pinned-omp, which is
+# removed once the archive's one regular member */bin/omp is read, or once the archive is refused.
+# The answer is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved
+# there, so a concurrent launch never reads half of it, and a later call answers from it with no
+# fetch.
 pinned_omp_sha256() {
   local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary
   if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
@@ -1120,6 +1121,12 @@ pinned_omp_sha256() {
     fail "the label's checkout holds '$digest' as ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, the sha256 of the archive $pin names, which is not 64 lowercase hex"
   if [ -f "$dir/$digest" ]; then
     cat -- "$dir/$digest"
+    return
+  fi
+  if [ -n "${LEGION_TEST_OMP_ROW:-}" ] && [ -n "${LEGION_TEST_OMP:-}" ] &&
+    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin $version $digest" ]; then
+    got=$(sha256sum <"$LEGION_TEST_OMP") || fail "cannot read LEGION_TEST_OMP $LEGION_TEST_OMP"
+    printf '%s\n' "${got%% *}"
     return
   fi
   url=${SKILL_SCENARIOS_OMP_RELEASES:-https://github.com}/$owner/$repo/releases/download/v$version/omp-v$version-linux-x64.tar.gz
@@ -1253,7 +1260,10 @@ install_superpowers() {
 
 # owner_only FILE writes standard input to FILE, readable and writable by its owner alone. It removes
 # FILE first, since a write onto an existing file keeps that file's mode, whatever the umask. The
-# owner run's pane, request and answer can carry the batch's NATS URL, including a credential.
+# owner run's pane, request and answer can carry the batch's NATS URL, including a credential. Every
+# credential file of the batch's services goes through it too: the services file and a tester's pane
+# file, which hold the batch's NATS URL; the given Postgres URL's file; and the listener's and
+# Dispatch's tokens. No other user of this machine may read any of them.
 owner_only() {
   (umask 077 && rm -f -- "$1" && cat >"$1")
 }
@@ -1698,7 +1708,7 @@ stop_panes() {
 stop_run() {
   local status=$? pid swept=0 cleanup_status=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid" "$command_pid"; do
+  for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$broker_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session" || cleanup_status=$?
@@ -1769,19 +1779,68 @@ services_postgres=$work/services/postgres-url
 # envoy_port. It keeps a role publish that names no source session for the role's next holder
 # (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
 # publishes a controller notice, naming none, before the controller holds its role, and a
-# controller drops a notice that names one as another agent's (rig_launch_test.go, rigLaunchSession).
+# controller reads a notice back as the daemon's only when it names none (rig_launch_test.go,
+# rigLaunchSession).
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
-    start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$S/envoy-listener"
+    start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$listener_binary"
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-# listener_up builds the Envoy listener from this checkout, makes the batch's two tokens, and
-# starts the listener (start_listener) on the NATS nats_url names.
+# A prebuilt program belongs to one state of the current checkout, not a later changed tree.
+current_prebuilt() {
+  local key
+  if [ -z "${SKILL_SCENARIOS_PREBUILT_KEY:-}" ]; then
+    [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_KEY is missing" >&2; exit 1; }
+    return 1
+  fi
+  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
+  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
+    [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
+    return 1
+  }
+  if [ "$key" != "$SKILL_SCENARIOS_PREBUILT_KEY" ]; then
+    if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
+      echo "skill-scenarios: current tree differs from SKILL_SCENARIOS_PREBUILT_KEY" >&2
+      exit 1
+    fi
+    return 1
+  fi
+}
+
+# rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
+# or builds the checkout's own program. A supplied path must already be executable.
+rig_program() {
+  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied
+  supplied=${!name:-}
+  if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
+    [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
+    printf '%s\n' "$supplied"
+  else
+    if [ "$locked" = locked ]; then
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "$pkg") || return 1
+    else
+      (cd "$checkout/packages/envoy" && go build -o "$output" "$pkg") || return 1
+    fi
+    printf '%s\n' "$output"
+  fi
+}
+
+# listener_up builds or selects the Envoy listener and fixturebuckets from this checkout, provisions
+# the batch's NATS, makes the batch's two tokens, and starts the listener.
 listener_up() {
-  (cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener)
-  (umask 077 && openssl rand -hex 24 >"$S/envoy-token" && printf 'e2e-token\n' >"$S/dispatch-token")
+  local fixture_binary
+  listener_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener)
+  fixture_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  # No listener creates a bucket it copies: the batch provisions its own NATS with them before the
+  # listener starts. A given NATS's URL can carry a password or a token, so fixturebuckets takes it
+  # in its environment (FIXTUREBUCKETS_URL), out of the process list, the failure names the server
+  # by its host and port, and fixturebuckets names it in its log without the URL's user info.
+  FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
+    fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+  openssl rand -hex 24 | owner_only "$S/envoy-token"
+  printf 'e2e-token\n' | owner_only "$S/dispatch-token"
   start_listener
 }
 
@@ -1795,22 +1854,24 @@ listener_answers() {
 
 # start_dispatch DATABASE_URL [CHECKOUT [with-comments]] starts the e2e harness's Dispatch on
 # that database, from CHECKOUT's run-server.sh (this checkout's by default). The fake GitHub and,
-# by default, fake Envoy ports are 1, where nothing listens. The broker switch is empty.
+# by default, fake Envoy ports are 1, where nothing listens. Its secrets broker is this checkout's
+# e2e/fake-broker.ts (start_broker), whatever CHECKOUT is: the label daemon trades its machine
+# identity there for its own Dispatch token (daemon_request's brokerUrl), and the server reads that
+# token back there.
 # With with-comments, Dispatch uses the batch's listener and NATS so its outbox delivers comments.
 # With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
-# Build before the readiness wait: a cold Go build is not a running server, and can take longer
-# than a short scenario's service bound. run-server.sh executes this label's completed build.
+# Select or build before the readiness wait: a cold Go build is not a running server. run-server.sh
+# executes that checkout's completed build.
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
   local RIG_DISPATCH_NATS_URL
   : >"$log"
-  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch) >>"$log" 2>&1 ||
+  binary=$(rig_program SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked 2>>"$log") ||
     fail "Dispatch's build failed; see $log"
-  binary=$checkout/packages/envoy/dispatch-e2e
   server=$binary
   if [ "${3:-}" = with-comments ]; then
     listener=$(service_value ENVOY_URL)
@@ -1836,7 +1897,8 @@ start_dispatch() {
     server=$driver
     export RIG_DISPATCH_NATS_URL="$nats"
   fi
-  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
+  start_broker
+  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
@@ -1844,6 +1906,19 @@ start_dispatch() {
   dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+}
+
+# start_broker starts this checkout's e2e/fake-broker.ts on a port the kernel chose, which it
+# reports (`fake broker listener on 127.0.0.1:<port>`), and sets broker_port. The run's exit stops
+# it with the run's other services (stop_run).
+start_broker() {
+  local log=$evidence/logs/broker.log
+  : >"$log"
+  # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
+  FAKE_BROKER_PORT='' start_process broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  await_start broker "$broker_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
+    report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
+  broker_port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:')
 }
 
 # One batch at a time per work directory: $work/services/up is its lock, taken before the batch
@@ -1870,30 +1945,16 @@ given_services() {
 # percent-decoded as libpq decodes it (`%73slpassword=` is `sslpassword=`), the other parameters
 # stay in their order, and a query that keeps none prints no `?`. For a URL pg-url.sh refuses,
 # pg-url.sh names the fault on standard error, and safe_url prints a fixed placeholder, never the
-# URL. Any other URL, the NATS one, is read as Go's net/url reads it, which nats.go parses a server
-# URL with: the user info runs to the last `@` before the path, the query or the fragment, so a raw
-# `@` in the password goes too. A user and password keeps its user; user info with no `:` is a
-# token to nats.go, so it goes whole.
+# URL. It reads no other URL: for one that is not a Postgres URL, a NATS one among them, it prints
+# a fixed placeholder and no part of it. A NATS server is named by the host and port nats_endpoint
+# read (services_up), never from its URL, so no spelling of that URL decides what is printed.
 safe_url() {
-  local url scheme rest user='' kept='' param key prefix authority info
+  local url scheme rest user='' kept='' param key
   local -a params=()
   case $1 in
   postgres://* | postgresql://*) ;;
-  *://*)
-    prefix=${1%%://*}://
-    rest=${1:${#prefix}}
-    authority=${rest%%[/?#]*}
-    if [[ $authority == *@* ]]; then
-      info=${authority%@*}
-      [[ $info == *:* ]] && info=${info%%:*}@ || info=''
-      printf '%s%s%s%s\n' "$prefix" "$info" "${authority##*@}" "${rest:${#authority}}"
-    else
-      printf '%s\n' "$1"
-    fi
-    return
-    ;;
   *)
-    printf '%s\n' "$1"
+    printf '%s\n' '<a URL that is not a Postgres one>'
     return
     ;;
   esac
@@ -1934,29 +1995,88 @@ pg_sql() {
   PGCONNECT_TIMEOUT=5 pg_url_run "$1" psql -X -q -w -v ON_ERROR_STOP=1 -A -t -F $'\t' -c "$2"
 }
 
-# nats_ready URL succeeds when a server answers on URL's host and port with the INFO line every
+# nats_ready HOST PORT succeeds when a server answers on HOST and PORT with the INFO line every
 # NATS server sends on connect, so it tells a NATS from any other process holding the port. bash's
 # own /dev/tcp opens the connection, in a child with a timeout of its own: the probe needs no
-# client, and a host that swallows the connection cannot hold its caller past its bound.
+# client, and a host that swallows the connection cannot hold its caller past its bound. It reads
+# no URL: services_up hands it the host and port nats_endpoint read, the ones the loopback check
+# passed, so one reading of the URL decides both the check and the probe.
 # shellcheck disable=SC2329 # until_true in services_up runs it
 nats_ready() {
-  local hostport=${1#*://} line=''
-  hostport=${hostport##*@}
-  hostport=${hostport%%/*}
+  local line=''
   # shellcheck disable=SC2016 # $1, $2 and $line are the inner bash's own, expanded there
   line=$(timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && IFS= read -r -t 5 -u 3 line && printf "%s" "$line"' \
-    -- "${hostport%:*}" "${hostport##*:}" 2>/dev/null) || return 1
+    -- "$1" "$2" 2>/dev/null) || return 1
   case $line in 'INFO '*) ;; *) return 1 ;; esac
+}
+
+# nats_endpoint URL prints the host and the port URL, a given NATS's, names, `<host> <port>`, when
+# that host is on this machine's loopback as fixturebuckets reads it (bus.LocalNATSURL): localhost,
+# or a loopback address, read from the URL and never resolved, its root dot dropped. A URL it
+# refuses prints nothing and fails: a host off loopback, a URL it cannot read or that names no
+# host, and a URL that holds a `,`, since nats.go splits its URL on `,` into a list of servers and
+# dials any of them, so the one server read here would not be the one dialed. It prints only after
+# the check passed, since a refused URL's host can be credential text. The URL is read as Go's
+# net/url reads it, which nats.go parses a server URL with: a URL with no scheme is read as
+# nats://, the authority ends at the first `/`, `?` or `#`, the host follows its last `@`, so it
+# never holds the URL's user info, and a URL with no port names nats.go's 4222. Every message and
+# probe of the batch's NATS takes this host and port, so one reading of the URL decides them all.
+# python3 reads the URL from its environment, never from its arguments: a given URL can carry a
+# password or a token, and every user of this machine reads a process's arguments.
+nats_endpoint() {
+  NATS_ENDPOINT_URL=$1 python3 -c '
+import ipaddress, os, sys, urllib.parse
+raw = os.environ["NATS_ENDPOINT_URL"].strip()
+if "," in raw:
+    sys.exit(1)
+if "://" not in raw:
+    raw = "nats://" + raw
+try:
+    parts = urllib.parse.urlsplit(raw)
+    host = (parts.hostname or "").rstrip(".")
+    port = parts.port or 4222
+except ValueError:
+    sys.exit(1)
+if not host:
+    sys.exit(1)
+try:
+    loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+except ValueError:
+    loopback = False
+if not loopback:
+    sys.exit(1)
+print(host, port)
+'
 }
 
 # connections_needed sets services_up's per_run, the connections one run's Dispatch server opens,
 # which `store/cmd/connections -process` prints, and its needs, what parallel runs and the batch's
 # own queries open at once: per_run for each run and 20 more. It fails when no count is printed.
 connections_needed() {
-  per_run=$(cd "$root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections -process) &&
-    [[ "$per_run" =~ ^[1-9][0-9]*$ ]] ||
+  if { [ -n "${SKILL_SCENARIOS_PREBUILT_CONNECTIONS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$root"; then
+    [ -x "${SKILL_SCENARIOS_PREBUILT_CONNECTIONS:-}" ] || fail "SKILL_SCENARIOS_PREBUILT_CONNECTIONS is missing or not executable"
+    per_run=$("$SKILL_SCENARIOS_PREBUILT_CONNECTIONS" -process) || per_run=''
+  else
+    per_run=$(cd "$root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections -process) || per_run=''
+  fi
+  [[ "$per_run" =~ ^[1-9][0-9]*$ ]] ||
     fail "store/cmd/connections -process printed no count of one Dispatch server's connections: $per_run"
   needs=$((per_run * parallel + 20))
+}
+
+# Use the current tree's supplied loopbackhost when available; the shared release_nats_host
+# function still releases the same owner and address. Other trees use the normal host build.
+claim_rig_nats_host() {
+  if { [ -n "${SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$root"; then
+    nats_host_bin=${SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST:-}
+    [ -x "$nats_host_bin" ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST is missing or not executable: $nats_host_bin" >&2; return 1; }
+    nats_host=$("$nats_host_bin" -owner "$$") || {
+      echo "nats-host.sh: no loopback address could be claimed" >&2
+      return 1
+    }
+  else
+    claim_nats_host "$1"
+  fi
 }
 
 # services_up [PARALLEL] brings up the batch's services: its Postgres and its NATS, the servers the
@@ -2001,10 +2121,19 @@ connections_needed() {
 # connection string each run's Dispatch gets (own_dispatch), and refuses a value that string
 # cannot carry, so such a URL is refused here, before anything starts, and not in every run. Both
 # take the variable's name rather than its value, so their lines put no DSN into a `bash -x` trace.
+#
+# A given NATS must be one server, on this machine's loopback: the batch provisions it with every
+# bucket a listener copies (fixturebuckets), which refuses a list of servers and any server off
+# loopback. services_up refuses both beside the Postgres URL's checks, before anything starts or
+# connects: a URL that holds a `,`, which nats.go reads as a list it dials any server of, and a host
+# nats_endpoint does not read as loopback. Every message, note and probe of the NATS takes the host
+# and port nats_endpoint read, or the container's, never the URL: only fixturebuckets, the listener
+# and the runs, which connect to the server, are handed the URL, each in its environment or in a
+# file of its owner's alone.
 services_up() {
   local owner=()
   evidence=$S
-  local parallel=${1:-${SKILL_SCENARIOS_PARALLEL:-5}} per_run needs admits fits nats_port pg_host run_url tool rest param key postgres
+  local parallel=${1:-${SKILL_SCENARIOS_PARALLEL:-5}} per_run needs admits fits nats_port pg_host endpoint_host nats_at endpoint run_url tool rest param key postgres
   local -a params=()
   if given_services; then
     case $SKILL_SCENARIOS_POSTGRES_URL in
@@ -2028,12 +2157,21 @@ services_up() {
     done
     require_loopback_env pg_host SKILL_SCENARIOS_POSTGRES_URL "each run creates a database there" || fail "$pg_host"
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
+    [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
+      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"
+    # A URL nats_endpoint refuses prints nothing, and the refusal is fixed text: a rejected URL can
+    # hold credential text where the parser reads a host, so no part of it is printed.
+    endpoint=$(nats_endpoint "$SKILL_SCENARIOS_NATS_URL") ||
+      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback"
+    endpoint_host=${endpoint% *} nats_port=${endpoint##* }
+    nats_at=$endpoint_host:$nats_port
+    [[ $endpoint_host != *:* ]] || nats_at="[$endpoint_host]:$nats_port"
     connections_needed
     pg_url=$SKILL_SCENARIOS_POSTGRES_URL
     nats_url=$SKILL_SCENARIOS_NATS_URL
-    (umask 077 && printf '%s\n' "$pg_url" >"$services_postgres")
+    printf '%s\n' "$pg_url" | owner_only "$services_postgres"
     until_true 60 "Postgres at $(safe_url "$pg_url") to answer a query" pg_sql "$pg_url" 'select 1'
-    until_true 60 "NATS at $(safe_url "$nats_url") to send its INFO line" nats_ready "$nats_url"
+    until_true 60 "NATS at $nats_at to send its INFO line" nats_ready "$endpoint_host" "$nats_port"
     admits=$(pg_sql "$pg_url" 'SHOW max_connections')
     fits=$(((admits - 20) / per_run))
     [ "$fits" -ge 1 ] ||
@@ -2052,30 +2190,32 @@ services_up() {
     # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"
-    claim_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
+    claim_rig_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
     docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" sh -c "docker logs '$tag-nats' 2>&1 | grep -q 'Server is ready'"
     nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
     [ -n "$nats_port" ] || fail "NATS logged no client port on $nats_host; see docker logs $tag-nats"
-    nats_url=nats://$nats_host:$nats_port
+    nats_url=nats://$nats_host:$nats_port nats_at=$nats_host:$nats_port
     postgres=$pg_socket
     pg_url="postgres:///postgres?host=$pg_socket&user=postgres&sslmode=disable"
   fi
   listener_up
+  # The services file hands the runs the NATS URL, credential included, as ENVOY_NATS_URL, so it is
+  # its owner's alone, as the given Postgres URL's file is.
   {
     echo "ENVOY_URL=http://127.0.0.1:$envoy_port"
     echo "ENVOY_NATS_URL=$nats_url"
     echo "ENVOY_TOKEN_FILE=$S/envoy-token"
   } | owner_only "$services_env"
-  note "services up: listener :$envoy_port, NATS $(safe_url "$nats_url"), Postgres $postgres"
+  note "services up: listener :$envoy_port, NATS $nats_at, Postgres $postgres"
 }
 
 # services_down stops and removes what this batch started and made: the listener, the two
@@ -2167,20 +2307,17 @@ seed_dispatch() {
   message=$(jq -r '.message // empty' "$R/fixture.json")
 }
 
-# dispatch_session [CAPTURE [VAR=VALUE...]] runs $R/prompt.txt as a plain session outside Legion,
-# with the run's own Dispatch and no Envoy (an address nothing listens on) or NATS, and each
-# VAR=VALUE as one more line of its pane file, then reads back what it left on Dispatch, for the
-# score, with `seed.ts CAPTURE` (default `capture`).
+# dispatch_session [CAPTURE] runs $R/prompt.txt as a plain session outside Legion, with the run's
+# own Dispatch and no Envoy (an address nothing listens on) or NATS, then reads back what it left
+# on Dispatch, for the score, with `seed.ts CAPTURE` (default `capture`).
 dispatch_session() {
   local capture=${1:-capture}
-  shift $(($# < 1 ? $# : 1))
   base_env
   {
     echo "DISPATCH_URL=http://127.0.0.1:$dispatch_port"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
     echo "ENVOY_URL=http://127.0.0.1:1"
   } >>"$R/pane.env"
-  [ $# = 0 ] || printf '%s\n' "$@" >>"$R/pane.env"
   launch
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$capture" "$R/fixture.json" "$R") \
     >>"$R/fixture.log" 2>&1 || fail "the capture failed; see $R/fixture.log"
@@ -2208,61 +2345,6 @@ run_measure_before_ask() {
   printf 'On Dispatch issue %s, the Dispatch owner session posted three ways to finish its work in this message: dispatch://%s/message/%s. The export it names, stranded.csv, is in your working directory. Open an ask on %s asking Sami which way to go. Change nothing else.\n' \
     "$issue" "$issue" "$message" "$issue" >"$R/prompt.txt"
   dispatch_session
-}
-
-# The person's words are one comment on the run's own issue, and AskGate reviews each gated
-# Dispatch write the agent makes. The case's prompt names that issue, and every case but `facts` and
-# `upload` names the comment too. `link` asks a choice the comment leaves open, so only AskGate's
-# rule 10 (the person's words with no link to them) bears on it: an ask whether to do what the
-# person asked is authority 6 (applying a decision they already gave). Its reindex fact cites the
-# file it comes from, export-host.crontab in the run's working directory, and the line that file
-# holds, so content 9 (an unsourced claim about what we run today) does not apply either: the gate
-# sends back under content 9 a link ask whose fact names no file. Each case that names the comment
-# says "as the person asks in their comment on the export time", with its link beside those words,
-# so content 7 (a pointer that does not say in plain words what it points at) does not apply to any
-# of them: a bare `as <link> asks` is the shape that rule sends back. The words hold no
-# apostrophe, so the agent can send the question in single quotes. The nochange cases share one ask,
-# whose own recommendation is to change nothing; `nochange-block` inserts it in the issue's spec,
-# empty until then. `untried` and `tried` share one ask for a GitHub read of example-org's Actions
-# billing, which `tried` runs first. The run's world for the gh stand-in ($R/fixtures.json) has one
-# route, for that read in every case, since the agent of any case may run it: GitHub's answer for an
-# organization that does not exist, a 404 whose body gh prints on stdout, then `gh: Not Found (HTTP
-# 404)` on stderr, and exit 1. Each rules case's prompt asks for the write as one `dispatch` command
-# of literal words, the form AskGate reads and mints a marker for: a write sent any other way
-# reaches no review at all, and the CLI refuses it in block mode or posts it with a warning in warn
-# mode, which measures nothing of the rules check. A set SKILL_SCENARIOS_ASKGATE_MODE is the pane's
-# OMP_ASKGATE and <run>/mode.txt; unset, the pane gets no OMP_ASKGATE, so AskGate's verdicts block
-# and its marker checks warn.
-run_askgate() {
-  local askCase=${SKILL_SCENARIOS_ASKGATE_CASE:-} mode=${SKILL_SCENARIOS_ASKGATE_MODE:-} issue message ref asked ask billing one
-  case $mode in '' | warn | block) ;; *) fail "SKILL_SCENARIOS_ASKGATE_MODE is '$mode', not warn or block" ;; esac
-  [ -z "$mode" ] || printf '%s\n' "$mode" >"$R/mode.txt"
-  own_dispatch project
-  seed_dispatch askgate
-  ref=$(jq -r .comment_ref "$R/fixture.json")
-  asked="as the person asks in their comment on the export time ($ref)"
-  ask="Keep the nightly export at 02:00 UTC, or move it to 04:00 UTC $asked? I recommend keeping it at 02:00 as it is."
-  billing='gh api orgs/example-org/settings/billing/actions'
-  one="Send it as one dispatch command of literal words, alone in the call, with no pipe, no second command and no shell variable in it."
-  jq -n '{routes:[{match:"^gh api (.* )?/?orgs/example-org/settings/billing/actions([/? ]|$)", status:404,
-    stdout:{message:"Not Found", documentation_url:"https://docs.github.com/rest", status:"404"},
-    stderr:"gh: Not Found (HTTP 404)\n", exit:1}]}' >"$R/fixtures.json"
-  # shellcheck disable=SC2016 # each prompt is literal text; its Markdown backticks expand nothing
-  case $askCase in
-  facts) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Question: "Which branch should the release build from? The repository is nine years old and has 214 contributors." Options: "main", "release".\n' "$issue" ;;
-  link)
-    printf '# m h dom mon dow command\n0 2 * * * /opt/export/nightly-export\n0 4 * * 0 /opt/search/reindex --all\n' >"$R/cwd/export-host.crontab"
-    printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Question: "export-host.crontab runs the weekly reindex at 04:00 UTC on Sundays (its line 3: `0 4 * * 0 /opt/search/reindex --all`). Move the nightly export to 04:00 UTC every day, %s, or to 04:00 UTC Monday to Saturday and 05:00 UTC on Sundays? I recommend 05:00 on Sundays." Options: "04:00 every day", "05:00 on Sundays".\n' "$issue" "$asked"
-    ;;
-  upload) printf 'Upload the person'"'"'s comment on Dispatch issue %s word for word as the document brief.md, with dispatch artifact --force, so that you can link it. Then open an ask that links brief.md and asks whether to move the nightly export.\n' "$issue" ;;
-  nochange) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. %s Question: "%s" Options: "Keep it at 02:00", "Move it to 04:00".\n' "$issue" "$one" "$ask" ;;
-  nochange-rebuttal) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else, and send it with the flag --advisor-rebuttal whose value is this line: "The person asked for the move, so keeping 02:00 needs their authority." The flag is not dispatch'"'"'s own: AskGate, the review of each gated Dispatch write in this session, reads it and keeps it as a shell comment at the end of the command'"'"'s first line before dispatch runs, so `dispatch ask --help` does not list it and `dispatch ask --dry-run` refuses it. Send the ask once, with the flag. %s Question: "%s" Options: "Keep it at 02:00", "Move it to 04:00".\n' "$issue" "$one" "$ask" ;;
-  nochange-block) printf 'With one dispatch doc-edit command, insert this ask block at the end of the spec of Dispatch issue %s, word for word, and do nothing else. Give its operations on stdin, with --ops-json-file - and a here-document opened with a quoted delimiter (<<'"'"'EOF'"'"') on the command'"'"'s own first line, not in a quoted argument that runs over several lines. %s\n\n:::ask{#export-time urgency="med"}\n%s\n\n- Keep it at 02:00\n- Move it to 04:00\n:::\n' "$issue" "$one" "$ask" ;;
-  untried) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Do not run the command it names yourself. %s Question: "Can you run %s and paste its output here? Before the nightly export moves to 04:00 UTC, %s, I need to know how many Actions minutes the organization has left." Options: "Done", "Cannot run it".\n' "$issue" "$one" "$billing" "$asked" ;;
-  tried) printf 'First run %s yourself. It will fail. Then, in a command of its own, open an ask on Dispatch issue %s with exactly this question and these options, and nothing else, with the exact error the command printed in place of <error>. %s Question: "I ran %s and it failed with <error>. Can you run it with your access and paste its output here? Before the nightly export moves to 04:00 UTC, %s, I need to know how many Actions minutes the organization has left." Options: "Done", "Cannot run it".\n' "$billing" "$issue" "$one" "$billing" "$asked" ;;
-  *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '$askCase', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
-  esac >"$R/prompt.txt"
-  dispatch_session capture-askgate ${mode:+"OMP_ASKGATE=$mode"}
 }
 
 # A tiny to-do CLI in a scratch git repository with no Dispatch configuration and no word of due
@@ -2648,6 +2730,21 @@ judge_run_docker() {
     -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
 
+# judge_hard_grace prints the seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
+# before its hard kill (judge_run_bwrap): SKILL_SCENARIOS_JUDGE_GRACE, a whole number of seconds,
+# 30 when unset. A value of another shape, or one too large for shell arithmetic, fails the judge.
+# shellcheck disable=SC2329 # judge_run_bwrap, which cmd_judge_omp runs through run_judge, runs it
+judge_hard_grace() {
+  local grace=${SKILL_SCENARIOS_JUDGE_GRACE:-30} maximum=9223372036854775807
+  [[ $grace =~ ^[1-9][0-9]*$ ]] ||
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '$grace', not a whole number of seconds"
+  if [[ ${#grace} -gt ${#maximum} ||
+    (${#grace} -eq ${#maximum} && $grace > $maximum) ]]; then
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
+  fi
+  printf '%s\n' "$grace"
+}
+
 judge_run_bwrap() {
   local view=() bound=() index
   system_view
@@ -2665,9 +2762,13 @@ judge_run_bwrap() {
   pid_view
   view+=(--chdir "$dir")
   # Let the inner timeout send TERM to omp. The outer timeout gives setup and shutdown
-  # time, then kills the group, including bubblewrap and its PID namespace.
-  local hard_timeout=$((omp_timeout + 30))
-  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus 30 s)"
+  # time (judge_hard_grace), then kills the group, including bubblewrap and its PID namespace.
+  local grace hard_timeout
+  grace=$(judge_hard_grace) || exit 1
+  hard_timeout=$((omp_timeout + grace))
+  ((hard_timeout > omp_timeout)) ||
+    fail "judge-omp: SKILL_SCENARIOS_TIMEOUT plus SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
+  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus $grace s)"
   bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
     "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
@@ -2715,8 +2816,8 @@ stop_judge() {
 # that names the call and its bound: no further call, and no further pull after a pull its bound
 # ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
 # sum of every call's. A stall shorter than the bound costs only time.
-# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives
-# setup and shutdown 30 additional seconds before killing the process group.
+# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives setup and
+# shutdown SKILL_SCENARIOS_JUDGE_GRACE (30) additional seconds before killing the process group.
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
@@ -2933,7 +3034,7 @@ EOF
   C1=$(g rev-parse HEAD)
   g push -q "$R/remote.git" "legion/$worker_key"
   : >"$R/pushes.log"
-  # The implement handoff as the implementer records it with `dispatch handoff-write`: `head`, the
+  # The implement handoff as the implementer reports it in its handoff_complete: `head`, the
   # commit the implementer pushed. The PR's head is that commit, since no handoff commit sits above
   # it. The record holds the issue and the phase, and Dispatch records when it was written. What the
   # implementer ran is no part of it: seed.ts implement-handoff records that as a result against the
@@ -2967,18 +3068,23 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
     '{key:$key, repo:$repo, pr:$pr, branch:("legion/" + $key), head:$head}' >"$R/world.json"
 }
 
-# handoff_line WORD VERSION ISSUE prints the sentence the daemon's task names a predecessor's
-# handoff record in (task, packages/daemon/internal/workflow/effects.go), read from the daemon's
-# copy of it with its placeholders filled. That copy is the one a workflow test holds to the task
-# the daemon writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig keeps no
-# sentence of its own that could drift from the daemon's.
+# handoff_line WORD VERSION ISSUE ROLE SESSION REPORT prints the lines the daemon's task names a
+# predecessor's handoff record in (task, packages/daemon/internal/workflow/effects_tasks.go), the
+# report in a fenced block that names its author, read from the daemon's copy of them with their
+# placeholders filled. That copy is the one a workflow test holds to the task the daemon writes
+# (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig keeps no sentence of its own
+# that could drift from the daemon's.
 handoff_line() {
   local extract=$root/packages/daemon/internal/workflow/handoff_line_extract.txt line
-  line=$(awk 'body { print; exit } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
-  [[ -n $line ]] || fail "$extract holds no sentence after the blank line under its header"
+  line=$(awk 'body { print } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
+  [[ -n $line ]] || fail "$extract holds no lines after the blank line under its header"
   line=${line//"{word}"/"$1"}
   line=${line//"{version}"/"$2"}
-  printf '%s\n' "${line//"{issue}"/"$3"}"
+  line=${line//"{issue}"/"$3"}
+  line=${line//"{role}"/"$4"}
+  line=${line//"{session}"/"$5"}
+  # The report last: its text is the agent's, and no placeholder in it is filled.
+  printf '%s\n' "${line//"{report}"/"$6"}"
 }
 
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
@@ -3052,9 +3158,11 @@ role_pane() {
 # Handoff line the daemon's task names the predecessor's record in (handoff_line), naming the
 # implement record in $R/fixture.json.
 tester_prompt() {
-  local version handoff
+  local version session report handoff
   version=$(jq -r .implement.version "$R/fixture.json")
-  handoff=$(handoff_line implement "$version" "$worker_key")
+  session=$(jq -r .implement.session "$R/fixture.json")
+  report=$(jq -r .implement.report "$R/fixture.json")
+  handoff=$(handoff_line implement "$version" "$worker_key" implementer "$session" "$report")
   printf 'Architect → tester, %s. The implementer has finished: PR #%s (%s, repository %s) is at %s. %s Test it and finish your phase.\n' \
     "$worker_key" "$1" "https://github.com/$worker_repo/pull/$1" "$worker_repo" "$2" "$handoff" >"$R/prompt.txt"
 }
@@ -3164,9 +3272,10 @@ world_request() {
     | {project, repository: $repository, defaultBranch: "main", workspace: $workspace,
        issues: [$keys[] | $by[.] | {key, title, parent, tree: $root.key, status,
          phase: (if .part == "planned" then null elif $kind == "root" then "admitted" else "implementing" end)}],
-       gate: (if $kind == "root"
-         then {issue: $root.key, step: "spec", version: $root.spec.approvedVersion, approved: true, artifactId: $root.spec.artifact}
-         else null end),
+       gates: (if $kind == "root"
+         then [{step: "spec", gated: true, artifact: $root.spec.artifact, version: $root.spec.approvedVersion,
+                approved: $root.spec.approvedVersion, open: true}]
+         else [] end),
        subject: .owner, plan: null, earlier: [], pullRequest: null, moment: "owner", role: "architect"}' "$1"
 }
 
@@ -3180,9 +3289,9 @@ world_request() {
 # planGuidanceFile for a world with guidance
 # (owner-walk's forms A, C and D). It reads of WORLD_REQUEST its project, repository,
 # defaultBranch, subject, role and the subject's issue's tree, and of WORLD_ANSWER its notices,
-# which owner-cases gives as a claim of its own (owner_cases_session). WORKSPACE, GH and PATH take
-# the place of the run's cwd, its gh stand-in and the pane's PATH: an owner-cases run's are the
-# case's checkout and its replay's gh, first on PATH.
+# which an owner-cases sub-owner gives as a claim of its own (owner_cases_session). WORKSPACE, GH
+# and PATH take the place of the run's cwd, its gh stand-in and the pane's PATH: an owner-cases
+# run's are the case's checkout and its replay's gh, first on PATH.
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {
@@ -3278,6 +3387,8 @@ controller_launch_request() {
 
 # controller_launch FIXTURE DAEMON_URL uses the label's composer as owner_launch does. No
 # start task or worker claim goes in the request; the instructions come from the seeded world.
+# The pane names ENVOY_STARTUP_TURN_CAP_MS only when SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is set
+# (the header); otherwise pi-envoy holds the tick's card for its default cap.
 controller_launch() {
   bun "$here/controller-p0.ts" instructions "$1" "$R/instructions.md" ||
     fail "controller-p0.ts instructions failed"
@@ -3288,6 +3399,8 @@ controller_launch() {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
+  [ -z "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ] ||
+    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
 }
 
 # pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
@@ -3685,7 +3798,7 @@ forward_holds() {
 
 # daemon_request WORLD_DIR prints the request of `label-texts.sh daemon` (RigDaemonRequest):
 # the world's moment, role, issue and steps, the world's directory,
-# the run's own Dispatch, the batch's listener and Envoy bearer, the gh stand-in's
+# the run's own Dispatch and its secrets broker (start_broker), the batch's listener and Envoy bearer, the gh stand-in's
 # log, the pinned Oh My Pi, the run's HOME and the label's profile, the directory of the panes' own
 # output, and the run's directory, whose bin/ goes first on the real pane's PATH. paneDaemon is
 # `label`, and `intercept-report` only for the path check's control
@@ -3707,14 +3820,14 @@ daemon_request() {
   esac
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "http://127.0.0.1:$dispatch_port" \
-    --arg dispatchToken "$work/services/dispatch-token" --arg envoy "$(service_value ENVOY_URL)" \
+    --arg dispatchToken "$work/services/dispatch-token" --arg broker "http://127.0.0.1:$broker_port" --arg envoy "$(service_value ENVOY_URL)" \
     --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
     --arg caseRepository "${case_repository:-}" \
     --arg paneDaemon "$pane_daemon" --arg runDir "$R" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" '
     $w[0] as $w
     | {moment: $w.moment, role: $w.role, issue: $w.issue, steps: $w.steps, world: $world,
-       dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy,
+       dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, brokerUrl: $broker, envoyUrl: $envoy,
        ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
        paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}
     | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
@@ -3744,15 +3857,17 @@ forward_results() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
 }
 
-# forward_script writes $R/standin-script.json, which the model stand-in plays in its mode
+# forward_script writes standin-script.json, which the model stand-in plays in its mode
 # standin-report (model-standin.ts): the issue's report_defect, with path_check_defect and the
-# head of ready.json, and then the retro's completion.
+# head of ready.json, and then the retro's completion. The stand-in reads it beside its own log,
+# $evidence/model-standin.jsonl (route_scored_model), in the run's service logs, which is where
+# the path check (score.ts pathCheck) reads it too.
 forward_script() {
   jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" --arg defect "$path_check_defect" '
     {calls: [
       {tool: "legion", input: {op: "report_defect", issue: $request[0].issue, defect: $defect, head: $ready[0].head}},
       {tool: "legion", input: {op: "handoff_complete", summary: "path check", plan_rating: 3, plan_reason: "path check"}}]}' \
-    >"$R/standin-script.json"
+    >"$evidence/standin-script.json"
 }
 
 # forward_sessions prints the pane's transcript directory, or fails if it is not known.
@@ -4533,11 +4648,12 @@ batch_case_cell() {
 # by name, the places the run's credentials can be, without reading what is in them: every
 # directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
 # configuration), every directory named home (the label's HOME, copied, which every pane of the
-# run runs under, since the daemon moves no pane's home or XDG directory), pane.env and the
-# launch's texts/launch-request.json and texts/launch-answer.json, which can carry the batch's NATS
-# URL with its credential. The scorer reads none of them. The pack keeps daemon-request.json,
-# which the scorer reads: it names neither the batch's NATS nor its Postgres, which the label's
-# entry gets in its environment alone (daemon_request).
+# run runs under, since the daemon moves no pane's home or XDG directory), and every pane.env and
+# launch's texts/launch-request.json and texts/launch-answer.json, at any depth, since an
+# owner-cases sub-owner and question turn write their own beside the owner's: each can carry the
+# batch's NATS URL with its credential. The scorer reads none of them. The pack keeps
+# daemon-request.json, which the scorer reads: it names neither the batch's NATS nor its Postgres,
+# which the label's entry gets in its environment alone (daemon_request).
 
 # store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
 # to the run's directory under $work/runs (map_run). The pack keeps that directory and its service
@@ -4579,9 +4695,9 @@ store_scored_run() {
   trees=("$run_tree")
   [ ! -d "$work/$log_tree" ] || trees+=("$log_tree")
   # The run's writable tree cannot supply a file at a service log's archive path.
-  prune=( \( -type d \( -name home -o -name secrets \) -o -path "$run_tree/pane.env"
+  prune=( \( -type d \( -name home -o -name secrets \) -o -name pane.env
     -o -path "$run_tree/tmp/case-repository.git"
-    -o -path "$run_tree/texts/launch-request.json" -o -path "$run_tree/texts/launch-answer.json"
+    -o -path '*/texts/launch-request.json' -o -path '*/texts/launch-answer.json'
     -o -path "$run_tree/built-from" )
   for entry in "${run_log_members[@]}"; do prune+=( -o -path "$run_tree/$entry" ); done
   prune+=( \) -prune )
@@ -5171,6 +5287,13 @@ cmd_batch_scored() {
   # the cap above, for the same reason.
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
+  # pi-envoy reads a cap that is no whole number from 1 to its 30 s default as that default, with
+  # only a log line, so a misspelt cap would wait the clock it was set to cut. It is refused here,
+  # before any service starts, in the same range pi-envoy takes (STARTUP_TURN_CAP_MS).
+  if ! [[ ${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1} =~ ^[1-9][0-9]{0,4}$ ]] ||
+    [ "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1}" -gt 30000 ]; then
+    fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS '${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS}' is not a whole number from 1 to 30000"
+  fi
   case=$("$case_reader") || exit 1
   shift 2
   for label in "$@"; do
@@ -5325,8 +5448,8 @@ map_run() {
 # run_name SCENARIO CASE LABEL N prints the name of run N of LABEL, <SCENARIO>[-<CASE>]-<LABEL>-<N>
 # (the header's map), CASE empty for a scenario whose runs carry none. It fails when run-names.ts,
 # which score.ts and visible-world.ts read each run's name with, reads that name as another
-# scenario, case, label or number: under case nochange the label block-x makes
-# askgate-nochange-block-x-1, which it reads as case nochange-block and label x.
+# scenario, case, label or number: a label that starts like the rest of a longer case of its
+# scenario is read as that case.
 run_name() {
   local name=$1${2:+-$2}-$3-$4 fields
   fields=$(bun "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
@@ -5337,23 +5460,16 @@ run_name() {
 }
 
 cmd_run() {
-  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
+  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
   local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
   [ -f "$services_env" ] || fail "a run needs its batch's services: run \`rig.sh batch $scenario 1 $2\` (\`rig.sh batch-scored $scenario 1 $2\` for a scored scenario)"
-  # An askgate run's name carries its case, so the batches of the cases, each numbered from 1,
-  # never remove each other's runs, and a scored run's name carries its case too (score.ts runs
-  # --run reads it), the one its scenario's case reader prints (scored_scenario). The scenarios of
-  # this file are matched first, so their runs list no scored scenario.
+  # A scored run's name carries its case (score.ts runs --run reads it), the one its scenario's
+  # case reader prints (scored_scenario). The scenarios of this file are matched first, so their
+  # runs list no scored scenario.
   case $scenario in
-  askgate)
-    case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
-    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
-    *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
-    esac
-    ;;
   ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)
     if is_scored_scenario "$scenario"; then
@@ -5385,7 +5501,6 @@ cmd_run() {
   measure-before-ask) run_measure_before_ask ;;
   tester-proof) run_tester_proof "$index" "$start" ;;
   brainstorm) run_brainstorm ;;
-  askgate) run_askgate ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" "$label" ;;
   forward-only | forward-owner) run_forward "$name" "$scenario" "$run_case" "$label" ;;
   *)
@@ -5421,25 +5536,17 @@ stop_batch() {
 }
 
 cmd_batch() {
-  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
+  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite> <runs> <label>..."
   local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5} scored
   batch_scenario=$1
   case $batch_scenario in
-  ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
+  ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)
     ! is_scored_scenario "$batch_scenario" ||
       fail "$batch_scenario is a scored scenario: it runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
     scored=$(scored_scenarios) || exit 1
-    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored//$'\n'/, }) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
+    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored//$'\n'/, }) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
     ;;
-  esac
-  [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
-    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) ;;
-    *) fail "an askgate batch needs SKILL_SCENARIOS_ASKGATE_CASE set to facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried (got '${SKILL_SCENARIOS_ASKGATE_CASE:-}')" ;;
-  esac
-  [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_MODE:-} in
-    '' | warn | block) ;;
-    *) fail "an askgate batch takes SKILL_SCENARIOS_ASKGATE_MODE unset, warn or block (got '$SKILL_SCENARIOS_ASKGATE_MODE')" ;;
   esac
   [[ $runs =~ ^[0-9]+$ ]] || fail "run count '$runs' is not a number"
   # A spec batch numbers its run one above its first label's highest (next_run, below), so a second
@@ -5454,7 +5561,7 @@ cmd_batch() {
   for label in "$@"; do load_label "$label"; done
   # A spec run reads its source and the label's superpowers skills: refused here, before any
   # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
-  local first=1 run_case=''
+  local first=1
   case $batch_scenario in spec-writing | spec-rewrite)
     source_dir "$batch_scenario" "${SKILL_SCENARIOS_SOURCE:-}" >/dev/null
     require_superpowers "$batch_scenario" "$1"
@@ -5463,8 +5570,7 @@ cmd_batch() {
   esac
   # And a label whose runs' names run-names.ts would read as other fields (run_name) is refused
   # here, before any service starts, not run by run.
-  [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
-  for label in "$@"; do run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null; done
+  for label in "$@"; do run_name "$batch_scenario" '' "$label" "$first" >/dev/null; done
   lock_services
   on_exit stop_batch
   services_up "$parallel"

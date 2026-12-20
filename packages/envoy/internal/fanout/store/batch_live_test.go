@@ -40,8 +40,8 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 		t.Fatalf("progress through %d: %v", s1, err)
 	}
 	fake.AwaitArmedAt(t, "the first checkpoint tick", start.Add(time.Second))
-	if checkpoint, ok := w.checkpoint(t, p); ok {
-		t.Fatalf("the checkpoint %+v is stored before its tick", checkpoint)
+	if checkpoint, ok := w.checkpoint(t, p); !ok || checkpoint.SourceSeq >= s1 {
+		t.Fatalf("the checkpoint %+v is stored before its tick, want the one the owner key's creation stored, below %d", checkpoint, s1)
 	}
 	fake.Set(start.Add(time.Second))
 	w.awaitCheckpoint(t, p, s1)
@@ -78,6 +78,67 @@ func (w *world) awaitCheckpoint(t *testing.T, partition uint32, seq uint64) {
 		checkpoint, ok := w.checkpoint(t, partition)
 		return checkpoint, ok && checkpoint.SourceSeq == seq
 	})
+}
+
+// A fault that ends fan-out's connection in the middle of a checkpoint batch, sent across its
+// account's import of envoy_fanout's keys, stores none of the batch. Owner A's batch is a context's
+// state key and the checkpoint; the proxy holds its commit once the state key's message has
+// reached the stream, and the connection then ends. Neither the state key nor the checkpoint is
+// stored then, nor once owner B has taken the partition over and committed its own batch.
+func TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, aJS, proxy := w.acquire(t, 0, config(p, holderA))
+	s1 := w.source(t, p)
+	key := contextKey(t, p)
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), map[string][]byte{key: stateValue(t, s1)}); err != nil {
+		t.Fatalf("progress through %d: %v", s1, err)
+	}
+	held := proxy.Withhold(stateSubject(store.CheckpointKey(p)), "Nats-Batch-Commit")
+	done := make(chan error, 1)
+	go func() { done <- a.Checkpoint(testnats.Context(t)) }()
+	select {
+	case <-held.Held():
+	case err := <-done:
+		w.requireNoneOfTheBatch(t, p, key, s1)
+		t.Fatalf("A's checkpoint batch ended before its commit was sent: %v", err)
+	case <-testnats.Context(t).Done():
+		t.Fatal("A's checkpoint batch sent no commit")
+	}
+	aJS.Conn().Close()
+	proxy.Cut()
+	if err := testwait.Receive(t, "A's checkpoint batch to end with its connection", done); err == nil {
+		t.Fatal("A's checkpoint batch reported a commit its connection never sent")
+	}
+	w.requireNoneOfTheBatch(t, p, key, s1)
+
+	b, _, _ := w.acquire(t, 1, config(p, holderB))
+	s2 := w.source(t, p)
+	if err := b.Advance(testnats.Context(t), w.checkpointAt(t, s2), nil); err != nil {
+		t.Fatalf("B's progress through %d: %v", s2, err)
+	}
+	if err := b.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatalf("B's checkpoint batch: %v", err)
+	}
+	if checkpoint, ok := w.checkpoint(t, p); !ok || checkpoint.SourceSeq != s2 {
+		t.Fatalf("partition %d's checkpoint after B's batch is %+v, want %d", p, checkpoint, s2)
+	}
+	if value, seq, ok := w.stateAt(t, key); ok {
+		t.Fatalf("A's abandoned batch stored %s = %q at %d after B's batch", key, value, seq)
+	}
+}
+
+// requireNoneOfTheBatch fails the test where key holds a value or partition's checkpoint is other
+// than the one the owner key's creation stored, below through: the state batch that would have
+// written them did not commit.
+func (w *world) requireNoneOfTheBatch(t *testing.T, partition uint32, key string, through uint64) {
+	t.Helper()
+	if value, seq, ok := w.stateAt(t, key); ok {
+		t.Fatalf("a part of the abandoned batch is stored: %s = %q at %d", key, value, seq)
+	}
+	if checkpoint, ok := w.checkpoint(t, partition); !ok || checkpoint.SourceSeq >= through {
+		t.Fatalf("the abandoned batch stored partition %d's checkpoint %+v, want the one the owner key's creation stored, below %d", partition, checkpoint, through)
+	}
 }
 
 // An owner acknowledges a source it pulled only once a state batch it committed carries a

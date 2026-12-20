@@ -1,6 +1,12 @@
 package supervise
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
 
 // A live claim whose registration declared a plugin contract below PodUpdateContract — a worker
 // started from the image of the release before this one, which is what every roll of this
@@ -32,6 +38,7 @@ import "testing"
 // constant to the contract that introduced the op, so PodUpdateContract-1 cannot name anything
 // but the released plugin.
 func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
+	t.Parallel()
 	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract-1)
 		h.reach(StateReady)
@@ -88,6 +95,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 // a relaunch that re-delivered it would have the resumed agent do it twice. The relaunch itself
 // prompts the stale process nothing — it is being replaced in the same decision.
 func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
+	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -111,6 +119,7 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 // nothing relaunches a claim that has no process to replace, and the launch that brings it back
 // installs this daemon's plugin anyway.
 func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t *testing.T) {
+	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -136,6 +145,7 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 // the turn's end is what sends it, no relaunch is coming to send it instead, and a claim left
 // holding a task nobody sends waits for an event nothing posts.
 func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
+	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
 	// A turn of the agent's own — an Envoy notice, a person's steer — with the next task queued
@@ -179,6 +189,7 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 // the same way the bump before had. What moves such a worker's plugin is a new image, and the
 // update round over its pod is what brings one.
 func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name     string
 		declared int
@@ -192,7 +203,7 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = PodUpdateContract + 2
 			h.m.deps.PluginRelaunchable = true
-			h.m.deps.NoPluginInstall = func(Claim) bool { return true }
+			h.m.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) { return true, nil }
 			// The mark a relaunch of this claim already left, which is what turns the next
 			// stale registration into the charged path (relaunchAfterFailure).
 			h.m.claim.PluginRelaunchFor = h.m.deps.PluginContract
@@ -215,5 +226,58 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 				t.Errorf("PluginContract = %d, want the contract the process declared, %d", c.PluginContract, testCase.declared)
 			}
 		})
+	}
+}
+
+// A stale registration whose read of whether the claim's launch installs a plugin fails is judged
+// nothing: the read established no fact of the claim, so neither the line of a claim no install
+// moves nor a relaunch follows from it. The registration stands, charged nothing, and one line
+// names the read's own error; the stale-plugin lane reads the claim again at its next sweep.
+//
+// The control is staleRegistration taking a failed read as an answer that no install moves the
+// claim, run by hand. The registration then logs that the claim's launch installs no plugin, a
+// cause no read established, and names no error.
+func TestAStaleRegistrationWhoseInstallReadFailsNamesTheReadAndDecidesNothing(t *testing.T) {
+	t.Parallel()
+	h := updateHarness(t, PodUpdateContract-1)
+	h.reach(StateReady)
+	h.m.deps.PluginContract = PodUpdateContract + 2
+	h.m.deps.PluginRelaunchable = true
+	const cause = "the role prober of the plan of LEGION-209: connection refused"
+	var read context.Context
+	h.m.deps.NoPluginInstall = func(ctx context.Context, _ Claim) (bool, error) {
+		read = ctx
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Error("the registration's database-backed install read has no deadline")
+		}
+		return false, errors.New(cause)
+	}
+
+	h.must(RequestRegister{
+		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract - 1,
+	})
+	if read == nil || !errors.Is(read.Err(), context.Canceled) {
+		t.Fatalf("the install read's bound was not canceled after the predicate returned: %v", read)
+	}
+
+	h.wantCalls("Resume", 0)
+	if c := h.claim(); c.Budgets != (Budgets{}) {
+		t.Errorf("the registration left budgets %+v, want none charged", c.Budgets)
+	}
+	h.records.mu.Lock()
+	written := slices.Clone(h.records.kept)
+	h.records.mu.Unlock()
+	named := 0
+	for _, r := range written {
+		if strings.Contains(r.message, "installs no plugin") {
+			t.Errorf("logged %q, a cause no read established", r.message)
+		}
+		if v, ok := r.attr("error"); ok && strings.Contains(v.String(), cause) {
+			named++
+		}
+	}
+	if named != 1 {
+		t.Errorf("%d lines named the failed read's error %q, want one", named, cause)
 	}
 }

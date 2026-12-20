@@ -78,7 +78,7 @@ func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 		t.Fatalf("store the agent delivery's report: %v", err)
 	}
 	followerProject := agentWakeProject(reporting, heldToTheGiveUp(t), rig.deps.handoff, follower, legionEntryRead{})
-	if err := storeKeyedWake(reporting, heldToTheGiveUp(t), client, logger, bus.CallerStoredPublish,
+	if err := storeKeyedWake(reporting, heldToTheGiveUp(t), client, logger,
 		wakeReport{Kind: wakeKindFollowed, Session: follower, Topic: followTopic, At: now.UnixMilli()},
 		followedWakeID(follower, followTopic, now), followerProject); err != nil {
 		t.Fatalf("store the followed-topic report: %v", err)

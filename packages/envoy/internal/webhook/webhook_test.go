@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -41,8 +40,7 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
-// mockRecorder records CIRecorder calls for test assertions, and answers each a check the record
-// did not hold, or its error.
+// mockRecorder records CIRecorder calls for test assertions.
 type mockRecorder struct {
 	calls      []contracts.CIObservation
 	suiteCalls []contracts.CIObservation
@@ -50,20 +48,14 @@ type mockRecorder struct {
 	suiteErr   error
 }
 
-func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
 	m.calls = append(m.calls, observation)
-	if m.err != nil {
-		return "", m.err
-	}
-	return cistore.DecisionNew, nil
+	return m.err
 }
 
-func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) error {
 	m.suiteCalls = append(m.suiteCalls, observation)
-	if m.suiteErr != nil {
-		return "", m.suiteErr
-	}
-	return cistore.DecisionNew, nil
+	return m.suiteErr
 }
 
 // filterDate and filterTime are the date and time fields the listener's webhook alarm filters

@@ -14,10 +14,19 @@ go_test(
         "rig_live_test.go",
         "softlimit_live_test.go",
     ],
+    deadline = 600,  # keep
+    # Without natslive, these sources hold no tests.
+    tagged = "natslive",  # keep
+    # Its live tests start in-process NATS servers and dial them.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":softlimit",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",

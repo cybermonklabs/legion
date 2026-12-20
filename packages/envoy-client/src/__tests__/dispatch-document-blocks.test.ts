@@ -82,6 +82,10 @@ function dispatch(
     const answer = await override(path);
     if (answer !== undefined) return answer;
     if (path === ISSUE_READ) return json(issue);
+    // The list with DSP-1's deleted documents too, of which it has none: a reference that names
+    // no live document is looked for there.
+    if (path === "/api/v1/issues/DSP-1/artifacts?include_deleted=true")
+      return json(issue.artifacts);
     const document = /^\/api\/v1\/artifacts\/([^/]+)\/(text|blocks)$/.exec(url.pathname);
     const served = document === null ? undefined : documents[document[1] ?? ""];
     if (served === undefined) return json({ code: "NOT_FOUND", error: "not found" }, 404);
@@ -159,7 +163,7 @@ describe("readDocumentBlocks", () => {
     expect(await readDocumentBlocks(client, { issue: "DSP-1", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
-    expect(requests).toEqual([ISSUE_READ]);
+    expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
   });
 
   test("a project with no document of that name has none: a first upload", async () => {

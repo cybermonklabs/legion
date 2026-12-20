@@ -87,8 +87,8 @@ func observedBy(bank *JetStreamAPIBank, opts []nats.JSOpt) []nats.JSOpt {
 }
 
 // tracedJetStream is conn's legacy JetStream context, built with opts and bank's trace
-// (observedBy), with nothing else around it: for a reader that needs nats.go's own answers, a
-// handle's stream message reads (newStreamMessageReads).
+// (observedBy), with nothing else around it: what jetStreamObservedBy names, and what a handle's
+// stream message reads name with no bank to count operations in (newStreamMessageReads).
 func tracedJetStream(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
 	return conn.JetStream(observedBy(bank, opts)...)
 }
@@ -104,21 +104,22 @@ func jetStreamObservedBy(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.J
 	return namedRequests{JetStreamContext: js, conn: conn, operations: bank}, nil
 }
 
-// NewJetStreamOn is conn's typed JetStream context, with the trace of the bank of the client that
-// owns conn (JetStreamAPIBankOn): each RequestSent an SDK attempt and each ResponseReceived an SDK
-// answer by its code. Every typed context this package builds is built here: a bucket handle's
-// (wrapKeyValue), whose KV handle and the legacy push context nats.go derives from it for each
-// watch copy the trace, and the census's (OpenCensus, StoredSubjects). On a connection whose client
-// counts nothing it is jetstream.New(conn).
-func NewJetStreamOn(conn *nats.Conn) (jetstream.JetStream, error) {
+// NewJetStreamOn is conn's typed JetStream context, built with opts, with the trace of the bank of
+// the client that owns conn (JetStreamAPIBankOn): each RequestSent an SDK attempt and each
+// ResponseReceived an SDK answer by its code. Every typed context this package builds is built
+// here: a bucket handle's (wrapKeyValue, with the owning client's jetStreamOptions), whose KV
+// handle and the legacy push context nats.go derives from it for each watch copy the trace.
+// On a connection whose client counts nothing it is jetstream.New(conn, opts...).
+// The trace is put after opts, so it is the context's one trace.
+func NewJetStreamOn(conn *nats.Conn, opts ...jetstream.JetStreamOpt) (jetstream.JetStream, error) {
 	bank := JetStreamAPIBankOn(conn)
 	if bank == nil {
-		return jetstream.New(conn)
+		return jetstream.New(conn, opts...)
 	}
-	return jetstream.New(conn, jetstream.WithClientTrace(&jetstream.ClientTrace{
+	return jetstream.New(conn, append(slices.Clip(opts), jetstream.WithClientTrace(&jetstream.ClientTrace{
 		RequestSent:      func(subject string, _ []byte) { bank.SDKAttempt(subject) },
 		ResponseReceived: bank.SDKAnswer,
-	}))
+	}))...)
 }
 
 // rawSend is the send of one raw request a request of the client's own makes on conn

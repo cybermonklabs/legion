@@ -26,7 +26,7 @@ func TestARequestOnConnectionAnswersCancellationWhileNatsLockIsHeld(t *testing.T
 	if _, err := responder.Subscribe(subject, func(*nats.Msg) { arrived <- struct{}{} }); err != nil {
 		t.Fatal(err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

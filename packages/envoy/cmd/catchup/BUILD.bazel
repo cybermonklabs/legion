@@ -20,6 +20,7 @@ go_binary(
 go_test(
     name = "catchup_test",
     srcs = [
+        "chain_live_test.go",
         "history_live_test.go",
         "main_live_test.go",
         "pod_grace_period_live_test.go",
@@ -27,10 +28,14 @@ go_test(
     ],
     # TestTheCatchupPodGraceCoversTheDrainLimit reads the Deployment gcp:ClusteredNatsHub renders.
     data = ["//packages/envoy/infra/gcp:testdata/clustered-hub-catchup-deployment.golden"],  # keep
+    deadline = 600,  # keep
     embed = [":catchup_lib"],
-    # Under --config=natslive its live tests run the program's start, which binds loopback ports,
-    # and build the program with the host go in the checkout (testcheckout, cmdtest.Build), with the
-    # runner's module cache, to run it as a process.
+    # Every test file of the package is //go:build natslive, so the target is the natslive build of
+    # them (go_test's tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
+    # Its live tests run the program's start, which binds loopback ports, and build the program with
+    # the host go in the checkout (testcheckout, cmdtest.Build), with the runner's module cache, to
+    # run it as a process.
     tags = [
         "no-sandbox",
         "requires-network",

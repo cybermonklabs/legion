@@ -24,6 +24,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -66,6 +67,11 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	// The routes are put back on the real clock, which the relay rig holds: a session here holds
+	// its relay subject through a socket that answers no connection probe, so a send to it reads
+	// connected only once the probe's second has passed (connectionProbeTimeout), which only the
+	// clock ends.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	withPublishRoute(t, rig.deps)
 	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
 	clock := &edgeClock{}
@@ -157,8 +163,8 @@ func takeScopeFrames(t *testing.T, client *relaySocketClient, n int, within time
 			}
 			_ = json.Unmarshal(frame.data(t), &read.item)
 			if strings.HasPrefix(frame.Reply, bus.RelayReplyPrefix) {
-				client.pub(frame.Reply, bus.RelayReplyReceived)
-				client.pub(frame.Reply, bus.RelayReplyDone)
+				client.pub(frame.Reply, relayReplyReceived)
+				client.pub(frame.Reply, relayReplyDone)
 			}
 			frames = append(frames, read)
 		case err := <-client.closed:
@@ -430,7 +436,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 			http.StatusOK, "the claim of "+own)
 		// The claim of the other project's role is written to the role bucket as a forged
 		// record would be: the edge refuses the claim itself (edgeRoleRefusal).
-		if _, err := rig.deps.registry.SetRole(session, "test-machine", other, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole(session, "test-machine", other, false); err != nil {
 			t.Fatalf("write the claim of %s naming %s: %v", other, session, err)
 		}
 		publishRole := func(role string) {
@@ -495,7 +501,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		const session, infraRole = "ses_scope_late_claim", "legion-infra-infra-8-reviewer"
 		client, _ := registerScopeSession(t, rig, session, "notifications.dispatch.issue."+scopeProject+".>")
 		relay := watchRelay(t, rig, session)
-		if _, err := rig.deps.registry.SetRole(session, "shared-listener", infraRole, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole(session, "shared-listener", infraRole, false); err != nil {
 			t.Fatalf("write the claim of %s naming %s: %v", infraRole, session, err)
 		}
 		testwait.Eventually(t, "the role claim copy to name the claim", func() bool {
@@ -603,7 +609,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// Both claims are written to the role bucket as a forged record would be: the edge
 		// refuses the claim of the other project's role itself (edgeRoleRefusal).
 		for _, role := range []string{otherRole, ownRole} {
-			if _, err := rig.deps.registry.SetRole(session, "test-machine", role, false); err != nil {
+			if _, _, err := rig.deps.registry.SetRole(session, "test-machine", role, false); err != nil {
 				t.Fatalf("write the claim of %s naming %s: %v", role, session, err)
 			}
 		}

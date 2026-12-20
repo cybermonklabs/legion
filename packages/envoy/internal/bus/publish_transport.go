@@ -5,7 +5,6 @@ package bus
 
 import (
 	"context"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,12 +70,12 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 	c.subjectsRereadMu.Lock()
 	reading := c.subjectsRereading
 	switch {
-	case reading != nil && time.Since(c.subjectsRereadStarted) < c.subjectsRereadWait():
+	case reading != nil && c.rereadClock().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
 		c.subjectsRereadMu.Unlock()
 		return
 	case reading == nil:
 		conn := c.ConnectedConn()
-		if conn == nil || time.Since(c.subjectsRereadAt) < streamSubjectsRereadGap {
+		if conn == nil || c.rereadClock().Now().Sub(c.subjectsRereadAt) < streamSubjectsRereadGap {
 			c.subjectsRereadMu.Unlock()
 			return
 		}
@@ -115,11 +114,11 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // has no acknowledgement, so it answers the zero StoredAck beside PublishCoreContext's error. The
 // listener's send route publishes through PublishAckWithinKeptFor, this publish with the keep
 // headers: its sender limit charges nothing for a copy the stream already held, and one for a
-// copy this call may have stored (cmd/listener's senderCharge.published). It is the transport's
-// judgement (PublishTakesJetStream) followed by the publish on the transport it chose
-// (publishAckOn, through PublishAckWithinKeptFor).
+// copy this call may have stored (cmd/listener's senderCharge.published). It judges the transport
+// (PublishTakesJetStream) and then publishes on it (publishAckOn, through
+// PublishAckWithinKeptFor).
 //
-// The path is publishPathOf's, the one the other five publish functions take through this one. A
+// The path is publishPathOf's, shared by the other publish functions. A
 // topic this build stores goes through JetStream while the deployed stream captures it and is
 // never sent over core NATS: while the deployed stream does not capture it, as a read of its
 // subjects that started after this call confirms, this returns the zero StoredAck and an error
@@ -155,14 +154,9 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
+// publishAckOn publishes on the caller's chosen transport without judging it again, with header
+// on the stored path.
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
-	if observer := publishObserver(ctx); observer != nil {
-		transport := TransportCore
-		if jetStream {
-			transport = TransportJetStream
-		}
-		observer(PublishObservation{EventID: item.EventID, Subject: item.Topic, Transport: transport})
-	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}

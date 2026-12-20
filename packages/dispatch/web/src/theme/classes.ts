@@ -504,8 +504,8 @@ export const PROGRESS_TRACK = SURFACE_MUTED_STRONG;
 export const PROGRESS_FILL = SUCCESS_TEXT;
 export const PROGRESS_FILL_DONE = THEME_COLORS["success-strong"];
 /** The hatched (dashed) outline every row wears while the model is not to be trusted — the last
- * import failed or the source has not been checked for two ticker intervals — paired with
- * `border-dashed`; a boundary against the row's card. */
+ * import failed or the source has not been checked for an hour and two importer passes — paired
+ * with `border-dashed`; a boundary against the row's card. */
 export const TRUST_WARNING_BORDER = THEME_COLORS["warning-line"];
 
 export const progressTrack = "bg-surface-muted-strong";

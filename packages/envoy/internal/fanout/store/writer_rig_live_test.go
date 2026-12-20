@@ -40,7 +40,7 @@ func (w *world) nonceKeys(t *testing.T, partition uint32) map[string]listenerwir
 	prefix := stateSubject(store.NonceKey(partition, ""))
 	out := map[string]listenerwire.FanoutNonce{}
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stateStream, prefix+">", next)
+		msg, err := w.ops.Leader(stateStream).NextBySubject(testnats.Context(t), stateStream, prefix+">", next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -178,6 +178,14 @@ func newChangeID() string {
 	return fmt.Sprintf("%032x", headRevisions.Add(1))
 }
 
+// recordsOrigin is the stream identity of envoy_context_records each commit of the tests' heads
+// names as its origin (listenerwire.CatchupHeadIdentity), and watermarkMailboxes the identity of
+// ENVOY_MAILBOXES each registration's watermark names.
+const (
+	recordsOrigin      = "context-records-1"
+	watermarkMailboxes = "mailboxes-1"
+)
+
 // registrationOf is the commit of a registration of a context under testScope, accepting topics
 // and following them.
 func registrationOf(topics ...string) protocol.ContextRecord {
@@ -187,6 +195,7 @@ func registrationOf(topics ...string) protocol.ContextRecord {
 // registrationWith is registrationOf of a registration that activates transfer, nil for none.
 func registrationWith(transfer *listenerwire.CatchupHeadTransfer, topics ...string) protocol.ContextRecord {
 	id := newChangeID()
+	identity := listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}
 	touches := []listenerwire.CatchupHeadTouch{}
 	for _, d := range digestsOf(topics...) {
 		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
@@ -194,10 +203,10 @@ func registrationWith(transfer *listenerwire.CatchupHeadTransfer, topics ...stri
 	return headRecord(listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
 		Registration: listenerwire.CatchupHeadRegistration{
-			ID: id, Accepted: digestsOf(topics...), Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}, Transfer: transfer,
+			ID: id, Identity: identity, Accepted: digestsOf(topics...), Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: watermarkMailboxes, At: time.Now().UTC()}, Transfer: transfer,
 		},
 		Follows: digestsOf(topics...),
-		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:   1,
 	}, topics...)
 }
@@ -213,7 +222,7 @@ func followOf(rec protocol.ContextRecord, topics ...string) protocol.ContextReco
 		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
 	}
 	head.StatusBefore, head.Follows = head.Status, slices.Compact(followed)
-	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Kind: listenerwire.CatchupChangeFollow, Topics: touches}
+	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}, Kind: listenerwire.CatchupChangeFollow, Topics: touches}
 	return headRecord(head, topics...)
 }
 
@@ -221,7 +230,7 @@ func followOf(rec protocol.ContextRecord, topics ...string) protocol.ContextReco
 func retirementOf(rec protocol.ContextRecord) protocol.ContextRecord {
 	head := *rec.Head
 	head.StatusBefore, head.Status = head.Status, listenerwire.CatchupStatusRetired
-	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 	return headRecord(head)
 }
 
@@ -333,7 +342,7 @@ func markerIDOf(t *testing.T, m native.FanoutMarker) string {
 // none there.
 func (w *world) messageAt(t *testing.T, stream string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	msg, err := w.leader.NextBySubject(testnats.Context(t), stream, ">", seq)
+	msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, ">", seq)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil
 	}
@@ -351,7 +360,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -441,7 +450,7 @@ func (w *world) roleCopy(t *testing.T, role jetstream.JetStream, msgID string) u
 // where identity is "", as the operator: a stand-in for the new identity a restore writes.
 func (w *world) setMailboxIdentity(t *testing.T, identity string) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), native.MailboxStream)
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}
@@ -456,7 +465,7 @@ func (w *world) setMailboxIdentity(t *testing.T, identity string) {
 		metadata[bus.StreamIDMetadataKey] = identity
 	}
 	cfg.Metadata = metadata
-	if _, err := w.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+	if _, err := w.ops.JetStream(cfg.Name).UpdateStream(testnats.Context(t), cfg); err != nil {
 		t.Fatalf("set %s's identity to %q: %v", native.MailboxStream, identity, err)
 	}
 	if got := w.streamID(t, native.MailboxStream); got != identity {
@@ -478,13 +487,13 @@ func (w *world) restoreWithIdentity(t *testing.T, stream, identity string) {
 	cfg := *row.Stream
 	cfg.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
 	row.Stream = &cfg
-	if err := w.operator.DeleteStream(testnats.Context(t), stream); err != nil {
+	if err := w.ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s: %v", stream, err)
 	}
-	if _, err := reconcile.Apply(testnats.Context(t), w.operatorConn, []topology.Store{row}, reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(testnats.Context(t), w.ops.Conn(stream), []topology.Store{row}, reconcile.FixedNames); err != nil {
 		t.Fatalf("make %s again: %v", stream, err)
 	}
-	legacy, err := w.operatorConn.JetStream(testnats.MaxWait(t))
+	legacy, err := w.ops.Conn(stream).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

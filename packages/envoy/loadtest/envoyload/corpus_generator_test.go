@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +21,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -68,7 +66,9 @@ func readGeneratorTestLines(t *testing.T, dir string) []generatorTestLine {
 	return lines
 }
 
-// copyGeneratorTestCorpus copies the committed corpus into a directory of the test's own.
+// copyGeneratorTestCorpus copies the committed corpus into a directory of the test's own. A test
+// that replays the corpus reads a copy: Bazel's runfiles hold each committed file as a symlink out
+// of the directory, which the replay's os.Root refuses.
 func copyGeneratorTestCorpus(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -243,11 +243,9 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 	githubSecret, slackSecret := "run-github-secret", "run-slack-secret"
 	sink := &replayTestSink{}
 	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
-	registry := metrics.New()
-	series := webhook.WithSeries(webhook.NewSeries(registry))
 	mux := http.NewServeMux()
-	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget, series))
-	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget, series))
+	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget))
+	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget))
 	type received struct {
 		path    string
 		headers http.Header
@@ -263,15 +261,16 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		mu.Lock()
+		number := len(requests)
 		requests = append(requests, received{r.URL.Path, r.Header.Clone(), body})
 		mu.Unlock()
-		mux.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), replayTestRequestKey{}, number)))
 	}))
 	defer server.Close()
 
 	// One delivery a second for as many seconds as there are lines sends each line once.
 	clock := &replayTestClock{now: time.Now().UTC()}
-	result, err := ReplayCorpus(context.Background(), generatorTestCorpus, ReplayConfig{
+	result, err := ReplayCorpus(context.Background(), copyGeneratorTestCorpus(t), ReplayConfig{
 		BaseURL: server.URL, GitHubSecret: githubSecret, SlackSecret: slackSecret,
 		RatePerSec: float64(len(lines)), Duration: time.Second, Seed: 1, Client: server.Client(),
 		Now: clock.Now, Sleep: clock.Sleep,
@@ -303,7 +302,8 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 		replaced[http.CanonicalHeaderKey(header)] = true
 	}
 	taken := make([]bool, len(got))
-	for _, line := range lines {
+	requestOf := make([]int, len(lines))
+	for i, line := range lines {
 		body, err := os.ReadFile(filepath.Join(generatorTestCorpus, filepath.FromSlash(line.Body)))
 		if err != nil {
 			t.Fatal(err)
@@ -323,6 +323,7 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 			t.Fatalf("delivery %d (%s %s %s): no request on %s carried %s byte for byte", line.Delivery, line.Route, line.Event, line.Action, route, line.Body)
 		}
 		taken[match] = true
+		requestOf[i] = match
 		request := got[match]
 		for key, value := range line.Headers {
 			if replaced[http.CanonicalHeaderKey(key)] {
@@ -341,6 +342,17 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 			if id := request.headers.Get("X-GitHub-Delivery"); id == line.Headers["X-GitHub-Delivery"] || !deliveryIDs[id] {
 				t.Errorf("delivery %d: X-GitHub-Delivery %q is not a new id the replay recorded (the line's is %q)", line.Delivery, id, line.Headers["X-GitHub-Delivery"])
 			}
+			envelopes, observations := sink.handled(match)
+			for _, envelope := range envelopes {
+				if envelope.Source != "github" || envelope.SourceEventID != request.headers.Get("X-GitHub-Delivery") {
+					t.Errorf("delivery %d: the handler published %s %q for it, want github under the X-GitHub-Delivery it was sent", line.Delivery, envelope.Source, envelope.SourceEventID)
+				}
+			}
+			// The handler records a check event's observations in place of publishing it.
+			if len(observations) > 0 && (len(envelopes) > 0 || (line.Event != "check_run" && line.Event != "check_suite")) {
+				t.Errorf("delivery %d (%s %s): the handler recorded %d CI observations and published %d envelopes, want observations of a check event alone",
+					line.Delivery, line.Event, line.Action, len(observations), len(envelopes))
+			}
 		case "slack":
 			timestamp, signature := request.headers.Get("X-Slack-Request-Timestamp"), request.headers.Get("X-Slack-Signature")
 			atSend := false
@@ -356,60 +368,39 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 			if !atSend {
 				t.Errorf("delivery %d: Slack timestamp %q and signature %q are not the run's secret's at a send time", line.Delivery, timestamp, signature)
 			}
+			var event struct {
+				EventID string `json:"event_id"`
+			}
+			if err := json.Unmarshal(body, &event); err != nil {
+				t.Fatalf("delivery %d: %s: %v", line.Delivery, line.Body, err)
+			}
+			// A Slack subject ends in the listener's kind of the event (contracts.SlackKind), which is
+			// the line's event label.
+			envelopes, _ := sink.handled(match)
+			for _, envelope := range envelopes {
+				if envelope.Source != "slack" || envelope.SourceEventID != event.EventID || !strings.HasSuffix(envelope.Topic, "."+line.Event) {
+					t.Errorf("delivery %d: the handler published %s %q on %s, want slack %q on a subject of kind %q",
+						line.Delivery, envelope.Source, envelope.SourceEventID, envelope.Topic, event.EventID, line.Event)
+				}
+			}
 		}
 	}
 
-	// envoy_webhook_deliveries_total as the handlers serve it: each series they counted in, by the
-	// labels they read and the result they came to. A GitHub delivery's hook is its
-	// X-GitHub-Hook-ID, which the replay sends as its line gives it; a Slack delivery's is none.
-	exp, err := parseExposition(registry.Text("envoy_webhook_deliveries_total"))
-	if err != nil {
-		t.Fatalf("the handlers' metrics: %v", err)
-	}
-	type handled struct{ route, event, action, hook, result string }
-	counts := map[handled]int{}
-	for _, s := range exp.samples {
-		if s.value > 0 {
-			counts[handled{s.labels["route"], s.labels["event"], s.labels["action"], s.labels["hook"], s.labels["result"]}] += int(s.value)
-		}
-	}
-	want := map[handled]int{}
-	for _, line := range lines {
-		hook := "none"
-		if line.Route == "github" {
-			hook = line.Headers["X-GitHub-Hook-ID"]
-		}
-		want[handled{route: line.Route, event: line.Event, action: line.Action, hook: hook}]++
-	}
-	labelled, byResult := map[handled]int{}, map[string]int{}
-	for key, n := range counts {
-		byResult[key.result] += n
-		key.result = ""
-		labelled[key] += n
-	}
-	if !maps.Equal(labelled, want) {
-		t.Errorf("the handlers counted deliveries by route, event, action and hook as %v, and the lines give %v", labelled, want)
-	}
-	if published, checks := sink.published.Load(), sink.checks.Load(); published < int64(byResult["published"]) || checks < int64(byResult["ci_recorded"]) {
-		t.Errorf("the handlers counted %d deliveries published and %d recorded as CI, and the publisher took %d envelopes and the CI record %d observations",
-			byResult["published"], byResult["ci_recorded"], published, checks)
-	}
 	// The captured mix brings a push, which carries no action, a Slack message and a Slack
 	// mention: the reduction keeps a line of each, and the real handlers publish each one.
-	for _, pair := range []handled{
-		{route: "github", event: "push", action: "none"},
-		{route: "slack", event: "message", action: "none"},
-		{route: "slack", event: "mention", action: "none"},
+	for _, pair := range []struct{ route, event, action string }{
+		{"github", "push", "none"},
+		{"slack", "message", "none"},
+		{"slack", "mention", "none"},
 	} {
 		lined, published := 0, 0
-		for key, n := range want {
-			if key.route == pair.route && key.event == pair.event && key.action == pair.action {
-				lined += n
+		for i, line := range lines {
+			if line.Route != pair.route || line.Event != pair.event || line.Action != pair.action {
+				continue
 			}
-		}
-		for key, n := range counts {
-			if key.route == pair.route && key.event == pair.event && key.action == pair.action && key.result == "published" {
-				published += n
+			lined++
+			if envelopes, _ := sink.handled(requestOf[i]); len(envelopes) > 0 {
+				published++
 			}
 		}
 		if lined == 0 || published != lined {
@@ -611,7 +602,7 @@ func TestTheReplayAndReduceTakeOnlyTheGeneratorsDeliveriesAtTheMix(t *testing.T)
 		defer mu.Unlock()
 		return result, bodies
 	}
-	plain, _ := replay(generatorTestCorpus)
+	plain, _ := replay(copyGeneratorTestCorpus(t))
 	result, sent := replay(dir)
 	if result.Sent != sends || len(sent) != sends || plain.Sent != sends {
 		t.Fatalf("sent %d in %d requests, and %d without the supplement; want %d each", result.Sent, len(sent), plain.Sent, sends)

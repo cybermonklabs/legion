@@ -2,12 +2,13 @@ package intake
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // What the progress signal makes silent, for whoever reads the daemon's log.
@@ -15,7 +16,9 @@ import (
 // It removes a false positive: a slow fact's repeated preparation work. A fact that outlived its
 // AckWait was delivered again and prepared again — a Dispatch read, a GitHub read, another wait on
 // the fact lock — before ApplyFact found it already processed, and that repeated work read in the
-// log as trouble when the fact was only slow.
+// log as trouble when the fact was only slow. A copy of the fact on another message, such as the
+// second of the two Dispatch publishes of each issue event, is dropped before its preparation
+// once the store holds the fact as applied (consumerRun.appliedCopy in copies.go).
 //
 // It also quiets a true failure. A wedged handler does not show as that repeated preparation
 // while it holds, and does not raise the delivered count in the consumer-lag warning
@@ -53,10 +56,7 @@ import (
 // first report was 403.7 ms, which is 6.06 times the period, and the 99th percentile of that
 // interval was 276.8 ms.
 //
-// jetstream.ErrMsgAlreadyAckd ends the keeper with no line at all. nats.go never marks a message
-// acknowledged for a progress signal (nats.go v1.55.0's jetstream/message.go:411-464
-// `(*jetStreamMsg).ackReply`, which sends a progress signal without setting ackd; other
-// acknowledgement types set it), so that error can only mean the handler has already ended the message, which is the moment the keeper has nothing left to do.
+// The NATS acknowledgement policy's Gone class ends the keeper with no line at all.
 //
 // Every other error is tolerated and logged once per message, at debug. The signal is a
 // fire-and-forget publish (the same ackReply, which publishes rather than requests for a caller
@@ -88,7 +88,7 @@ func keepInProgress(ctx context.Context, message jetstream.Msg, every time.Durat
 				err := message.InProgress()
 				switch {
 				case err == nil:
-				case errors.Is(err, jetstream.ErrMsgAlreadyAckd):
+				case fault.NATS(fault.NATSAckProgress, err).Class == fault.Gone:
 					return
 				case !logged:
 					logged = true

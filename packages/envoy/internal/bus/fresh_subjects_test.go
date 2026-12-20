@@ -76,7 +76,7 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
 		t.Fatalf("subscribe to the count's marker %s: %v", marker, err)
 	}
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher's subscriptions: %v", err)
 	}
 	return func() int {
@@ -94,7 +94,7 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 			t.Fatalf("count the reads: %v", err)
 		}
 		for range pending {
-			if _, err := reads.NextMsg(time.Second); err != nil {
+			if _, err := reads.NextMsgWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("take a counted read: %v", err)
 			}
 		}
@@ -619,7 +619,7 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 		}
 		r = client.deployedSubjects.Load()
 	}}
-	if err := client.ensureStream(t.Context(), interleaved, consumerNamesOn(client, conn), capsAnUnsetStream, atStart); err != nil {
+	if err := client.ensureStream(t.Context(), interleaved, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
 	}
 	if r == nil {

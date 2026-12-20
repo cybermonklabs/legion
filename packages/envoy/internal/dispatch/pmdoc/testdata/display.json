@@ -608,6 +608,112 @@
     }
   },
   {
+    "name": "editor-frames-plan_role",
+    "markdown": ":::plan_role{#p-frames type=\"testing\" model=\"frames-model\"}\nEdit the plan_role body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_role",
+          "attrs": {
+            "blockId": "p-frames",
+            "model": "frames-model",
+            "type": "testing"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the plan_role body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_role",
+          "attrs": {
+            "blockId": "p-frames",
+            "model": "frames-model",
+            "type": "testing"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the plan_role body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "emails-after-a-link-address",
     "markdown": "Mail [w](dispatch://ACME-1)me@example.com, or \\[w](dispatch://ACME-1)me@example.com, now.\n",
     "latest": {

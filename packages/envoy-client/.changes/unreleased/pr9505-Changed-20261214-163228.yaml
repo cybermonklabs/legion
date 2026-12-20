@@ -1,0 +1,8 @@
+kind: Changed
+custom:
+  Issue: pr9505
+body: |-
+  `askgateSetting` resolves to `{ enabled: false }` for a missing file, a file with no `askgate`
+  section, and a section that does not parse; only `{"askgate":{"enabled":true}}` turns AskGate
+  on. An unreadable section's `error` now ends `AskGate stays off`. `askNudgeSetting` keeps its
+  default of on.

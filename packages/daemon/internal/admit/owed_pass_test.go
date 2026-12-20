@@ -28,8 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // owedTimer is the owed pass's timer as these tests see it (OwedPassTimer): every owed count and
@@ -87,7 +90,7 @@ func owedCounts(a *Admission) (owed, paid uint64) {
 	return owed, paid
 }
 
-// rewriteIssue is a handler that rewrites one recorded issue as it stands (record.Store.PutIssue),
+// rewriteIssue is a handler that rewrites one recorded issue as it stands (recordtest.WriteIssue),
 // which keeps the mark of a written record (record.RecordsWritten) for whatever fact it runs
 // beside, so each kind is applied as a fact that wrote a record admission reads.
 type rewriteIssue struct{ key string }
@@ -101,7 +104,7 @@ func (r rewriteIssue) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (inta
 	if stored == nil {
 		return intake.Result{}, fmt.Errorf("no record of %s to rewrite", r.key)
 	}
-	return intake.Result{}, records.PutIssue(ctx, tx, *stored)
+	return intake.Result{}, recordtest.WriteIssue(ctx, tx, records, *stored)
 }
 
 // rewritten is the issue rewriteIssue rewrites in these tests: done, so no pass reads it
@@ -226,6 +229,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
 		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
 		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
+		"MergeRead":      {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
 		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			seedWaiting(t, pool, inventoryRoot, "A")
@@ -256,11 +260,11 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			until, parent := fixedNow.Add(time.Hour), lingering
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				if err := records.PutIssue(context.Background(), tx, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
 					t.Fatalf("seed the lingering root: %v", err)
 				}
-				if err := records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Tree: lingering, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "Z",
 					LastDispatchSeq: 1}); err != nil {
 					t.Fatalf("seed the handed child: %v", err)
@@ -287,20 +291,21 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.ForeignIssue{Key: "OTHER-1", Seq: 1, Status: "todo"},
 		intake.DispatchClaim{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
-		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.ChildAdoption{},
+		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchCheckState{}, intake.ChildAdoption{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
-		intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestMerged{},
+		intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMerged{},
 		intake.PullRequestClosed{}, intake.PullRequestDequeued{}, intake.MergeQueueReadDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{},
-		intake.MergeRead{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
+		intake.MergeUnread{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
 		intake.PullRequestBranchReadDone{},
 		intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
+		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
 		intake.ClaimLaunched{},
 		intake.GateRequestFound{}, intake.LingerExpired{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
-		intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.DefectReport{}, intake.DefectWithdrawal{},
+		intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.DefectReport{}, intake.DefectWithdrawal{}, intake.KeptNotice{},
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}
@@ -889,7 +894,7 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 			}
 			rollback := fmt.Errorf("roll back the listing")
 			run := func(abort bool) error {
-				return store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
 					if err := intake.SerializeFacts(ctx, tx); err != nil {
 						return err
 					}

@@ -236,7 +236,7 @@ func TestARoleIsFoundByEitherFormOfItsName(t *testing.T) {
 			if err := sessions.Put(tc.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register the holder: %v", err)
 			}
-			if _, err := registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
+			if _, _, err := registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 				t.Fatalf("claim %s: %v", tc.role, err)
 			}
 			startStandIn(t, uri, tc.holder)
@@ -300,7 +300,7 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the holder: %v", err)
 	}
-	if _, err := counting.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := counting.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s: %v", role, err)
 	}
 	startStandIn(t, testnats.URL(t), holder)
@@ -453,7 +453,7 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	}
 	deps := *rig.deps
 	deps.registry = counting
-	if _, finding := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, 0); finding != registeredTargetBuilt {
+	if _, finding, _ := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, 0); finding != registeredTargetBuilt {
 		t.Fatalf("the repair's target = %v, want it built", finding)
 	}
 	if got := counter.counted(); !slices.Equal(got, []string{"interest", "interest"}) {

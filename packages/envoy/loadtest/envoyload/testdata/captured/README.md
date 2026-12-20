@@ -1,7 +1,7 @@
 # Captured real-system fixtures (Side A)
 
 These fixtures were captured by `loadtest/envoyload/spike.sh` in external Kubernetes Jobs on the build farm (`computeClass: build-nosandbox-c4d`, native Linux container runtime with cgroup v2) and scrubbed with `go run ./loadtest envoy-capture scrub` against a private rules file held outside the repository.
-The `manager/` records come from the submitter, outside the pod, and the `evaluator-*` files from a later run ("Later evaluator captures").
+The `manager/` records come from the submitter, outside the pod, the `evaluator-*` files from a later run ("Later evaluator captures"), and `reads/` from a harness run ("A harness consumer page").
 Private deployment names (bucket, cluster, node prefix, label domain, private registry host, issue key, and operator login) are replaced with numbered placeholders (`bucket-1`, `domain-1`, `host-1.example`, `identity-*`) recorded in `scrub-manifest.json`.
 Wire captures (`*.wire`, `*.wire.gz`) and compressed profiles (`*.pb.gz`) are kept byte-exact (`audit/audit-advisories.wire.gz` is a lossless gzip of the 5,784,634-byte `audit-advisories.wire` capture, raw SHA-256 `1996ccf932877e8f7d2ab8091fc9ceea771965ac35521750dc0ea66092fd5315`, so every committed file stays under jj's 1 MiB snapshot limit).
 
@@ -96,6 +96,14 @@ They are raw `/metrics` answers and frame transcripts of a later capture run (`c
 | `head_count_at_send` | `evaluator-head-count-at-send-before.metrics`, `evaluator-head-count-at-send.metrics` and `evaluator-head-count-at-send-transcript.json` (port `18302`, the same commit's listener) |
 
 `TestTheCountAtSendFaultHasIndependentEvidence` reads these files and checks that the manifest names them.
+
+## A harness consumer page
+
+`reads/013611-cluster-consumer-list-offset-0.json` is one `CONSUMER.LIST` reply, at offset 0, that the harness's consumer sampler stored unchanged on a three-server cluster.
+It is the object `reads/013611-cluster-consumer-list-offset-0.json` under the results prefix of run `h-v-events-count-261213-171147-3fcc`, attempt `a7d901c4-e80f-433f-b069-0cc85bf9a1fb`, copied byte for byte: 330,042 bytes, SHA-256 `45ae0e1266204498fabf0d72a49f0b35ff5ed2422f30fd03f8ab5bc0a9e2eb06`.
+It names no private value, so it was not scrubbed.
+It holds 254 consumer infos of a total of 2,140, and two names in `missing` that the server's four-second gather left unanswered.
+`TestConsumerPagingAtScaleOne2169` replays it.
 
 ## A substitution after the scrub
 

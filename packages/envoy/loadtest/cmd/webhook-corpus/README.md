@@ -203,7 +203,7 @@ An excluded pair is held to the same labels, except that an excluded Slack event
 `recordedName`, `schemaPath` and `hasUpstreamSchema` read the action `none` as the event's payload and schema with no action: `push.json` and `push/event.schema.json`.
 
 The generator's Slack rule, app_mention to `mention` and every other event to `message` (`slackKind` in `slack.go`), follows the listener classification pinned at [`packages/envoy/internal/contracts/normalize.go` at `da67df11d1d53b299ca696c978749a0efdb5b539`](https://github.com/cybermonklabs/legion/blob/da67df11d1d53b299ca696c978749a0efdb5b539/packages/envoy/internal/contracts/normalize.go).
-`packages/envoy/internal/contracts/normalize.go` holds the rule as the unexported `slackKind`; the generator keeps a local copy for its ordered JSON representation.
+`packages/envoy/internal/contracts/normalize.go` holds the rule as `contracts.SlackKind`; the generator keeps a local copy for its ordered JSON representation.
 
 ## Derived payloads
 

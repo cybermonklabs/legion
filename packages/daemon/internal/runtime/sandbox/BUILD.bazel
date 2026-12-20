@@ -1,10 +1,12 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 go_library(
     name = "sandbox",
     srcs = [
         "addresses.go",
         "busy.go",
+        "claude_plugins.go",
         "cleanup.go",
         "clients.go",
         "drift.go",
@@ -22,6 +24,7 @@ go_library(
         "observe.go",
         "operatorpod.go",
         "plugins.go",
+        "podcontract.go",
         "podimage.go",
         "podkind.go",
         "probe.go",
@@ -43,12 +46,14 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/promptrefs",
         "//packages/daemon/internal/redact",
@@ -60,12 +65,10 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
-        "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/equality",
-        "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/meta",
         "@io_k8s_apimachinery//pkg/api/resource",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
@@ -98,6 +101,7 @@ go_test(
         "boundary_test.go",
         "busy_test.go",
         "claims_reads_test.go",
+        "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
@@ -132,6 +136,7 @@ go_test(
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
+        "launch_failing_cache_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
         "launcher_rebind_test.go",
@@ -182,7 +187,9 @@ go_test(
         "out_of_memory_test.go",
         "overlay_holding_test.go",
         "plain_cause_test.go",
+        "plan_inventory_test.go",
         "plan_read_test.go",
+        "plan_role_app_test.go",
         "plugins_test.go",
         "pod_end_boot_test.go",
         "pod_end_reading_test.go",
@@ -222,6 +229,8 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    # After its tests pass, the memory-guard-kill-retry proof over this run's test.xml (check).
+    check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
@@ -229,7 +238,12 @@ go_test(
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon:legion_go_srcs",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":sandbox"],
+    env_inherit = [
+        "LEGION_TEST_OMP",
+        "LEGION_TEST_UV",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -240,12 +254,14 @@ go_test(
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
@@ -255,6 +271,7 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/promptrefs",
@@ -277,6 +294,7 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
@@ -312,4 +330,15 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
+)
+
+# The check sandbox_test runs after its tests pass (its `check`, bazel/go/defs.bzl): the
+# memory-guard-kill-retry proof, over the test's own test.xml. memory-guard-kill-retry.json
+# declares its required cases, which cover a memory guard's kill that its receiver refuses: tried
+# again in order while the launcher's other frames are served, dropped when no receiver can take
+# it, and logged lost after 24 hours or at a daemon stop.
+# keep
+required_cases_check(
+    name = "memory_guard_kill_retry_check",
+    cases = "memory-guard-kill-retry.json",
 )

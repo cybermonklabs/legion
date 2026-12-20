@@ -48,7 +48,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			ctx := context.Background()
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := bus.ConnectOwningStream([]string{uri})
@@ -65,7 +65,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			}
 			durable := bus.ListenerDurable("marker-gate-" + id.New())
 			handler := func(msg *natsgo.Msg) { _ = msg.Ack() }
-			sub, err := startListenerSubscription(client, durable, handler, nil)
+			sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 			if err != nil {
 				t.Fatalf("the start's bind after the marker read: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 
 			var refusedUnread bool
 			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-				sub, err := startListenerSubscription(client, durable, handler, nil)
+				sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 				refusedUnread = refusedUnread || errors.Is(err, bus.ErrMarkerUnread)
 				if err == nil {
 					_ = sub.Unsubscribe()
@@ -132,13 +132,13 @@ func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 	t.Parallel()
 	delivery := &sessionDelivery{logger: logging.NewWithWriter("test", io.Discard), now: time.Now}
 	refusal := delivery.refused("ses_gated", fmt.Errorf("bus: create: %w", bus.ErrMarkerUnread))
-	if refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError ||
+	if refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonConsumerError ||
 		!strings.Contains(refusal.Error, consumernames.SentinelKey) || !strings.Contains(refusal.Error, consumernames.SessionBucket) {
-		t.Fatalf("the gate's refusal = %d %s %q; want 503 %s naming %s of %s", refusal.status, refusal.Reason, refusal.Error, refusedConsumerError, consumernames.SentinelKey, consumernames.SessionBucket)
+		t.Fatalf("the gate's refusal = %d %s %q; want 503 %s naming %s of %s", refusal.status, refusal.Reason, refusal.Error, deliveryReasonConsumerError, consumernames.SentinelKey, consumernames.SessionBucket)
 	}
 	control := delivery.refused("ses_gated", errors.New("bus: create: the server did not answer"))
-	if control.Reason != refusedConsumerError || strings.Contains(control.Error, consumernames.SentinelKey) {
-		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, refusedConsumerError)
+	if control.Reason != deliveryReasonConsumerError || strings.Contains(control.Error, consumernames.SentinelKey) {
+		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, deliveryReasonConsumerError)
 	}
 }
 
@@ -150,7 +150,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		_, err := store.State(context.Background())
@@ -181,7 +181,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 	state, err := store.State(ctx)
 	if err != nil {
 		t.Fatal(err)

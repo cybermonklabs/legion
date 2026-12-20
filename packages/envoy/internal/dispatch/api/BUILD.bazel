@@ -1,6 +1,6 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS")  # keep
+load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
 go_library(
     name = "api",
@@ -13,6 +13,7 @@ go_library(
         "agents.go",
         "agents_known.go",
         "anchors.go",
+        "answer_agreements.go",
         "answers.go",
         "api_version.go",
         "approval_gate.go",
@@ -36,19 +37,26 @@ go_library(
         "ask_transitions.go",
         "asks.go",
         "authorities_v2.go",
+        "batch_settings.go",
         "block_containers.go",
+        "block_cut_hook.go",
         "block_footnotes.go",
         "block_links.go",
         "body_drain.go",
         "broadcasts.go",
         "broker_token.go",
+        "check_states.go",
+        "check_states_ci.go",
         "ci_reconcile_passes.go",
+        "ci_verification.go",
         "cli_metadata.go",
         "comment_actions.go",
         "comment_body.go",
         "comment_create.go",
         "comment_delete.go",
         "comment_delivery.go",
+        "comment_list_rows.go",
+        "comment_list_warm.go",
         "comment_mention_claims.go",
         "comment_mention_held.go",
         "comment_mention_sender.go",
@@ -57,6 +65,7 @@ go_library(
         "conditional_reads.go",
         "constraint_routes.go",
         "coverage.go",
+        "covered_repositories.go",
         "credential_requests.go",
         "dashboard_builds.go",
         "decision_entries.go",
@@ -72,11 +81,14 @@ go_library(
         "delivery_live_hub_worker.go",
         "delivery_measures.go",
         "delivery_pipeline.go",
+        "delivery_rank_cutover.go",
         "delivery_session_groups.go",
         "delivery_sweep.go",
+        "design_gate_changes.go",
         "display_trees.go",
         "doc.go",
         "document_as_of.go",
+        "document_project.go",
         "document_test_hooks.go",
         "duplicates.go",
         "embedding_project_key_fill.go",
@@ -90,12 +102,18 @@ go_library(
         "fill_record_read.go",
         "forward_merges.go",
         "gate_results.go",
+        "github_account.go",
         "github_app_installation.go",
+        "github_snippet.go",
+        "github_snippet_authority.go",
+        "github_snippet_eviction.go",
+        "github_test_hooks.go",
         "going.go",
         "going_catalogue.go",
         "going_items.go",
         "going_routes.go",
         "going_run_header.go",
+        "graph_excerpt_comments.go",
         "graph_reader.go",
         "handler_errors.go",
         "handoff_bodies.go",
@@ -103,6 +121,7 @@ go_library(
         "history_filters.go",
         "id_prefix.go",
         "inbox.go",
+        "inbox_counts.go",
         "inbox_dismiss.go",
         "inbox_dismiss_handlers.go",
         "inbox_queries.go",
@@ -121,11 +140,14 @@ go_library(
         "issue_design_gates.go",
         "issue_due_date.go",
         "issue_event_fields.go",
+        "issue_list_rank.go",
+        "issue_list_route_status.go",
         "issue_map.go",
         "issue_map_layout.go",
         "issue_page.go",
         "issue_parent.go",
         "issue_patch.go",
+        "issue_patch_rank.go",
         "issue_queries.go",
         "issue_rank.go",
         "issue_references.go",
@@ -143,6 +165,8 @@ go_library(
         "legion_board_json.go",
         "legion_issue.go",
         "legion_observations.go",
+        "legion_outage.go",
+        "legion_outage_close.go",
         "lens_read.go",
         "limits.go",
         "line_feeds.go",
@@ -154,14 +178,22 @@ go_library(
         "live_subscriptions.go",
         "maintenance.go",
         "markdown_round_trip.go",
+        "meaning_vectors_fill.go",
+        "meaning_vectors_indexes.go",
         "merge_bot.go",
         "merge_bot_groups.go",
+        "merge_bot_journal.go",
         "merge_bot_shadow.go",
+        "merge_bot_staging.go",
+        "merge_bot_tell.go",
+        "merge_bot_tree_checks.go",
+        "merge_window_decisions.go",
         "merge_window_tail.go",
         "message_corrections.go",
         "message_delivery.go",
         "message_queue_publish.go",
         "messages.go",
+        "metrics_github.go",
         "mounted_paths.go",
         "near_copy_checks.go",
         "new_issue_settings.go",
@@ -193,14 +225,17 @@ go_library(
         "project_default_repository.go",
         "project_gated_steps.go",
         "project_proven_sessions.go",
+        "project_repositories.go",
         "project_scope.go",
         "projects.go",
         "put_unchanged_v2.go",
         "question_map_etag.go",
         "read_classes.go",
+        "read_shape.go",
         "reader_words.go",
         "reasoning_routes.go",
         "reasoning_write.go",
+        "reference_reads.go",
         "reference_targets.go",
         "references.go",
         "references_budget.go",
@@ -270,6 +305,7 @@ go_library(
         "route_api_v1_artifacts_{id}_versions_{number}+get.go",
         "route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
         "route_api_v1_artifacts_{id}_~test_ask-attributes+get.go",
+        "route_api_v1_artifacts_{id}_~test_block-cut+post.go",
         "route_api_v1_artifacts_{id}_~test_emptied-task+post.go",
         "route_api_v1_artifacts_{id}_~test_hold-persistence+post.go",
         "route_api_v1_artifacts_{id}_~test_live-write-pauses_{point}+delete.go",
@@ -278,11 +314,15 @@ go_library(
         "route_api_v1_artifacts_{id}_~test_newer-content+post.go",
         "route_api_v1_artifacts_{id}_~test_outside-schema+post.go",
         "route_api_v1_artifacts_{id}_~test_room-counters+get.go",
+        "route_api_v1_artifacts_{id}_~test_stored-version+post.go",
+        "route_api_v1_artifacts_{id}_~test_yjs-state+get.go",
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
+        "route_api_v1_artifacts_~test_schema-recheck+post.go",
         "route_api_v1_asks_open+get.go",
         "route_api_v1_asks_{id}+get.go",
         "route_api_v1_asks_{id}+patch.go",
+        "route_api_v1_asks_{id}_agreement+put.go",
         "route_api_v1_asks_{id}_answer+post.go",
         "route_api_v1_asks_{id}_asked-of+put.go",
         "route_api_v1_asks_{id}_decline+post.go",
@@ -325,6 +365,8 @@ go_library(
         "route_api_v1_deploys+post.go",
         "route_api_v1_events_log+get.go",
         "route_api_v1_github_app-installation_{owner}_{repo}+get.go",
+        "route_api_v1_github_~test_age+post.go",
+        "route_api_v1_github_~test_authority+get.go",
         "route_api_v1_going_capability+get.go",
         "route_api_v1_going_catalogue+get.go",
         "route_api_v1_going_requests+post.go",
@@ -388,6 +430,10 @@ go_library(
         "route_api_v1_issues_{key}_subscribers+get.go",
         "route_api_v1_issues_{key}_subscribers_{session_id}+delete.go",
         "route_api_v1_issues_{key}_summary+get.go",
+        "route_api_v1_issues_{key}_~test_ask-repair+post.go",
+        "route_api_v1_issues_~test_task-progress-worker+get.go",
+        "route_api_v1_issues_~test_task-progress-worker_pause+delete.go",
+        "route_api_v1_issues_~test_task-progress-worker_pause+put.go",
         "route_api_v1_lenses+get.go",
         "route_api_v1_limits+get.go",
         "route_api_v1_live_~test_disconnect+post.go",
@@ -402,6 +448,7 @@ go_library(
         "route_api_v1_me_agent-tokens_{id}+patch.go",
         "route_api_v1_me_agents_state+get.go",
         "route_api_v1_me_agents_{session_id}_state+put.go",
+        "route_api_v1_me_agreements+get.go",
         "route_api_v1_me_answers+get.go",
         "route_api_v1_me_asks_{id}_snooze+delete.go",
         "route_api_v1_me_asks_{id}_snooze+put.go",
@@ -486,7 +533,9 @@ go_library(
         "route_api_v1_whoami+get.go",
         "route_api_v1_writes_~test_slow+post.go",
         "route_api_v2+get.go",
+        "route_api_v2_access_projects_{key}_repositories+get.go",
         "route_api_v2_agents+get.go",
+        "route_api_v2_agents_states+get.go",
         "route_api_v2_agents_{session_id}_answers+get.go",
         "route_api_v2_agents_{session_id}_artifacts+get.go",
         "route_api_v2_agents_{session_id}_artifacts+post.go",
@@ -509,6 +558,7 @@ go_library(
         "route_api_v2_artifacts_{id}_plan-reviews+post.go",
         "route_api_v2_artifacts_{id}_rebuilds+post.go",
         "route_api_v2_artifacts_{id}_references+get.go",
+        "route_api_v2_artifacts_{id}_restores+post.go",
         "route_api_v2_artifacts_{id}_reviews+get.go",
         "route_api_v2_artifacts_{id}_reviews+post.go",
         "route_api_v2_artifacts_{id}_subscribers+get.go",
@@ -529,6 +579,7 @@ go_library(
         "route_api_v2_broadcasts+post.go",
         "route_api_v2_broadcasts_{id}+get.go",
         "route_api_v2_ci-reconcile-passes+get.go",
+        "route_api_v2_ci-verification+get.go",
         "route_api_v2_comments_{id}+delete.go",
         "route_api_v2_comments_{id}+get.go",
         "route_api_v2_comments_{id}+patch.go",
@@ -539,6 +590,7 @@ go_library(
         "route_api_v2_comments_{id}_followers+get.go",
         "route_api_v2_comments_{id}_replies+post.go",
         "route_api_v2_comments_{id}_state+put.go",
+        "route_api_v2_covered-repositories+get.go",
         "route_api_v2_credential-grants+get.go",
         "route_api_v2_credential-grants_{id}+delete.go",
         "route_api_v2_credential-requests+get.go",
@@ -546,12 +598,14 @@ go_library(
         "route_api_v2_dashboard-builds+get.go",
         "route_api_v2_definitions+post.go",
         "route_api_v2_definitions_{id}+get.go",
+        "route_api_v2_delivery-rank+post.go",
         "route_api_v2_delivery_measures+get.go",
         "route_api_v2_delivery_pipeline+get.go",
         "route_api_v2_delivery_timeline+get.go",
         "route_api_v2_deploy-runs_{id}+get.go",
         "route_api_v2_deploys+get.go",
         "route_api_v2_deploys+post.go",
+        "route_api_v2_design-gate-changes+get.go",
         "route_api_v2_events+get.go",
         "route_api_v2_events_pages+get.go",
         "route_api_v2_going-actions+get.go",
@@ -615,7 +669,11 @@ go_library(
         "route_api_v2_me_agent-tokens_{id}+delete.go",
         "route_api_v2_me_agent-tokens_{id}+patch.go",
         "route_api_v2_me_answers+get.go",
+        "route_api_v2_me_asks_by-session+get.go",
+        "route_api_v2_me_asks_waiting-count+get.go",
         "route_api_v2_me_definitions+get.go",
+        "route_api_v2_me_github-account+delete.go",
+        "route_api_v2_me_github-account+get.go",
         "route_api_v2_me_marks+get.go",
         "route_api_v2_me_marks+patch.go",
         "route_api_v2_me_marks_{kind}_{id}+get.go",
@@ -624,7 +682,11 @@ go_library(
         "route_api_v2_me_signins_{id}+delete.go",
         "route_api_v2_me_threads+get.go",
         "route_api_v2_merge-bot_groups+get.go",
+        "route_api_v2_merge-bot_journal+get.go",
         "route_api_v2_merge-bot_shadow+get.go",
+        "route_api_v2_merge-bot_staging+get.go",
+        "route_api_v2_merge-bot_tree-checks+get.go",
+        "route_api_v2_merge-window_decisions+get.go",
         "route_api_v2_messages_{id}+delete.go",
         "route_api_v2_messages_{id}+get.go",
         "route_api_v2_messages_{id}+patch.go",
@@ -650,10 +712,12 @@ go_library(
         "route_api_v2_projects_{key}_architecture-syncs+post.go",
         "route_api_v2_projects_{key}_artifacts+get.go",
         "route_api_v2_projects_{key}_artifacts+post.go",
+        "route_api_v2_projects_{key}_asks_waiting-count+get.go",
         "route_api_v2_projects_{key}_controller+get.go",
         "route_api_v2_projects_{key}_controller+put.go",
         "route_api_v2_projects_{key}_delivery-rank+post.go",
         "route_api_v2_projects_{key}_issues+get.go",
+        "route_api_v2_projects_{key}_legion-outages+post.go",
         "route_api_v2_projects_{key}_legion_board+get.go",
         "route_api_v2_projects_{key}_legion_daemon+delete.go",
         "route_api_v2_projects_{key}_legion_daemon+get.go",
@@ -662,16 +726,19 @@ go_library(
         "route_api_v2_projects_{key}_near-copy-checks+get.go",
         "route_api_v2_projects_{key}_plans+get.go",
         "route_api_v2_projects_{key}_related-searches+post.go",
+        "route_api_v2_reference-reads+get.go",
         "route_api_v2_reference-targets+get.go",
         "route_api_v2_references+get.go",
         "route_api_v2_related-check-stats+get.go",
         "route_api_v2_repositories_{owner}_{repo}_app-installation+get.go",
         "route_api_v2_repositories_{owner}_{repo}_forward-merge+get.go",
+        "route_api_v2_repositories_{owner}_{repo}_snippet+get.go",
         "route_api_v2_results_{id}_state+put.go",
         "route_api_v2_search-coverage+get.go",
         "route_api_v2_search-records+get.go",
         "route_api_v2_search-records_{id}_opened-hits+post.go",
         "route_api_v2_search-results+get.go",
+        "route_api_v2_server-processes+get.go",
         "route_api_v2_session-groups+post.go",
         "route_api_v2_session-groups_{id}+delete.go",
         "route_api_v2_session-groups_{id}+patch.go",
@@ -695,6 +762,7 @@ go_library(
         "search_indexes.go",
         "search_items.go",
         "search_opened_hits.go",
+        "search_origins.go",
         "search_pipeline.go",
         "search_record.go",
         "search_records_read.go",
@@ -707,6 +775,7 @@ go_library(
         "server_issue_maps_state.go",
         "server_live_state.go",
         "server_priorities_state.go",
+        "server_processes.go",
         "server_questions_state.go",
         "server_results_state.go",
         "server_routes_state.go",
@@ -730,6 +799,7 @@ go_library(
         "status_change_refusals.go",
         "steps.go",
         "storable_text.go",
+        "stored_version_hook.go",
         "subscribers.go",
         "suggestion_outcomes.go",
         "suggestions.go",
@@ -765,6 +835,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
@@ -775,6 +846,7 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -782,9 +854,11 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -802,16 +876,22 @@ go_library(
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
@@ -819,7 +899,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
-        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -829,10 +908,13 @@ go_library(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
@@ -842,7 +924,9 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
+        "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -859,29 +943,34 @@ go_library(
     ],
 )
 
-# The tests that read the whole repository's sources from the checkout (repositoryRoot):
-# readProjectionWriters parses every non-test Go file of it, and declaredGateNames reads every
-# tracked .go, .ts and .tsx file git lists. Neither opens a database. They run in
-# api_repository_walk_test, whose data is //:tree; api_test skips them, so a change outside this
-# package's data reaches that part alone. The database tests beside them
-# (TestAProjectionRowCommitsOnlyWithItsNode, and TestTheStoreAddsNoReachAndNoReadChangesShape,
-# which reads the contracts' documents api_test declares) run in api_test.
-REPOSITORY_WALKS = [
-    "TestEveryGateNameACommentNamesExists",
-    "TestNoProjectionRowIsWrittenWithoutTheStore",
-]
+# The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
+# the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
+# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
+# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
+DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
-# The untagged module-wide source scans (moduleSources in module_source_test.go) that walk
-# packages/envoy: run in api_source_guards_test beside the //go:build !race source guards so
-# api_test and its race legs do not carry //packages/envoy:tree.
-MODULE_SOURCE_GUARDS = [
-    "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
-    "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
+# The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
+# each search statement reads with and without its access tests. While another database on the
+# same server created, indexed and dropped a temporary table in a loop, as the other tests of a
+# part run DDL in their own databases, the statement with its access tests read 817 shared buffers
+# where it reads 606, in 30 of 30 reads, and the statement without them its usual 595 (scratch run
+# 49726918768; main's run 49608349533 failed on the same 817). The extra buffers fall on plan nodes
+# that read no table, and one more on each of several index scans. So it runs in
+# api_access_plan_test alone, on a Postgres of its own: api_test skips it, and a group part whose
+# group holds it leaves it out of its -test.run.
+ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
+
+# The two walks of the list of terms whose plain build counts each walk's statements in a counted
+# test binary the declared go builds in the tree of the files its part declares
+# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
+# sandbox.
+NORACE_COUNTED = [
+    "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
+    "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
 go_test(
     name = "api_test",
-    timeout = "eternal",  # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "access_log_bench_test.go",
@@ -899,7 +988,9 @@ go_test(
         "agent_interrupts_test.go",
         "agent_message_repeat_test.go",
         "agent_state_test.go",
+        "agent_states_test.go",
         "agent_stream_history_test.go",
+        "agent_stream_replay_bound_test.go",
         "agent_tokens_p0_test.go",
         "agent_tokens_test.go",
         "agents_known_test.go",
@@ -909,6 +1000,7 @@ go_test(
         "anchor_mark_flush_test.go",
         "anchored_write_concurrency_test.go",
         "anchors_test.go",
+        "answer_agreements_test.go",
         "answer_ended_by_delete_test.go",
         "answer_node_test.go",
         "answer_question_references_test.go",
@@ -943,10 +1035,13 @@ go_test(
         "artifact_name_bound_test.go",
         "artifact_no_project_test.go",
         "artifact_removal_lenses_test.go",
+        "artifact_removal_rooms_test.go",
         "artifact_removal_run_test.go",
         "artifact_removal_test.go",
+        "artifact_removal_whole_test.go",
         "artifact_rename_project_document_test.go",
         "artifact_rename_test.go",
+        "artifact_restore_text_test.go",
         "artifact_script_type_test.go",
         "artifact_version_blocks_test.go",
         "artifact_version_body_bounds_test.go",
@@ -1004,7 +1099,9 @@ go_test(
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "base_attribute_cause_test.go",
+        "batch_settings_test.go",
         "block_containers_test.go",
+        "block_cut_hook_test.go",
         "block_edits_test.go",
         "block_id_bound_test.go",
         "block_id_write_test.go",
@@ -1033,9 +1130,22 @@ go_test(
         "caller_introspection_test.go",
         "caller_kind_checks_test.go",
         "check_constraints_test.go",
+        "check_states_ci_ok_test.go",
+        "check_states_ci_test.go",
+        "check_states_former_heads_test.go",
+        "check_states_handoff_test.go",
+        "check_states_marks_test.go",
+        "check_states_publish_test.go",
+        "check_states_refusals_test.go",
+        "check_states_route_test.go",
+        "check_states_settle_test.go",
+        "check_states_subjects_test.go",
+        "check_states_test.go",
         "chosen_label_trees_test.go",
         "ci_check_test.go",
         "ci_reconcile_passes_test.go",
+        "ci_verification_route_test.go",
+        "ci_verification_test.go",
         "cli_metadata_test.go",
         "client_closed_routes_test.go",
         "closed_issue_writes_test.go",
@@ -1070,6 +1180,8 @@ go_test(
         "comment_delivery_supersede_test.go",
         "comment_document_authors_test.go",
         "comment_follow_node_order_test.go",
+        "comment_list_rows_test.go",
+        "comment_list_warm_test.go",
         "comment_list_watermark_test.go",
         "comment_mention_claim_model_checks_test.go",
         "comment_mention_claim_model_run_test.go",
@@ -1097,18 +1209,18 @@ go_test(
         "comments_test.go",
         "composed_upload_answer_survives_test.go",
         "conditional_reads_test.go",
+        "conditional_reads_v1_test.go",
         "consented_token_test.go",
         "contract_test.go",
         "conversation_read_callers_test.go",
         "conversion_approval_test.go",
-        "copy_lock_order_test.go",
         "correction_events_other_posts_test.go",
         "coverage_test.go",
+        "covered_repositories_test.go",
         "credential_requests_test.go",
         "dashboard_builds_test.go",
         "database_clock_test.go",
         "decision_block_checks_test.go",
-        "decision_block_route_guard_test.go",
         "decision_block_test.go",
         "decision_census_test.go",
         "decision_entries_states_test.go",
@@ -1118,7 +1230,10 @@ go_test(
         "decision_node_test.go",
         "decisions_test.go",
         "decode_v2_test.go",
+        "define_burst_test.go",
         "definition_side_question_order_test.go",
+        "deleted_document_reads_test.go",
+        "deleted_document_routes_test.go",
         "delivery_bound_send_test.go",
         "delivery_deployed_test.go",
         "delivery_live_diff_test.go",
@@ -1133,7 +1248,11 @@ go_test(
         "delivery_narrow_test.go",
         "delivery_pipeline_test.go",
         "delivery_queued_test.go",
+        "delivery_rank_explanations_test.go",
+        "delivery_rank_order_test.go",
+        "delivery_rank_stack_lending_test.go",
         "delivery_rank_test.go",
+        "delivery_rank_visibility_test.go",
         "delivery_session_groups_test.go",
         "delivery_session_groups_timeline_test.go",
         "delivery_sweep_test.go",
@@ -1146,8 +1265,11 @@ go_test(
         "deploys_test.go",
         "deploys_writer_test.go",
         "derived_test.go",
+        "design_gate_changes_test.go",
+        "design_gate_changes_xid_test.go",
         "direct_messages_test.go",
         "display_trees_test.go",
+        "document_delete_asks_test.go",
         "document_precondition_test.go",
         "document_read_one_version_test.go",
         "document_roles_test.go",
@@ -1172,7 +1294,6 @@ go_test(
         "event_feed_bench_test.go",
         "event_feed_cold_bench_test.go",
         "event_horizon_helpers_test.go",
-        "event_insert_guard_test.go",
         "event_list_bounds_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_test.go",
@@ -1191,11 +1312,18 @@ go_test(
         "file_upload_project_refusals_test.go",
         "file_upload_refusals_test.go",
         "files_test.go",
+        "first_message_mention_test.go",
         "forward_merges_error_redaction_test.go",
         "forward_merges_test.go",
         "gate_acceptance_test.go",
+        "gate_results_snapshot_test.go",
         "gate_results_test.go",
+        "github_account_test.go",
         "github_app_installation_test.go",
+        "github_authority_event_test.go",
+        "github_snippet_authority_test.go",
+        "github_snippet_test.go",
+        "github_test_hooks_test.go",
         "going_answer_test.go",
         "going_catalogue_description_test.go",
         "going_catalogue_test.go",
@@ -1211,15 +1339,18 @@ go_test(
         "going_withdrawn_test.go",
         "golden_delivery_test.go",
         "gone_subtree_test.go",
+        "graph_excerpt_comments_test.go",
         "graph_node_kinds_test.go",
         "growth_test.go",
         "handler_errors_test.go",
         "handoff_bodies_test.go",
         "handoffs_test.go",
         "heavy_document_write_test.go",
+        "historical_approval_test.go",
         "iap_socket_test.go",
         "id_prefix_test.go",
         "inbox_approval_gate_test.go",
+        "inbox_counts_test.go",
         "inbox_dismiss_race_test.go",
         "inbox_dismiss_test.go",
         "inbox_dismissed_narrowing_test.go",
@@ -1241,6 +1372,8 @@ go_test(
         "issue_ask_repair_test.go",
         "issue_ask_repair_xid_window_test.go",
         "issue_assignee_test.go",
+        "issue_attribute_test.go",
+        "issue_boot_read_test.go",
         "issue_children_test.go",
         "issue_claim_liveness_test.go",
         "issue_claim_test.go",
@@ -1258,6 +1391,7 @@ go_test(
         "issue_create_self_reference_test.go",
         "issue_cross_project_dependencies_test.go",
         "issue_dependencies_test.go",
+        "issue_design_gate_state_test.go",
         "issue_design_gates_test.go",
         "issue_due_date_grammar_test.go",
         "issue_due_date_test.go",
@@ -1268,17 +1402,18 @@ go_test(
         "issue_list_plan_test.go",
         "issue_map_layout_test.go",
         "issue_map_test.go",
+        "issue_needs_change_test.go",
         "issue_p0_scope_test.go",
         "issue_page_test.go",
         "issue_patch_application_name_test.go",
         "issue_progress_test.go",
         "issue_pull_request_test.go",
         "issue_read_batch_test.go",
+        "issue_read_cost_test.go",
         "issue_read_count_form_test.go",
         "issue_read_count_plan_test.go",
         "issue_read_count_statement_test.go",
         "issue_references_link_kinds_test.go",
-        "issue_refs_test.go",
         "issue_relation_legion_test.go",
         "issue_relations_test.go",
         "issue_repo_grammar_test.go",
@@ -1307,6 +1442,7 @@ go_test(
         "item_writer_census_test.go",
         "kept_delivery_expiry_test.go",
         "kept_role_mention_order_test.go",
+        "key_cases_test.go",
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
@@ -1327,6 +1463,7 @@ go_test(
         "legion_issue_socket_test.go",
         "legion_issue_test.go",
         "legion_label_test.go",
+        "legion_outage_test.go",
         "legion_rig_test.go",
         "lens_artifact_id_test.go",
         "lens_catalogue_test.go",
@@ -1353,7 +1490,6 @@ go_test(
         "live_subscriptions_test.go",
         "live_write_lock_order_test.go",
         "live_write_test.go",
-        "lock_level_test.go",
         "login_check_test.go",
         "lone_cr_actor_writes_test.go",
         "lone_cr_identifier_writes_test.go",
@@ -1365,11 +1501,22 @@ go_test(
         "lostedit_test.go",
         "maintenance_test.go",
         "markdown_round_trip_test.go",
+        "meaning_vectors_fill_integration_test.go",
+        "meaning_vectors_fill_test.go",
+        "meaning_vectors_indexes_test.go",
+        "meaning_vectors_owner_repair_test.go",
         "merge_bot_groups_test.go",
+        "merge_bot_journal_test.go",
         "merge_bot_rank_test.go",
         "merge_bot_shadow_checks_test.go",
         "merge_bot_shadow_diagnostics_test.go",
         "merge_bot_shadow_test.go",
+        "merge_bot_stage_acceptance_test.go",
+        "merge_bot_staging_test.go",
+        "merge_bot_stalled_tell_test.go",
+        "merge_bot_tell_test.go",
+        "merge_bot_unknown_tell_test.go",
+        "merge_window_decisions_test.go",
         "message_accept_test.go",
         "message_attempt_bounds_test.go",
         "message_command_outcome_aside_test.go",
@@ -1380,8 +1527,8 @@ go_test(
         "message_reply_block_repeat_test.go",
         "message_unknown_session_no_bus_test.go",
         "messages_test.go",
+        "metrics_github_test.go",
         "mixed_concurrency_stress_test.go",
-        "module_source_test.go",
         "move_read_back_test.go",
         "move_resolvers_test.go",
         "near_copy_checks_test.go",
@@ -1405,7 +1552,6 @@ go_test(
         "object_node_lock_steps_test.go",
         "object_node_orphan_lenses_test.go",
         "object_node_orphan_test.go",
-        "object_node_removable_test.go",
         "object_node_removal_test.go",
         "object_nodes_issue_test.go",
         "object_nodes_items_test.go",
@@ -1427,6 +1573,7 @@ go_test(
         "person_page_marks_test.go",
         "person_page_snapshot_test.go",
         "plan_review_test.go",
+        "plan_task_size_routes_test.go",
         "plans_models_test.go",
         "plans_source_test.go",
         "plans_test.go",
@@ -1484,8 +1631,16 @@ go_test(
         "priority_read_plan_stable_test.go",
         "priority_speed_seed_test.go",
         "priority_speed_test.go",
+        "priority_speed_timing_test.go",
         "priority_test.go",
         "private_project_cascade_test.go",
+        "private_project_document_credentials_test.go",
+        "private_project_document_owner_kind_test.go",
+        "private_project_document_reads_trace_test.go",
+        "private_project_document_removal_test.go",
+        "private_project_document_socket_test.go",
+        "private_project_documents_test.go",
+        "private_project_short_ids_test.go",
         "private_project_sweep_test.go",
         "private_project_writes_test.go",
         "project_artifacts_test.go",
@@ -1495,8 +1650,9 @@ go_test(
         "project_default_repository_test.go",
         "project_gated_steps_test.go",
         "project_proven_sessions_test.go",
-        "project_rank_order_as_of_test.go",
         "project_rank_order_create_test.go",
+        "project_repositories_reader_test.go",
+        "project_repositories_test.go",
         "project_scope_test.go",
         "projection_store_test.go",
         "projects_test.go",
@@ -1515,6 +1671,13 @@ go_test(
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
+        "rank_across_projects_list_test.go",
+        "rank_across_projects_lock_test.go",
+        "rank_across_projects_rig_test.go",
+        "rank_across_projects_scale_test.go",
+        "rank_across_projects_test.go",
+        "rank_close_refusal_test.go",
+        "rank_route_status_test.go",
         "rank_test.go",
         "read_class_drive_rig_test.go",
         "read_class_drive_seed_test.go",
@@ -1522,6 +1685,7 @@ go_test(
         "read_class_drive_v2_test.go",
         "read_classes_test.go",
         "read_only_token_test.go",
+        "read_shape_test.go",
         "reader_words_test.go",
         "readers_first_test.go",
         "reading_approval_test.go",
@@ -1531,8 +1695,11 @@ go_test(
         "reasoning_write_test.go",
         "rebuild_test.go",
         "reference_excerpts_test.go",
+        "reference_reads_test.go",
         "reference_targets_citation_test.go",
         "reference_targets_finding_test.go",
+        "reference_targets_private_project_test.go",
+        "reference_targets_stored_project_test.go",
         "reference_targets_test.go",
         "references_in_plan_test.go",
         "references_jit_test.go",
@@ -1578,17 +1745,24 @@ go_test(
         "results_after_merge_rig_test.go",
         "results_after_merge_test.go",
         "results_branch_newest_test.go",
+        "results_check_branches_test.go",
         "results_ci_at_commit_test.go",
         "results_ci_each_head_test.go",
         "results_ci_each_repository_test.go",
+        "results_ci_ok_test.go",
+        "results_concurrent_discovery_test.go",
         "results_currency_test.go",
+        "results_cut_short_test.go",
         "results_daemon_fixtures_test.go",
         "results_default_branch_unmerged_test.go",
+        "results_dependency_keys_test.go",
         "results_each_head_test.go",
+        "results_failed_discovery_test.go",
         "results_head_rule_rig_test.go",
         "results_latency_test.go",
         "results_line_test.go",
         "results_linked_test.go",
+        "results_many_heads_test.go",
         "results_merge_refresh_test.go",
         "results_merged_heads_test.go",
         "results_merged_order_test.go",
@@ -1613,8 +1787,6 @@ go_test(
         "retire_race_test.go",
         "retire_threads_test.go",
         "retire_walkers_test.go",
-        "review_order_guard_test.go",
-        "review_write_guard_test.go",
         "reviews_content_test.go",
         "reviews_mine_test.go",
         "reviews_rolling_test.go",
@@ -1628,45 +1800,53 @@ go_test(
         "role_route_reply_v2_test.go",
         "roll_window_approval_test.go",
         "round_trip_replacement_words_test.go",
-        "route_facts_layout_test.go",
         "route_owner_lock_test.go",
         "route_xid_window_documents_test.go",
         "route_xid_window_issues_test.go",
         "route_xid_window_messages_test.go",
         "route_xid_window_test.go",
-        "routes_query_key_forms_test.go",
         "routes_query_keys_test.go",
         "routes_shapes_test.go",
         "routes_table_test.go",
+        "routes_test_hooks_test.go",
         "routes_v2_authority_test.go",
         "routes_v2_path_keyed_test.go",
-        "routes_v2_raw_query_test.go",
         "routes_v2_refusals_test.go",
         "routes_v2_retries_test.go",
         "routes_v2_shape_test.go",
         "routes_v2_tour_asks_test.go",
+        "routes_v2_tour_design_gate_changes_test.go",
         "routes_v2_tour_documents_test.go",
         "routes_v2_tour_fixtures_test.go",
+        "routes_v2_tour_github_account_test.go",
         "routes_v2_tour_index_test.go",
         "routes_v2_tour_issues_test.go",
+        "routes_v2_tour_legion_outages_test.go",
         "routes_v2_tour_lenses_test.go",
         "routes_v2_tour_logs_test.go",
         "routes_v2_tour_me_test.go",
         "routes_v2_tour_merge_bot_test.go",
+        "routes_v2_tour_merge_window_test.go",
         "routes_v2_tour_misc_test.go",
+        "routes_v2_tour_probes_test.go",
         "routes_v2_tour_projects_test.go",
+        "routes_v2_tour_reference_reads_test.go",
         "routes_v2_tour_refusals_test.go",
         "routes_v2_tour_rewrite_define_test.go",
         "routes_v2_tour_role_holders_test.go",
+        "routes_v2_tour_server_processes_test.go",
+        "routes_v2_tour_snippets_test.go",
         "routes_v2_tour_status_writes_test.go",
         "routes_v2_tour_steps_test.go",
         "routes_v2_tour_test.go",
         "routes_v2_tour_threads_test.go",
         "routes_versions_test.go",
+        "schema_recheck_hook_test.go",
         "schema_repair_test.go",
         "schema_test.go",
         "search_as_of_ask_answer_test.go",
         "search_as_of_ask_link_test.go",
+        "search_as_of_keyword_reads_test.go",
         "search_as_of_oracle_test.go",
         "search_as_of_phrase_test.go",
         "search_as_of_posts_test.go",
@@ -1677,15 +1857,25 @@ go_test(
         "search_ask_test.go",
         "search_bar_test.go",
         "search_bench_test.go",
+        "search_bm25_access_test.go",
+        "search_bm25_condition_test.go",
+        "search_bm25_count_label_test.go",
+        "search_bm25_depths_test.go",
+        "search_bm25_label_test.go",
         "search_bm25_newest_test.go",
+        "search_bm25_path_test.go",
         "search_bm25_score_test.go",
         "search_bm25_test.go",
         "search_bm25_titles_test.go",
+        "search_bm25_words_test.go",
         "search_broadening_test.go",
         "search_busy_test.go",
+        "search_count_label_guard_test.go",
+        "search_count_statement_test.go",
         "search_coverage_kinds_test.go",
         "search_coverage_test.go",
         "search_deleted_post_test.go",
+        "search_embed_beside_read_test.go",
         "search_headline_test.go",
         "search_index_test.go",
         "search_indexes_test.go",
@@ -1693,6 +1883,7 @@ go_test(
         "search_joined_plan_test.go",
         "search_keywords_only_test.go",
         "search_kind_test.go",
+        "search_label_guard_test.go",
         "search_meaning_bound_test.go",
         "search_meaning_test.go",
         "search_meaning_unindexed_kinds_test.go",
@@ -1714,9 +1905,12 @@ go_test(
         "search_records_sweep_test.go",
         "search_results_route_test.go",
         "search_round_trips_test.go",
+        "search_scan_work_mem_test.go",
         "search_snippet_tags_test.go",
         "search_split_production_test.go",
         "search_split_test.go",
+        "search_task_comments_test.go",
+        "search_task_origins_test.go",
         "search_test.go",
         "search_text_versions_oracle_test.go",
         "search_text_versions_r2_test.go",
@@ -1729,6 +1923,7 @@ go_test(
         "served_origins_proof_test.go",
         "served_origins_readers_test.go",
         "server_background_test.go",
+        "server_processes_test.go",
         "server_test.go",
         "session_answers_latency_test.go",
         "session_answers_test.go",
@@ -1740,7 +1935,6 @@ go_test(
         "spec_form_bound_test.go",
         "spec_form_carry_test.go",
         "spec_form_fixtures_test.go",
-        "spec_form_guard_test.go",
         "spec_form_lines_test.go",
         "spec_form_reader_test.go",
         "spec_form_reopen_test.go",
@@ -1758,6 +1952,7 @@ go_test(
         "spec_tie_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
+        "steps_capture_test.go",
         "steps_commits_test.go",
         "steps_models_test.go",
         "steps_test.go",
@@ -1767,6 +1962,7 @@ go_test(
         "store_tuples_test.go",
         "store_writer_lock_steps_test.go",
         "stored_tree_reads_test.go",
+        "stored_version_hook_test.go",
         "subscribers_forms_test.go",
         "subscribers_subject_test.go",
         "subscribers_test.go",
@@ -1774,6 +1970,7 @@ go_test(
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
         "sweep_runners_test.go",
+        "task_progress_worker_hooks_test.go",
         "test_hooks_fanout_test.go",
         "test_model_test.go",
         "test_server_release_test.go",
@@ -1802,6 +1999,7 @@ go_test(
         "v2_broker_refusals_test.go",
         "v2_command_bar_fields_test.go",
         "v2_comment_state_test.go",
+        "v2_document_list_texts_test.go",
         "v2_event_pages_test.go",
         "v2_every_create_stores_its_node_test.go",
         "v2_linked_repositories_test.go",
@@ -1821,6 +2019,7 @@ go_test(
         "v2_status_option_false_test.go",
         "v2_step_experiment_test.go",
         "v2_upload_precondition_test.go",
+        "version_count_readers_test.go",
         "visual_shot_reads_test.go",
         "waits_test.go",
         "who_waits_test.go",
@@ -1841,16 +2040,17 @@ go_test(
         "xid_fixture_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (both run by text-checks).
+    # The race legs' third group, and every test no group names (test_groups.bzl) but the tests
+    # that need no database, the dispatch command's test and the access-plan check, each a part of
+    # its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
     ],  # keep
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
-        "//:bun_install_inputs",  # keep
-        "//packages/cipher-client:srcs",  # keep
+        "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_historical_tree_any",  # keep
@@ -1868,33 +2068,35 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
         "//packages/contracts:fixtures/approval-readers/write-answers.json",  # keep
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
+        "//packages/contracts:fixtures/checks-settlement/listener-rules.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
+        # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the
+        # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
+        # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
-        "//packages/envoy-client:dispatch_cli",  # keep
-        "//packages/envoy-client:srcs",  # keep
-        # The Go source the tests read: readBrokerReference runs cipher-refgen, whose parseDir
-        # follows imports and reads every non-test Go file; module_source_test.go parses every one
-        # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
-        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery,
-        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts,
-        # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
-        # Hold the module's go_tree so none of those directories needs a hand-kept list.
+        # The Go source the tests read: the cipher-refgen below parses the broker's packages,
+        # following imports to every non-test Go file of the module. Hold the module's go_tree so
+        # none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
+        # readBrokerReference runs this cipher-refgen (CIPHER_REFGEN, in env below).
+        "//packages/envoy/cmd/cipher-refgen",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # key_cases_test.go reads the shared key cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -1904,30 +2106,36 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
-    # The two service keys reach the tests through .bazelrc's test:ci forwarding, or from the
-    # runtime.bazelrc that `runtime-inputs services --bazelrc` writes, never through env_inherit:
-    # Bazel takes an env_inherit variable from the client environment over that file's value, and
-    # setup-bazel writes the identities of no services into the client environment.
+    env = {
+        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
+        # The mergewindow harness's git runs in repositories of the test's own: no file of the
+        # runner's configures it.
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },  # keep
+    # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
+    # would override that file's value. Only the runner identity is inherited.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    # daily-compare: the scheduled run on main compares its cached and fresh results
-    # (bazel-cache daily).
+    race = "on",  # keep
+    # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
+    # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
+    # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
+    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
+    services = ["postgres"],  # keep
     tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:7500",
+        "slow",
     ],  # keep
+    # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
+    # packages/contracts' schema in the tree of the declared files (source_tree).
     tools = [
         "bun",
         "bun_checkout",
-        "go",
+        "source_tree",
     ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs, over api_test_inner, the go_test this
-    # target runs with its tools).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
@@ -1935,6 +2143,7 @@ go_test(
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/machine",
@@ -1943,6 +2152,7 @@ go_test(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
@@ -1953,6 +2163,7 @@ go_test(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -1991,7 +2202,10 @@ go_test(
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -2026,13 +2240,14 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
-        "//packages/envoy/internal/dispatch/routefile",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
@@ -2040,12 +2255,23 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/lint/approvalreaders",
+        "//packages/envoy/internal/lint/askedofexpr",
+        "//packages/envoy/internal/lint/gatenames",
+        "//packages/envoy/internal/lint/issueroute",
+        "//packages/envoy/internal/lint/itemwriters",
+        "//packages/envoy/internal/lint/keyedwrite",
+        "//packages/envoy/internal/lint/projectionwrites",
+        "//packages/envoy/internal/lint/searchlabel",
+        "//packages/envoy/internal/lint/threadwrites",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -2065,6 +2291,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
@@ -2074,6 +2301,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
@@ -2082,20 +2310,38 @@ go_test(
     ],
 )
 
+# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
+# which start their own Postgres or take api_test's and run at or under 600 s uncached in
+# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
+# gives these in place of the tags it would inherit.
+_API_PART_TAGS = ["resources:memory:7500"]
+
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each writes api_test's tags whole, since a part inherits every tag of api_test but daily-compare.
+# Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
+# test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
+# one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
+# -test.run makes it compile the group's whole pattern again for every test and subtest it
+# matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
+# above 600 s uncached.
 # keep
 go_test_part(
     name = "api_group1_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[0]),
+        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI + ACCESS_PLAN]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
     tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:7500",
+        "slow",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "source_tree",
     ],
 )
 
@@ -2105,32 +2351,99 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[1]),
+        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI + ACCESS_PLAN]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
     tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:7500",
+        "slow",
     ],
-    tools = ["postgresql"],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "postgresql",
+        "source_tree",
+    ],
 )
 
-# The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
-# which starts no database, runs them on every change, keeping unrelated changes out of
-# envoy-go-race-api.
+# The access-plan check (ACCESS_PLAN) alone, on a Postgres of its own (api_test's postgres service,
+# which a part inherits): no other test's DDL runs on its server while it reads its plans.
 # keep
 go_test_part(
-    name = "api_repository_walk_test",
+    name = "api_access_plan_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored(REPOSITORY_WALKS),
+        anchored(ACCESS_PLAN),
     ],
-    data = ["//:tree"],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
+    tags = _API_PART_TAGS,
 )
 
-# The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
-# bound and every xid window row, by its prefix, so a row added later lands here.
+# The dispatch command's test (DISPATCH_CLI) in the race build, on api_test's Postgres: the
+# declared bun runs packages/envoy-client/bin/dispatch.ts from the tree of the files declared here
+# (source_tree), with the node_modules bun_checkout publishes into that tree. Its data is that
+# command's, so an edit to envoy-client reaches this part and no other part of api_test. It gives
+# its own tags, api_test's without slow (_API_PART_TAGS): no test-times row measures it above 600 s.
+# keep
+go_test_part(
+    name = "api_dispatch_cli_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(DISPATCH_CLI),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+    ],
+    deadline = 900,
+    env = {},
+    race = "on",
+    tags = _API_PART_TAGS,
+    tools = [
+        "bun",
+        "bun_checkout",
+        "source_tree",
+    ],
+)
+
+# The tests that open no database, run no command and read no checkout (NO_DATABASE,
+# test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
+# their result is cached until an input changes. Both database variables name a port nothing
+# listens on, so a test that comes to need a database fails instead of skipping.
+# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file gatenames.TSGateNames names, from the
+# runfiles' root (repositoryRoot): an entry's file goes into api_test's data, which this part
+# inherits (data set here would replace api_test's), and none is named.
+# keep
+go_test_part(
+    name = "api_no_database_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],
+    check = "//packages/envoy/scripts:api_no_database_skips_check",
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    race = "on",
+    services = [],
+    tags = [],
+)
+
+# The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
+# bound and every xid window row, by its prefix, so a row added later lands here. They judge gaps
+# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server api_test's services start, in the
+# sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -2139,20 +2452,14 @@ go_test_part(
         "-test.run",
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
+    deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
-# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
-# target's env names DISPATCH_PG_STAT_DATABASE_URL as its server's variable (storetest's
-# DatabaseURLFromEnv), which envoy-go's race-impossible step passes beside the service's
-# DISPATCH_TEST_DATABASE_URL to the unit's one bazel test; where it is unset, as in a run of this
-# target that names only DISPATCH_TEST_DATABASE_URL, that one is the server. A target's env wins
-# over --test_env, so the target names the variable, never the URL.
+# The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements
+# (bazel/postgres:server_pg_stat, whose URL its service gives as DISPATCH_PG_STAT_DATABASE_URL).
+# The target's env names that variable as its server's (storetest's DatabaseURLFromEnv).
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -2166,18 +2473,19 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    deadline = 480,
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    services = ["postgres_pg_stat"],
+    tags = _API_PART_TAGS,
 )
 
-# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
-# service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
-# the list of terms: the plain build counts each walk's statements in a counted test binary it
-# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
-# //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
-# of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
-# read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
-# and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
-# unless DISPATCH_APPEND_COST is 1).
+# Four of the six tests the race build cannot run, in the plain build, at full size and on the
+# service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
+# judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
+# the two tests of the priorities read across the fill of the fields priority_members stores
+# (priority_read_fields_fill_test.go); and the test of what that fill costs an append
+# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1). The other
+# two, which read raceEnabled, run in api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -2186,17 +2494,40 @@ go_test_part(
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
-            "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
-            "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
+    ],
+    deadline = 480,
+    tags = _API_PART_TAGS,
+)
+
+# The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
+# builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
+# in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
+# the cipher-refgen api_test's env names (CIPHER_REFGEN).
+# keep
+go_test_part(
+    name = "api_norace_counted_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NORACE_COUNTED),
+    ],
+    data = [
+        "//packages/envoy:tree",
+        "//packages/envoy/cmd/cipher-refgen",
+    ],
+    deadline = 480,
+    tags = ["resources:memory:7500"],
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
-# The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
-# files, alone on a runner.
+# The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner.
 # keep
 go_test_part(
     name = "api_claim_model_test",
@@ -2209,18 +2540,17 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    deadline = 2400,
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
 
-# The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
-# the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
-# here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts.
+# The text guards, in //go:build !race files, so in the plain build: they read the module's
+# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
+# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
+# keeps unrelated edits under packages/envoy/ off the other api_test parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2228,39 +2558,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestCopyLockComesBeforeEveryPendingRowAndEvent",
-            "TestCopyLockOrderGuardFollowsTheLockTakers",
-            "TestEveryEnvoyReviewHolderIsInTheApprovalInventory",
-            "TestEveryEnvoyReviewSelectIsInTheApprovalInventory",
-            "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
-            "TestEveryReviewReadOrdersByReviewOrder",
-            "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
-            "TestNoForUpdateOnOwnerTables",
-            "TestNoServerPackageImportsTheFixtureWriters",
-            "TestNoV2HandlerReadsTheRawQuery",
-            "TestOneExpressionDecidesWhoWaitsInOneSpelling",
-            "TestOnlyQueueReviewWritesReviews",
-            "TestOnlyTheBrokerInsertsEvents",
-            "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval",
-            "TestOnlyTheIssuePatchWritesTheRoute",
-            "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
-            "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered",
-            "TestTheDecisionBlockGuardSeesWhatItGuards",
-            "TestTheGuardReadsABodyStringOffARequestType",
-            "TestTheJudgedWriterGuardSeesAPlantedWriter",
-            "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes",
-            "TestTheKeyedWriteGuardSeesWhatItGuards",
-            "TestTheReviewOrderGuardReadsBothOrders",
-            "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
-            "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable",
-            "TestTheRouteWriterGuardSeesAPlantedWriter",
-        ] + MODULE_SOURCE_GUARDS),
+            "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
+            "TestNoMigrationOrScriptWritesTheIssueRoute",
+            "TestNoMigrationSpellsWhoWaits",
+            "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
+            "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
+        ]),
     ],
     data = [
-        ":commands_go_srcs",
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
+    deadline = 900,
+    env = {},
+    services = [],
+    tags = [],
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
@@ -2276,21 +2588,27 @@ filegroup(
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
 # row's page may read (e2e/visual-guard.ts), the answers of a status change the fake Dispatch
-# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), and the text
-# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it.
+# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), the text
+# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it,
+# the cases of the Inbox count reads that web/src/features/inbox/inbox-counts.test.ts holds the
+# web app's count rules to, and the search-origin cases the task-comment drawing rows read
+# (e2e/task-drawing/fixtures.ts).
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = glob(["testdata/status-change/*.json"]) + [
+    srcs = glob([
+        "testdata/search_task_origins/**",
+        "testdata/status-change/*.json",
+    ]) + [
+        "testdata/inbox-counts.json",
         "testdata/text-refusals.json",
         "testdata/visual-shot-reads.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The tables the Bun tests of //packages/envoy-client read by relative path (the decision-block
-# inserts askgate-new-asks.test.ts reads, and the status-change answers
-# dispatch-status-rule.test.ts reads).
+# The tables the Bun tests of //packages/envoy-client read by relative path (the text refusals
+# dispatch-cli.test.ts reads, and the status-change answers dispatch-status-rule.test.ts reads).
 # keep
 filegroup(
     name = "reads_envoy_client",
@@ -2298,21 +2616,23 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-# The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,
-# cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test runs
-# a binary Bazel built, so a run of api_test or of a part of it compiles none of them.
+# Search's pinned PostgreSQL sources and records are shared by the pmdoc origin invariant.
 # keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/cipher-refgen",
-        "//packages/envoy/cmd/dispatch",
-    ],
+filegroup(
+    name = "search_origin_baselines",
+    srcs = glob(["testdata/search_task_origins/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["testdata/asof_corpus_derive.test.sql"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -2322,4 +2642,70 @@ filegroup(
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
+# mutate this package, each applied to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_issue_create_clients_edit_drops",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-edit-drops.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_mint_authority",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-mint-authority.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_p0",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-p0.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_read_beside",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-read-beside.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_read_only",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-clients-read-only.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_no_person",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-no-person.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_owner",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-owner.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_v1_only",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
 )

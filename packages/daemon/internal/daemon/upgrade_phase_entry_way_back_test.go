@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -23,6 +25,19 @@ import (
 // rollback past the phase entry runs before the phase entry's own: a rollback runs the ways back
 // of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
+
+// coreRunnerMigration is the version of 20261217084903_core_runner, the oldest migration of the
+// composed workflow core. Its way back drops the runner's tables and takes the owedEffect,
+// obligation and obligationGeneration keys off every queued supervise start, which the release
+// before refuses to decode (SuperviseRequest.OwedEffect, Obligation and ObligationGeneration).
+const coreRunnerMigration = 20261217084903
+
+// handoffReportMigration is the version of 20261217084902_phase_handoff_report. Its way back
+// re-adds phases.last_handoff and drops the two report columns, so the release before reads the
+// record it left. A rollback past the phase entry runs the ways back of the newer migrations first
+// (newest first); of those this fixture runs noRoundCountMigration's, which re-adds the round
+// counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
+const handoffReportMigration = 20261217084902
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,
@@ -111,10 +126,32 @@ func headerWayBack(t *testing.T, version int) string {
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := context.Background()
-	// A rollback past the phase entry runs, before the phase entry's own block, the way back of
-	// the reviewed commit's migration, whose version stands above it: it deletes the key this
-	// release writes on a reviewer's start row (`roundNamed`), which the release before decodes
-	// strictly and would refuse.
+	// Restore the earlier row and payload shapes before the frozen decoder reads them. These
+	// selected shape conversions are part of this fixture, not a complete release inventory.
+	allMigrations, err := migrations.All()
+	if err != nil {
+		t.Fatalf("list the embedded migrations: %v", err)
+	}
+	for _, version := range []int{noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
+		if _, err := pool.Exec(ctx, headerWayBack(t, version), pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
+		}
+	}
+	for _, suffix := range []string{"_plan_run_generation_bounds.up.sql", "_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+		var found string
+		for _, migration := range allMigrations {
+			if strings.HasSuffix(migration.Name, suffix) {
+				found = headerWayBack(t, migration.Version)
+				break
+			}
+		}
+		if found == "" {
+			t.Fatalf("no embedded migration ends %s", suffix)
+		}
+		if _, err := pool.Exec(ctx, found, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run the way back of %s: %v", suffix, err)
+		}
+	}
 	if _, err := pool.Exec(ctx, headerWayBack(t, reviewedHeadMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", reviewedHeadMigration, err)
 	}
@@ -242,10 +279,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
 	var armed, recorded int
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
 		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
@@ -256,10 +289,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// The two deletes are the phase entry block's and the reviewed commit's way back, run before it.
-	if recorded != len(all)-2 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the two ways back each delete one version, and store.apply decides each migration on its own row",
-			recorded, len(all)-2)
+	// Each of no_round_count, core_runner, handoff_report, plan_run_generation_bounds, step_runs,
+	// task_held, claim_session_agent, reviewed_head and phase_entry deletes its own version, so the
+	// roll-forward must apply all nine again.
+	if recorded != len(allMigrations)-9 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the nine ways back each delete one version",
+			recorded, len(allMigrations)-9)
 	}
 }
 
@@ -316,7 +351,11 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, dispatch_status, rank,
+			last_dispatch_seq, repo, default_branch, github_repo)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12, $13)`,
+			issue.Key, issue.Tree, parent, issue.Project, issue.Title, string(issue.Phase), int64(issue.Generation),
+			issue.Status, issue.DispatchStatus, issue.Rank, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 			return err
 		}
 		return records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 10, AdmittedAt: time.Now().UTC()})
@@ -343,8 +382,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 2 {
-		t.Fatalf("the roll-forward applied %d migrations, want the phase entry migration and the reviewed commit's run a second time: each way back deletes its version row, and store.apply decides each migration on its own row",
+	if applied != 9 {
+		t.Fatalf("the roll-forward applied %d migrations, want the nine rolled-back migrations run a second time: each way back deletes its version row",
 			applied)
 	}
 	var entry int64
@@ -366,6 +405,9 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 		t.Fatalf("the claim of %s was given entry %d and served entry %d, want 0 and 0: it serves no token, so the fill counts it as holding none of that entry's work",
 			key, given, served)
 	}
+	if err := w.openUncountedRuns(ctx); err != nil {
+		t.Fatalf("open the uncounted runs of the rolled-forward record at boot: %v", err)
+	}
 
 	elsewhere := func() (n int) {
 		t.Helper()
@@ -377,8 +419,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	}
 	before := elsewhere()
 	// On a hold mark of its own, as workflowRuntime.run starts the sweep
-	// (store.ForConcurrentWorker(running)), so the pool's guard sees it as in production (INFRA-3169).
-	w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Hour))
+	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as in production.
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Hour))
 	starts := sweptStarts(t, pool, key)
 	if len(starts) != 1 {
 		t.Fatalf("the sweep after the roll-forward sent %s %+v, want the one start of entry 1: a role whose task that daemon lost is what the re-arm exists to send again",

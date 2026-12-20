@@ -36,8 +36,8 @@ const holdAtLeast = time.Second
 // deliveries past the cap, beside the runner, which makes no read and goes back, due or not
 // (judgeCrowded). The cursor counts the hand-backs beside the holder (cursor.readHolds): 1 when it
 // records the message as the holder, one more at each hand-back after it (owe), and 0 once it names
-// no holder. A take-over creates the durable again, which starts the message's own NumDelivered
-// again at 1, and keeps the cursor's count, so the bound holds for the message across every
+// no holder. A take-over that creates the durable again starts the message's NumDelivered again
+// at 1; every take-over keeps the cursor's count, so the bound holds for the message across every
 // take-over. Neither a take-over's call for the read nor a settings change's makes a read while the
 // message holds it, a starting read's included, and neither defers a call for it (cursor.readFor,
 // Intake.startingPoint), so neither adds a read to the hold. A write of the setting, a delete
@@ -50,12 +50,12 @@ const holdAtLeast = time.Second
 // makes none (judgeCrowded). Where a read is still owed then, for the reasons the cursor holds
 // (readReasons, as afterRead and owe leave them), the cursor names no holder from then on
 // (readAnswer.release), and the read waits for the project's next message, boot, settings change or
-// take-over, which makes it once it is due, as R3 makes every failed read. So each message holds
-// the durable's ack floor below it for about 11 minutes at the most, however many take-overs and
-// writes of the setting there are, and a take-over replays at most that long of messages
-// (consumerConfig). One case is past that bound: a write of another URL or a delete that ends a
-// hold while maxReleasedHolders messages released before it are all still out, whose oldest record
-// then goes (cursor.reset), so that message may hold a read again for about 11 minutes more.
+// take-over, which makes it once it is due. With prompt deliveries and one-minute read spacing,
+// the ten hand-backs and the final delivery hold back the acknowledgement floor for about
+// eleven minutes at most, limiting how much a take-over replays. This is not a wall-clock
+// deadline: a message that cannot return promptly can hold the floor longer.
+// A settings write can release a holder whose record is later evicted by maxReleasedHolders
+// newer releases. That message may hold another read (cursor.reset).
 const stateMaxHolds = 10
 
 // owedRead is a whole read to make: the setting whose daemon it reads, the reason its legion_reads

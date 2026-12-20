@@ -183,7 +183,7 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		axis, _, _ := strings.Cut(key, "/")
 		axes[axis] = true
 	}
-	for _, axis := range profileAxisNames {
+	for _, axis := range listenerProfileAxisNames {
 		if !axes[axis] {
 			t.Errorf("the measure holds no value of axis %s", axis)
 		}

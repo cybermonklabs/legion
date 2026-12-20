@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
@@ -64,6 +65,58 @@ func TestEachPartOfAStoredDeliveryOverItsCapIsRefused(t *testing.T) {
 			_, err = delivery.Read(testnats.Context(t), msg, nil)
 			require.ErrorIs(t, err, delivery.ErrUnreadable)
 			require.ErrorContains(t, err, row.part, "reader must name the invalid part")
+		})
+	}
+}
+
+// A delivery whose stored message, its header block as nats.go sends it and its content, takes
+// exactly delivery.LargestMessage gets its message, and one whose sender's id is one byte longer is
+// refused with ErrMessageTooLarge: inline, where the content holds the sender's id and the body,
+// and object-backed, where it holds the id alone.
+func TestAMessageAboveTheLargestMessageIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		body int
+	}{
+		{name: "inline", body: 1 << 10},
+		{name: "object", body: delivery.InlineLimit + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body := bytes.Repeat([]byte("x"), row.body)
+			received := time.Date(2026, time.December, 18, 8, 0, 0, 123456789, time.UTC)
+			// size is the stored message of the Slack delivery of body whose sender's id has id
+			// bytes, or Message's refusal of it.
+			size := func(id int) (int, error) {
+				d := intaketest.Delivery(delivery.Slack, strings.Repeat("E", id), body)
+				d.Attempt, d.Received = strings.Repeat("a", 22), received
+				if d.Object != "" {
+					d.Object = delivery.ObjectName(intaketest.Identity(t, d.Route, d.SenderID, d.Digest), d.Attempt)
+				}
+				msg, err := d.Message()
+				if err != nil {
+					return 0, err
+				}
+				n := len("NATS/1.0\r\n") + len("\r\n") + len(msg.Data)
+				for name, values := range msg.Header {
+					for _, value := range values {
+						n += len(name) + len(": ") + len(value) + len("\r\n")
+					}
+				}
+				return n, nil
+			}
+			// A sender's id with as many digits in its length as the largest one's, so each byte
+			// more adds one to the message.
+			const start = 1_000_000
+			below, err := size(start)
+			require.NoError(t, err)
+			largest := start + delivery.LargestMessage - below
+			at, err := size(largest)
+			require.NoError(t, err, "a message of exactly the largest message is refused")
+			require.Equal(t, delivery.LargestMessage, at)
+			_, err = size(largest + 1)
+			require.ErrorIs(t, err, delivery.ErrMessageTooLarge)
 		})
 	}
 }

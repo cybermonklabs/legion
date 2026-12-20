@@ -15,12 +15,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use. The
-// listener checks the request against this bound and reads back only headers within it.
+// KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use; a Legion
+// daemon's token may ask for no more than the default hour (cmd/listener, parseKeepFor). The
+// listener checks the request against these bounds and reads back only headers within this one.
 const KeptRoleWindowMax = 3 * time.Hour
 
-// KeptKeepForHeader carries the duration Dispatch asked the listener to keep a role message
-// for, on both a kept copy and a frame stored for a holder without changing the envelope.
+// KeptKeepForHeader carries the duration Dispatch or a Legion daemon asked the listener to keep a
+// role message for, on both a kept copy and a frame stored for a holder without changing the
+// envelope.
 const KeptKeepForHeader = "Envoy-Keep-For"
 
 // KeptKeepKeyHeader carries the send's own dedupe key so its expiry notice can name it even
@@ -128,10 +130,12 @@ const (
 	// and Dispatch settles the delivery's attempts the copy carried. It is the listener's own copy
 	// otherwise: the route raised the role's wake as it kept it.
 	KeptCopyDispatchDelivery
-	// KeptCopyDispatchKept is a copy the listener kept for a time Dispatch's principal chose.
-	// The walk ends it with an expiry notice naming the send's dedupe key. The notice carries
-	// KeepFor so its reader can identify this kind of copy without matching an outbox event
-	// or a Dispatch post.
+	// KeptCopyDispatchKept is a copy the listener kept for a time Dispatch's principal chose: a
+	// copy with a keep time whose source is dispatch, which only Dispatch's principal can send. The
+	// walk ends it with an expiry notice naming the send's dedupe key. The notice carries KeepFor so
+	// its reader can identify this kind of copy without matching an outbox event or a Dispatch post.
+	// A copy a Legion daemon's token asked a keep time for is no copy of Dispatch's: it is judged by
+	// its envelope alone (ClassifyKeptCopy), a session copy of the daemon's own session.
 	KeptCopyDispatchKept
 )
 
@@ -143,13 +147,13 @@ func (k KeptCopyKind) IsDispatch() bool {
 }
 
 // ClassifyKeptCopy is the kind of item, a copy on a role's kept lane, by its envelope alone.
-// It is the one rule ClassifyKeptCopyFor uses unless a keep duration makes the copy Dispatch's.
-// A copy whose source is dispatch and that carries no role mark
+// It is the one rule ClassifyKeptCopyFor uses unless a keep duration under Dispatch's source makes
+// the copy Dispatch's. A copy whose source is dispatch and that carries no role mark
 // (contracts.Envelope.Role) is Dispatch's when its dedupe key and source event id agree on
 // which of Dispatch's copies it is (dispatchCopyKind). Every other copy is the listener's:
 // a send Dispatch's API marked with its role (the send route kept it, or a takeover copied it
-// from its holder's subject), and every copy from any other source. It is KeptCopySession when
-// it names a source session and
+// from its holder's subject), and every copy from any other source, a Legion daemon's copy kept
+// for its keep time among them. It is KeptCopySession when it names a source session and
 // KeptCopyUnanswered when it names none.
 func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 	if item.Source == "dispatch" && item.Role == "" {
@@ -165,12 +169,14 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 
 // ClassifyKeptCopyFor is the one rule every listener reader of a kept copy decides its kind
 // by: the walk, the keep's expiry reports and the wake scan. The send routes use it before a
-// copy is stored. A positive keep duration only changes the kind when ClassifyKeptCopy did not
-// already identify a copy Dispatch answers for. A reader of the expiry notice makes the
-// corresponding decision (KeptCopyExpiry.CopyKind).
+// copy is stored. A copy's kind is its owner's: a positive keep duration makes a copy
+// KeptCopyDispatchKept only when its source is dispatch, which only Dispatch's principal can send,
+// and ClassifyKeptCopy did not already identify a copy Dispatch answers for. Every other copy, a
+// Legion daemon's copy kept for a time its token asked among them, is the kind its envelope gives.
+// A reader of the expiry notice makes the corresponding decision (KeptCopyExpiry.CopyKind).
 func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
 	kind := ClassifyKeptCopy(item)
-	if !kind.IsDispatch() && keepFor > 0 {
+	if !kind.IsDispatch() && keepFor > 0 && item.Source == "dispatch" {
 		return KeptCopyDispatchKept
 	}
 	return kind
@@ -313,6 +319,9 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 // (DroppedAt), and ForwardUnconfirmed, whether a walk claimed the copy to forward it and no walk
 // confirmed that forward, so the copy may have reached the session that held the role then.
 //
+// A notice's own id is its Nats-Msg-Id header (KeptExpiryMsgID for the listener's), which a
+// reader applies whole, never a field of this body: DedupeKey stays the copy's own message's key.
+//
 // It lives here, as KeptRoleCursor does, because the listener writes it and Dispatch's outbox
 // reads it: a body each spelled out for itself would decode a drifted tag as zero.
 type KeptCopyExpiry struct {
@@ -327,9 +336,45 @@ type KeptCopyExpiry struct {
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 	// KeepFor is the duration Dispatch asked the listener to keep this copy for, if it asked
 	// for one. The notice reader uses it to distinguish a copy kept on Dispatch's request from
-	// an outbox copy that owns no post delivery (CopyKind). Earlier Dispatch builds ignore it.
+	// an outbox copy that owns no post delivery (CopyKind). Earlier Dispatch builds ignore it. No
+	// notice is written for a copy a Legion daemon asked a keep time for, which is no copy of
+	// Dispatch's (ClassifyKeptCopyFor).
 	KeepFor string `json:"keep_for,omitempty"`
+	// FinalReason is why the copy ended for good, where its writer names one:
+	// KeptExpiryFinalReasonExpired, KeptExpiryFinalReasonLost or
+	// KeptExpiryFinalReasonRecipientRefused. The listener names one only where its walk takes over
+	// a claim of a loss or a refusal that another writer made, and then names that loss or refusal
+	// (cmd/listener's keptCopyFinalReason); for its own ends, any of those this type's doc names, it
+	// names none. It is an open string: a reader keeps a value it does not know verbatim and decodes
+	// the notice as before, and the empty value is left out.
+	FinalReason string `json:"final_reason,omitempty"`
+	// ReadState is what the writer knows of whether the copy's message was read before it ended:
+	// KeptExpiryReadStateUnknown where it cannot tell, as for a message it imported or recovered,
+	// and any other string a later writer adds. It is an open string: an absent field is the
+	// native path, and a present value, the empty string included, is kept verbatim apart from
+	// absence. A present value never shows that nobody read the message, and it decides no
+	// outcome. The listener writes none.
+	ReadState *string `json:"read_state,omitempty"`
 }
+
+// The final reasons a KeptCopyExpiry names (KeptCopyExpiry.FinalReason): the copy's keep window
+// ended with no session taking it, the copy was lost, or its recipient refused it.
+const (
+	KeptExpiryFinalReasonExpired          = "expired"
+	KeptExpiryFinalReasonLost             = "lost"
+	KeptExpiryFinalReasonRecipientRefused = "recipient_refused"
+)
+
+// KeptExpiryReadStateUnknown is the read state of a notice whose writer cannot tell whether the
+// message was read before it ended (KeptCopyExpiry.ReadState, listenerwire.RoleLaneException's
+// ReadState).
+const KeptExpiryReadStateUnknown = "unknown"
+
+// KeptDaemonNotice is the body of a stored notice to a project's daemon (KeptDaemonSubject): the
+// listener's report of a role message it did not deliver (listenerwire.RoleLaneException), one
+// body for both, so the daemon reads a stored notice as it reads that report. The notice's own id
+// is its Nats-Msg-Id header, and the body's DedupeKey stays the original message's.
+type KeptDaemonNotice = listenerwire.RoleLaneException
 
 // CopyKind is the kind of copy n names. The dedupe key and source event id name a Dispatch
 // post delivery under the same rule ClassifyKeptCopy applies (dispatchCopyKind). Otherwise a
@@ -352,17 +397,10 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 // stored write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
 // failure that wraps ErrUnacknowledged when the stream may hold the notice.
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
-	return c.PublishKeptCopyExpiryBy(ctx, CallerStoredPublish, notice)
-}
-
-// PublishKeptCopyExpiryBy is PublishKeptCopyExpiry's publish made by caller, whose operation counts
-// under caller in place of stored_publish: the kept lane's walk passes CallerKeptLane for each
-// notice it stores (cmd/listener's publishExpiryNotice).
-func (c *Client) PublishKeptCopyExpiryBy(ctx context.Context, caller JetStreamCaller, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, caller, KeptExpiredSubject(notice.Role), data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
+	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, KeptExpiryMsgID(notice.Role, notice.Sequence), nil)
 	return err
 }

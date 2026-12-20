@@ -76,6 +76,9 @@ const (
 ${DEAD_LETTER_FORMS.map((form) => `\tDeadLetterForm${goWord(form)} = ${JSON.stringify(form)}`).join("\n")}
 )
 
+// deadLetterForms is every form, in DEAD_LETTER_FORMS's order.
+var deadLetterForms = []string{${DEAD_LETTER_FORMS.map((form) => `DeadLetterForm${goWord(form)}`).join(", ")}}
+
 type DeadLetter struct {
 	Form string \`json:"form"\`
 	Identity DeadLetterCopyIdentity \`json:"identity"\`

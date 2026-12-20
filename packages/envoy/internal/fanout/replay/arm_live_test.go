@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -381,25 +382,26 @@ type routerArm struct {
 	w      *world
 	router *router.Router
 	rconn  connection
-	// routed is the last source of ENVOY_NOTIFICATIONS the router has routed.
-	routed uint64
-	clocks map[int]*clocktest.Fake
-	acq    map[int]*router.OwnerAcquisition
-	owners map[int]*router.Owner
-	stops  map[int]func()
-	conns  map[int]connection
-	// watch is a storage connection no hold cuts, on which marks takes each mark of the router's
-	// tail of envoy_presence routed to partition 0; tailed is each model term whose owner holds it.
-	watch  *natsgo.Conn
-	marks  chan struct{}
-	tailed map[int]bool
+	// routed is the last source of ENVOY_NOTIFICATIONS the router has routed, clamped by heal to a
+	// restore's last kept sequence, past which the router routes the sources that reuse them, and
+	// to the router's checkpoint where a restore of envoy_fanout took it below committed, the
+	// router's last committed checkpoint, after which the router routes each source again
+	// (router.Router.CopyStep).
+	routed, committed uint64
+	clocks            map[int]*clocktest.Fake
+	acq               map[int]*router.OwnerAcquisition
+	owners            map[int]*router.Owner
+	stops             map[int]func()
+	conns             map[int]connection
+	// watch is a storage connection no hold cuts, on which resumedThrough asks an owner its
+	// position.
+	watch *natsgo.Conn
 }
 
 func newRouterArm(w *world) *routerArm {
 	return &routerArm{
 		w: w, clocks: map[int]*clocktest.Fake{}, acq: map[int]*router.OwnerAcquisition{},
 		owners: map[int]*router.Owner{}, stops: map[int]func(){}, conns: map[int]connection{},
-		marks: make(chan struct{}, 16), tailed: map[int]bool{},
 	}
 }
 
@@ -415,8 +417,8 @@ func routerConfig(w *world, term int, clk *clocktest.Fake) router.Config {
 	return cfg
 }
 
-// activateRouter activates the router in setup, and watches the routes to partition 0 for the
-// marks of the router's tail of envoy_presence (awaitTail).
+// activateRouter activates the router in setup, and opens the connection resumedThrough asks an
+// owner its position on.
 func (a *routerArm) activateRouter() error {
 	conn, proxy := connect(a.w, 1)
 	a.rconn = connection{conn, proxy}
@@ -427,52 +429,9 @@ func (a *routerArm) activateRouter() error {
 		return err
 	}
 	a.router = r
+	a.committed, _ = a.storedCheckpoint()
 	a.w.t.Cleanup(r.Close)
 	a.watch, _ = a.w.rig.ConnectFanout(a.w.t, 2)
-	if _, err := a.watch.Subscribe(router.RouteSubject(0), func(msg *natsgo.Msg) {
-		var route router.Route
-		if json.Unmarshal(msg.Data, &route) == nil && route.Step == router.StepPresence && route.Write != nil && route.Write.ReachesTail {
-			select {
-			case a.marks <- struct{}{}:
-			default:
-			}
-		}
-	}); err != nil {
-		return fmt.Errorf("watch the routes to partition 0: %w", err)
-	}
-	return a.watch.Flush()
-}
-
-// awaitTail waits until term's owner holds the router's tail of envoy_presence, before which a
-// routed owner weighs no absence (scan.Partition.CheckAbsence). The owner asks the router for its
-// tail at its run's turns, and asks again only once its own clock passes its route bound, so while
-// no mark of the tail comes the owner's clock moves by that bound. A commit step the owner answers
-// behind, sent once the mark came, is answered only after the owner took every route before it.
-func (a *routerArm) awaitTail(term int) error {
-	if a.tailed[term] {
-		return nil
-	}
-	o, err := a.owner(term)
-	if err != nil {
-		return err
-	}
-	routeWait := routerConfig(a.w, term, nil).RouteWait
-	testwait.Until(a.w.t, fmt.Sprintf("the router's tail of envoy_presence routed to term %d's owner", term), func() (bool, bool) {
-		select {
-		case <-a.marks:
-			return true, true
-		case <-time.After(routeWait):
-			a.advance(term, routeWait)
-			return false, o.Err() != nil
-		}
-	})
-	if o.Err() != nil {
-		return nil
-	}
-	if _, err := a.resumedThrough(term); err != nil {
-		return err
-	}
-	a.tailed[term] = true
 	return nil
 }
 
@@ -558,15 +517,11 @@ func (a *routerArm) rebuildStep(term int) (bool, error) {
 	return o.RebuildStep(ctx)
 }
 
-// start starts term's owner and its Run, which serves its routes until the test ends. A mark of
-// the router's tail routed before it is no answer to this owner's tail request.
+// start starts term's owner and its Run, which serves its routes until the test ends.
 func (a *routerArm) start(term int) error {
 	o, err := a.owner(term)
 	if err != nil {
 		return err
-	}
-	for len(a.marks) > 0 {
-		<-a.marks
 	}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
@@ -599,7 +554,6 @@ func (a *routerArm) stop(term int) {
 	} else if acq, ok := a.acq[term]; ok {
 		acq.Close()
 	}
-	a.tailed[term] = false
 }
 
 // advance waits for a routed owner's turn both before and after moving its clock. Otherwise the
@@ -624,7 +578,7 @@ func (a *routerArm) advance(term int, d time.Duration) {
 // routes to decides each and confirms it.
 func (a *routerArm) copyThrough(_ int, seq uint64) error {
 	for a.routed < seq {
-		next, err := a.w.leader.NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
+		next, err := a.w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
 		if err != nil {
 			return fmt.Errorf("read the router's next source after %d: %w", a.routed, err)
 		}
@@ -642,7 +596,25 @@ func (a *routerArm) copyThrough(_ int, seq uint64) error {
 func (a *routerArm) commit(int) error {
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
-	return a.router.CommitStep(ctx)
+	if err := a.router.CommitStep(ctx); err != nil {
+		return err
+	}
+	a.committed, _ = a.storedCheckpoint()
+	return nil
+}
+
+// storedCheckpoint is the router's checkpoint as envoy_fanout's leader holds it, and the identity
+// of ENVOY_NOTIFICATIONS it names; 0 and "" with none.
+func (a *routerArm) storedCheckpoint() (uint64, string) {
+	data, _, ok := a.w.stateKey(store.CheckpointKey(store.RouterSlot))
+	if !ok {
+		return 0, ""
+	}
+	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](data)
+	if err != nil {
+		a.w.t.Fatalf("decode the router's checkpoint: %v", err)
+	}
+	return checkpoint.SourceSeq, checkpoint.SourceStreamID
 }
 
 // pass moves term's owner's clock past its authority interval, so its run's next turn passes, and
@@ -666,9 +638,10 @@ func (a *routerArm) pass(term int) error {
 }
 
 // checkAbsence moves term's owner's clock to its next checkpoint interval, at which its run checks
-// absence, once the owner holds the router's tail of envoy_presence.
+// absence, once its presence reader has read envoy_presence to its tail
+// (scan.Partition.CheckAbsence).
 func (a *routerArm) checkAbsence(term int) error {
-	if err := a.awaitTail(term); err != nil {
+	if _, err := a.owner(term); err != nil {
 		return err
 	}
 	a.advance(term, absenceEvery)
@@ -682,7 +655,19 @@ func (a *routerArm) hold() {
 	}
 }
 
+// heal reconnects the held connections. While they were held nothing wrote ENVOY_NOTIFICATIONS
+// but a restore, so its last sequence now is the restore's last kept one, to which the router
+// maps its own position, and a restore of envoy_fanout that took the router's checkpoint below
+// the last it committed takes the router back to it (router.Router.CopyStep).
 func (a *routerArm) heal() {
+	info, err := a.w.ops.JetStream(bus.Stream).Stream(testnats.Context(a.w.t), bus.Stream)
+	if err != nil {
+		a.w.t.Fatalf("read %s before the held connections reconnect: %v", bus.Stream, err)
+	}
+	a.routed = min(a.routed, info.CachedInfo().State.LastSeq)
+	if checkpoint, identity := a.storedCheckpoint(); identity == info.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey] && checkpoint < a.committed {
+		a.routed, a.committed = checkpoint, checkpoint
+	}
 	for _, c := range append([]connection{a.rconn}, values(a.conns)...) {
 		before := c.conn.Stats().Reconnects
 		c.proxy.Restore()

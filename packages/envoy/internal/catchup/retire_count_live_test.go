@@ -3,26 +3,45 @@
 package catchup_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Retiring a context that follows 1 topic and one that follows 256 topics, each with no other
-// request in flight, sends the same JetStream API requests on the replica's two connections, which
-// its proxy records: one read of the context subject's record in force, and none under
-// $JS.API.CONSUMER., apart from the pulls of the service's own durable; and each publishes one
-// record, on the context's subject. A retirement is a direct service request, which no broker
-// delivers twice, so the count is no count of work a broker may repeat.
+// Topic count must not change retirement's storage work or create a consumer for a followed topic.
+// Each retirement's landing wait reads the store once the retirement's record has landed (the
+// landingReading hook), and each window closes once the replica runs no handler and both its proxies
+// have passed every publish of its three connections, so neither the source's delivery time nor a
+// proxy's parse changes what a window holds. Each connection's requests are compared on their own,
+// so work moved from one connection to the other, or added to either, shows.
 func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	var retiring atomic.Pointer[contextClient]
+	missed := make(chan error, 1)
+	hooks := catchup.Hooks{LandingReading: func(ctx context.Context, _ string, revision uint64) {
+		c := retiring.Load()
+		if c == nil {
+			return
+		}
+		if err := r.writer.AwaitLanded(ctx, c.sid, c.ctx, revision); err != nil {
+			select {
+			case missed <- err:
+			default:
+			}
+		}
+	}}
+	a := r.start("a", 0, replicaConfig{hooks: hooks})
 	topics := make([]string, listenerwire.CatchupTopicsMax)
 	for i := range topics {
 		topics[i] = fmt.Sprintf("notifications.team.topic%03d", i)
@@ -32,50 +51,74 @@ func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest
 	many := r.contextOf(1, rigSession, 1)
 	many.registered(topics...)
 	pull := "$JS.API.CONSUMER.MSG.NEXT." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable
-	retirement := func(c *contextClient) (requests []string, records int) {
+	retirementPull := "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS." + topology.CatchupRetirementsDurable
+	retirement := func(c *contextClient) (reconnecting, pinned []string, records int) {
 		t.Helper()
-		before := len(a.subjects(t))
+		before, pinnedBefore := len(a.subjects(t)), len(a.pinnedSubjects(t))
+		retiring.Store(c)
 		c.retired()
+		retiring.Store(nil)
+		select {
+		case err := <-missed:
+			t.Fatalf("the landing wait of the retirement of %s read before its record landed: %v", c.ctx, err)
+		default:
+		}
+		testwait.Until(t, "the replica to run no handler", func() (int64, bool) {
+			running := catchup.HandlersRunning(a.service)
+			return running, running == 0
+		})
+		if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
+			t.Fatalf("flush the replica's connections: %v", err)
+		}
+		key := catchuptest.HeadKey(t, c.sid, c.ctx)
 		for _, subject := range a.subjects(t)[before:] {
 			switch {
-			case subject == pull:
+			case subject == pull || subject == retirementPull:
 			case strings.HasPrefix(subject, "$JS.API."):
-				requests = append(requests, subject)
-			case subject == c.contextSubject():
+				reconnecting = append(reconnecting, subject)
+			case subject == key:
+				t.Errorf("the retirement of %s wrote its head key on the replica's reconnecting connection", c.ctx)
+			}
+		}
+		for _, subject := range a.pinnedSubjects(t)[pinnedBefore:] {
+			switch {
+			case strings.HasPrefix(subject, "$JS.API."):
+				pinned = append(pinned, subject)
+			case subject == key:
 				records++
 			}
 		}
-		return requests, records
+		return reconnecting, pinned, records
 	}
-	oneRequests, oneRecords := retirement(one)
-	manyRequests, manyRecords := retirement(many)
-	read := []string{"$JS.API.STREAM.MSG.GET." + bus.Stream}
-	if !slices.Equal(oneRequests, read) || !slices.Equal(manyRequests, read) {
-		t.Errorf("retiring 1 topic sent the JetStream requests %v and 256 topics %v, want the one read of the record in force %v for each", oneRequests, manyRequests, read)
+	oneReconnecting, onePinned, oneRecords := retirement(one)
+	manyReconnecting, manyPinned, manyRecords := retirement(many)
+	if !slices.Equal(oneReconnecting, manyReconnecting) {
+		t.Errorf("on the reconnecting connection, retiring 1 topic sent %v and 256 topics sent %v; want identical JetStream requests", oneReconnecting, manyReconnecting)
 	}
-	for _, request := range slices.Concat(oneRequests, manyRequests) {
+	if !slices.Equal(onePinned, manyPinned) {
+		t.Errorf("on the pinned connection, retiring 1 topic sent %v and 256 topics sent %v; want identical JetStream requests", onePinned, manyPinned)
+	}
+	for _, request := range slices.Concat(oneReconnecting, manyReconnecting, onePinned, manyPinned) {
 		if strings.HasPrefix(request, "$JS.API.CONSUMER.") {
 			t.Errorf("a retirement sent the consumer request %s", request)
 		}
 	}
 	if oneRecords != 1 || manyRecords != 1 {
-		t.Errorf("the retirements published %d and %d records on their subjects, want one each", oneRecords, manyRecords)
+		t.Errorf("the retirements published %d and %d records on their subjects on the pinned connection, want one each", oneRecords, manyRecords)
 	}
 }
 
-// A retirement answers once its record is stored: with the acknowledgement of its record's store
-// held back at the replica's proxy, the retirement does not answer before its record is stored;
-// once the acknowledgement goes on, it answers that record's sequence.
+// A retirement must not answer until the bucket's source has delivered its commit.
 func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
-	next := r.streamInfo(bus.Stream).State.LastSeq + 1
-	held := a.proxy.WithholdPublishAck(bus.Stream, next)
+	next := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
+	held := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
 	t.Cleanup(held.Release)
 	request := listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: newChangeID()}
-	answers := askAsync[listenerwire.CatchupRetireAnswer](c, listenerwire.CatchupVerbRetire, encode(t, request))
+	answers := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbRetire, encode(t, request))
 	select {
 	case got := <-answers:
 		t.Fatalf("the retirement answered %+v (%v) before its record's store was acknowledged", got.answer, got.err)
@@ -83,16 +126,17 @@ func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatalf("the retirement's record was not stored before the test's deadline")
 	}
-	records := c.records()
-	if last := records[len(records)-1]; last.seq != next || last.record.Kind != listenerwire.CatchupContextRetirement || last.record.Change != request.Change {
-		t.Fatalf("the context subject's newest record is a %s at %d, want the retirement at %d", last.record.Kind, last.seq, next)
+	head := r.writer.Head(c.sid, c.ctx)
+	if head.Revision != next || head.Value == nil || head.Value.Change.ID != request.Change {
+		t.Fatalf("the head key holds %+v, want retirement %s at revision %d", head, request.Change, next)
 	}
 	held.Release()
 	got := testwait.Receive(t, "the retirement's answer", answers)
 	if got.err != nil {
 		t.Fatalf("the retirement's answer: %v", got.err)
 	}
-	if seq := stored(t, "the retirement", got.answer.Result, got.answer.Refusal); seq != next {
-		t.Errorf("the retirement answered the sequence %d, want its record's %d", seq, next)
+	landed := r.writer.Landed(c.sid, c.ctx, head.Revision)
+	if seq := stored(t, "the retirement", got.answer.Result, got.answer.Refusal); seq != landed {
+		t.Errorf("the retirement answered %d, want its sourced record's %d", seq, landed)
 	}
 }

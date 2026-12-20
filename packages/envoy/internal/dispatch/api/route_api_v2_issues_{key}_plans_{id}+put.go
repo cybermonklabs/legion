@@ -16,7 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the owner's plan that Legion takes. source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
 			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
-			"its steps are each a role or role:key, the role one a step record's role takes, since each run of the " +
+			"its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), " +
+			"each step at a place of its own, the role one a step record's role takes, since each run of the " +
 			"step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and " +
 			"a task written without needs answers them null, as not recorded. source, artifact_id, version and tasks are one fact: a write whose " +
 			"version is above the one the plan holds replaces all, and every other write leaves them, a " +

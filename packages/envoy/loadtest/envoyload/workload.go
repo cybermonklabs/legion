@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -79,6 +78,9 @@ type WorkloadRuntimeOptions struct {
 	NATSController NATSClusterController
 	SampleInterval time.Duration
 	ReadyTimeout   time.Duration
+	// NodeLostAfter is how long a process sample waits for a server's node to answer its
+	// read-cgroup before it takes the server's container as lost (defaultNodeLostAfter where 0).
+	NodeLostAfter time.Duration
 	// AuditReads, AuditClock and AuditConnect replace the audit run's reads, its clock and its
 	// pinned connections. Nil reads each server's monitor and asks VARZ as harness-sys; nil
 	// clock is the wall clock; nil connect is ConnectPinnedAuditServer.
@@ -150,14 +152,16 @@ type loadWorkload struct {
 	resources     map[string]*R3Process
 	serverSamples map[string]*serverProcessSample
 	consumerReads R3ConsumerReads
-	consumerLimit context.Context
-	answers       []workloadAnswer
-	answerID      atomic.Uint64
-	answerFile    *os.File
-	answerFileMu  sync.Mutex
-	answerSpills  sync.WaitGroup
-	answerErr     error
-	replayParts   []string
+	// listResendAfter is how long after its first send an unanswered CONSUMER.LIST page is sent
+	// once more, consumerListResendAfter where zero; only a control of the sampler sets another.
+	listResendAfter time.Duration
+	answers         []workloadAnswer
+	answerID        atomic.Uint64
+	answerFile      *os.File
+	answerFileMu    sync.Mutex
+	answerSpills    sync.WaitGroup
+	answerErr       error
+	replayParts     []string
 
 	replayAnswerSamples  []float64
 	replayAnswerStatuses map[string]int
@@ -187,6 +191,7 @@ type loadWorkload struct {
 	// in a run that declares them (LoadDriver.operationClients). prepareCluster fills it before the
 	// first moment, and nothing changes it after.
 	operationUsers map[string]AuthUserSpec
+	sessionIdentities sessionIdentityPool
 	// native is a native run's state (workload_native.go), nil for a run on the listener.
 	native *nativeWorkload
 
@@ -203,6 +208,21 @@ type loadWorkload struct {
 	// authReloadMu keeps consumer API reads outside authorization reloads, which temporarily
 	// remove the account's JetStream API service import.
 	authReloadMu sync.Mutex
+	// killMu guards killWindow, the open window of a planted server kill, nil where none is open;
+	// windowOpens, closed when the next window opens; and jszReading, when each server's /jsz read
+	// of the consumer sampler that it has not answered yet began. A kill opens a window on the
+	// event's goroutine while the sampler reads it on its own (sampleConsumers).
+	killMu      sync.Mutex
+	killWindow  *consumerKillWindow
+	windowOpens chan struct{}
+	jszReading  map[string]time.Time
+	// afterKillWindowCut, nil outside tests, runs once a kill window sample has taken its cut, so a
+	// test can make a restarted server's /varz answer arrive after the cut and before its read is
+	// collected.
+	afterKillWindowCut func()
+	// jszHTTP is opts.HTTP without its client timeout: a sampler /jsz read waits for the server's
+	// answer however long it takes, so the sampler knows when the server stops building it.
+	jszHTTP *http.Client
 	// recordMu guards what a driver view reads from an observer's goroutine while the run writes
 	// it (DriverView.Record): programs, phases, events, faults, drives, consumerReads,
 	// lastConsumers, sessions, abandoned and roleSends. Each write holds it for that write alone.
@@ -219,6 +239,8 @@ type loadWorkload struct {
 	observer       *nats.Conn
 	observerEntry  map[string]any
 	observerClosed bool
+	shutdownOnce   sync.Once
+	shutdownHooks  *driverHooksRecord
 }
 
 // workloadPerson is the person every Dispatch call is made as. Dispatch takes a person's login
@@ -357,6 +379,9 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	}
 	client.Transport = workloadTransport{base: transport, work: w}
 	w.opts.HTTP = client
+	untimed := *client
+	untimed.Timeout = 0
+	w.jszHTTP = &untimed
 	for _, spec := range oc.Run.Builds {
 		w.beforeCounters[spec.Program] = spec.BeforeCounters
 	}
@@ -396,6 +421,14 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 // defaultSampleInterval is the cadence of the consumer reads and the process samples where the
 // runtime options name none.
 const defaultSampleInterval = 10 * time.Second
+
+// defaultNodeLostAfter is NodeLostAfter where the runtime options name none. A node answers at its
+// next 200 ms poll, and no kill or restart, which can keep it longer, runs beside a sample: both
+// hold sampleMu.
+const defaultNodeLostAfter = 30 * time.Second
+
+// errNodeSilent ends a read-cgroup request that its node did not answer within NodeLostAfter.
+var errNodeSilent = errors.New("the node answered no read-cgroup")
 
 // newLoadWorkload is a workload of oc under opts that has done no work: it observed no cluster,
 // and each of its collections is empty.
@@ -485,6 +518,10 @@ func workloadRaw(value any) json.RawMessage {
 }
 
 func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, error) {
+	reservations, err := sessionIdentitiesOf(w.oc.Run)
+	if err != nil {
+		return nil, err
+	}
 	includeNOJS := w.oc.Run.Run.Audit != nil && w.oc.Run.Run.Audit.NoJS
 	w.auth = AuthClusterSpec{Users: NewHarnessUsers(w.secret, includeNOJS), IncludeNOJS: includeNOJS}
 	for _, program := range w.oc.Run.Run.Programs {
@@ -498,7 +535,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 				// each frame there (bus.Dial in package probe's Run), as a session's connection
 				// does: its user holds that session's grant (natsgrant.Session). Its sender makes
 				// HTTP calls alone, so it has no user.
-				user, err = NewSessionUser(probeSessionID(generation.InstanceID), w.secret)
+				id := probeSessionID(generation.InstanceID)
+				if err := refuseReserved(reservations, id); err != nil {
+					return nil, err
+				}
+				user, err = NewSessionUser(id, w.secret)
 			case program.Edge:
 				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{workloadProject}, w.secret)
 			case program.Program == programDispatch:
@@ -521,8 +562,9 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 		}
 	}
-	// The scheduler names sessions deterministically. Provision the maximum
-	// population before any server starts, including sessions introduced by events.
+	// The scheduler names sessions deterministically, and so does each source's reservation
+	// (sessionIdentityID). Provision every one before any server starts, the sessions events
+	// introduce among them, so that no measured phase reloads the authorization to admit a session.
 	maxSessions, eventSessions := 0, 0
 	for _, phase := range w.oc.Run.Phases {
 		for _, profile := range phase.Profiles {
@@ -546,6 +588,17 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	for i := range eventSessions {
 		sessionIDs = append(sessionIDs, fmt.Sprintf("load-event-%08d", i+1))
 	}
+	for _, id := range sessionIDs {
+		if err := refuseReserved(reservations, id); err != nil {
+			return nil, err
+		}
+	}
+	for _, prefix := range slices.Sorted(maps.Keys(reservations)) {
+		for n := range reservations[prefix].count {
+			sessionIDs = append(sessionIDs, sessionIdentityID(prefix, n+1))
+		}
+	}
+	w.sessionIdentities.prefixes = reservations
 	if w.native != nil {
 		// A native run's sessions sign as session users of the session account, the absent
 		// contexts' sessions among them, numbered from 1 (nativeAbsentSessionID).
@@ -645,8 +698,12 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
 	}
 	if w.native != nil {
-		accounts = append(accounts, map[string]any{"name": nativeaccounts.StoreAccount, "jetstream": true},
-			map[string]any{"name": nativeaccounts.SessionAccount, "jetstream": false})
+		for _, account := range nativeaccounts.StoreAccounts {
+			accounts = append(accounts, map[string]any{"name": account, "jetstream": true})
+		}
+		for _, account := range []string{nativeaccounts.FanoutAccount, nativeaccounts.RoleAccount, nativeaccounts.ServingAccount, nativeaccounts.SessionAccount} {
+			accounts = append(accounts, map[string]any{"name": account, "jetstream": false})
+		}
 	}
 	// cluster is what preparation observed: nil until a server answers, then each server that
 	// answered, and the stream once its read is stored. An error from there on answers it as well,
@@ -659,8 +716,8 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		var err error
 		for {
 			connection, err = nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", server.ClientPort),
-				nats.UserInfo(HarnessAdminUser, w.secret), nats.Name("harness-admin"),
-				nats.Timeout(time.Second), nats.NoReconnect())
+				nats.UserInfo(HarnessAdminUser, w.secret), nats.Name(HarnessAdminUser),
+				nats.CustomInboxPrefix(harnessAdminInboxPrefix), nats.Timeout(time.Second), nats.NoReconnect())
 			if err == nil {
 				break
 			}
@@ -697,7 +754,6 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			return cluster, err
 		}
 	}
-	var err error
 	w.js, err = jetstream.New(w.conn)
 	if err != nil {
 		return cluster, err
@@ -740,6 +796,13 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	cluster["streams"] = []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
 		"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}}
+	// No listener creates a bucket it copies (bus.CopiedBuckets): a deployment's operator makes
+	// them with `envoy-infra buckets`, so the harness makes them here, before any program starts.
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := bus.CreateCopiedBucket(readyCtx, w.conn, w.legacy, bucket, len(w.opts.Servers)); err != nil {
+			return cluster, fmt.Errorf("load cluster: create bucket %s: %w", bucket, err)
+		}
+	}
 	if w.labels != nil {
 		w.tracker.onEnvelope = w.offerStored
 	}
@@ -761,6 +824,17 @@ func (w *loadWorkload) natsURLs(user string) string {
 		urls = append(urls, w.natsURL(server, user))
 	}
 	return strings.Join(urls, ",")
+}
+
+// connectSession connects session id to the run's servers as its own user, which prepareCluster
+// made before any server started. An id with no user is refused: no other user holds its
+// session's grant (natsgrant.Session).
+func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
+	user, ok := w.auth.User("session-" + id)
+	if !ok {
+		return nil, fmt.Errorf("load workload: no authorization for session %s", id)
+	}
+	return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
 }
 
 // applyAuth makes next the cluster's authorization: it writes next's files and waits for every
@@ -886,10 +960,13 @@ func workloadEnv(base []string, values map[string]string) []string {
 // (probeEnv): it binds a free loopback port and names it in its log line `observation control
 // listening`, field addr, which an observer reads from the generation's spool
 // (DriverGeneration.Spool). Every other listener build refuses that setting at its start, so no
-// other listener gets it, the harness's own environment's left out. A listener generation whose
-// NATS path an observer interposed in starts with the interposition's answer as its NATS
-// addresses, and does not start where the interposition failed (interposeNATS); its entry of the
-// program map names the answer, and its operation user where it has one (operationUsers).
+// other listener gets it, the harness's own environment's left out. An edge generation gets none
+// of the settings an edge refuses to start beside (edgeRefuses), from the run's values, its
+// build's settings or the harness's own environment, and none of a webhook app's. A listener
+// generation whose NATS path an observer interposed in starts with the interposition's answer as
+// its NATS addresses, and does not start where the interposition failed (interposeNATS); its
+// entry of the program map names the answer, and its operation user where it has one
+// (operationUsers).
 func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, generation RunGeneration) (ReplicaProcess, error) {
 	host, port, err := net.SplitHostPort(generation.Address)
 	if err != nil {
@@ -928,10 +1005,9 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		}
 	}
 	if program.Edge {
-		// Edge mode refuses the webhook routes and their apps' settings.
-		for _, key := range []string{"ENVOY_WEBHOOKS", "ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET", "ENVOY_REVIEWER_APP_ID", "ENVOY_VERDICT_APP_ID"} {
-			delete(env, key)
-		}
+		maps.DeleteFunc(env, func(key, _ string) bool {
+			return edgeRefuses(key) || key == "ENVOY_REVIEWER_APP_ID" || key == "ENVOY_VERDICT_APP_ID"
+		})
 		env["ENVOY_EDGE_PROJECTS"] = workloadProject
 	}
 	for _, existing := range w.oc.Run.Run.Programs {
@@ -942,7 +1018,10 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 	}
 	base, fields := os.Environ(), map[string]any{"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge}
 	if program.Program == programListener {
-		base = slices.DeleteFunc(base, func(entry string) bool { return strings.HasPrefix(entry, listenerObservationAddrSetting+"=") })
+		base = slices.DeleteFunc(base, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return key == listenerObservationAddrSetting || program.Edge && edgeRefuses(key)
+		})
 		urls, interposed, err := w.interposeNATS(ctx, program, generation)
 		if err != nil {
 			return ReplicaProcess{}, err
@@ -963,6 +1042,19 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		w.labels.started(generation.InstanceID, strings.TrimSpace(env["ENVOY_MACHINE_ID"]))
 	}
 	return replica, err
+}
+
+// edgeRefuses reports whether an edge listener refuses to start beside the setting name, as
+// cmd/listener's validateEdgeMode does: the shared token, Dispatch's principal, every
+// identity-token setting (ENVOY_OIDC_*), the webhooks and their secrets, since an edge admits a
+// broker token alone and serves no webhook. cmd/listener is package main, which no other package
+// imports, so the harness holds its own copy of the rule.
+func edgeRefuses(name string) bool {
+	switch name {
+	case "ENVOY_API_TOKEN", "ENVOY_DISPATCH_PRINCIPAL", "ENVOY_WEBHOOKS", "ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET":
+		return true
+	}
+	return strings.HasPrefix(name, "ENVOY_OIDC_")
 }
 
 // interposeNATS asks the observer's listener NATS interposition (LoadDriver.InterposeListenerNATS),
@@ -1490,10 +1582,14 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 
 type workloadNodes struct{ work *loadWorkload }
 
+// KillServer opens the consumer sampler's kill window before it asks the node for the kill, so
+// that no consumer read the kill cuts short can end its sample before the sampler turns to the
+// servers the kill leaves running.
 func (n workloadNodes) KillServer(ctx context.Context, name string) error {
 	w := n.work
 	w.sampleMu.Lock()
 	defer w.sampleMu.Unlock()
+	w.openKillWindow(name)
 	if _, err := w.node(ctx, name, "kill"); err != nil {
 		return err
 	}
@@ -1501,6 +1597,8 @@ func (n workloadNodes) KillServer(ctx context.Context, name string) error {
 	return nil
 }
 
+// RestartServer records the restart in the consumer sampler's kill window once the node has
+// completed it (restartedInKillWindow).
 func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
 	w := n.work
 	w.sampleMu.Lock()
@@ -1508,8 +1606,11 @@ func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
 	if !w.serverSample(name).restartExpected {
 		return fmt.Errorf("load cluster: %s has no planned kill to restart", name)
 	}
-	_, err := w.node(ctx, name, "restart")
-	return err
+	if _, err := w.node(ctx, name, "restart"); err != nil {
+		return err
+	}
+	w.restartedInKillWindow(name)
+	return nil
 }
 
 // WaitStreamAccepts publishes a recovery probe until JetStream acknowledges one. Each probe is a
@@ -1526,9 +1627,9 @@ func (n workloadNodes) WaitStreamAccepts(ctx context.Context) error {
 	}
 }
 
-// stepRead reads path of server: through ReadStep where it is set, else from the route of the
-// server's monitor, or of its profiler for /debug/pprof/.
-func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path string) ([]byte, error) {
+// stepRead reads path of server: through ReadStep where it is set, else with client from the route
+// of the server's monitor, or of its profiler for /debug/pprof/.
+func (w *loadWorkload) stepRead(ctx context.Context, client *http.Client, server StepServer, path string) ([]byte, error) {
 	if w.opts.ReadStep != nil {
 		return w.opts.ReadStep(ctx, server, path)
 	}
@@ -1544,7 +1645,7 @@ func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path str
 	if err != nil {
 		return nil, err
 	}
-	response, err := w.opts.HTTP.Do(req)
+	response, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1566,7 +1667,7 @@ func (w *loadWorkload) stepReads() func(context.Context, StepServer, string) ([]
 	cgroups := map[string]func() (nodeAnswer, error){}
 	return func(ctx context.Context, server StepServer, path string) ([]byte, error) {
 		if w.opts.ReadStep != nil || (path != "memory.current" && path != "memory.stat") {
-			return w.stepRead(ctx, server, path)
+			return w.stepRead(ctx, w.opts.HTTP, server, path)
 		}
 		mu.Lock()
 		read := cgroups[server.Name]
@@ -1658,16 +1759,20 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		varz   []byte
 		answer nodeAnswer
 		err    error
+		lost   bool
 	}
 	reads := make([]serverRead, len(w.opts.Servers))
 	var asked sync.WaitGroup
 	for i, server := range w.opts.Servers {
 		asked.Go(func() {
 			if w.opts.StartCluster != nil {
-				reads[i].varz, reads[i].err = w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
-			} else {
-				reads[i].answer, reads[i].err = w.node(ctx, server.Name, "read-cgroup")
+				reads[i].varz, reads[i].err = w.stepRead(ctx, w.opts.HTTP, StepServer{Name: server.Name}, "/varz")
+				return
 			}
+			readCtx, cancel := context.WithTimeoutCause(ctx, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter), errNodeSilent)
+			defer cancel()
+			reads[i].answer, reads[i].err = w.node(readCtx, server.Name, "read-cgroup")
+			reads[i].lost = reads[i].err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
 		})
 	}
 	asked.Wait()
@@ -1676,6 +1781,11 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			w.resources[server.Name] = &R3Process{Name: server.Name, Kind: "nats_server", MemorySource: "cgroup"}
 		}
 		read := reads[i]
+		if w.opts.StartCluster == nil {
+			if err := w.recordContainer(server.Name, read.answer, read.lost); err != nil {
+				return err
+			}
+		}
 		if read.err != nil {
 			return read.err
 		}
@@ -1703,6 +1813,47 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		}
 	}
 	return w.emit(ctx, "process_sample", w.processSnapshot())
+}
+
+// recordContainer keeps server name's container (R3Process.Container) from its node's read-cgroup
+// answer, or, where lost says its node answered none within NodeLostAfter, keeps the last answer's
+// with the time it was lost. An OOM kill that the answer's memory.events counts, and a lost node,
+// each fail the sample as a dead server does, naming the container's state.
+func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool) error {
+	resource := w.resources[name]
+	if lost {
+		var container NATSContainer
+		if resource.Container != nil {
+			container = *resource.Container
+		}
+		container.LostAt = new(time.Now().UTC())
+		resource.Container = &container
+		err := fmt.Errorf("load cluster: %s is lost: its node answered no read-cgroup within %s", name, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter))
+		if container.ReadAt == nil {
+			return fmt.Errorf("%w, and never answered one", err)
+		}
+		return fmt.Errorf("%w; its container's last %s", err, container.state())
+	}
+	if answer.At.IsZero() {
+		return nil
+	}
+	container := &NATSContainer{ReadAt: new(answer.At)}
+	if answer.Cgroup != nil {
+		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
+		container.MemoryMax, container.MemoryEvents = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents
+	}
+	if answer.Proc != nil {
+		container.GoMemLimit = answer.Proc.GoMemLimit
+	}
+	resource.Container = container
+	if container.MemoryEvents["oom_kill"] == 0 {
+		return nil
+	}
+	err := fmt.Errorf("load cluster: %s was OOM-killed: its container's %s; server running %t, PID %d", name, container.state(), answer.Running, answer.PID)
+	if answer.Error != "" {
+		err = fmt.Errorf("%w; its node: %s", err, answer.Error)
+	}
+	return err
 }
 
 // serverProcessSample stitches sampled CPU across a harness-planted restart. The resource's
@@ -1842,9 +1993,55 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 	return processes
 }
 
+// consumerSampleRecord is one consumer sample. Source is api for a read of the JetStream API and
+// jsz for a read of the survivors' /jsz in a kill window; a sample holds the rows of its source
+// alone, so a jsz sample has no requests, pages or direct reads, and an api sample no jsz reads.
 type consumerSampleRecord struct {
 	ConsumerReadRecord
-	Pages []consumerPageRecord `json:"pages"`
+	Source       string                     `json:"source"`
+	Pages        []consumerPageRecord       `json:"pages"`
+	DirectReads  []consumerDirectReadRecord `json:"direct_reads"`
+	JszReads     []consumerJszRead          `json:"jsz_reads,omitempty"`
+	RestartReads []consumerRestartRead      `json:"restart_reads,omitempty"`
+	KillWindow   *consumerKillWindow        `json:"kill_window,omitempty"`
+}
+
+// consumerKillWindow is the window of a planted server kill: from when the harness asked the
+// node for the kill until the first sample whose /jsz answers name, for every consumer, one
+// leader on a live server. EndedAt is when that sample's last answer came, null while the window
+// is open. Killed is each server the window's kills took down, and Restarted each of them whose
+// restart by the harness has completed.
+type consumerKillWindow struct {
+	Killed    []string        `json:"killed"`
+	StartedAt time.Time       `json:"started_at"`
+	EndedAt   *time.Time      `json:"ended_at"`
+	Restarted []killedRestart `json:"restarted,omitempty"`
+}
+
+// killedRestart is a killed server whose restart by the harness completed at RestartedAt, and when
+// it first answered a read of its own since then, null until it has. A follower's cluster.leader
+// can still name the killed server during an election, so a leader on it is live only once both
+// have happened.
+type killedRestart struct {
+	Server      string     `json:"server"`
+	RestartedAt time.Time  `json:"restarted_at"`
+	AnsweredAt  *time.Time `json:"answered_at"`
+}
+
+// consumerRestartRead is a kill window sample's /varz read of a restarted server that had not
+// answered one since its restart, timed as a step read, its answer stored after the timed sample.
+type consumerRestartRead struct {
+	Server string    `json:"server"`
+	Read   TimedRead `json:"read"`
+}
+
+// consumerJszRead is a kill window sample's /jsz read of one server the kill left running: each
+// page it began, timed as the step collector times one, with its reply stored after the timed
+// sample, and Error where the read did not answer or could not begin.
+type consumerJszRead struct {
+	Server string      `json:"server"`
+	Pages  []TimedRead `json:"pages"`
+	Error  *string     `json:"error"`
 }
 
 type consumerPageRecord struct {
@@ -1859,24 +2056,67 @@ type consumerPageRecord struct {
 	Error         string            `json:"error,omitempty"`
 }
 
+// consumerDirectReadRecord is the CONSUMER.INFO of one name a page answered in missing, with the
+// server's answer stored as it came. Gone is true where that answer is consumer not found (10014).
+type consumerDirectReadRecord struct {
+	Request string     `json:"request"`
+	Name    string     `json:"name"`
+	Gone    bool       `json:"gone"`
+	Raw     *ObjectRef `json:"raw"`
+	Error   string     `json:"error,omitempty"`
+}
+
 // sampleConsumers reads every consumer of the stream and records the read, a failed one as
 // missed. previous is the start of the read before it on the sampler's cadence (runStep), zero
 // for a read off that cadence: the time between the two starts can raise consumer_reads'
 // max_gap_s. It answers the start of its own read.
 //
-// The read is the stream's STREAM.INFO and every page of its CONSUMER.LIST (readConsumers).
-// Each request is read again on its own while unanswered, under one run-long read limit, inside
-// the whole sample's bus.RequestTimeout bound. Only complete, answered pages enter values.
+// The read is the stream's STREAM.INFO, every page of its CONSUMER.LIST and a CONSUMER.INFO of each
+// name a page answers in missing (readConsumers), inside the whole sample's bus.RequestTimeout
+// bound. A STREAM.INFO or CONSUMER.INFO with no answer is sent again each second, and a page with
+// no answer once more after the server's gather; the first answer of each request is the one the
+// sample uses, and each send's answer is stored. Only infos of used pages and direct reads enter
+// values.
 // A server error or a sample not complete within the bound is missed and fails the step.
 // authReloadMu is held from before the read's start until its requests' contexts have ended.
+//
+// From a planted server kill until the kill window it opens ends, the read is instead the /jsz of
+// each server the kill left running (readKillWindow), which takes no authReloadMu. The sample in
+// flight when a window opens gives up its API read, keeps none of its rows, and reads /jsz within
+// what is left of its own bound. The first complete sample whose answers name one live leader for
+// every consumer ends the window, and its record keeps when.
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
-	w.authReloadMu.Lock()
-	start := time.Now()
-	if w.consumerLimit == nil {
-		w.consumerLimit = bus.WithReadLimit(context.WithoutCancel(ctx))
+	window, opens := w.currentKillWindow()
+	if window == nil {
+		w.authReloadMu.Lock()
 	}
-	readCtx, cancel := context.WithTimeout(consumerReadContext{Context: ctx, limits: w.consumerLimit}, bus.RequestTimeout)
-	values, requests, pages, err := w.readConsumers(readCtx)
+	start := time.Now()
+	readCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	var read consumerRead
+	var survivors killWindowRead
+	var err error
+	if window == nil {
+		apiCtx, stopAPI := context.WithCancel(readCtx)
+		go func() {
+			select {
+			case <-opens:
+				stopAPI()
+			case <-apiCtx.Done():
+			}
+		}()
+		read, err = w.readConsumers(apiCtx)
+		stopAPI()
+		w.authReloadMu.Unlock()
+		select {
+		case <-opens:
+			window, _ = w.currentKillWindow()
+		default:
+		}
+	}
+	if window != nil {
+		read = consumerRead{}
+		survivors, err = w.readKillWindow(ctx, readCtx, window)
+	}
 	ended := time.Now()
 	duration := ended.Sub(start)
 	if err == nil {
@@ -1888,22 +2128,74 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	}
 	durationMS := float64(duration) / float64(time.Millisecond)
 	cancel()
-	w.authReloadMu.Unlock()
 	at := ended.UTC()
-	record := consumerSampleRecord{ConsumerReadRecord: ConsumerReadRecord{At: at, Values: values, StartedAt: start.UTC(),
-		DurationMS: &durationMS, Requests: requests}, Pages: make([]consumerPageRecord, 0, len(pages))}
+	record := consumerSampleRecord{ConsumerReadRecord: ConsumerReadRecord{At: at, Values: read.values, StartedAt: start.UTC(),
+		DurationMS: &durationMS, Requests: read.requests}, Source: "api", Pages: make([]consumerPageRecord, 0, len(read.pages)),
+		DirectReads: make([]consumerDirectReadRecord, 0, len(read.directReads))}
 	var storageErr error
-	for _, page := range pages {
+	store := func(server, request, path string, raw []byte) (*ObjectRef, string) {
+		ref, err := w.storeRead(ctx, server, path, raw)
+		if err != nil {
+			storageErr = errors.Join(storageErr, fmt.Errorf("store %s reply: %w", request, err))
+			return nil, err.Error()
+		}
+		return &ref, ""
+	}
+	for i := range read.requests {
+		request := &read.requests[i]
+		for j := range request.SendRecords {
+			if send := &request.SendRecords[j]; send.reply != nil {
+				send.Raw, send.Error = store("cluster", request.Name, request.object, send.reply)
+			}
+		}
+	}
+	used := func(slot int) (*ObjectRef, string) {
+		send := read.requests[slot].SendRecords[read.requests[slot].used]
+		return send.Raw, send.Error
+	}
+	for _, page := range read.pages {
 		evidence := consumerPageRecord{Request: page.request, Total: page.Total, Offset: page.Offset, Limit: page.Limit,
 			ConsumerInfos: len(page.Consumers), Missing: page.Missing, Offline: page.Offline}
-		ref, err := w.storeRead(ctx, "cluster", fmt.Sprintf("consumer-list-offset-%d.json", page.Offset), page.raw)
-		if err != nil {
-			evidence.Error = err.Error()
-			storageErr = errors.Join(storageErr, fmt.Errorf("store %s reply: %w", page.request, err))
-		} else {
-			evidence.Raw = &ref
-		}
+		evidence.Raw, evidence.Error = used(page.slot)
 		record.Pages = append(record.Pages, evidence)
+	}
+	for _, info := range read.directReads {
+		evidence := consumerDirectReadRecord{Request: info.request, Name: info.name, Gone: info.gone}
+		evidence.Raw, evidence.Error = used(info.slot)
+		record.DirectReads = append(record.DirectReads, evidence)
+	}
+	if window != nil {
+		if err == nil && survivors.led {
+			w.closeKillWindow()
+			window.EndedAt = &survivors.answered
+		}
+		record.Source, record.KillWindow, record.Values = "jsz", window, survivors.values()
+		for _, answer := range survivors.answers {
+			evidence := consumerJszRead{Server: answer.server, Pages: make([]TimedRead, 0, len(answer.pages))}
+			if answer.err != nil {
+				text := answer.err.Error()
+				evidence.Error = &text
+			}
+			for _, page := range answer.pages {
+				if page.raw != nil {
+					var failure string
+					if page.read.Object, failure = store(answer.server, answer.server+" "+page.read.Path, page.read.Path, page.raw); failure != "" {
+						page.read.Error = &failure
+					}
+				}
+				evidence.Pages = append(evidence.Pages, page.read)
+			}
+			record.JszReads = append(record.JszReads, evidence)
+		}
+		for _, restart := range survivors.restarts {
+			if restart.raw != nil {
+				var failure string
+				if restart.read.Object, failure = store(restart.server, restart.server+" /varz", "/varz", restart.raw); failure != "" {
+					restart.read.Error = &failure
+				}
+			}
+			record.RestartReads = append(record.RestartReads, consumerRestartRead{Server: restart.server, Read: restart.read})
+		}
 	}
 	if err != nil {
 		record.Error = err.Error()
@@ -1939,143 +2231,681 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	return start, errors.Join(err, storageErr, w.emit(ctx, "consumers", value))
 }
 
-// consumerReadContext keeps each sample's cancellation, deadline and values while sharing the
-// run of reads created at the first sample. A finished step's context cannot end later samples.
-type consumerReadContext struct {
-	context.Context
-	limits context.Context
-}
-
-func (c consumerReadContext) Value(key any) any {
-	if value := c.Context.Value(key); value != nil {
-		return value
+// openKillWindow opens the consumer sampler's kill window for a kill of server, or adds server to
+// the window already open; a server killed again has no completed restart.
+func (w *loadWorkload) openKillWindow(server string) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.killWindow == nil {
+		w.killWindow = &consumerKillWindow{StartedAt: time.Now().UTC()}
 	}
-	return c.limits.Value(key)
+	w.killWindow.Killed = append(w.killWindow.Killed, server)
+	w.killWindow.Restarted = slices.DeleteFunc(w.killWindow.Restarted, func(r killedRestart) bool { return r.Server == server })
+	if w.windowOpens != nil {
+		close(w.windowOpens)
+	}
+	w.windowOpens = make(chan struct{})
 }
 
-// consumerRequestAnswer carries only the accepted send's answer time out of ReadAgain, so a
-// late answer from an abandoned send cannot change the sample's evidence.
-type consumerRequestAnswer[T any] struct {
-	value T
-	at    time.Time
+// currentKillWindow is a copy of the open kill window, nil where none is open, and a channel that
+// closes when the next window opens.
+func (w *loadWorkload) currentKillWindow() (*consumerKillWindow, <-chan struct{}) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.windowOpens == nil {
+		w.windowOpens = make(chan struct{})
+	}
+	if w.killWindow == nil {
+		return nil, w.windowOpens
+	}
+	window := *w.killWindow
+	window.Killed, window.Restarted = slices.Clone(window.Killed), slices.Clone(window.Restarted)
+	return &window, w.windowOpens
 }
 
-// readConsumerRequest records the sends of one request and the answer ReadAgain accepted.
-// Sends may finish after their limit, so the count is protected and answer times travel with values.
-func readConsumerRequest[T any](ctx context.Context, name string, read func(context.Context) (T, error)) (T, ConsumerReadRequest, error) {
-	var mu sync.Mutex
-	request := ConsumerReadRequest{Name: name}
-	answer, err := bus.ReadAgain(ctx, slog.Default(), bus.Stream+" "+name, func(sendCtx context.Context) (consumerRequestAnswer[T], error) {
-		if err := sendCtx.Err(); err != nil {
-			return consumerRequestAnswer[T]{}, err
+func (w *loadWorkload) closeKillWindow() {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	w.killWindow = nil
+}
+
+// restartedInKillWindow records that the harness's restart of server, which the open window's kills
+// took down, has completed.
+func (w *loadWorkload) restartedInKillWindow(server string) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.killWindow == nil || !slices.Contains(w.killWindow.Killed, server) {
+		return
+	}
+	w.killWindow.Restarted = append(w.killWindow.Restarted, killedRestart{Server: server, RestartedAt: time.Now().UTC()})
+}
+
+// restartAnswered records that server, restarted in the open window, answered a read of its own at
+// at, unless it already had.
+func (w *loadWorkload) restartAnswered(server string, at time.Time) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.killWindow == nil {
+		return
+	}
+	for i := range w.killWindow.Restarted {
+		if restart := &w.killWindow.Restarted[i]; restart.Server == server && restart.AnsweredAt == nil {
+			restart.AnsweredAt = &at
 		}
-		mu.Lock()
-		if request.Sends == 0 {
-			request.StartedAt = time.Now().UTC()
+	}
+}
+
+// killWindowRead is what one sample in a kill window read: each answer, one for each server the
+// kill left running, or for each of them still serving an earlier read; each /varz read of a
+// restarted server; whether the answers name one leader on a live server for every consumer they
+// name; and when the last /jsz answer came.
+type killWindowRead struct {
+	answers  []jszServerAnswer
+	restarts []restartReply
+	led      bool
+	answered time.Time
+}
+
+// jszServerAnswer is what one server's /jsz read of a sample came to: each page it began, the
+// pages CollectJszPages parsed and the error that ended the read, once ended is set.
+type jszServerAnswer struct {
+	server string
+	pages  []jszPageReply
+	parsed []JszPage
+	err    error
+	ended  bool
+}
+
+// jszPageReply is one /jsz page of a read, timed as the step collector times a page (its path in
+// read.Path), with its raw reply where it answered.
+type jszPageReply struct {
+	read TimedRead
+	raw  []byte
+}
+
+// jszServerRead is a read's answer, which its goroutine fills under mu while the sample waits.
+type jszServerRead struct {
+	mu     sync.Mutex
+	answer jszServerAnswer
+}
+
+// restartReply is a sample's /varz read of a restarted server (server), with its raw answer where
+// that server answered it.
+type restartReply struct {
+	server string
+	read   TimedRead
+	raw    []byte
+}
+
+// restartRead is a /varz read's reply, which its goroutine fills under mu while the sample waits.
+type restartRead struct {
+	mu    sync.Mutex
+	reply restartReply
+}
+
+// readKillWindow reads within ctx's sample bound the /jsz of each server the window's kills left
+// running, paged as the step collector pages it (CollectJszPages, jszPagePath). A server serves one
+// of the sampler's reads at a time: a read lives until its server answers or caller ends, past the
+// sample's bound, since nats-server goes on building an answer its client gave up on; while a read
+// is unanswered, a sample fails at once and begins no read. A read that fails ends the sample at
+// once, and a read unanswered at the bound fails it.
+//
+// The sample is complete once every read answered and the answers together name as many consumers
+// of the stream as any answer counts in the stream's consumer_count. The answers name a live
+// leader for every consumer where each answer that names a consumer names the same leader, and that
+// leader is live: a server the kill left running, or a killed server whose restart by the harness
+// has completed and which has answered a read of its own since then (window.Restarted). Beside the
+// /jsz reads, the sample reads /varz of each restarted server that has not answered one, within
+// its bound; an answer from that server (its server_name) before the /jsz reads ended makes it live
+// from this sample on. That read's failure fails nothing, and no /jsz read is made of a killed
+// server.
+func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window *consumerKillWindow) (killWindowRead, error) {
+	var result killWindowRead
+	var survivors []string
+	for _, server := range w.opts.Servers {
+		if !slices.Contains(window.Killed, server.Name) {
+			survivors = append(survivors, server.Name)
 		}
-		request.Sends++
-		mu.Unlock()
-		value, err := read(sendCtx)
-		result := consumerRequestAnswer[T]{value: value}
+	}
+	if len(survivors) == 0 {
+		return result, errors.New("consumer sample: the kill left no server running")
+	}
+	w.killMu.Lock()
+	var busy []error
+	for _, name := range survivors {
+		if began, ok := w.jszReading[name]; ok {
+			err := fmt.Errorf("%s /jsz: the read begun at %s is still unanswered, so no second read begins beside it", name, began.UTC().Format(time.RFC3339Nano))
+			result.answers = append(result.answers, jszServerAnswer{server: name, err: err, ended: true})
+			busy = append(busy, err)
+		}
+	}
+	if len(busy) > 0 {
+		w.killMu.Unlock()
+		return result, errors.Join(busy...)
+	}
+	if w.jszReading == nil {
+		w.jszReading = map[string]time.Time{}
+	}
+	for _, name := range survivors {
+		w.jszReading[name] = time.Now()
+	}
+	w.killMu.Unlock()
+	restartCtx, stopRestarts := context.WithCancel(ctx)
+	defer stopRestarts()
+	var restarts []*restartRead
+	for _, restart := range window.Restarted {
+		if restart.AnsweredAt != nil {
+			continue
+		}
+		r := &restartRead{reply: restartReply{server: restart.Server, read: TimedRead{StartedAt: time.Now().UTC(), Path: "/varz"}}}
+		restarts = append(restarts, r)
+		go func() {
+			raw, err := w.stepRead(restartCtx, w.opts.HTTP, StepServer{Name: restart.Server}, "/varz")
+			if err == nil {
+				var varz VarzSnapshot
+				if varz, err = ParseVarz(raw); err == nil && varz.ServerName != restart.Server {
+					err = fmt.Errorf("/varz of %s was answered by %s", restart.Server, varz.ServerName)
+				}
+			}
+			at := time.Now().UTC()
+			r.mu.Lock()
+			r.reply.read.finish(at, err)
+			if err == nil {
+				r.reply.raw = raw
+			}
+			r.mu.Unlock()
+		}()
+	}
+	reads := make([]*jszServerRead, len(survivors))
+	ended := make(chan int, len(survivors))
+	for i, name := range survivors {
+		r := &jszServerRead{answer: jszServerAnswer{server: name}}
+		reads[i] = r
+		go func() {
+			parsed, err := CollectJszPages(caller, func(ctx context.Context, offset int) ([]byte, error) {
+				path := jszPagePath(jszPageLimit, offset)
+				r.mu.Lock()
+				page := len(r.answer.pages)
+				r.answer.pages = append(r.answer.pages, jszPageReply{read: TimedRead{StartedAt: time.Now().UTC(), Path: path}})
+				r.mu.Unlock()
+				raw, err := w.stepRead(ctx, w.jszHTTP, StepServer{Name: name}, path)
+				at := time.Now().UTC()
+				r.mu.Lock()
+				reply := &r.answer.pages[page]
+				reply.read.finish(at, err)
+				if err == nil {
+					reply.raw = raw
+				}
+				r.mu.Unlock()
+				return raw, err
+			})
+			r.mu.Lock()
+			r.answer.parsed, r.answer.err, r.answer.ended = parsed, err, true
+			r.mu.Unlock()
+			w.killMu.Lock()
+			delete(w.jszReading, name)
+			w.killMu.Unlock()
+			ended <- i
+		}()
+	}
+	var failed, bound error
+	for waiting := len(reads); waiting > 0 && failed == nil && bound == nil; {
+		select {
+		case i := <-ended:
+			waiting--
+			reads[i].mu.Lock()
+			if err := reads[i].answer.err; err != nil {
+				failed = fmt.Errorf("%s /jsz: %w", survivors[i], err)
+			}
+			reads[i].mu.Unlock()
+		case <-ctx.Done():
+			bound = ctx.Err()
+		}
+	}
+	result.answered = time.Now().UTC()
+	if w.afterKillWindowCut != nil {
+		w.afterKillWindowCut()
+	}
+	var unanswered []error
+	for _, r := range reads {
+		r.mu.Lock()
+		answer := r.answer
+		answer.pages = slices.Clone(answer.pages)
+		r.mu.Unlock()
+		if !answer.ended {
+			answer.err = fmt.Errorf("no answer when the sample ended: %w", cmp.Or(bound, errOtherJszReadFailed))
+			for i := range answer.pages {
+				if answer.pages[i].read.FinishedAt.IsZero() {
+					answer.pages[i].read.finish(result.answered, answer.err)
+				}
+			}
+			unanswered = append(unanswered, fmt.Errorf("%s /jsz: %w", answer.server, answer.err))
+		}
+		result.answers = append(result.answers, answer)
+	}
+	live := slices.Clone(survivors)
+	for _, restart := range window.Restarted {
+		if restart.AnsweredAt != nil {
+			live = append(live, restart.Server)
+		}
+	}
+	for _, r := range restarts {
+		r.mu.Lock()
+		reply := r.reply
+		r.mu.Unlock()
 		switch {
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout),
-			errors.Is(err, bus.ErrRequestLostWithConnection), errors.Is(err, bus.ErrReconnecting),
-			errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrDisconnected), errors.Is(err, nats.ErrConnectionReconnecting):
-		default:
-			result.at = time.Now().UTC()
+		case reply.read.FinishedAt.IsZero():
+			reply.read.finish(result.answered, errRestartReadUnanswered)
+		case reply.read.CompletedAt != nil && !reply.read.CompletedAt.After(result.answered):
+			at := *reply.read.CompletedAt
+			w.restartAnswered(reply.server, at)
+			for i := range window.Restarted {
+				if window.Restarted[i].Server == reply.server {
+					window.Restarted[i].AnsweredAt = &at
+				}
+			}
+			live = append(live, reply.server)
 		}
-		return result, err
-	})
-	mu.Lock()
-	record := request
-	mu.Unlock()
-	if !answer.at.IsZero() {
-		record.AnsweredAt = &answer.at
+		result.restarts = append(result.restarts, reply)
 	}
-	return answer.value, record, err
+	switch {
+	case failed != nil:
+		return result, failed
+	case bound != nil:
+		return result, cmp.Or(errors.Join(unanswered...), bound)
+	}
+	held, counted := false, 0
+	leaders := map[string]string{}
+	for _, answer := range result.answers {
+		for _, page := range answer.parsed {
+			for _, account := range page.AccountDetails {
+				for _, stream := range account.Streams {
+					if stream.Name != bus.Stream {
+						continue
+					}
+					held, counted = true, max(counted, stream.State.ConsumerCount)
+					for _, consumer := range stream.Consumers {
+						leader := ""
+						if consumer.Cluster != nil {
+							leader = consumer.Cluster.Leader
+						}
+						if named, ok := leaders[consumer.Name]; ok && named != leader {
+							leader = ""
+						}
+						leaders[consumer.Name] = leader
+					}
+				}
+			}
+		}
+	}
+	if !held {
+		return result, fmt.Errorf("consumer sample incomplete: no /jsz answer holds stream %s", bus.Stream)
+	}
+	if len(leaders) < counted {
+		return result, fmt.Errorf("consumer sample incomplete: the /jsz answers together name %d consumers of stream %s, and an answer counts %d", len(leaders), bus.Stream, counted)
+	}
+	result.led = true
+	for _, leader := range leaders {
+		result.led = result.led && slices.Contains(live, leader)
+	}
+	return result, nil
 }
 
-// readConsumers reads the stream and each consumer-list page independently under ctx's one
-// sample bound. A page that answered is never sent again, even if a later page draws no answer.
-func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerReadRequest, []consumerListPage, error) {
-	values := []any{}
-	pages := []consumerListPage{}
-	_, request, err := readConsumerRequest(ctx, "STREAM.INFO", func(ctx context.Context) (jetstream.Stream, error) {
-		return w.js.Stream(ctx, bus.Stream)
-	})
-	var requests []ConsumerReadRequest
-	if request.Sends > 0 {
-		requests = append(requests, request)
+// jszNull is the value a /jsz sample records for a consumer's num_pending, num_waiting and
+// cluster.leader: a follower's are not the leader's, and no answer can tell a leader's own.
+var jszNull = json.RawMessage("null")
+
+// errRestartReadUnanswered ends a restarted server's /varz read that had not answered when the
+// sample's /jsz reads ended.
+var errRestartReadUnanswered = errors.New("no answer when the sample's /jsz reads ended")
+
+// errOtherJszReadFailed ends the reads of a kill window sample that another read's failure ended.
+var errOtherJszReadFailed = errors.New("another /jsz read of the sample failed")
+
+// values is each consumer the answered pages name, once, in name order, as the first server read
+// that names it answered it, with num_pending, num_waiting and cluster.leader null.
+func (r killWindowRead) values() []any {
+	type entry struct {
+		name  string
+		value json.RawMessage
 	}
-	if err != nil {
-		return values, requests, pages, err
-	}
+	var entries []entry
 	seen := map[string]bool{}
-	var incomplete error
-	for offset := 0; ; {
-		body := fmt.Appendf(nil, `{"offset":%d}`, offset)
-		name := fmt.Sprintf("CONSUMER.LIST offset %d", offset)
-		page, request, err := readConsumerRequest(ctx, name, func(ctx context.Context) (consumerListPage, error) {
-			var page consumerListPage
-			message, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.LIST."+bus.Stream, body)
-			if err != nil {
-				return page, err
+	for _, answer := range r.answers {
+		for _, page := range answer.pages {
+			var reply struct {
+				Accounts []struct {
+					Streams []struct {
+						Name      string            `json:"name"`
+						Consumers []json.RawMessage `json:"consumer_detail"`
+					} `json:"stream_detail"`
+				} `json:"account_details"`
 			}
-			page.raw = message.Data
-			if err := json.Unmarshal(message.Data, &page); err != nil {
-				return page, err
-			}
-			if page.Error != nil {
-				return page, page.Error
-			}
-			return page, nil
-		})
-		if request.Sends > 0 {
-			requests = append(requests, request)
-		}
-		if request.AnsweredAt != nil && page.raw != nil {
-			page.request = name
-			pages = append(pages, page)
-		}
-		if err != nil {
-			return values, requests, pages, errors.Join(incomplete, err)
-		}
-		held := map[string]bool{}
-		for _, name := range page.Missing {
-			if name != "" {
-				held[name] = true
-			}
-		}
-		for name := range page.Offline {
-			if name != "" {
-				held[name] = true
-			}
-		}
-		if incomplete == nil && (len(page.Missing) > 0 || len(page.Offline) > 0) {
-			incomplete = errors.New("consumer sample incomplete: CONSUMER.LIST reported missing or offline consumers")
-		}
-		// An all-peers-offline assignment also occupies a consumer-info entry with no name.
-		// Counting distinct names matches NATS's positions without counting that entry twice.
-		for _, info := range page.Consumers {
-			if info == nil || info.Name == "" || held[info.Name] {
+			// A reply that does not decode is its read's error already, and names no consumer.
+			if page.raw == nil || json.Unmarshal(page.raw, &reply) != nil {
 				continue
 			}
-			held[info.Name] = true
-			if !seen[info.Name] {
-				seen[info.Name] = true
-				values = append(values, info)
+			for _, account := range reply.Accounts {
+				for _, stream := range account.Streams {
+					if stream.Name != bus.Stream {
+						continue
+					}
+					for _, raw := range stream.Consumers {
+						var fields map[string]json.RawMessage
+						var name string
+						if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["name"], &name) != nil || name == "" || seen[name] {
+							continue
+						}
+						seen[name] = true
+						fields["num_pending"], fields["num_waiting"] = jszNull, jszNull
+						var cluster map[string]json.RawMessage
+						if json.Unmarshal(fields["cluster"], &cluster) == nil && cluster != nil {
+							cluster["leader"] = jszNull
+							fields["cluster"] = workloadRaw(cluster)
+						}
+						entries = append(entries, entry{name, workloadRaw(fields)})
+					}
+				}
 			}
 		}
-		offset += len(held)
-		if offset >= page.Total {
-			return values, requests, pages, incomplete
-		}
-		if len(held) == 0 {
-			return values, requests, pages, errors.Join(incomplete, fmt.Errorf("consumer sample incomplete: %s made no progress toward total %d", name, page.Total))
-		}
 	}
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.name, b.name) })
+	values := make([]any, 0, len(entries))
+	for _, e := range entries {
+		values = append(values, e.value)
+	}
+	return values
 }
 
+// consumerAnswered reports whether err, what one send of a consumer read came to, is the server's
+// answer: an ended context, a timeout or a lost or reconnecting connection is no answer.
+func consumerAnswered(err error) bool {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout),
+		errors.Is(err, bus.ErrRequestLostWithConnection), errors.Is(err, bus.ErrReconnecting),
+		errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrDisconnected), errors.Is(err, nats.ErrConnectionReconnecting):
+		return false
+	}
+	return true
+}
+
+// consumerListLimit is the most consumers one CONSUMER.LIST page lists, the server's
+// JSApiListLimit: the pages of a sample start at its multiples.
+const consumerListLimit = 256
+
+func consumerListPages(total int) int {
+	return (total + consumerListLimit - 1) / consumerListLimit
+}
+
+// consumerRead is what one sample read: the healthy consumer infos, each request with each of its
+// sends, and each page and direct read whose first answer the sample used.
+type consumerRead struct {
+	values      []any
+	requests    []ConsumerReadRequest
+	pages       []*consumerListPage
+	directReads []*consumerInfoReply
+}
+
+// consumerAnswer is the outcome of one send of a request: the server's answer, which came at at as
+// reply, or the error that ended the send, with at zero where no answer came. slot is its request in
+// consumerRead.requests, and send its place among the request's sends.
+type consumerAnswer struct {
+	slot   int
+	send   int
+	at     time.Time
+	reply  []byte
+	stream *streamInfoReply
+	page   *consumerListPage
+	info   *consumerInfoReply
+	err    error
+}
+
+// streamInfoReply is a STREAM.INFO answer: the consumers its stream holds, or the server's refusal.
+type streamInfoReply struct {
+	State struct {
+		Consumers int `json:"consumer_count"`
+	} `json:"state"`
+	Error *jetstream.APIError `json:"error"`
+}
+
+// consumerListGather is how long nats-server's clustered CONSUMER.LIST waits for the infos of the
+// consumers a page lists before it answers with the rest in missing (jsClusteredConsumerListRequest).
+const consumerListGather = 4 * time.Second
+
+// consumerListResendAfter is when, after its first send, a page with no answer is sent once more: a
+// second after that send's gather ended, so two gathers of one page never overlap.
+const consumerListResendAfter = consumerListGather + time.Second
+
+// consumerInfoResendEvery is how often a STREAM.INFO or CONSUMER.INFO with no answer is sent again.
+// Neither starts a gather.
+const consumerInfoResendEvery = time.Second
+
+// readConsumers reads the stream's STREAM.INFO, requests together every page of its CONSUMER.LIST
+// that the stream's consumer count needs, and reads each name a page answers in missing with
+// CONSUMER.INFO, all under ctx's one sample bound. A clustered list answers once it has gathered
+// each listed consumer's info, after at most four seconds, with each consumer that did not answer
+// in missing, and a list sent again before that answer starts another gather. So a page with no
+// answer is sent once more only after its gather ended (consumerListResendAfter), and the server
+// gathers the pages of a sample at the same time. A STREAM.INFO or CONSUMER.INFO starts no gather,
+// and one with no answer is sent again each second. Every send stays open until the read ends, and
+// the first answer of any send of a request is the one the sample uses. While the last page is
+// full, or its total reaches past the pages requested, the pages after it that the total needs, at
+// least one, are requested together.
+//
+// The sample is complete once every request answered, each missing name with its info or consumer
+// not found, and no page listed an offline consumer. A refused or undecodable first answer, a page
+// below its total that holds no position, and a page due again before its gather ended, which is
+// then not sent, each end the sample at once.
+func (w *loadWorkload) readConsumers(ctx context.Context) (consumerRead, error) {
+	read := consumerRead{values: []any{}}
+	sendCtx, cancel := context.WithCancel(ctx)
+	answers := make(chan consumerAnswer)
+	resends := make(chan int)
+	var sends sync.WaitGroup
+	defer func() {
+		cancel()
+		sends.Wait()
+	}()
+	type query struct {
+		subject string
+		body    []byte
+		again   time.Duration
+		every   bool
+		decode  func([]byte) consumerAnswer
+	}
+	var queries []query
+	resend := func(slot int, after time.Duration) {
+		sends.Go(func() {
+			timer := time.NewTimer(after)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-sendCtx.Done():
+				return
+			}
+			select {
+			case resends <- slot:
+			case <-sendCtx.Done():
+			}
+		})
+	}
+	send := func(slot int) {
+		request, q := &read.requests[slot], queries[slot]
+		index := len(request.SendRecords)
+		request.SendRecords = append(request.SendRecords, ConsumerReadSend{StartedAt: time.Now().UTC()})
+		request.Sends++
+		sends.Go(func() {
+			message, err := w.conn.RequestWithContext(sendCtx, q.subject, q.body)
+			answer := consumerAnswer{err: err}
+			if err == nil {
+				answer = q.decode(message.Data)
+				answer.reply = message.Data
+			}
+			if consumerAnswered(err) {
+				answer.at = time.Now().UTC()
+			}
+			answer.slot, answer.send = slot, index
+			select {
+			case answers <- answer:
+			case <-sendCtx.Done():
+			}
+		})
+		if index == 0 || q.every {
+			resend(slot, q.again)
+		}
+	}
+	waiting := 0
+	ask := func(name, object, subject string, body []byte, again time.Duration, every bool, decode func([]byte) consumerAnswer) {
+		read.requests = append(read.requests, ConsumerReadRequest{Name: name, StartedAt: time.Now().UTC(), object: object})
+		queries = append(queries, query{subject: subject, body: body, again: again, every: every, decode: decode})
+		waiting++
+		send(len(read.requests) - 1)
+	}
+	ask("STREAM.INFO", "consumer-stream-info.json", "$JS.API.STREAM.INFO."+bus.Stream, nil, consumerInfoResendEvery, true, func(data []byte) consumerAnswer {
+		stream := &streamInfoReply{}
+		err := json.Unmarshal(data, stream)
+		if err == nil && stream.Error != nil {
+			err = stream.Error
+		}
+		return consumerAnswer{stream: stream, err: err}
+	})
+	listAgain := cmp.Or(w.listResendAfter, consumerListResendAfter)
+	requested := 0
+	requestPages := func(through int) {
+		for ; requested < through; requested++ {
+			offset := requested * consumerListLimit
+			name := fmt.Sprintf("CONSUMER.LIST offset %d", offset)
+			ask(name, fmt.Sprintf("consumer-list-offset-%d.json", offset), "$JS.API.CONSUMER.LIST."+bus.Stream, fmt.Appendf(nil, `{"offset":%d}`, offset), listAgain, false, func(data []byte) consumerAnswer {
+				page := &consumerListPage{request: name, offset: offset}
+				err := json.Unmarshal(data, page)
+				if err == nil && page.Error != nil {
+					err = page.Error
+				}
+				if err == nil {
+					page.count()
+				}
+				return consumerAnswer{page: page, err: err}
+			})
+		}
+	}
+	readInfo := func(consumer string) {
+		name := "CONSUMER.INFO " + consumer
+		ask(name, fmt.Sprintf("consumer-info-%s.json", consumer), "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, nil, consumerInfoResendEvery, true, func(data []byte) consumerAnswer {
+			info := &consumerInfoReply{request: name, name: consumer}
+			err := json.Unmarshal(data, info)
+			switch {
+			case err != nil:
+			case info.Error != nil && info.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound:
+				info.gone = true
+			case info.Error != nil:
+				err = info.Error
+			case info.ConsumerInfo == nil || info.Name != consumer:
+				err = errors.New("the answer holds no info of the consumer")
+			default:
+				info.value = info.ConsumerInfo
+			}
+			return consumerAnswer{info: info, err: err}
+		})
+	}
+	direct := map[string]bool{}
+	var incomplete error
+	for waiting > 0 {
+		var answer consumerAnswer
+		select {
+		case answer = <-answers:
+		case slot := <-resends:
+			request := &read.requests[slot]
+			if deadline, bounded := ctx.Deadline(); request.AnsweredAt != nil || bounded && !time.Now().Before(deadline) {
+				continue
+			}
+			if since := time.Since(request.SendRecords[0].StartedAt); !queries[slot].every && since < consumerListGather {
+				return read.collect(), errors.Join(incomplete, fmt.Errorf("consumer sample: %s was due again %v after its first send, before the server's %v gather ended", request.Name, since, consumerListGather))
+			}
+			send(slot)
+			continue
+		case <-ctx.Done():
+			ended := []error{incomplete}
+			for _, request := range read.requests {
+				if request.AnsweredAt == nil {
+					ended = append(ended, fmt.Errorf("%s %s: no answer when the sample ended: %w", bus.Stream, request.Name, ctx.Err()))
+				}
+			}
+			return read.collect(), errors.Join(ended...)
+		}
+		if answer.at.IsZero() {
+			continue
+		}
+		request := &read.requests[answer.slot]
+		request.SendRecords[answer.send].AnsweredAt, request.SendRecords[answer.send].reply = &answer.at, answer.reply
+		if request.AnsweredAt != nil {
+			continue
+		}
+		request.AnsweredAt, request.used = &answer.at, answer.send
+		waiting--
+		if answer.page != nil {
+			answer.page.slot = answer.slot
+			read.pages = append(read.pages, answer.page)
+		}
+		if answer.info != nil {
+			answer.info.slot = answer.slot
+			read.directReads = append(read.directReads, answer.info)
+		}
+		if answer.err != nil {
+			return read.collect(), errors.Join(incomplete, fmt.Errorf("%s %s: %w", bus.Stream, request.Name, answer.err))
+		}
+		if answer.stream != nil {
+			requestPages(max(1, consumerListPages(answer.stream.State.Consumers)))
+			continue
+		}
+		page := answer.page
+		if page == nil {
+			continue
+		}
+		if incomplete == nil && len(page.Offline) > 0 {
+			incomplete = fmt.Errorf("consumer sample incomplete: %s reported offline consumers", page.request)
+		}
+		if page.offset < page.Total && page.positions == 0 {
+			return read.collect(), errors.Join(incomplete, fmt.Errorf("consumer sample incomplete: %s made no progress toward total %d", page.request, page.Total))
+		}
+		for _, name := range page.Missing {
+			if name != "" && !direct[name] {
+				direct[name] = true
+				readInfo(name)
+			}
+		}
+		if page.offset == (requested-1)*consumerListLimit && (page.positions >= consumerListLimit || page.Total > requested*consumerListLimit) {
+			requestPages(max(requested+1, consumerListPages(page.Total)))
+		}
+	}
+	return read.collect(), incomplete
+}
+
+// collect sorts the pages by offset and the direct reads by name, and makes values of their infos,
+// each consumer once.
+func (r consumerRead) collect() consumerRead {
+	slices.SortFunc(r.pages, func(a, b *consumerListPage) int { return cmp.Compare(a.offset, b.offset) })
+	slices.SortFunc(r.directReads, func(a, b *consumerInfoReply) int { return strings.Compare(a.name, b.name) })
+	seen := map[string]bool{}
+	for _, page := range r.pages {
+		for _, info := range page.healthy {
+			if !seen[info.Name] {
+				seen[info.Name] = true
+				r.values = append(r.values, info)
+			}
+		}
+	}
+	for _, info := range r.directReads {
+		if info.value != nil && !seen[info.name] {
+			seen[info.name] = true
+			r.values = append(r.values, info.value)
+		}
+	}
+	return r
+}
+
+// consumerListPage is one CONSUMER.LIST answer to request, which asked for offset, the answer of
+// the send the sample used of its request at slot. healthy and positions are set by count on a page
+// the server did not refuse.
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Offset    int                       `json:"offset"`
@@ -2084,8 +2914,49 @@ type consumerListPage struct {
 	Missing   []string                  `json:"missing"`
 	Offline   map[string]string         `json:"offline"`
 	Error     *jetstream.APIError       `json:"error"`
-	raw       []byte
+	slot      int
 	request   string
+	offset    int
+	healthy   []*jetstream.ConsumerInfo
+	positions int
+}
+
+// count sets healthy, the page's named infos that it does not also list as missing or offline,
+// and positions, its distinct names. An all-peers-offline consumer has an info with no name beside
+// its missing name, so counting names makes the two one position, as the server counts them.
+func (p *consumerListPage) count() {
+	held := map[string]bool{}
+	for _, name := range p.Missing {
+		if name != "" {
+			held[name] = true
+		}
+	}
+	for name := range p.Offline {
+		if name != "" {
+			held[name] = true
+		}
+	}
+	for _, info := range p.Consumers {
+		if info == nil || info.Name == "" || held[info.Name] {
+			continue
+		}
+		held[info.Name] = true
+		p.healthy = append(p.healthy, info)
+	}
+	p.positions = len(held)
+}
+
+// consumerInfoReply is one CONSUMER.INFO answer of name, a consumer a page answered in missing, to
+// request, the answer of the send the sample used of its request at slot: value is the consumer's
+// info, or gone is true where the server answered consumer not found.
+type consumerInfoReply struct {
+	*jetstream.ConsumerInfo
+	Error   *jetstream.APIError `json:"error"`
+	slot    int
+	request string
+	name    string
+	gone    bool
+	value   *jetstream.ConsumerInfo
 }
 
 // probeRoutes asks each route the run uses of the first generation of each listener and of
@@ -2275,6 +3146,122 @@ func (w *loadWorkload) runSetupHooks(ctx context.Context) error {
 	return nil
 }
 
+// SessionIdentitySource is what another side adds to reserve the sessions its makers start during a
+// load run (RegisterSessionIdentitySource): for the run as the driver applies it, how many session
+// ids it reserves under each prefix. prepareCluster gives each reserved id its NATS user before any
+// server starts, so that no measured phase reloads the authorization to admit a session.
+type SessionIdentitySource func(run *EffectiveRun) (map[string]int, error)
+
+// namedSessionIdentitySource is a registered source with the name its refusals carry.
+type namedSessionIdentitySource struct {
+	name   string
+	source SessionIdentitySource
+}
+
+var sessionIdentitySources struct {
+	sync.RWMutex
+	sources []namedSessionIdentitySource
+}
+
+// RegisterSessionIdentitySource adds source, under name, to every load run, after the sources
+// registered before it. It panics on an empty name, a nil source or a name already registered, as
+// a registration at init does.
+func RegisterSessionIdentitySource(name string, source SessionIdentitySource) {
+	sessionIdentitySources.Lock()
+	defer sessionIdentitySources.Unlock()
+	if name == "" || source == nil || slices.ContainsFunc(sessionIdentitySources.sources, func(s namedSessionIdentitySource) bool { return s.name == name }) {
+		panic("session identity source: empty or duplicate registration: " + name)
+	}
+	sessionIdentitySources.sources = append(sessionIdentitySources.sources, namedSessionIdentitySource{name: name, source: source})
+}
+
+// sessionIdentityReservation is the ids one source reserved under one prefix: count of them, of
+// which the run has given taken.
+type sessionIdentityReservation struct {
+	source       string
+	count, taken int
+}
+
+// sessionIdentitiesOf is every registered source's reservations for run, by prefix, each source
+// asked in registration order. It refuses, naming the source, a source's error, a prefix whose ids
+// no session could hold (one that is no single subject token, natsgrant.SessionToken, or that no
+// session consumer can be named after, bus.SessionConsumerName), a count below 0, and a prefix
+// two sources reserve.
+func sessionIdentitiesOf(run *EffectiveRun) (map[string]sessionIdentityReservation, error) {
+	sessionIdentitySources.RLock()
+	defer sessionIdentitySources.RUnlock()
+	reservations := map[string]sessionIdentityReservation{}
+	for _, source := range sessionIdentitySources.sources {
+		counts, err := source.source(run)
+		if err != nil {
+			return nil, fmt.Errorf("load workload: session identity source %s: %w", source.name, err)
+		}
+		for prefix, count := range counts {
+			if _, ok := bus.SessionConsumerName(prefix); !ok || !natsgrant.SessionToken(prefix) {
+				return nil, fmt.Errorf("load workload: session identity source %s: prefix %q cannot begin a session id", source.name, prefix)
+			}
+			if count < 0 {
+				return nil, fmt.Errorf("load workload: session identity source %s: prefix %q has count %d, below 0", source.name, prefix, count)
+			}
+			if other, ok := reservations[prefix]; ok {
+				return nil, fmt.Errorf("load workload: session identity sources %s and %s both reserve prefix %q", other.source, source.name, prefix)
+			}
+			reservations[prefix] = sessionIdentityReservation{source: source.name, count: count}
+		}
+	}
+	return reservations, nil
+}
+
+// sessionIdentityID is the id of the nth session reserved under prefix, numbered from 1 as the
+// register events' sessions are.
+func sessionIdentityID(prefix string, n int) string {
+	return fmt.Sprintf("%s-%08d", prefix, n)
+}
+
+// refuseReserved refuses id, a session the run names itself, where a source reserved it too: two
+// sessions under one id would share one user and one registration. Only the prefix before id's
+// last hyphen can have reserved it, since a reserved id ends in a hyphen and its number alone.
+func refuseReserved(reservations map[string]sessionIdentityReservation, id string) error {
+	i := strings.LastIndexByte(id, '-')
+	if i < 0 {
+		return nil
+	}
+	prefix := id[:i]
+	reservation, ok := reservations[prefix]
+	if !ok {
+		return nil
+	}
+	if n, err := strconv.Atoi(id[i+1:]); err != nil || n < 1 || n > reservation.count || sessionIdentityID(prefix, n) != id {
+		return nil
+	}
+	return fmt.Errorf("load workload: session identity source %s reserves %s, which the schedule, a register event or the probe names already", reservation.source, id)
+}
+
+// sessionIdentityPool gives each reserved id to one session start alone (next). mu guards the
+// reservations' counts.
+type sessionIdentityPool struct {
+	mu       sync.Mutex
+	prefixes map[string]sessionIdentityReservation
+}
+
+// next is the next id of prefix that no call has given. A prefix no source reserved, and one whose
+// ids are all given, answer an error naming it, before any session registers under an id that has
+// no user.
+func (p *sessionIdentityPool) next(prefix string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reservation, ok := p.prefixes[prefix]
+	if !ok {
+		return "", fmt.Errorf("load workload: no session identity source reserved prefix %q", prefix)
+	}
+	if reservation.taken == reservation.count {
+		return "", fmt.Errorf("load workload: session identity prefix %q has given each of the %d ids source %s reserved", prefix, reservation.count, reservation.source)
+	}
+	reservation.taken++
+	p.prefixes[prefix] = reservation
+	return sessionIdentityID(prefix, reservation.taken), nil
+}
+
 func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, execution *ExecutionRecord) []FailureRecord {
 	var failures []FailureRecord
 	for _, server := range w.opts.Servers {
@@ -2295,6 +3282,54 @@ func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, e
 	return failures
 }
 
+// shutdownEvidence stores the programs-stopped hook record through the execution's artifacts,
+// since the recorder refuses ordinary event parts once finalization has claimed the end.
+func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord {
+	var failures []FailureRecord
+	if err := w.stopObservers(ctx); err != nil {
+		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})
+	}
+	if w.shutdownHooks != nil {
+		const name = "driver-programs-stopped.json"
+		if err := os.WriteFile(filepath.Join(w.oc.WorkDir, name), workloadRaw(w.shutdownHooks), 0o600); err != nil {
+			failures = append(failures, FailureRecord{Kind: "artifact", Detail: name + ": " + err.Error()})
+		}
+		artifacts, missing, found := w.oc.Recorder.storeArtifacts(ctx, w.oc.WorkDir, []string{name})
+		execution.Artifacts = append(execution.Artifacts, artifacts...)
+		execution.MissingArtifacts = append(execution.MissingArtifacts, missing...)
+		failures = append(failures, found...)
+		for _, path := range missing {
+			failures = append(failures, FailureRecord{Kind: "missing_artifact", Detail: path})
+		}
+	}
+	failures = append(failures, w.storeServerLogs(ctx, outputs, execution)...)
+	if load != nil {
+		w.recordMu.Lock()
+		load.Programs = workloadRaw(w.programs)
+		w.recordMu.Unlock()
+	}
+	return failures
+}
+
+// stopObservers is shared by audit drain and finalization so cleanup hooks run once while their
+// connections can still observe the programs' final requests and acknowledgements. Only the call
+// that ran the hooks answers their errors, so an audit run, whose drain runs first and reports
+// them, does not record them a second time at its shutdown evidence.
+func (w *loadWorkload) stopObservers(ctx context.Context) (err error) {
+	w.shutdownOnce.Do(func() {
+		w.shutdownHooks, err = w.runDriverHooks(ctx, MomentProgramsStopped, "")
+		w.closeObserver()
+		if w.native != nil {
+			w.native.closeStores()
+		}
+		if w.conn != nil {
+			w.conn.Close()
+		}
+		err = errors.Join(err, w.driver().end())
+	})
+	return err
+}
+
 // Run runs the load workload under rec, its original recorder, until its work deadline, which
 // lies DeadlineReserve before the attempt's. It runs the hooks of the run's observers at each of
 // the driver's moments (DriverMoment), and records the workload cut once the hooks before the end
@@ -2304,7 +3339,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if rec != w.oc.Recorder {
 		return out, errors.New("load workload: a workload belongs to its original recorder")
 	}
-	out.ShutdownEvidence = w.storeServerLogs
+	out.ShutdownEvidence = w.shutdownEvidence
 	reserve := rec.DeadlineAt.Add(-DeadlineReserve)
 	workCtx, cancel := context.WithDeadline(ctx, reserve)
 	defer cancel()
@@ -2355,13 +3390,6 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		defer cancelStop()
 		runErr = errors.Join(runErr, w.evaluator.stop(stopCtx))
 	}()
-	defer func() {
-		if w.conn != nil {
-			w.conn.Close()
-		}
-	}()
-	// The run's observer connection, where an observer opened it, ends with the run.
-	defer w.closeObserver()
 	cluster, err = w.prepareCluster(workCtx)
 	if err != nil {
 		return out, err
@@ -2598,6 +3626,7 @@ type workloadSessions struct {
 	workloadDriver
 	work *loadWorkload
 	mu   sync.Mutex
+	plugins []sessionPlugin
 	// specs is each running session's spec as its schedule gave it, with its assigned listener.
 	specs         map[string]SessionSpec
 	roles         map[string]string
@@ -2610,6 +3639,11 @@ type workloadSessions struct {
 	// begun after them, does not hold; the phase record's session_stops holds them before the
 	// record period's own.
 	dropStops []StopTranscript
+}
+
+func (s *workloadSessions) admitter() (frameAdmitter, bool) {
+	admitter, ok := s.workloadDriver.(frameAdmitter)
+	return admitter, ok
 }
 
 // stepSessions is how a step came by its sessions, the phase record's "sessions": how many it
@@ -2625,23 +3659,38 @@ type stepSessions struct {
 }
 
 // keepAliveInterval is how long a session whose schedule registers it every interval goes with no
-// registration before it registers on its own. The schedule's registrations are the profile's
-// registrations_per_s; the session's own registration only keeps it live where the schedule leaves
-// a gap, between steps and during the settle, and is sent only after 1.5 intervals with no
-// registration, so it never doubles the scheduled rate. An interval of 0 stays 0: the driver's
-// DefaultRegistrationInterval.
+// registration before it registers on its own (registerEvery). The schedule's registrations are the
+// profile's registrations_per_s; the session's own registration keeps it live where the schedule
+// leaves a gap, between steps, during a step's preparation and during the settle. It is sent after
+// 1.5 intervals with no registration, so a session its schedule registers on time sends none, while
+// that is at most keepAliveBound. Past it, as where a phase multiplies live_sessions apart from
+// registrations_per_s, the session sends the plugin's heartbeat every DefaultRegistrationInterval
+// instead, as a real session does, and so stays live through a missed one. An interval of 0 stays
+// 0: the driver's DefaultRegistrationInterval.
 func keepAliveInterval(interval time.Duration) time.Duration {
-	return interval * 3 / 2
+	if keep := interval * 3 / 2; keep <= keepAliveBound {
+		return keep
+	}
+	return DefaultRegistrationInterval
 }
 
-// StartSession starts spec's session, on the listener its number places it on, with the keep-alive
-// interval of its schedule's interval. A session that runs from an earlier step is not started
-// again but reconciled with spec (carrySession).
+// keepAliveBound is the listener's live window less one plugin heartbeat. contracts.SessionLiveWindow
+// is the value session.LiveWindow, the listener's ENVOY_SESSION_LIVE_WINDOW default, is defined as.
+const keepAliveBound = contracts.SessionLiveWindow - DefaultRegistrationInterval
+
+// StartSession starts spec's session, on the listener its number places it on, as the plugin
+// knobs.session_plugins offers at that number, with the keep-alive interval of its schedule's
+// interval. A session that runs from an earlier step is not started again but reconciled with spec
+// (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
 	if digits, ok := strings.CutPrefix(spec.ID, scheduleSessionPrefix); ok {
 		number, err := strconv.Atoi(digits)
 		if err != nil {
 			return err
+		}
+		if len(s.plugins) != 0 {
+			plugin := s.plugins[number%len(s.plugins)]
+			spec.Plugin, spec.PluginVersion = plugin.Plugin, plugin.PluginVersion
 		}
 		// A session's place among the listeners' shares is its number times the golden ratio's
 		// conjugate, modulo 1. The places of sessions 0 to n-1 spread evenly over [0, 1) for every
@@ -2910,6 +3959,10 @@ func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, registration := range all[s.registrations:] {
+		if registration.KeepAlive {
+			s.work.tracker.RecordKeepAlive(registration.At)
+			continue
+		}
 		s.work.tracker.RecordRegistration(registration.At, len(registration.Topics))
 	}
 	s.registrations = len(all)
@@ -3446,6 +4499,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	// stops the sessions its schedule drops (beginStep), starts those it adds, and the run's end
 	// abandons them (abandonSessions).
 	if w.sessions == nil {
+		plugins, err := sessionPlugins(w.oc.Run.Run.Knobs[sessionPluginsKnob])
+		if err != nil {
+			return fmt.Errorf("load workload: knobs.%s: %w", sessionPluginsKnob, err)
+		}
 		var driver workloadDriver
 		if w.native != nil {
 			native, err := w.newNativeDriver(schedule.Seed)
@@ -3459,13 +4516,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				listeners[replica.InstanceID] = w.clients[replica.InstanceID]
 			}
 			listener, err := NewListenerSessions(ListenerSessionsConfig{
-				Connect: func(id string) (*nats.Conn, error) {
-					user, ok := w.auth.User("session-" + id)
-					if !ok {
-						return nil, fmt.Errorf("load workload: no authorization for session %s", id)
-					}
-					return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
-				}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
+				Connect: w.connectSession, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
 			})
 			if err != nil {
 				return err
@@ -3473,7 +4524,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			driver = listener
 		}
 		w.recordMu.Lock()
-		w.sessions = &workloadSessions{workloadDriver: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+		w.sessions = &workloadSessions{workloadDriver: driver, work: w, plugins: plugins, specs: map[string]SessionSpec{}, roles: map[string]string{}}
 		w.recordMu.Unlock()
 	}
 	sessions := w.sessions
@@ -3687,12 +4738,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			eligibleByFamily[bus.SubjectFamily(message.Subject)] = append(eligibleByFamily[bus.SubjectFamily(message.Subject)], len(result.Recipients))
 		}
 		absent := sessions.absentSessions()
-		accounting := DeliveryAccounting{Registrations: registrations}
-		// drop_after_storage's record names each delivery this count finds lost, as it counts it;
-		// no other step keeps them.
-		if fault != nil && phase.Fault.Name == "drop_after_storage" {
-			accounting.OnLost = func(lost LostDelivery) { cut.Lost = append(cut.Lost, lost) }
-		}
+		lost := []LostDelivery{}
+		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
 		counts := accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
@@ -3701,7 +4748,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				cut.MeasuredFrom, cut.WorkloadStoppedAt = rampEnd, ended
 			default:
 			}
-			cut.Frames, cut.Registrations, cut.Counts, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, registrations, counts, absent, settled, comparisonCut
+			cut.Frames, cut.Registrations, cut.Counts, cut.Lost, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, registrations, counts, lost, absent, settled, comparisonCut
 			faultCtx, faultCancel := context.WithTimeout(context.WithoutCancel(ctx), faultFinalizeBound)
 			stepErr = errors.Join(stepErr, fault.finalize(faultCtx, cut), fault.disarm())
 			faultCancel()
@@ -3766,12 +4813,17 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		for _, record := range records {
 			eventNames = append(eventNames, record.Name)
 		}
+		var settledAt *time.Time
+		if !settled.IsZero() {
+			settledAt = &settled
+		}
 		phaseRecord := map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
 			"offered":  w.phaseOffered(rampEnd, ended, eligibleByFamily), "counts": counts,
+			"lost_deliveries": lost, "settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
@@ -4020,11 +5072,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
 	}
-	err = w.settleDeliveries(ctx, sessions, firstSeq)
-	settled = time.Now().UTC()
-	if err != nil {
+	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
 		return err
 	}
+	settled = time.Now().UTC()
 	// The last step's settle as the run's observers read it (DriverView.Settle).
 	var settle DriverSettle
 	if last && w.driver().observed() {
@@ -4837,20 +5888,15 @@ func (a *workloadAudit) close() {
 	}
 }
 
-// finishAudit ends the audit run in the common finalization order: it stops every program,
-// awaits each one's Wait result, both EOFs and its spool's flush, closes the harness's own
-// connection, whose stream observer sends JetStream API requests, and the run's observer
-// connection, and only then drains each server, reads its system VARZ and takes its marker
-// (DrainAndClose), which also stores audit-subjects.json.
+// finishAudit ends the audit run in the common finalization order: it stops every program, awaits
+// each one's Wait result, both EOFs and its spool's flush, runs the cleanup moment, closes the
+// harness's own connection and the observer connection, and only then drains each server, reads
+// its system VARZ and takes its marker (DrainAndClose), which also stores audit-subjects.json.
 func (w *loadWorkload) finishAudit(ctx context.Context) error {
 	return w.audit.engine.DrainAndClose(ctx, AuditShutdown{
 		StopProducers:  w.stopPrograms,
 		AwaitListeners: w.awaitPrograms,
-		StopObservers: func(context.Context) error {
-			w.conn.Close()
-			w.closeObserver()
-			return nil
-		},
+		StopObservers:  w.stopObservers,
 	})
 }
 
@@ -5921,7 +6967,8 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			if err := w.publishStored(ctx, subject, workloadRaw(envelope)); err != nil {
 				return fmt.Errorf("store the held message: %w", err)
 			}
-			hold, err = nats.Connect(proxy.URL(), nats.Name("harness-drive handback hold"), nats.Timeout(5*time.Second), nats.NoReconnect())
+			hold, err = nats.Connect(proxy.URL(), nats.Name(HarnessAdminUser), nats.CustomInboxPrefix(harnessAdminInboxPrefix),
+				nats.Timeout(5*time.Second), nats.NoReconnect())
 			if err != nil {
 				return fmt.Errorf("connect through the proxy: %w", err)
 			}
@@ -5966,7 +7013,8 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			if durable == "" {
 				return errors.New("no durable holds a message to take over")
 			}
-			standby, err := nats.Connect(w.natsURLs(HarnessAdminUser), nats.Name("harness-drive handback standby"), nats.Timeout(5*time.Second))
+			standby, err := nats.Connect(w.natsURLs(HarnessAdminUser), nats.Name(HarnessAdminUser),
+				nats.CustomInboxPrefix(harnessAdminInboxPrefix), nats.Timeout(5*time.Second))
 			if err != nil {
 				return err
 			}
@@ -6245,7 +7293,8 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 		return nil, fmt.Errorf("register %s on %s: %w", session, topic, err)
 	}
 	defer func() {
-		err = errors.Join(err, client.DeleteSession(context.WithoutCancel(ctx), session, instance))
+		_, deleteErr := client.DeleteSession(context.WithoutCancel(ctx), session, instance)
+		err = errors.Join(err, deleteErr)
 	}()
 	if err := e.sleep(ctx, driveRegistryWait); err != nil {
 		return nil, err
@@ -6313,9 +7362,9 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 type DriverMoment string
 
 const (
-	// MomentServersServe is once the NATS servers serve and the notification stream is made, with
-	// the broker stand-in, Postgres and the audit run's quiet point started, before any program
-	// generation starts.
+	// MomentServersServe is once the NATS servers serve and the notification stream and the
+	// buckets a listener copies are made, with the broker stand-in, Postgres and the audit run's
+	// quiet point started, before any program generation starts.
 	MomentServersServe DriverMoment = "servers_serve"
 	// MomentFirstGenerationsReady is once every first generation answers: the first generation of
 	// each listener and of Dispatch is ready, the setup hooks and the route probe ran, and the
@@ -6332,15 +7381,19 @@ const (
 	// evaluator and the run's sessions still running. The run records its workload cut once these
 	// hooks return, and run_end_stop comes after it.
 	MomentBeforeEndStop DriverMoment = "before_end_stop"
+	// MomentProgramsStopped keeps shutdown acknowledgements observable until every measured
+	// process has its Wait result, output EOFs and spool flush, including after a workload error.
+	// Every cleanup hook runs even if another fails; the observer connections close afterward.
+	MomentProgramsStopped DriverMoment = "programs_stopped"
 )
 
 // driverMoments are the moments a hook may be registered at.
-var driverMoments = []DriverMoment{MomentServersServe, MomentFirstGenerationsReady, MomentPhaseStart, MomentProducersStopped, MomentBeforeEndStop}
+var driverMoments = []DriverMoment{MomentServersServe, MomentFirstGenerationsReady, MomentPhaseStart, MomentProducersStopped, MomentBeforeEndStop, MomentProgramsStopped}
 
-// DriverHook is an observer's hook at one moment of a load run (LoadDriver.On). It runs on the
-// run's own goroutine, so the run waits for it, and its error ends the run there, with a workload
-// failure that names the observer and the moment. A hook may keep v and use it from goroutines of
-// its own until the run ends.
+// DriverHook runs synchronously at one driver moment. Its error names the observer and moment in
+// the run's failure. Normal moments stop at the first failure; MomentProgramsStopped instead lets
+// every hook release its resources before the shared observer connection closes.
+// A hook may keep v and use it from goroutines of its own until the run ends.
 type DriverHook func(ctx context.Context, v *DriverView) error
 
 // LoadDriver is the handle a load run's observers take on its driver (ObserverContext.Driver). An
@@ -6596,19 +7649,31 @@ type driverHookRun struct {
 	Error     *string   `json:"error"`
 }
 
-// moment runs the hooks of m on the run's goroutine, in their order, each with a view of its own,
-// and writes a driver_hooks line of them; phase names the phase whose start m is, empty at every
-// other moment. The first hook that fails ends the step, with an error that names its observer and
-// m, and no later hook of m runs. A hook registered outside Prepare fails the step before any hook
-// runs. It is nothing for a run with no driver or no hook at m.
+// moment runs the hooks of m on the run's goroutine and writes a driver_hooks line of them; phase
+// names the phase whose start m is, empty at every other moment. It is for the moments the run
+// reaches before its end: MomentProgramsStopped comes once the recorder takes no event part, so
+// the shutdown evidence keeps its record as an artifact instead (shutdownEvidence).
 func (w *loadWorkload) moment(ctx context.Context, m DriverMoment, phase string) error {
+	record, err := w.runDriverHooks(ctx, m, phase)
+	if record == nil {
+		return err
+	}
+	return errors.Join(err, w.emit(ctx, "driver_hooks", record))
+}
+
+// runDriverHooks runs the hooks of m in their order, each with a view of its own, and answers their
+// record, nil for a run with no driver or no hook at m. A hook registered outside Prepare fails the
+// moment before any hook runs, and the first hook that fails ends it, with an error that names its
+// observer and m. MomentProgramsStopped runs every hook whatever failed before it and joins their
+// errors, since a hook that never runs leaves its taps and readers on a connection about to close.
+func (w *loadWorkload) runDriverHooks(ctx context.Context, m DriverMoment, phase string) (*driverHooksRecord, error) {
 	d := w.driver()
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	hooks, err := d.due(m)
-	if err != nil || len(hooks) == 0 {
-		return err
+	if len(hooks) == 0 || (err != nil && m != MomentProgramsStopped) {
+		return nil, err
 	}
 	at := string(m)
 	record := driverHooksRecord{Moment: m, StartedAt: time.Now().UTC(), Hooks: []driverHookRun{}}
@@ -6621,15 +7686,15 @@ func (w *loadWorkload) moment(ctx context.Context, m DriverMoment, phase string)
 		run.EndedAt = time.Now().UTC()
 		if hookErr != nil {
 			run.Error = new(hookErr.Error())
-			err = fmt.Errorf("load workload: observer %s: driver hook at %s: %w", h.observer, at, hookErr)
+			err = errors.Join(err, fmt.Errorf("load workload: observer %s: driver hook at %s: %w", h.observer, at, hookErr))
 		}
 		record.Hooks = append(record.Hooks, run)
-		if err != nil {
+		if err != nil && m != MomentProgramsStopped {
 			break
 		}
 	}
 	record.EndedAt = time.Now().UTC()
-	return errors.Join(err, w.emit(ctx, "driver_hooks", record))
+	return &record, err
 }
 
 // DriverView is a load run as an observer's hook sees it at one moment (LoadDriver.On): the
@@ -6645,9 +7710,7 @@ type DriverView struct {
 	w *loadWorkload
 }
 
-// ObserverIdentity is the run's observer connection as the servers know it: the user it connects
-// as, its account, the inbox prefix of its requests and the name it carries, which the program map
-// and the audit's known clients file as the observer's (ProgramObserver).
+// ObserverIdentity identifies a harness connection without its credentials.
 type ObserverIdentity struct {
 	User           string
 	Account        string
@@ -6660,10 +7723,19 @@ func (v *DriverView) ObserverIdentity() ObserverIdentity {
 	return ObserverIdentity{User: HarnessObserverUser, Account: AccountENVOY, InboxPrefix: observerInboxPrefix, ConnectionName: HarnessObserverUser}
 }
 
+// HarnessIdentities includes requesters that can close before a monitor samples their connections.
+func (v *DriverView) HarnessIdentities() []ObserverIdentity {
+	return []ObserverIdentity{
+		v.ObserverIdentity(),
+		{User: HarnessAdminUser, Account: AccountENVOY, InboxPrefix: harnessAdminInboxPrefix, ConnectionName: HarnessAdminUser},
+		{User: HarnessUser, Account: AccountENVOY, InboxPrefix: harnessCensusInboxPrefix, ConnectionName: HarnessUser},
+	}
+}
+
 // ObserverConn is the run's observer connection, as HarnessObserverUser to the run's servers with
 // its own inbox prefix (NewObserverUser holds its grant): opened at the first call, answered again
-// at each later one, and closed by the run at its end, before the audit's drain in an audit run.
-// Opening it adds its entry to the program map. An observer subscribes on it and sends its own
+// at each later one, and closed after MomentProgramsStopped, before the audit's drain in an audit
+// run. Opening it adds its entry to the program map. An observer subscribes on it and sends its own
 // reads of the JetStream API; it never closes it.
 func (v *DriverView) ObserverConn(ctx context.Context) (*nats.Conn, error) {
 	if err := ctx.Err(); err != nil {
@@ -6941,6 +8013,22 @@ type OperationClient struct {
 	NATSUser    string
 }
 
+// OperationIdentity omits the credentials of an OperationClient so taps can register it at startup.
+type OperationIdentity struct {
+	NATSUser    string
+	InboxPrefix string
+}
+
+// OperationIdentities lets request taps register future generations before their first request,
+// without exposing the credentials that OperationClient gives a running generation.
+func (v *DriverView) OperationIdentities() map[string]OperationIdentity {
+	identities := make(map[string]OperationIdentity, len(v.w.operationUsers))
+	for instance, user := range v.w.operationUsers {
+		identities[instance] = OperationIdentity{NATSUser: user.Name, InboxPrefix: user.InboxPrefix}
+	}
+	return identities
+}
+
 // OperationClient is the operation client of the running listener generation instanceID, given
 // only in a run that selects an observer other than core, whose checks hold h-v-traffic and whose
 // listener build is the observation build (envoy_observation_test). Each listener generation of
@@ -7018,6 +8106,25 @@ func (v *DriverView) Settle(ctx context.Context) (DriverSettle, error) {
 	return v.w.driver().awaitSettle(ctx)
 }
 
+// PauseRegistrations holds every registration of the run's sessions until resume, and returns once
+// each registration already sent has its answer recorded, so a scrape between them reads a fixed
+// set. A held registration cannot be cut short, so the caller resumes before it stops, moves or
+// waits on anything that registers. It fails where the run has no session driver: before its first
+// step starts its sessions, or once the run abandoned them at its cut.
+func (v *DriverView) PauseRegistrations() (resume func(), err error) {
+	v.w.recordMu.Lock()
+	sessions := v.w.sessions
+	v.w.recordMu.Unlock()
+	if sessions == nil {
+		return nil, errors.New("driver view: the run has no session driver: no step has started its sessions, or the run abandoned them at its cut")
+	}
+	driver, ok := sessions.workloadDriver.(*ListenerSessions)
+	if !ok {
+		return nil, errors.New("driver view: registration pauses need the listener driver")
+	}
+	return driver.PauseRegistrations(), nil
+}
+
 // StoredThrough waits until the run's own ordered stream consumer (OfferedTracker) has recorded
 // the notification stream through seq (OfferedTracker.DrainTo), within ctx, and answers every
 // message it recorded, through seq and past it, in stream order, a copy (OfferedTracker.Stored).
@@ -7054,7 +8161,8 @@ func (w *loadWorkload) publishSettle(ctx context.Context) {
 func (w *loadWorkload) readCensus(ctx context.Context) (read CensusRead) {
 	read = CensusRead{Bucket: bus.CensusBucket, Key: censusstate.FrontierKey, StartedAt: time.Now().UTC()}
 	defer func() { read.CompletedAt = time.Now().UTC() }()
-	conn, err := nats.Connect(w.natsURLs(HarnessUser), nats.Name(HarnessUser), nats.Timeout(5*time.Second), nats.NoReconnect())
+	conn, err := nats.Connect(w.natsURLs(HarnessUser), nats.Name(HarnessUser), nats.CustomInboxPrefix(harnessCensusInboxPrefix),
+		nats.Timeout(5*time.Second), nats.NoReconnect())
 	if err != nil {
 		read.Error = err.Error()
 		return read
@@ -7134,7 +8242,7 @@ func (v *DriverView) Record() DriverRecord {
 	w := v.w
 	rec := DriverRecord{At: time.Now().UTC(), Frames: []FrameTranscript{}, Registrations: []RegistrationTranscript{},
 		Arrivals: []RelayFrameArrival{}, LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{},
-		Ledger: DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}}, ConnectionGaps: []ConnectionGap{}, SubscriptionDrops: []SubscriptionDrop{}}
+		Ledger: DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}, Registrations: []RegistrationTranscript{}, Stops: []StopTranscript{}}, ConnectionGaps: []ConnectionGap{}, SubscriptionDrops: []SubscriptionDrop{}}
 	if sessions := w.recordedSessions(); sessions != nil {
 		rec.Ledger = sessions.driverLedger()
 		rec.ConnectionGaps, rec.SubscriptionDrops = sessions.connectionGapRecords()
@@ -7368,18 +8476,19 @@ var listenerRoutes = func() *http.ServeMux {
 	return mux
 }()
 
-// webhookLabelNone is the hook label of a Slack delivery, as internal/webhook writes it (labelNone).
+// webhookLabelNone is the hook label of a Slack delivery in a listener build that serves
+// envoy_webhook_deliveries_total (its build record's served_series).
 const webhookLabelNone = "none"
 
 // offerRequest takes req, a request the run sends, in a run whose driver is observed. To a listener
 // generation, it offers the values req carries of offeredLabelNames, as the listener labels them,
-// in the open step: a webhook delivery's route, event and hook (internal/webhook's series: GitHub's
-// X-GitHub-Event and X-GitHub-Hook-ID, a Slack event's kind by contracts.SlackKind and none) and
-// its path, which the body budget's refusal counts under; a /v1 request's route (listenerRoutes);
-// and a registration's plugin and plugin version, trimmed as the listener counts them, for both
-// envoy_registrations_total and envoy_live_sessions. A publish to a role's topic is a role send,
-// which it appends to the run's role sends and answers the index of (roleSendAnswered); it answers
-// -1 for every other request.
+// in the open step: a webhook delivery's route, event and hook (envoy_webhook_deliveries_total's,
+// in a build that serves it: GitHub's X-GitHub-Event and X-GitHub-Hook-ID, a Slack event's kind by
+// contracts.SlackKind and none) and its path, which the body budget's refusal counts under; a /v1
+// request's route (listenerRoutes); and a registration's plugin and plugin version, trimmed as the
+// listener counts them, for both envoy_registrations_total and envoy_live_sessions. A publish to a
+// role's topic is a role send, which it appends to the run's role sends and answers the index of
+// (roleSendAnswered); it answers -1 for every other request.
 func (w *loadWorkload) offerRequest(req *http.Request) int {
 	if !w.driver().observed() {
 		return -1

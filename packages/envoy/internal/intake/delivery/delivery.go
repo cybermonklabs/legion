@@ -130,6 +130,13 @@ func HookLabel(hookID string) string { return hookID }
 // InlineLimit is the largest body a stored delivery carries inline; a larger one is an object.
 const InlineLimit = 512 << 10
 
+// LargestMessage is the most bytes a stored delivery's message takes, its header block and its
+// content together: the delivery stream's largest message, which equals nats-server's default
+// max_payload, past which nats.go refuses a publish before it sends it (nats.go v1.55.0 publish
+// counts the header block and the data alike). Only a Slack delivery reaches it, through its
+// content's sender's id, which Slack bounds nowhere; GitHub's sender's id is a request header.
+const LargestMessage = 1 << 20
+
 // Delivery is one stored delivery.
 type Delivery struct {
 	// Route is the route it came in on.
@@ -179,7 +186,9 @@ const (
 )
 
 // Message is the stream message d is stored as: its Subject, its headers, its message id and its
-// body, the sender's id within it, with the body inline where it is small.
+// body, the sender's id within it, with the body inline where it is small. Its headers are every
+// header the publish sends, the stream it expects (Nats-Expected-Stream) included, so the header
+// block Message counts is the one nats-server receives.
 //
 // The message's content is the sender's id after its length in decimal and a colon, then the body
 // where it is inline: a header holds no id a sender may send whole, since nats.go trims a header
@@ -187,8 +196,8 @@ const (
 // above 65,535 bytes. Message refuses a delivery the message would not give back whole: an
 // invalid receipt identity, an attempt id that is no subject token, no received time, a size
 // that is not its body's, a hook or an event a header would change, headers above the block
-// nats-server stores, and an Object other than ObjectName's for a body above InlineLimit or any
-// Object for one at or below it.
+// nats-server stores, a message above LargestMessage, and an Object other than ObjectName's for a
+// body above InlineLimit or any Object for one at or below it.
 func (d Delivery) Message() (*nats.Msg, error) {
 	identity, err := d.check()
 	if err != nil {
@@ -196,6 +205,7 @@ func (d Delivery) Message() (*nats.Msg, error) {
 	}
 	header := nats.Header{}
 	header.Set(nats.MsgIdHdr, MessageID(identity))
+	header.Set(nats.ExpectedStreamHdr, bus.IntakeDeliveriesStream)
 	if d.Hook != "" {
 		header.Set(hookHeader, d.Hook)
 	}
@@ -213,11 +223,16 @@ func (d Delivery) Message() (*nats.Msg, error) {
 		header.Set(objectHeader, d.Object)
 		inline = nil
 	}
-	if size := headerBlock(header); size > math.MaxUint16 {
-		return nil, fmt.Errorf("intake delivery: its headers take %d bytes, above the %d bytes of a header block nats-server stores", size, math.MaxUint16)
+	block := headerBlock(header)
+	if block > math.MaxUint16 {
+		return nil, fmt.Errorf("intake delivery: its headers take %d bytes, above the %d bytes of a header block nats-server stores: %w", block, math.MaxUint16, ErrHeaderBlock)
 	}
 	length := strconv.Itoa(len(d.SenderID))
-	data := make([]byte, 0, len(length)+1+len(d.SenderID)+len(inline))
+	size := len(length) + 1 + len(d.SenderID) + len(inline)
+	if total := block + size; total > LargestMessage {
+		return nil, fmt.Errorf("intake delivery: its message takes %d bytes, its headers %d and its content %d, above the %d bytes of the delivery stream's largest message: %w", total, block, size, LargestMessage, ErrMessageTooLarge)
+	}
+	data := make([]byte, 0, size)
 	data = append(data, length...)
 	data = append(data, ':')
 	data = append(data, d.SenderID...)
@@ -250,11 +265,11 @@ func (d Delivery) check() (Identity, error) {
 		return Identity{}, errors.New("the delivery has no received time")
 	case d.Size != int64(len(d.Body)):
 		return Identity{}, fmt.Errorf("the size %d is not the body's %d bytes", d.Size, len(d.Body))
-	case !headerKeeps(d.Hook):
+	case !HeaderKeeps(d.Hook):
 		return Identity{}, fmt.Errorf("the hook %q is no value a header keeps as it is", d.Hook)
-	case !headerKeeps(d.TargetType):
+	case !HeaderKeeps(d.TargetType):
 		return Identity{}, fmt.Errorf("the target type %q is no value a header keeps as it is", d.TargetType)
-	case !headerKeeps(d.Event):
+	case !HeaderKeeps(d.Event):
 		return Identity{}, fmt.Errorf("the event %q is no value a header keeps as it is", d.Event)
 	}
 	if d.Size <= InlineLimit {
@@ -310,11 +325,19 @@ func lowerHex(s string) bool {
 	return true
 }
 
-// headerKeeps reports whether a header carries v as it is: nats.go trims a header value's
+// HeaderKeeps reports whether a header carries v as it is: nats.go trims a header value's
 // white space and turns each line break into a space (nats.go v1.55.0 writeHeaderValue).
-func headerKeeps(v string) bool {
+func HeaderKeeps(v string) bool {
 	return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n")
 }
+
+// ErrHeaderBlock is Message's refusal of a delivery whose headers take more than the header block
+// nats-server stores.
+var ErrHeaderBlock = errors.New("the header block is too large")
+
+// ErrMessageTooLarge is Message's refusal of a delivery whose message takes more than
+// LargestMessage.
+var ErrMessageTooLarge = errors.New("the message is too large")
 
 // Read is the delivery msg stores, with its body read back whole from bodies where it is an
 // object; an inline body shares msg's Data. A message that is no delivery a receiver stored, or
@@ -351,7 +374,7 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 		return Delivery{}, Identity{}, nil, errors.New("its headers exceed the stored header block cap")
 	}
 	for _, name := range []string{hookHeader, targetTypeHeader, eventHeader} {
-		if !headerKeeps(msg.Header.Get(name)) {
+		if !HeaderKeeps(msg.Header.Get(name)) {
 			return Delivery{}, Identity{}, nil, fmt.Errorf("its %s header would not read back whole", name)
 		}
 	}

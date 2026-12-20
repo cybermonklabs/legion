@@ -3,10 +3,14 @@
 package catchup_test
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -48,11 +52,12 @@ func derivedIDs(t *testing.T, sid, ctx string, kind listenerwire.CatchupContextR
 // own beside that list, is the inventory's last row.
 func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
+	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	writes := map[listenerwire.CatchupContextRecordKind]func(change string) uint64{
 		listenerwire.CatchupContextRegistration: func(change string) uint64 {
 			request := c.registerRequest(alphaTopic)
+			request = acknowledging(request, challenged(t, "the registration of a new context", c.registerWith(request)).Challenge)
 			request.Change = change
 			return admitted(t, "the registration", c.registerWith(request)).Commit.Seq
 		},
@@ -82,7 +87,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		}
 		change := newChangeID()
 		for _, id := range derivedIDs(t, rigSession, c.ctx, kind, change) {
-			r.writer.NotificationUnderID(direct, id, []byte(`{"taken":"`+id+`"}`))
+			c.sendUnderID(direct, id)
 		}
 		seq := write(change)
 		msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, subject, seq)
@@ -93,12 +98,17 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the %s record at %d: %v", kind, seq, err)
 		}
-		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-		if err != nil || record.Kind != kind || record.Change != change {
-			t.Errorf("the record at %d is %+v (%v), want the %s of change %s", seq, record, err, kind, change)
+		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err != nil || string(record.Change.Kind) != string(kind) || record.Change.ID != change {
+			t.Errorf("the sourced head at %d is %+v (%v), want the %s of change %s", seq, record, err, kind, change)
 		}
 		if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 			t.Errorf("the %s record carries the Nats-Msg-Id %v, want none", kind, ids)
+		}
+	}
+	for _, published := range slices.Concat(a.subjects(t), a.pinnedSubjects(t)) {
+		if strings.HasPrefix(published, native.ContextPrefix) {
+			t.Errorf("catch-up directly published a context record on %s", published)
 		}
 	}
 
@@ -106,7 +116,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	seq, digest := r.letterCopy(letters.ctx, "", "a refused message")
 	request := refusal(seq)
 	for _, taken := range derivedLetterIDs(t, letters, request, digest) {
-		r.writer.NotificationUnderID(direct, taken, []byte(`{"taken":"`+taken+`"}`))
+		letters.sendUnderID(direct, taken)
 	}
 	letterSeq := letters.deadLettered(request)
 	msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, letters.deadLetterSubject(), letterSeq)
@@ -121,6 +131,54 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	}
 	if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 		t.Errorf("the dead letter carries the Nats-Msg-Id %v, want none", ids)
+	}
+	t.Run("a witness record", witnessRecordStoresWithNoMsgId)
+}
+
+// witnessRecordStoresWithNoMsgId is item 41's witness row of
+// TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId: on a context in the state of (24d) after its
+// restore, with a message stored first under each id a derived-id writer would give the witness
+// record, the registration's retry resolves new40 and writes the witness record by the bus's update
+// on the head key's revision: it lands with no Nats-Msg-Id, and the same value sent with one is
+// refused before publication.
+func witnessRecordStoresWithNoMsgId(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	state := testWrittenResolution(t, r, "24d")
+	c := state.c
+	registration := registrationOf(t, r, c)
+	before := r.writer.Head(c.sid, c.ctx)
+	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
+	for _, id := range append(derivedIDs(t, rigSession, c.ctx, listenerwire.CatchupContextRegistration, registration.Change), c.contextSubject()+".witness") {
+		c.sendUnderID(direct, id)
+	}
+	a := r.start("a", 0, replicaConfig{})
+	answersPair(t, "the registration's retry", admitted(t, "the registration's retry", c.registerWith(registration)), registration.Change, listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()})
+	key := catchuptest.HeadKey(t, c.sid, c.ctx)
+	stored, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](stored.Data)
+	if err != nil || value.Registration.Witness == nil || value.Registration.Witness.Seq != 40 || value.Change.ID != before.Value.Change.ID {
+		t.Fatalf("the head key holds %+v (%v), want the witness record of new40 over the head at %d", value, err, before.Revision)
+	}
+	if ids := stored.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
+		t.Errorf("the witness record carries the Nats-Msg-Id %v, want none", ids)
+	}
+	if conditions := stored.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(before.Revision, 10) {
+		t.Errorf("the witness record was stored on the condition %v, want the head key's revision %d", conditions, before.Revision)
+	}
+	withID := bus.SubjectWrite{Subject: key, Header: map[string][]string{jetstream.MsgIDHeader: {registration.Change}}, Data: stored.Data}
+	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, withID, "", stored.Sequence); !errors.Is(err, bus.ErrPublishCarriesMsgID) {
+		t.Errorf("the witness record sent with a Nats-Msg-Id was answered %v, want ErrPublishCarriesMsgID", err)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Revision != stored.Sequence {
+		t.Errorf("the witness record sent with a Nats-Msg-Id moved the head from %d to %d", stored.Sequence, h.Revision)
+	}
+	for _, published := range slices.Concat(a.subjects(t), a.pinnedSubjects(t)) {
+		if strings.HasPrefix(published, native.ContextPrefix) {
+			t.Errorf("catch-up directly published a context record on %s", published)
+		}
 	}
 }
 
@@ -181,19 +239,20 @@ func TestADroppedDeadLetterAcknowledgementIsResolvedByReadingTheSubject(t *testi
 }
 
 // A retirement whose store acknowledgement is dropped is resolved by reading the subject: the
-// replica's proxy holds back the acknowledgement of the retirement's publish, so the service reads
-// the context subject, finds its retirement there, and answers it; the subject holds that one
-// retirement after the registration, and the replica published one record on it.
+// replica's pinned proxy holds back the acknowledgement of the retirement's publish, so the service
+// reads the context subject, finds its retirement there, and answers it; the subject holds that one
+// retirement after the registration, and the replica published one record on it, on its pinned
+// connection.
 func TestARetirementWhoseAcknowledgementIsDroppedIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	registration := c.registered(alphaTopic)
-	next := r.streamInfo(bus.Stream).State.LastSeq + 1
-	dropped := a.proxy.WithholdPublishAck(bus.Stream, next)
+	next := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
+	dropped := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
 	t.Cleanup(dropped.Release)
 	change := newChangeID()
-	before := len(a.subjects(t))
+	before, pinnedBefore := len(a.subjects(t)), len(a.pinnedSubjects(t))
 	result, refusal := c.retireAs(change)
 	seq := stored(t, "the retirement whose acknowledgement was dropped", result, refusal)
 	select {
@@ -201,16 +260,41 @@ func TestARetirementWhoseAcknowledgementIsDroppedIsReadBack(t *testing.T) {
 	default:
 		t.Fatalf("the retirement's acknowledgement at %d was not held back, so nothing was dropped", next)
 	}
-	if seq != next {
-		t.Errorf("the retirement was answered with the sequence %d, want its record's %d", seq, next)
+	head := r.writer.Head(c.sid, c.ctx)
+	landed := r.writer.Landed(c.sid, c.ctx, head.Revision)
+	if head.Revision != next || seq != landed {
+		t.Errorf("the retirement answered %d, head revision %d; want sourced position %d of revision %d", seq, head.Revision, landed, next)
 	}
 	records := c.records()
-	if len(records) != 2 || records[0].seq != registration.Commit.Seq || records[1].seq != next ||
-		records[1].record.Kind != listenerwire.CatchupContextRetirement || records[1].record.Change != change {
-		t.Errorf("the context subject holds %+v, want the registration and one retirement of change %s at %d", records, change, next)
+	if len(records) != 2 || records[0].seq != registration.Commit.Seq || records[1].seq != landed ||
+		records[1].record.Change.Kind != listenerwire.CatchupChangeRetirement || records[1].record.Change.ID != change {
+		t.Errorf("the head subject holds %+v, want one retirement of change %s at %d", records, change, landed)
 	}
-	published := a.subjects(t)[before:]
-	if n := slices.Index(published, c.contextSubject()); n < 0 || slices.Contains(published[n+1:], c.contextSubject()) {
-		t.Errorf("the replica published on %s %v during the retirement, want one record", c.contextSubject(), published)
+	key := catchuptest.HeadKey(t, c.sid, c.ctx)
+	pinned, reconnecting := a.pinnedSubjects(t)[pinnedBefore:], a.subjects(t)[before:]
+	if n := slices.Index(pinned, key); n < 0 || slices.Contains(pinned[n+1:], key) || slices.Contains(reconnecting, key) ||
+		slices.Contains(slices.Concat(pinned, reconnecting), c.contextSubject()) {
+		t.Errorf("the replica published %v on its pinned connection and %v on its other connections during retirement, want one head-key write to %s on the pinned one and no direct context publish", pinned, reconnecting, key)
+	}
+}
+
+// sendUnderID is a low-privilege session taking id first on its own direct subject.
+func (c *contextClient) sendUnderID(subject, id string) {
+	c.t.Helper()
+	msg := natsgo.NewMsg(subject)
+	msg.Header.Set(jetstream.MsgIDHeader, id)
+	msg.Data = []byte(`{"taken":"` + id + `"}`)
+	reply, err := c.conn.RequestMsgWithContext(testnats.Context(c.t), msg)
+	if err != nil {
+		c.t.Fatalf("the session's send under %s: %v", id, err)
+	}
+	var ack struct {
+		Stream    string `json:"stream"`
+		Seq       uint64 `json:"seq"`
+		Duplicate bool   `json:"duplicate"`
+		Error     any    `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &ack); err != nil || ack.Stream != bus.Stream || ack.Seq == 0 || ack.Duplicate || ack.Error != nil {
+		c.t.Fatalf("the session's send under %s was answered %q (%v), want a fresh %s store", id, reply.Data, err, bus.Stream)
 	}
 }

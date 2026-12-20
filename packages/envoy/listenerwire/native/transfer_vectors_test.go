@@ -57,9 +57,10 @@ type transferVectors struct {
 		Topic    string `json:"topic"`
 	} `json:"topic_key_refused"`
 	TopicValueRefused []struct {
-		Name  string `json:"name"`
-		Topic string `json:"topic"`
-		Value string `json:"value"`
+		Name   string      `json:"name"`
+		Topic  string      `json:"topic"`
+		Value  string      `json:"value"`
+		Splice *byteSplice `json:"splice"`
 	} `json:"topic_value_refused"`
 	TransferKeys []struct {
 		Name    string `json:"name"`
@@ -173,10 +174,11 @@ func largestTransfer(t *testing.T) native.Transfer {
 // Each transfer state decodes to its record and encodes back to its exact bytes, in the stated
 // field order, naming its source stream and profile version by their SHA-256 digests, under the
 // key <sid>, whose subject $KV.envoy_transfers.<sid> answers no project; every refused value is
-// refused, among them a committed state with no transition identity, an open or activated state
-// with no role-side cut, a prepared one with a start and a state that names its source stream or
-// profile version in full; the transition reason names its transfer alone; and the largest legal
-// committed, open and activated states fit their exported maxima.
+// refused, for its reason where it names one, among them a committed state with no transition
+// identity, an open or activated state with no role-side cut, a prepared one with a start, a body
+// that is not UTF-8 and a state that names its source stream or profile version in full; the
+// transition reason names its transfer alone; and the largest legal committed, open and activated
+// states fit their exported maxima.
 func TestTransferVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readTransferVectors(t)
@@ -223,8 +225,8 @@ func TestTransferVectors(t *testing.T) {
 		t.Errorf("the valid vectors hold %d of the five states and %d of the three reasons", len(states), len(reasons))
 	}
 	for _, row := range vectors.Refused {
-		if transfer, err := native.DecodeTransfer([]byte(row.Value)); err == nil {
-			t.Errorf("%s: DecodeTransfer = %+v, want a refusal", row.Name, transfer)
+		if transfer, err := native.DecodeTransfer(row.body()); !refusedFor(err, row.Reason) {
+			t.Errorf("%s: DecodeTransfer = %+v, %v; want a refusal %s", row.Name, transfer, err, row.Reason)
 		}
 	}
 	for _, row := range vectors.Reasons {
@@ -352,7 +354,7 @@ func TestTransferTopicKeyVectors(t *testing.T) {
 		}
 	}
 	for _, row := range vectors.TopicValueRefused {
-		if subject, err := native.DecodeTransferTopic([]byte(row.Value), row.Topic); err == nil {
+		if subject, err := native.DecodeTransferTopic(spliced(row.Value, row.Splice), row.Topic); err == nil {
 			t.Errorf("%s: DecodeTransferTopic = %q, want a refusal", row.Name, subject)
 		}
 	}

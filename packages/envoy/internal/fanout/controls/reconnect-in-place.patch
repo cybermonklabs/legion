@@ -1,0 +1,20 @@
+Control reconnect-in-place of fanout-v-engine, case (x4): fan-out's copy writer takes a
+reconnection of the connection it writes through as no writer hold, so that connection reconnects
+in place across the hold, under the state it held before, and the writer's next copy lands in the
+stream a restore under the hold put back.
+It must fail TestTheWriterHoldEndsEveryConnectionFanoutHolds:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheWriterHoldEndsEveryConnectionFanoutHolds$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -479,7 +479,9 @@
+ 	if !errors.Is(violation, nats.ErrPermissionViolation) {
+ 		violation = nil
+ 	}
+-	return w.conn.Stats().Reconnects, violation
++	// Control reconnect-in-place: a reconnection is no mark of a writer hold, so the writer goes on
++	// under the state it read before it.
++	return 0, violation
+ }
+ 
+ // firstStored is position, a source's, in the identity of the stream that first stored the source,

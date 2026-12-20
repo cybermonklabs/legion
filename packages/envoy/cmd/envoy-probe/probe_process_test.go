@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -438,8 +439,15 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 	}
 	keys := testnats.NewCalloutKeys(t)
 	listenerSeed, listenerKey := testnats.User(t)
+	// The listener's grant cannot read the fixture marker or create the buckets it copies, so an
+	// admin provisions them before the listener starts, as `envoy-infra buckets` does.
+	adminSeed, adminKey := testnats.User(t)
 	grant := natsgrant.Listener(machine)
-	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe})
+	url := testnats.StartWithCallout(t, keys,
+		testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+	)
+	bustest.ProvisionURL(t, url, 1, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
 	// calloutSessions is each session whose live token the auth service introspected, which it
 	// does for a connection presenting that session's credential.
@@ -466,7 +474,7 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 		t.Fatalf("the auth service's readiness: %v", err)
 	}
 	token := id.New()
-	listener := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: machine, Token: token, PublicURL: true, Env: []string{
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: machine, Token: token, PublicURL: true, Unprovisioned: true, Env: []string{
 		bus.NkeySeedEnvVar + "=" + listenerSeed,
 		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,
 		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + write("account-token", "the listener's own account token"),

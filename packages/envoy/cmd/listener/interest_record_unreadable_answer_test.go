@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -40,6 +41,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	logs := &lockedBuffer{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
@@ -63,7 +65,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 		[]string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
 		t.Fatalf("write %s's interest record: %v", readable, err)
 	}
-	if _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("claim reviewer for %s: %v", readable, err)
 	}
 	waitForRegistry(t, registry)

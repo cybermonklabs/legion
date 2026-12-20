@@ -90,9 +90,10 @@ carries it with a requirement only the deploy can show still unobserved, it repo
 `wake_at`, the time it wants to look again, and the daemon brings it back at that time. On the
 check's last look, such a requirement still unobserved is `pending`, which closes the check as not
 run and leaves the issue open. A requirement observed as not met is a `fail`, which starts the
-next change of the issue by itself. Nothing else wakes an open check. The look that finds the
-merge in production drives the change and records a result of each check of the issue that runs
-after the merge (for a check with `subject` `production` or `graph`, at the commit
+next change of the issue by itself. Nothing else starts a look of an open check. Between looks a
+message to the checking role still reaches its saved session, and it starts no look. The look that
+finds the merge in production drives the change and records a result of each check of the issue
+that runs after the merge (for a check with `subject` `production` or `graph`, at the commit
 `dispatch results` names as its program's deploy, which holds the merge), naming what woke the
 look, with each result's line on the pull request.
 

@@ -5,13 +5,13 @@ import { render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import { readTextReferences, type TextSource } from "./text-references";
 
 const origin = "https://dispatch.test";
@@ -60,8 +60,7 @@ const stillOut = () => new Promise<never>(() => {});
 function spyTitleReads(): () => void {
   const spies: { mockRestore: () => void }[] = [
     spyOn(api, "getAgentArtifact").mockImplementation(stillOut),
-    // A session reference reads the registry, and an unlisted one the batched known-session read.
-    spyOn(api, "listAgents").mockImplementation(stillOut),
+    spyOn(api, "listAgentStates").mockImplementation(stillOut),
     spyOn(api, "getKnownSessions").mockImplementation(stillOut),
     // A person reference reads the people Dispatch knows, for the login it is named by.
     spyOn(api, "listUsers").mockImplementation(stillOut),
@@ -195,12 +194,21 @@ test.each(
     questionsOf(row.questions ?? {})
   );
   const bodyView = render(
-    withQueries(cacheOf(row, server), <MarkdownBody markdown={body} source={source} wholeText />)
+    withQueries(
+      cacheOf(row, server),
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={body} source={source} wholeText />
+    )
   );
   const previewView = render(
     withQueries(
       cacheOf(row, server),
-      <MarkdownPreview lines={3} markdown={body} source={source} wholeText />
+      <MarkdownPreview
+        taskComments={WHOLE_TEXT}
+        lines={3}
+        markdown={body}
+        source={source}
+        wholeText
+      />
     )
   );
 

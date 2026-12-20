@@ -255,7 +255,9 @@ type Locking struct {
 	// diagnosis's reads, bounded by LockTimeout. Each is armed on Clock as
 	// clock.Deadline.WithTimeout arms it: the zero value, production's, keeps each its own
 	// duration; a moment, such as the one at which a test's waits give up, ends each there; and
-	// no end arms none of them. No other bound of the runner reads it.
+	// no end arms none of them. Under the zero value, the restore after a migration statement that
+	// succeeded has no bound at all (ExecNonTransactional, not a build that outlives its context).
+	// No other bound of the runner reads it.
 	Deadline clock.Deadline
 	// Clock is what the runner's timers run on, and what the time the budget spends is read on;
 	// nil is clock.Real().
@@ -607,9 +609,9 @@ const deadlineInterval = 100 * time.Millisecond
 // diagnosisCleanupTimeout, 1 s), 8 s in all. The rollback of the attempt's transaction comes on
 // top: one round trip on the attempt's open connection, of a transaction the cancel has already
 // aborted, which no constant of this package bounds, since the transaction is the caller's. A
-// concurrent build or drop has no transaction: ExecNonTransactional gives its session's settings
-// back within diagnosisCleanupTimeout more. Dispatch then closes its connection under a bound of
-// its own; the broker keeps its connection until the migration run ends.
+// failed concurrent build or drop has no transaction: ExecNonTransactional gives its session's
+// settings back within diagnosisCleanupTimeout more. Dispatch then closes its connection under a
+// bound of its own; the broker keeps its connection until the migration run ends.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 // errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts, before their
@@ -1069,10 +1071,12 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				sent()
 			}
 			// pgx sends a call with no arguments as one simple Query, which runs every statement of
-			// its text, and each text here holds one: a migration's own, which concurrentIndex
-			// refused for more than one statement before the session was touched
-			// (execNonTransactional), and the drop of a build's leftover, which dropOwnLeftover
-			// writes from one sanitized identifier.
+			// its text, and each text here holds one: a migration's own, which scanConcurrentIndex
+			// refused for any token after the statement's semicolon before the session was touched
+			// (execNonTransactional); an IndexBuild's, which IndexBuild.migration writes from two
+			// sanitized identifiers and its caller's Definition; and the drop of a build's leftover,
+			// which dropOwnLeftover writes from one sanitized identifier. Postgres refuses CREATE
+			// INDEX CONCURRENTLY in a query string of several statements too (SQLSTATE 25001).
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
@@ -1212,8 +1216,8 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 }
 
 // diagnosisQuery reads, for one session, what an operator chasing it needs: its activity, from
-// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. It is printed in
-// cmd/dispatch/README.md ("Database migrations") for running by hand against a live database.
+// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. The store's README
+// documents the operator's diagnostic query for running by hand against a live database.
 const diagnosisQuery = `
 	select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,
 		l.locktype, l.mode, l.granted, l.relation::regclass::text
@@ -1737,6 +1741,11 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			ticks = clock.NewTicker(c, min(interval, deadlineInterval), true)
 			continue
 		case <-ticks.C():
+		}
+		// select chooses at random among ready cases, and Next hands a tick that fell due during a
+		// slow reading at once, so that tick can win over a stop that came during the reading.
+		if ctx.Err() != nil {
+			return
 		}
 		ticks.Took()
 		switch {

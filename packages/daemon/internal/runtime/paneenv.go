@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -119,7 +120,9 @@ const PersonTradeOff = "off"
 // LEGION_PRIVATE_NAME_RULES is leakguard.RulesSecret and LEGION_GIT_ORIGIN_CA is
 // workspace.GitOriginCASecret, written out so that this package imports neither the leak guard nor
 // the workspace package for one name; internal/daemon's
-// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together.
+// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together. The tmux
+// runtime writes each a launch carries to a file of the launch's claim in SecretsDir, named for it
+// lowercased (claimFiles).
 //
 // It is exported because `legion config check`'s inventory of the names the boot refuses makes
 // one row per name of each list that refuses one (cmd/legion's
@@ -175,7 +178,8 @@ func urlPassword(value string) bool {
 // not configured with. A value that is a URL carrying a password, in its userinfo or in its query,
 // is refused too: a pane variable is a value on tmux's command line, which every process on the
 // host can read, and a secret reaches a pane as a file. The reason names the variable's role and
-// never the value.
+// never the value. The secrets broker's airlock proxy is no exception: its password is the grant
+// `agent-secrets` opened, and a pane's agent is given it as a file (AirlockProxy).
 func PaneVariableRefusal(name, value string) string {
 	switch {
 	case slices.Contains(SessionPlacingNames, name):
@@ -200,6 +204,38 @@ func PaneVariableRefusal(name, value string) string {
 		return "its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"
 	}
 	return ""
+}
+
+// airlockProxyNames are the proxy variables `agent-secrets NAME -- command` sets to the airlock's
+// URL (AirlockProxy).
+var airlockProxyNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
+
+// AirlockProxy is each proxy variable of environ, a daemon's own environment, that names the
+// secrets broker's airlock (airlockProxyNames, cipheraddr.NamesAirlockProxy), by name, the last
+// assignment winning; nil where none does. A daemon started inside `agent-secrets NAME -- legion
+// start` holds it, and a pane's git and gh need it, since only the airlock swaps the placeholder
+// they carry for the real token (a placeholder sent past it is a token GitHub refuses 401). Its
+// URL's password is the grant, so no pane inherits it (PaneVariableRefusal): the daemon writes it
+// beside the provider keys (config.MaterializeProviderKeys), and each pane's shim exports it into
+// the agent's environment alone. `legion gh` keeps the same proxy for the same reason
+// (leakguard.TokenChildKeeps).
+func AirlockProxy(environ []string) map[string]string {
+	var proxy map[string]string
+	for _, entry := range environ {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok || !slices.Contains(airlockProxyNames, name) {
+			continue
+		}
+		if !cipheraddr.NamesAirlockProxy(value) {
+			delete(proxy, name)
+			continue
+		}
+		if proxy == nil {
+			proxy = map[string]string{}
+		}
+		proxy[name] = value
+	}
+	return proxy
 }
 
 // UnderPaneData is whether file stands below one of dirs, the directories a pane keeps its own

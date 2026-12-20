@@ -1,5 +1,6 @@
 import {
   FANOUT_AUTHORITY_STATE_MAX_BYTES,
+  FANOUT_CHECKPOINT_CODEC_VERSION,
   FANOUT_CHECKPOINT_MAX_BYTES,
   FANOUT_CLOSED_LISTS,
   FANOUT_CONTEXT_STATE_MAX_BYTES,
@@ -190,7 +191,7 @@ var ${list.all} = []${list.type}{${words.map((word) => `${list.type}${goWord(wor
 
 function renderWakeReport(): string {
   const fields = WAKE_REPORT_FIELDS.map((field) => {
-    const type = field.type === "millis" ? "int64" : "string";
+    const type = { text: "string", millis: "int64", flag: "bool" }[field.type];
     const tag = field.optional ? `${field.name},omitempty` : field.name;
     return `${comment(field.doc, "\t")}\n\t${field.go} ${type} \`json:"${tag}"\``;
   }).join("\n");
@@ -242,8 +243,8 @@ import (
 ${(Object.keys(LISTS) as FanoutClosedListName[]).map(renderList).join("\n\n")}
 
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
-// contract's registration and rebuild_complete markers, and a gap marker of each session gap kind,
-// which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
+// contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
+// kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
 var FanoutMarkerKinds = ${goStrings(FANOUT_MARKER_KINDS)}
 
 // The bound of each fan-out field. Generated from FANOUT_LIMITS, whose comments say what each
@@ -270,6 +271,11 @@ const (
 	FanoutContextStateMaxBytes   = ${FANOUT_CONTEXT_STATE_MAX_BYTES}
 	FanoutAuthorityStateMaxBytes = ${FANOUT_AUTHORITY_STATE_MAX_BYTES}
 )
+
+// FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which the role service
+// reads beside fan-out: 1, the first that ships, and each later change of the codec raises it by
+// one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
+const FanoutCheckpointCodecVersion = ${FANOUT_CHECKPOINT_CODEC_VERSION}
 
 ${renderWakeReport()}
 

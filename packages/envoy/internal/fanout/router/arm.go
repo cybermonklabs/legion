@@ -1,6 +1,7 @@
 package router
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -102,10 +103,7 @@ func (a *Arm) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	every := a.cfg.ContendEvery
-	if every == 0 {
-		every = store.LivenessEvery
-	}
+	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	for {
 		a.contend(ctx, liveness, every)

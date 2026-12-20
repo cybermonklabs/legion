@@ -29,6 +29,7 @@ go_test(
         "code_test.go",
         "dashboard_pages_test.go",
         "diff_test.go",
+        "fence_cases_test.go",
         "head_runes_test.go",
         "origins_test.go",
         "refs_href_test.go",
@@ -46,13 +47,17 @@ go_test(
 # keep
 exports_files(
     [
+        "testdata/cases/fences.json",
+        "testdata/cases/keys.json",
         "testdata/dispatch-href-references.json",
         "testdata/dispatch-text-references.json",
         "testdata/head-refs.json",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
     ],
 )
 
@@ -77,14 +82,4 @@ filegroup(
     name = "reads_dispatch",
     srcs = ["testdata/head-refs.json"],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# What //packages/envoy/scripts/build-dispatch-build.sh copies of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: its testdata
-# (//.github/ci/jobs:dispatch-two-builds-same_steps).
-# keep
-filegroup(
-    name = "head_build_inputs",
-    srcs = glob(["testdata/**"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )

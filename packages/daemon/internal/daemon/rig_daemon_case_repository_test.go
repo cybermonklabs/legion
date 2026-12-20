@@ -48,7 +48,7 @@ func TestRigDaemonCaseRepository(t *testing.T) {
 
 	var seeded string
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		pull, err := r.records.PullRequest(ctx, tx, r.key)
+		pull, err := r.records.PullRequestByNumber(ctx, tx, repository, r.number)
 		if err != nil || pull == nil {
 			return err
 		}

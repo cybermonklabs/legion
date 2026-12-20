@@ -8,10 +8,10 @@ const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generate
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
 const dispatchToolsOutput = [
   ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
-    resolve(import.meta.dir, "../../envoy/internal/contracts")
+    resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec")
   ),
   "dispatch_tools_head_generated.go",
-].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
+].map((name) => resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
@@ -25,6 +25,10 @@ const dispatchFrameOutputs = [
   resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
   resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
   resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
+];
+const roleClaimOutputs = [
+  resolve(import.meta.dir, "../schemas/role-claim.schema.json"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/role_claim_generated.go"),
 ];
 const historicalTreeShapesOutput = resolve(
   import.meta.dir,
@@ -42,6 +46,7 @@ const generated = [
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
+  ...roleClaimOutputs,
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
@@ -50,7 +55,12 @@ const generated = [
   resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
+  resolve(
+    import.meta.dir,
+    "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
+  ),
   resolve(import.meta.dir, "../../envoy/listenerwire/fanout_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");
@@ -86,14 +96,14 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     const bin = join(root, "bin");
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "bun"));
-    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    expect(existsSync(join(root, "packages/envoy/internal/dispatch/toolspec"))).toBe(false);
     const env = { ...process.env, PATH: bin, GEN_GO_CHECK_ROOT: "" };
     const check = Bun.spawnSync(
       [process.execPath, "run", join(packageDir, "scripts/gen-go.ts"), "--check"],
       { cwd: packageDir, env, stdout: "pipe", stderr: "pipe" }
     );
     expect(check.exitCode).not.toBe(0);
-    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    expect(existsSync(join(root, "packages/envoy/internal/dispatch/toolspec"))).toBe(false);
 
     const spawned = Bun.spawn([process.execPath, "run", "gen:go"], {
       cwd: packageDir,

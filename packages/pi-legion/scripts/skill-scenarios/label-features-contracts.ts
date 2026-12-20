@@ -33,13 +33,17 @@ export const Features = z.strictObject({
         "a sub-owner's launch is probed where the plan-check takes a task's owner, and only there",
     }),
   roles: z.strictObject({ ...Feature.shape, launchable: z.boolean() }),
+  // rule: the request and answer of the attestation capability probe (label-features.ts
+  // UNATTESTED_PLAN), whose refusal alone makes attestation present. It is required, so that a
+  // record read from a prompt's sentence, which holds no such answer, is refused, never reused.
   // stepRoles: the step roles the head's daemon declares (its plan package's builtinRoles), the
-  // candidates of the attestation probe; steps: those of them, the implementer left out, whose
-  // step after an implementer's the head's plan-check takes as attesting the task, each found by a
-  // probe. Both are null where attestation is absent, which no probe ran for.
+  // candidates of each step's probe; steps: those of them, the implementer left out, whose step
+  // after an implementer's the head's plan-check takes as attesting the task, each found by its
+  // probe. Both are null where attestation is absent, where no step's probe runs.
   attestation: z
     .strictObject({
       ...Feature.shape,
+      rule: nonEmpty,
       sentences: z.array(nonEmpty),
       stepRoles: z.array(stepRole).min(1).nullable(),
       steps: z.array(stepRole).nullable(),

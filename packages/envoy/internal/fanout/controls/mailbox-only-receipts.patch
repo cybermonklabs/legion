@@ -7,13 +7,13 @@ copy from another mailbox:
 
 --- a/packages/envoy/internal/fanout/store/readers.go
 +++ b/packages/envoy/internal/fanout/store/readers.go
-@@ -280,7 +280,8 @@
+@@ -461,7 +461,8 @@ func (p *PositionReader) take(m readMessage) {
  	}
  	switch next.Outcome {
  	case native.OutcomeHandled:
 -		if next.ReadSeq > before.ReadSeq || next.MailboxSeq > before.MailboxSeq {
 +		// Control mailbox-only-receipts: only a write that raises mailbox_seq counts a receipt.
 +		if next.MailboxSeq > before.MailboxSeq {
- 			r.receipts.Add(1)
+ 			p.receipts.Add(1)
  		}
  	case native.OutcomeRefused:

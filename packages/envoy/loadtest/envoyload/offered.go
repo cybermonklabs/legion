@@ -21,10 +21,10 @@ import (
 // program under test (README.md, "The axes and their measures"): every message the stream stored,
 // read by the harness's own ordered consumer whether or not any session received it, each subject
 // given its family by bus.SubjectFamily; the 10-second counts of the simulated sessions and of the
-// roles they hold; and each start, end, registration, role send, webhook delivery and question-map
-// request the harness made, with the eligible recipients it computed for each stored message
-// (recipients.go). MeasureSteadyWindow turns them into the eleven axes of OfferedMeasures over a
-// phase's steady window.
+// roles they hold; and each start, end, registration, keep-alive, role send, webhook delivery and
+// question-map request the harness made, with the eligible recipients it computed for each stored
+// message (recipients.go). MeasureSteadyWindow turns them into the eleven axes of OfferedMeasures
+// over a phase's steady window, and the sessions' own keep-alives apart from them.
 
 // StoredMessage is one message the stream stored, as the harness's ordered consumer read it.
 type StoredMessage struct {
@@ -66,6 +66,7 @@ type OfferedTracker struct {
 	gauges        []offeredGauge
 	starts, ends  []time.Time
 	registrations []offeredRegistration
+	keepAlives    []time.Time
 	roleSends     []time.Time
 	webhooks      []offeredWebhook
 	questionMaps  []time.Time
@@ -270,6 +271,14 @@ func (t *OfferedTracker) RecordRegistration(at time.Time, topics int) {
 	t.registrations = append(t.registrations, offeredRegistration{at, topics})
 }
 
+// RecordKeepAlive records a session's own keep-alive registration (registerEvery) answered at at,
+// which no axis counts.
+func (t *OfferedTracker) RecordKeepAlive(at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.keepAlives = append(t.keepAlives, at)
+}
+
 // RecordRoleSend records a send to a role made at at.
 func (t *OfferedTracker) RecordRoleSend(at time.Time) {
 	t.mu.Lock()
@@ -297,7 +306,7 @@ func (t *OfferedTracker) RecordQuestionMap(at time.Time) {
 // harness computed. A rate is a count over the window's seconds (minutes for turnover), live
 // sessions and roles held are the means of their samples, topics per session is the mean of the
 // topics each registration named, and burst is the most messages stored in one minute of the
-// window counted from start.
+// window counted from start. The sessions' own keep-alives count in KeepAlivesPerS alone.
 func (t *OfferedTracker) MeasureSteadyWindow(start, end time.Time) OfferedMeasures {
 	m := OfferedMeasures{
 		StoredPerSByFamily:         make(map[string]float64),
@@ -340,6 +349,7 @@ func (t *OfferedTracker) MeasureSteadyWindow(start, end time.Time) OfferedMeasur
 		m.TopicsPerSession /= float64(registrations)
 	}
 	m.RegistrationsPerS = float64(registrations) / seconds
+	m.KeepAlivesPerS = float64(countIn(t.keepAlives, in)) / seconds
 
 	messages := 0
 	minutes := make(map[time.Duration]int)

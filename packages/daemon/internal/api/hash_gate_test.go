@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -234,7 +235,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		h, facts, architect := basisEngineHarness(t, hashGateRoot(approval), nil)
 		registerHashGate(t, h, facts, architect)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories},
-			slog.New(slog.NewTextHandler(io.Discard, nil)))
+			slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 		digest := intake.DispatchArtifact{Key: basisR, ArtifactID: hashGateDocument, Kind: intake.DispatchArtifactDigest, Version: 2,
 			Mark: record.EventMark{Seq: hashGateSince + 1, At: reviewedAt.Add(time.Hour)}, Actor: dispatch.Actor{Kind: "system", ID: "digest-fill"},
 			Verdict: new(true), ContentSHA256: standingSHA256, ApprovedSHA256: standingSHA256}
@@ -321,7 +322,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		if got := onlyRegistration(t, facts.recorded()); !reflect.DeepEqual(withoutReadTime(got), want) {
 			t.Fatalf("registration fact = %#v, want the person's approval of version 3 and no basis: %#v", got, want)
 		}
-		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d:digest-owed:false:current:%s:view-of:%s", basisR, rSpec, seq, standingSHA256, basisP))
+		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d:digest-owed:false:current:%s:view-of:%s", basisR, treeGeneration, rSpec, seq, standingSHA256, basisP))
 	})
 
 	pStanding := func(t *testing.T, by dispatch.Actor) dispatch.Approval {
@@ -339,7 +340,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		if got, want := facts.recorded(), basisFact(seq, architect); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 			t.Fatalf("registration facts = %#v, want the basis at P's latest version 3, on the approval Dispatch recorded at sequence 21: %#v", got, want)
 		}
-		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d:basis:%s:3:view-of:%s", basisR, rSpec, seq, pSpec, basisP))
+		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d:basis:%s:3:view-of:%s", basisR, treeGeneration, rSpec, seq, pSpec, basisP))
 	})
 
 	for index, tc := range []struct {

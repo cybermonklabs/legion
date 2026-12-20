@@ -159,6 +159,10 @@ var listenerSignals = []struct {
 		alarm: "subscribe-exhausted", metric: "SubscribesExhausted",
 		filters: []string{"subscribe-exhausted-filter"},
 	},
+	{
+		alarm: "bucket-missing", metric: "BucketsMissing",
+		filters: []string{"bucket-missing-filter"},
+	},
 }
 
 // readPolicy is the execution-role policy that reads one secret, as the reference's json.dumps
@@ -335,7 +339,7 @@ func TestWebhookListenerTagsEachChildWithItsService(t *testing.T) {
 			tagged++
 		}
 	}
-	require.Equal(t, 10, tagged, "the log group, Cloud Map service, task definition, service and six alarms")
+	require.Equal(t, 11, tagged, "the log group, Cloud Map service, task definition, service and seven alarms")
 }
 
 // The task definition comes after the policies its execution role reads the secrets with, and the
@@ -430,7 +434,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 6, alarms)
+	require.Equal(t, 7, alarms)
 }
 
 // regexTerm is a regular expression term of a CloudWatch Logs filter pattern: text between two `%`.
@@ -577,16 +581,26 @@ func TestWebhookListenerRefusesWithoutAnAWSProviderBeforeRegistering(t *testing.
 }
 
 // validate refuses each input NewWebhookListener cannot build from. The table runs against validate
-// directly and holds the component's own refusals: the webhooks list itself, each webhook's secret
-// ARN, and the service's. rendering.ListenerEnv.Check's refusals are tested in rendering; one row
-// shows that validate runs it. TestWebhookListenerRefusesAnInvalidInputBeforeRegistering shows that
-// the constructor runs validate first and prefixes the component's name.
+// directly and holds the component's own refusals: logGroupName's length, the webhooks list itself,
+// each webhook's secret ARN, and the service's. rendering.ListenerEnv.Check's refusals are tested
+// in rendering; one row shows that validate runs it. The last check takes a logGroupName of
+// exactly the bound. TestWebhookListenerRefusesAnInvalidInputBeforeRegistering shows that the
+// constructor runs validate first and prefixes the component's name.
 func TestWebhookListenerValidate(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		mutate func(*envoyaws.WebhookListenerArgs)
 		err    string
 	}{
+		// logGroupName, which each alarm's description names, past the bound those descriptions
+		// fit CloudWatch's limit with.
+		{
+			name: "logGroupName past its bound",
+			mutate: func(a *envoyaws.WebhookListenerArgs) {
+				a.LogGroupName = "/ecs/" + strings.Repeat("a", rendering.MaxListenerLogGroupName+1-len("/ecs/"))
+			},
+			err: "logGroupName is 101 characters, over the 100-character bound",
+		},
 		// webhooks itself is required: a listener with no webhook gives [], and an omitted list is
 		// never read as one.
 		{
@@ -663,7 +677,9 @@ func TestWebhookListenerValidate(t *testing.T) {
 			require.ErrorContains(t, args.Validate(), row.err)
 		})
 	}
-	require.NoError(t, exampleListenerArgs().Validate())
+	args := exampleListenerArgs()
+	args.LogGroupName = "/ecs/" + strings.Repeat("a", rendering.MaxListenerLogGroupName-len("/ecs/"))
+	require.NoError(t, args.Validate(), "a logGroupName of the bound")
 }
 
 func TestWebhookListenerRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
@@ -774,6 +790,7 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 			ApiTokenSecretArn: listenerSecretArn + "api-token",
 			LogGroup:          "/ecs/envoy-listener",
 			Region:            "example-region-1",
+			EcsExec:           true, // the golden carries no Exec label
 		}
 	}
 	both := map[string]string{"github": listenerSecretArn + "github-webhook", "slack": listenerSecretArn + "slack-signing"}

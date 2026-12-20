@@ -24,11 +24,11 @@ export async function settleRefPickerSearch(clock: "real" | "fake" = "real"): Pr
 /**
  * A row of a file that mounts the reference picker: `bun:test`'s own, but its body ends by
  * letting the picker's search debounce run out inside act (`settleRefPickerSearch`). Most rows
- * assert a state that does not wait for the debounce's copy of the query. A timer still set when
- * a body ends fires in the turn Bun gives the event loop between the body and its `afterEach`,
- * outside act, and the preload's act rule fails the row on the update React reports
- * (`__tests__/setup.ts`); a wait in an `afterEach` comes too late, since that turn lies before
- * it. It shows only under CPU load, where the body ends before the timer fires.
+ * assert a state that does not wait for the debounce's copy of the query. A timer still set and due
+ * by the event-loop pass that ends the body runs in that pass, before `afterEach`, outside act
+ * (docs/testing/the-act-rule-of-a-dispatch-unit-test.md), and the preload's act rule fails the row
+ * on the update React reports (`__tests__/setup.ts`); a wait in an `afterEach` comes too late,
+ * since that pass lies before it. It shows only under CPU load, where that pass comes late.
  */
 export function refPickerTest(name: string, body: () => Promise<void>): void {
   test(name, async () => {

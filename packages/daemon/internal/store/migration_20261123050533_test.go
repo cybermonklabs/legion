@@ -14,16 +14,16 @@ const keepsNoWorkspaceVersion = 20261123050533
 // failure to read that block names it.
 const keepsNoWorkspaceRelease = "the release that keeps no saved workspace"
 
-// toldPodVersion is the version of the migration that adds idle_release_declines.told_pod, whose
-// way back a rollback past keepsNoWorkspaceVersion runs first.
+// toldPodVersion is the migration that adds idle_release_declines.told_pod. This test runs its
+// way back after podReplacementsVersion's and before keepsNoWorkspaceVersion's.
 const toldPodVersion = 20261125023041
 
-// podReplacementsVersion is the version of the migration that adds pod_replacements, whose way
-// back a rollback past keepsNoWorkspaceVersion runs before toldPodVersion's.
+// podReplacementsVersion is the migration that adds pod_replacements. This test runs its way
+// back after podReplacementHoldVersion's and before toldPodVersion's.
 const podReplacementsVersion = 20261125023100
 
-// podReplacementHoldVersion is the version of the migration that adds pod_replacements.pause_hold_id,
-// whose way back a rollback past keepsNoWorkspaceVersion runs first of all, before
+// podReplacementHoldVersion adds pod_replacements.pause_hold_id. Its way back is the second of
+// the five selected blocks this test runs, after workspaceNoReaderVersion's and before
 // podReplacementsVersion's.
 const podReplacementHoldVersion = 20261129151407
 
@@ -127,12 +127,13 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		values ('legion', 'LEGION-1', 1, 18, 20, 22, 3, 'implementer', now(), now() - interval '1 hour')`)
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
-	// A rollback past this release runs the way back of each migration above it first, newest first:
-	// the reason of a pod no path can read and the records of such a pod, the hold a record of a pod
-	// replacement names, the records of pod replacements, then the told pod of a decline, so their
-	// version rows go and the roll forward makes the tables and adds the columns again. The first
-	// writes the reason check of idle_release_declines again, which this way back then drops with
-	// the table.
+	// Run only these higher-stamped ways back before keepsNoWorkspaceVersion's, newest first: the
+	// reason and the records of a pod no path can read, the replacement pause hold, the replacement
+	// records, then the decline's told pod. This is a selective fixture, not the guide's full
+	// release rollback. Their version rows go, so the roll forward recreates the tables and columns;
+	// all other migration versions remain recorded. The first writes the reason check of
+	// idle_release_declines again, which keepsNoWorkspaceVersion's way back then drops with the
+	// table.
 	exec(wayBackOf(t, workspaceNoReaderVersion, workspaceNoReaderRelease))
 	if exists("workspace_no_reader_observations") || exists("workspace_release_confirmations") {
 		t.Fatal("after its way back the records of a pod no path can read exist, want them dropped")

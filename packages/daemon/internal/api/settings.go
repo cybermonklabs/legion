@@ -21,9 +21,11 @@ import (
 )
 
 // Settings is the daemon's resolved legion.yaml as `GET /legion/v1/state` carries it (contract
-// 35): the values the daemon runs on, defaults included (a file that omits `review_round_cap`
-// answers 3), keyed as the file is. The route is unauthenticated, so the audience is every pod of
-// the deployment and anything else that reaches the daemon's API port; the block therefore leaves
+// 35): the values the daemon runs on, defaults included (a file that omits
+// `worker_boot_timeout_seconds` answers 120), keyed as the file is. The route answers only a
+// credential of the daemon (contract entry 20261130025255), but every registered role's own secret
+// is one, beside the operator's bearer and the read-only bearer Dispatch presents and keeps what it
+// reads with, so the audience is every pod of the project and Dispatch; the block therefore leaves
 // out every credential, every source of one (a secretsd or Secret key, a key command) and every
 // path of a file holding one, and carries only what every pod may already know. Of the strings it
 // carries, the four address keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
@@ -134,7 +136,6 @@ type Settings struct {
 	// the deployment caps nothing.
 	PodUpdateMaxOpenRounds   *int                    `json:"pod_update_max_open_rounds"`
 	PodUpdateRoundsPerMinute *int                    `json:"pod_update_rounds_per_minute"`
-	ReviewRoundCap           int                     `json:"review_round_cap"`
 	Controller               config.ControllerLaunch `json:"controller"`
 	// ControllerTurnBoundMinutes is `controller_turn_bound_minutes` and
 	// ControllerSessionMaxAgeHours `controller_session_max_age_hours`, decimals as the file takes
@@ -154,6 +155,12 @@ type Settings struct {
 	// RolePromptFiles lists the configured built-in step role prompt paths, never their contents.
 	// It is absent while the file names none.
 	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
+	// Models are the models a role an owner's plan defines may name (config.Config.ListedModels):
+	// `models`, then each model a role of `roles` names that `models` lacks, in the file's order,
+	// the list the owner is told and register_plan judges a plan by, each shown as
+	// config.Config.ModelsShown shows it. It is absent while there is no such model, as
+	// `github_apps` is absent while the file configures no App.
+	Models []string `json:"models,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
 	// 0 being the backstop off for that role. It is absent while the file names no role's
@@ -180,22 +187,33 @@ type Settings struct {
 	// stand-in is what it reads there. It is a flag of the block's own and the stand-in is a
 	// constant, as PullRequestView.fixAttemptsShown is.
 	maxFixAttemptsShown bool
+	// reviewRoundCapShown is set on the copy the state route serves a caller below the contract
+	// that removed `review_round_cap` from this block (api's withReviewRoundCap, below
+	// noRoundCountContract). Such a reader types `review_round_cap` as a positive integer
+	// (answers.go's typedSettings), and the stand-in is what it reads there, a constant as
+	// maxFixAttemptsShown's is.
+	reviewRoundCapShown bool
 }
 
-// MarshalJSON writes the stand-in on the one body that carries it and leaves the key off every
-// other, as PullRequestView.MarshalJSON writes `fixAttempts`: the key is written by a pointer of
-// the outer value rather than by a field of the block, so no body this contract writes can carry
-// it.
+// MarshalJSON writes the stand-ins on the one body that carries them and leaves the keys off
+// every other, as PullRequestView.MarshalJSON writes `fixAttempts`: each key is written by a
+// pointer of the outer value rather than by a field of the block, so no body this contract writes
+// can carry it.
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
 		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
+		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
 	if s.maxFixAttemptsShown {
 		maxFixAttempts := maxFixAttemptsStandIn
 		out.MaxFixAttempts = &maxFixAttempts
+	}
+	if s.reviewRoundCapShown {
+		reviewRoundCap := reviewRoundCapStandIn
+		out.ReviewRoundCap = &reviewRoundCap
 	}
 	return json.Marshal(out)
 }
@@ -414,12 +432,12 @@ type ProjectSettings struct {
 	// for the project that opens none (config.Project.ProductionCheckWord), never the empty string
 	// the role takes for off.
 	ProductionCheck string `json:"production_check"`
-	// DefaultSteps is `default_steps` as the file writes it, each step one word (`planner`, or
-	// `acceptance:owner`): the steps a task runs when its plan block names neither steps nor a
-	// sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose
-	// experiment's group takes none. It is what the project runs by default
-	// (config.Project.RunsByDefault), so a project that names none shows today's line up to the
-	// owner's acceptance rather than no step.
+	// DefaultSteps is `default_steps` as the file writes it (plan.Written): the steps a task runs
+	// when its plan block names neither steps nor a sub-owner, and the steps of the one task of an
+	// issue whose owner gives no plan or whose experiment's group takes none. It is what the project
+	// runs by default (config.Project.RunsByDefault), so a project that names none shows today's
+	// serial line up to the owner's acceptance, rather than no step. plan.Written can render a
+	// stored join with `+`, but this release's configuration loader refuses public joined defaults.
 	DefaultSteps []string `json:"default_steps"`
 	// Deploys is `projects.<KEY>.deploys`, reported while the loader still accepts the key and
 	// reads nothing from it (config's readProject, which warns a project that sets it): no
@@ -559,8 +577,8 @@ type CapabilitiesSettings struct {
 // HookSettings is one `hooks` entry as the state shows it: the hook's name, the event it stands
 // on, the moves back it selects, how many of them fire it, the roles its words are put in front
 // of, and the path those words are read from. The words themselves are never shown — neither the
-// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because this route
-// authenticates nobody and serves the path of `instructions` rather than its text.
+// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because every registered
+// session reads this route, which serves the path of `instructions` rather than its text.
 type HookSettings struct {
 	Name string `json:"name"`
 	On   string `json:"on"`
@@ -588,9 +606,9 @@ type RoleSettings struct {
 	PromptFile string `json:"prompt_file"`
 }
 
-// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of an
-// unauthenticated route may read, and no credential, credential source or credential file path
-// (Settings). Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
+// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of the
+// state route may read (Settings), and no credential, credential source or credential file path.
+// Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
 // URL form rides PluginSourceOf, so no userinfo reaches the wire; `agent_secrets.url` is the one
 // URL that rides as written, which the loader has made safe by refusing userinfo, a path, a query
 // and a fragment on it (internal/config/kubernetes.go, readAgentSecrets). Every slice and map it
@@ -640,13 +658,13 @@ func SettingsOf(cfg config.Config) Settings {
 		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
-		ReviewRoundCap:                          cfg.ReviewRoundCap,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerTurnBoundMinutes:              cfg.ControllerTurnBound.Minutes(),
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
+		Models:                                  cfg.ModelsShown(),
 		RepositoryRenames:                       repositoryRenamesOf(cfg.RepositoryRenames),
 		Hooks:                                   hooksSettingsOf(cfg.Hooks),
 	}
@@ -669,7 +687,7 @@ func SettingsOf(cfg config.Config) Settings {
 			},
 			Experiments:     experimentsOf(project.Experiments),
 			ProductionCheck: project.ProductionCheckWord(),
-			DefaultSteps:    plan.Words(project.RunsByDefault()),
+			DefaultSteps:    plan.Written(project.RunsByDefault()),
 			Deploys:         []DeploySettings{},
 		}
 		settings.Projects[key] = entry

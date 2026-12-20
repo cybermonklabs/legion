@@ -210,10 +210,7 @@ revision:
   replace stays open, naming it, until the server confirms its delete, so a failed delete is
   retried by the next call's Step 0.
 - **Delete:** reserve, read and save the floor (one that cannot be read stops the call), delete,
-  clear the current. It answers the floor it saved, whether the server deleted the current, and
-  the current's info the floor was read from (`Deletion`), so a family can count what the deleted
-  consumer still owed; a round a record conflict sends back after the delete answers the round
-  that deleted it.
+  clear the current.
 - **At a full cap:** the retired names the server holds are deleted, those it does not hold are
   dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
   refused candidate is not retired: the server answered its create, so it names no consumer, now
@@ -297,7 +294,7 @@ the consumer with no stored state clamps a start past its own last stream sequen
 sequence plus one (2.10.29's server/consumer.go, `selectStartingSeqNo`), so a replica that had not
 yet stored the stream's last messages when it created the consumer redelivers from its own last
 sequence plus one once it leads the consumer. That is redelivery, never loss, and it comes to
-fixed and fresh names alike. nats-server 2.15.1 and 2.15.3, the hubs' versions, clamp only a
+fixed and fresh names alike. nats-server 2.15.4, the hub's version, as 2.15.1 and 2.15.3 before it, clamps only a
 consumer created with no start sequence, so they do not redeliver so; the forced-order rows on
 2.10.29 wait for every copy to store the stream's last message before each such create. And a hub
 whose only fresh-mode listeners are edge listeners never leaves replay mode after a recovery: only
@@ -329,3 +326,20 @@ no call of this package reads another consumer to guess a start.
   (`KVStore.EndReplay`); an edge listener's does not, since its grant writes no sentinel.
 - **A malformed sentinel:** the operator rewrites it. Until then the fresh mode refuses every call,
   and the fixed mode reads again rather than run fixed names over a marker it cannot read.
+
+## Forced-order tests
+
+`packages/envoy/scripts/forced-order.sh -C packages/envoy -server <version> ./consumernames`
+runs the held-write tests on hooked nats-server 2.10.29; with no `-server` it runs them on the version the module links, 2.15.4.
+Consumer leadership alone is not a pull-readiness barrier: the exact pull-subject subscription
+must reach the client's server, whereas the JetStream service-import wildcard matches without
+serving a pull.
+The tests check every fetch's asynchronous batch error before judging its deliveries.
+`TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription` withholds the incoming routed
+subscription while consumer info still names a leader, then requires delivery after release.
+`TestForcedOrderFetchHelpersReportBatchErrors` makes the server reject each helper's batch and
+requires the failure to identify the error, test and server version.
+Each wait sends a consumer read again when no server answers it: nats-server 2.15.1 answers a
+consumer info from no member while the consumer's new group elects its leader, and nats.go sends
+a request once. `TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers` drops the
+readiness wait's first read and requires the wait to read again.

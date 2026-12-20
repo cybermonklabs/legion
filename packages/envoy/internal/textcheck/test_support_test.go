@@ -96,9 +96,69 @@ var envoySupportList = []supportListEntry{
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
 	},
 	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the list of its analyzers, which links the analyzers that read the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/copylockorder",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/decisionblock",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/eventinsert",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/fixtureimports",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/indexwriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers, the test-support census graphstoretest.WriteFunctions.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/internal/program",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite and projectionwrites: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/keyedwrite",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose census test reads keyedwrite.WritingSQLFunctions: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/projectionwrites",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose tests import it: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/storewriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers and their register, the test-support censuses graphstoretest.WriteFunctions and StoreWriteCallSites.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/v2rawquery",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
 		kind:   entryNamedMain,
 		entry:  "cmd/dispatch-seed",
 		reason: "Seeds a measurement database.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "cmd/dispatch-freeze-test",
+		reason: "Drives real-server HNSW freeze scenarios, seed measurements and wrong-build controls.",
 	},
 	{
 		kind:   entryNamedMain,
@@ -131,6 +191,21 @@ var envoySupportList = []supportListEntry{
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "cmd/code-rules",
+		reason: "The code-rule analyzers' vettool, which CI runs with go vet -vettool; it links the test-support packages whose censuses its analyzers read.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/fixturebuckets",
+		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/refillrig",
+		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -145,7 +220,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/answerswindow",
 	"internal/dispatch/testlimits",
 	"internal/dispatch/horizontest",
-	"internal/dispatch/githubapp/githubapptest",
+	"internal/githubtest",
 	"internal/dispatch/legion/legiontest",
 	"internal/dispatch/api/apitest",
 	"internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -484,49 +559,36 @@ func parseFileBuildConstraint(file *ast.File) (constraint.Expr, error) {
 	return plusBuild, nil
 }
 
-// testOnlyBuildTags are the build tags only a test build sets, so a file that builds only with one
-// of them set is test code: testhooks, the test-hook split's tag, and envoy_observation_test, the
-// listener's and the probe's observation build, whose normal build refuses its settings
-// (packages/envoy/cmd/listener/observation_hooks.go) and which no image build sets.
-var testOnlyBuildTags = []string{"testhooks", "envoy_observation_test"}
-
-// requiresTesthooks reports whether expr needs a tag of testOnlyBuildTags: whether, for one of
-// them, expr is unsatisfiable with that tag false across every true/false assignment of its other
-// tags.
+// requiresTesthooks reports whether expr is unsatisfiable with testhooks=false across every
+// true/false assignment of its other tags.
 func requiresTesthooks(expr constraint.Expr) bool {
-	return slices.ContainsFunc(testOnlyBuildTags, func(tag string) bool { return requiresTag(expr, tag) })
-}
-
-// requiresTag reports whether expr is unsatisfiable with tag=false across every true/false
-// assignment of its other tags.
-func requiresTag(expr constraint.Expr, tag string) bool {
 	if expr == nil {
 		return false
 	}
 	tags := collectConstraintTags(expr)
-	if !slices.Contains(tags, tag) {
+	if !slices.Contains(tags, "testhooks") {
 		return false
 	}
 	others := make([]string, 0, len(tags)-1)
-	for _, other := range tags {
-		if other != tag {
-			others = append(others, other)
+	for _, tag := range tags {
+		if tag != "testhooks" {
+			others = append(others, tag)
 		}
 	}
-	// Evaluate every assignment of the other tags with tag=false.
+	// Evaluate every assignment of the other tags with testhooks=false.
 	n := len(others)
 	if n > 20 {
-		// Unlikely in real Go build lines; fail closed (not a test-only file).
+		// Unlikely in real Go build lines; fail closed (not a testhooks file).
 		return false
 	}
 	total := 1 << n
 	assign := make(map[string]bool, n+1)
-	assign[tag] = false
+	assign["testhooks"] = false
 	for mask := range total {
-		for i, other := range others {
-			assign[other] = (mask & (1 << i)) != 0
+		for i, tag := range others {
+			assign[tag] = (mask & (1 << i)) != 0
 		}
-		if expr.Eval(func(t string) bool { return assign[t] }) {
+		if expr.Eval(func(tag string) bool { return assign[tag] }) {
 			return false
 		}
 	}
@@ -1262,24 +1324,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 			"fixture/ord/hooks.go":         "//go:build testhooks\n\npackage ord\n\nimport _ \"example.com/fixture/a/footest\"\n",
 		}, nil)
 		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
-	})
-
-	// Row 2b: Same import under //go:build envoy_observation_test, the observation build's tag.
-	t.Run("row02b_observation_tag_allowed", func(t *testing.T) {
-		a := analyzeFixture(t, map[string]string{
-			"fixture/a/footest/footest.go": footestFile,
-			"fixture/ord/hooks.go":         "//go:build envoy_observation_test\n\npackage ord\n\nimport _ \"example.com/fixture/a/footest\"\n",
-		}, nil)
-		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
-	})
-
-	// Row 2c: Same import under //go:build !envoy_observation_test, the normal build's side.
-	t.Run("row02c_not_observation_tag_breaks", func(t *testing.T) {
-		a := analyzeFixture(t, map[string]string{
-			"fixture/a/footest/footest.go": footestFile,
-			"fixture/ord/hooks.go":         "//go:build !envoy_observation_test\n\npackage ord\n\nimport _ \"example.com/fixture/a/footest\"\n",
-		}, nil)
-		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"ord/hooks.go imports a/footest"})
 	})
 
 	// Row 3: Same import under //go:build linux && testhooks.

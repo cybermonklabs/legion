@@ -80,7 +80,7 @@
  * `draft-matrix.issue-page-outline.coverage.ts`, which holds each census item this file answers
  * for to a test above or to one of them.
  */
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -97,6 +97,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { nextFrame } from "../../__tests__/frames";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
+import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import {
   ALICE,

@@ -20,7 +20,7 @@
 # workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_release_credentials_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -484,7 +484,7 @@ permissions: {}
 jobs:
   listener:
     if: >-
-      github.event.workflow_run.name == 'Release Envoy Listener' &&
+      github.event.workflow_run.path == '.github/workflows/release-envoy-listener.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&

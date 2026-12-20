@@ -305,7 +305,7 @@ func RunCorpusCommand(args []string) error {
 	out := fs.String("out", "", "the corpus output directory (required)")
 	name := fs.String("name", "", "the corpus name (default: fixtures-<manifest hash>)")
 	github := fs.String("github-dir", "scripts/fixtures/github", "the GitHub fixture directory")
-	slack := fs.String("slack-dir", "internal/webhook/testdata", "the Slack fixture directory")
+	slack := fs.String("slack-dir", "loadtest/envoyload/testdata/slack", "the Slack fixture directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

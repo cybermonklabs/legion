@@ -106,7 +106,7 @@ func (f *fakeReads) FailedTargets(ctx context.Context, _ string, run mergebot.Gr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return mergebot.RunFailures{Files: f.files[run.ID]}, nil
+	return mergebot.RunFailures{Jobs: failureEntries(f.files[run.ID]...)}, nil
 }
 
 func (f *fakeReads) Changes(ctx context.Context, _ string, number int, head string) (mergebot.MemberChange, error) {
@@ -227,7 +227,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	gh := newFakeReads(t)
 	now := &clock{now: botPassAt}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
-		Results: func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
+		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 
@@ -306,7 +306,7 @@ func TestObservedExitRemainsWhenTheSameHeadReturns(t *testing.T) {
 	gh := newFakeReads(t)
 	now := &clock{now: botPassAt}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: now.Now,
-		Results: func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
+		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 	queueRead(t, pool, botRepo, botPassAt.Add(-3*time.Hour), group("g7", 1, 7), group("g8", 2, 8))

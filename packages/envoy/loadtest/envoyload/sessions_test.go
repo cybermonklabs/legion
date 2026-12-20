@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,11 +207,13 @@ func TestASimulatedSessionAnswersEachWordAtItsShare(t *testing.T) {
 		t.Fatalf("the session sent %d registrations, want 2: %+v", len(registrations), registrations)
 	}
 	first, second := registrations[0], registrations[1]
-	if first.SessionID != id || first.ListenerInstance != instance || first.ListenerAddr != listener.URL || first.Status != http.StatusOK ||
+	if !first.RequestRecorded || first.SentAt.IsZero() || first.At.Before(first.SentAt) || first.ResumePresent ||
+		first.SessionID != id || first.ListenerInstance != instance || first.ListenerAddr != listener.URL || first.Status != http.StatusOK ||
 		first.ConsumerStart != 1 || first.GapAnswer || first.ResumeSeq != 0 || !slices.Equal(first.Topics, []string{subject}) || first.Err != "" {
 		t.Errorf("the first registration is %+v, want %s's at %s answered 200 with consumer start 1 and no resume point", first, id, instance)
 	}
-	if second.ResumeStreamID != "stream-a" || second.ResumeSeq != lastDone || !slices.Equal(second.Topics, []string{subject, "notifications.team.other"}) {
+	if !second.RequestRecorded || !second.ResumePresent || second.ResumeStreamID != "stream-a" || second.ResumeSeq != lastDone ||
+		second.ClientInstanceID == "" || second.ClientInstanceID != first.ClientInstanceID || !slices.Equal(second.Topics, []string{subject, "notifications.team.other"}) {
 		t.Errorf("the second registration is %+v, want it to resume stream-a from %d, the last frame answered done", second, lastDone)
 	}
 	listenerMu.Lock()
@@ -674,16 +678,24 @@ type stopTestCall struct {
 // that role's one topic naming its client instance, in the order it claimed them, and then deletes
 // its session (DELETE /v1/sessions/<id>?client_instance_id=<instance>), every call naming the
 // instance its registration and its role claims named, the epoch minted at its start. Its stop
-// transcript holds each answer with its status and time. A refused delete is the stop's error and
-// stays in the transcript, and the session's connection still closes.
+// transcript holds each answer with its status and time, and the outcome the delete's answer
+// names: removed, kept, or unknown for a 200 that names none and for a refusal. Only a removal
+// ends the session's span in the whole-run ledger, which a new record period keeps. A refused
+// delete is the stop's error and stays in the transcript, and the session's connection still
+// closes.
 func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name         string
 		deleteStatus int
+		body         string
+		deleted      *bool
 	}{
-		{name: "the listener deletes the session", deleteStatus: http.StatusOK},
-		{name: "the listener refuses the delete", deleteStatus: http.StatusServiceUnavailable},
+		{name: "the listener deletes the session", deleteStatus: http.StatusOK, body: `{"deleted":true}`, deleted: new(true)},
+		{name: "the listener keeps the session", deleteStatus: http.StatusOK, body: `{"deleted":false,"reason":"the registration belongs to another client instance"}`, deleted: new(false)},
+		{name: "the listener names no outcome", deleteStatus: http.StatusOK, body: `{}`},
+		{name: "the listener gives no body", deleteStatus: http.StatusOK},
+		{name: "the listener refuses the delete", deleteStatus: http.StatusServiceUnavailable, body: `{"error":"stub answer"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -704,7 +716,7 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 					calls = append(calls, stopTestCall{route: route, session: strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), instance: r.URL.Query().Get("client_instance_id")})
 					w.WriteHeader(row.deleteStatus)
-					_, _ = w.Write([]byte(`{"error":"stub answer"}`))
+					_, _ = w.Write([]byte(row.body))
 				case r.URL.Path == "/v1/interests/subscribe":
 					var body listenerwire.SubscribeRequest
 					_ = json.NewDecoder(r.Body).Decode(&body)
@@ -716,7 +728,7 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 						Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
 					}})
 				case r.URL.Path == "/v1/roles/set":
-					var body listenerwire.RoleSetRequest
+					var body listenerwire.LegacyRoleSetHTTPRequest
 					_ = json.NewDecoder(r.Body).Decode(&body)
 					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: body.Role, instance: body.ClientInstanceID})
 					_, _ = w.Write([]byte(`{}`))
@@ -734,6 +746,7 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 				Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
 				Listeners: map[string]*listenerclient.Client{instance: {URL: listener.URL, HTTP: listener.Client()}},
 				Seed:      11,
+				observed:  true,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -796,6 +809,17 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 				(deleted.Err == "") != (row.deleteStatus == http.StatusOK) {
 				t.Errorf("the delete's answer is %+v, want status %d after the hand-backs, with an error only for a refusal", deleted, row.deleteStatus)
 			}
+			if (stop.Deleted == nil) != (row.deleted == nil) || stop.Deleted != nil && *stop.Deleted != *row.deleted {
+				t.Errorf("the stop's delete outcome is %v, want %v", stop.Deleted, row.deleted)
+			}
+			ledger := driver.driverLedger()
+			if len(ledger.Sessions) != 1 || len(ledger.Sessions[0].Listeners) != 1 || len(ledger.Stops) != 1 {
+				t.Fatalf("the whole-run ledger is %+v, want one session span and one stop", ledger)
+			}
+			span := ledger.Sessions[0].Listeners[0]
+			if wantClosed := row.deleted != nil && *row.deleted; (span.To != nil) != wantClosed || span.To != nil && !span.To.Equal(deleted.AnsweredAt) {
+				t.Errorf("the session span is %+v after outcome %v, want it closed only at a confirmed delete", span, row.deleted)
+			}
 			testwait.Until(t, "the stopped session's connection closed", func() (int, bool) {
 				n := srv.NumClients()
 				return n, n == 0
@@ -803,6 +827,9 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 			driver.ResetRecords()
 			if left := driver.Stops(); len(left) != 0 {
 				t.Errorf("a new record period still holds stops %+v", left)
+			}
+			if ledger := driver.driverLedger(); len(ledger.Registrations) != 1 || len(ledger.Stops) != 1 || !reflect.DeepEqual(ledger.Stops, stops) {
+				t.Errorf("a new record period lost the whole-run request evidence: %+v", ledger)
 			}
 		})
 	}
@@ -954,4 +981,354 @@ func sessionsTestServer(t *testing.T) *natsserver.Server {
 		t.Fatal("the NATS server did not start")
 	}
 	return srv
+}
+
+// Each registration sends its session's plugin and plugin version, as its spec gave them, on a
+// start, a follow and a move alike, and its transcript keeps what the request named, untrimmed,
+// with the client instance and whether a resume point went, and the times around the listener's
+// receipt. The whole-run ledger keeps every registration across record periods and each session's
+// labels trimmed as the listener counts them.
+func TestRegistrationsKeepEachSessionsPluginAndRequestTimes(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	type received struct {
+		request listenerwire.SubscribeRequest
+		at      time.Time
+	}
+	var mu sync.Mutex
+	var requests []received
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request listenerwire.SubscribeRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("read registration: %v", err)
+			http.Error(w, "unreadable", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, received{request: request, at: time.Now()})
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", StreamID: "stream-plugin", ConsumerStart: 8,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{
+			"a": {URL: listener.URL, HTTP: listener.Client()},
+			"b": {URL: listener.URL, HTTP: listener.Client()},
+		},
+		Seed: 31, observed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Abandon)
+	if ledger := driver.driverLedger(); ledger.Registrations == nil || ledger.Stops == nil {
+		t.Fatalf("the recorded empty ledger is %+v, want non-nil request lists", ledger)
+	}
+	ctx := testwait.Context(t)
+	specs := []SessionSpec{
+		{ID: "ses_plugin_a", Listener: "a", Plugin: " @sjawhar/pi-envoy ", PluginVersion: " 16.11.0 "},
+		{ID: "ses_plugin_b", Listener: "a", Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1"},
+		{ID: "ses_plugin_c", Listener: "a", Plugin: "@sjawhar/claude-envoy", PluginVersion: "1.0.0"},
+	}
+	for _, spec := range specs {
+		spec.Policy, spec.RegistrationInterval = AnswerPolicy{DoneShare: 1}, time.Hour
+		if err := driver.StartSession(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstSnapshot := driver.driverLedger()
+	if err := driver.FollowTopics(ctx, specs[0].ID, []string{"notifications.team.plugin"}); err != nil {
+		t.Fatal(err)
+	}
+	driver.ResetRecords()
+	if got := driver.Registrations(); len(got) != 0 {
+		t.Fatalf("the new record period kept %+v", got)
+	}
+	if err := driver.MoveSession(ctx, specs[1].ID, "b"); err != nil {
+		t.Fatal(err)
+	}
+	ledger := driver.driverLedger()
+	if len(firstSnapshot.Registrations) != 3 || len(ledger.Registrations) != 5 || len(driver.Registrations()) != 1 {
+		t.Fatalf("registrations in first snapshot %d, whole run %d, current period %d; want 3, 5, 1", len(firstSnapshot.Registrations), len(ledger.Registrations), len(driver.Registrations()))
+	}
+	mu.Lock()
+	taken := slices.Clone(requests)
+	mu.Unlock()
+	if len(taken) != 5 {
+		t.Fatalf("the listener took %d requests, want 5", len(taken))
+	}
+	for i, specIndex := range []int{0, 1, 2, 0, 1} {
+		spec, rec, got := specs[specIndex], ledger.Registrations[i], taken[i]
+		if got.request.Plugin != spec.Plugin || got.request.PluginVersion != spec.PluginVersion ||
+			rec.Plugin != spec.Plugin || rec.PluginVersion != spec.PluginVersion || !rec.RequestRecorded ||
+			rec.ClientInstanceID == "" || rec.ClientInstanceID != got.request.ClientInstanceID {
+			t.Errorf("registration %d sent %+v and recorded %+v, want %s at %s with its client instance", i, got.request, rec, spec.Plugin, spec.PluginVersion)
+		}
+		if rec.SentAt.IsZero() || got.at.Before(rec.SentAt) || got.at.After(rec.At) {
+			t.Errorf("registration %d reached the listener at %v outside [%v, %v]", i, got.at, rec.SentAt, rec.At)
+		}
+		wantResume := i >= 3
+		if rec.ResumePresent != wantResume || (got.request.Delivery != nil && got.request.Delivery.Resume != nil) != wantResume ||
+			wantResume && (rec.ResumeSeq != 7 || rec.ResumeStreamID != "stream-plugin") {
+			t.Errorf("registration %d sent %+v and recorded %+v, want resume present %t", i, got.request.Delivery, rec, wantResume)
+		}
+		if i >= 3 && rec.ClientInstanceID != ledger.Registrations[specIndex].ClientInstanceID {
+			t.Errorf("registration %d changed client instance from %s to %s", i, ledger.Registrations[specIndex].ClientInstanceID, rec.ClientInstanceID)
+		}
+	}
+	if len(ledger.Sessions) != 3 {
+		t.Fatalf("the ledger holds %+v, want all three sessions", ledger.Sessions)
+	}
+	for i, session := range ledger.Sessions {
+		if session.Plugin != strings.TrimSpace(specs[i].Plugin) || session.PluginVersion != strings.TrimSpace(specs[i].PluginVersion) {
+			t.Errorf("session %s's ledger labels are %q %q, want the trimmed request labels", session.SessionID, session.Plugin, session.PluginVersion)
+		}
+	}
+}
+
+// A registration that gets no answer, because its connection fails or its context ends while the
+// listener holds it, is recorded with its request and the time it was sent, status 0, and no
+// admitted session in the ledger: the listener may have counted it, so it is never dropped.
+func TestUnansweredRegistrationsKeepTheRequestWithoutAdmission(t *testing.T) {
+	t.Parallel()
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("context cancelled %t", cancelled), func(t *testing.T) {
+			t.Parallel()
+			srv := sessionsTestServer(t)
+			received := make(chan time.Time, 1)
+			release := make(chan struct{})
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				received <- time.Now()
+				if cancelled {
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					}
+					return
+				}
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Errorf("take listener connection: %v", err)
+					return
+				}
+				_ = conn.Close()
+			}))
+			t.Cleanup(listener.Close)
+			t.Cleanup(func() { close(release) })
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:      41, observed: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(driver.Abandon)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() {
+				ended <- driver.StartSession(ctx, SessionSpec{ID: "ses_unanswered", Listener: "a",
+					Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour})
+			}()
+			var at time.Time
+			select {
+			case at = <-received:
+			case <-ctx.Done():
+				t.Fatal("the listener took no registration")
+			}
+			if cancelled {
+				cancel()
+			}
+			select {
+			case err := <-ended:
+				if err == nil || cancelled && !errors.Is(err, context.Canceled) {
+					t.Fatalf("the unanswered start returned %v, want the transport or context error", err)
+				}
+			case <-testwait.Context(t).Done():
+				t.Fatal("the unanswered registration did not return")
+			}
+			registrations := driver.Registrations()
+			if len(registrations) != 1 {
+				t.Fatalf("the driver recorded %+v, want its one unanswered request", registrations)
+			}
+			rec := registrations[0]
+			if !rec.RequestRecorded || rec.Status != 0 || rec.Err == "" || rec.ClientInstanceID == "" ||
+				rec.Plugin != "@sjawhar/pi-envoy" || rec.PluginVersion != "16.12.1" ||
+				rec.SentAt.IsZero() || at.Before(rec.SentAt) || rec.At.Before(at) {
+				t.Errorf("the unanswered request reached the listener at %v and recorded %+v", at, rec)
+			}
+			ledger := driver.driverLedger()
+			if len(ledger.Sessions) != 0 || !reflect.DeepEqual(ledger.Registrations, registrations) {
+				t.Errorf("the unanswered request's ledger is %+v, want its request and no admitted session", ledger)
+			}
+			driver.ResetRecords()
+			if ledger := driver.driverLedger(); len(driver.Registrations()) != 0 || !reflect.DeepEqual(ledger.Registrations, registrations) {
+				t.Errorf("ResetRecords lost the whole-run unanswered attempt: %+v", ledger)
+			}
+		})
+	}
+}
+
+// The knob session_plugins reads as its ordered pairs, and refuses an offer the listener would
+// count as other values, or that names a pair twice.
+func TestSessionPluginsRequireNamedDistinctPairs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		in   any
+		want []sessionPlugin
+		bad  bool
+	}{
+		{name: "absent"},
+		{name: "three versions", in: []any{
+			map[string]any{"plugin": "@sjawhar/pi-envoy", "plugin_version": "16.11.0"},
+			map[string]any{"plugin": "@sjawhar/pi-envoy", "plugin_version": "16.12.1"},
+			map[string]any{"plugin": "@sjawhar/claude-envoy", "plugin_version": "1.0.0"},
+		}, want: []sessionPlugin{{Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.11.0"},
+			{Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1"}, {Plugin: "@sjawhar/claude-envoy", PluginVersion: "1.0.0"}}},
+		{name: "not a list", in: "pi@1", bad: true},
+		{name: "empty list", in: []any{}, bad: true},
+		{name: "not a pair", in: []any{"pi@1"}, bad: true},
+		{name: "no version", in: []any{map[string]any{"plugin": "pi"}}, bad: true},
+		{name: "empty plugin", in: []any{map[string]any{"plugin": "", "plugin_version": "1"}}, bad: true},
+		{name: "space in version", in: []any{map[string]any{"plugin": "pi", "plugin_version": " 1"}}, bad: true},
+		{name: "non-string version", in: []any{map[string]any{"plugin": "pi", "plugin_version": 1}}, bad: true},
+		{name: "repeated pair", in: []any{map[string]any{"plugin": "pi", "plugin_version": "1"}, map[string]any{"plugin": "pi", "plugin_version": "1"}}, bad: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := sessionPlugins(row.in)
+			if (err != nil) != row.bad || !slices.Equal(got, row.want) {
+				t.Errorf("session_plugins %v read %+v with error %v, want %+v (bad %t)", row.in, got, err, row.want, row.bad)
+			}
+		})
+	}
+}
+
+// A registration pause waits for the registration in flight until the listener answered it and
+// the driver recorded it in its transcripts and whole-run ledger, cancelling none. While paused,
+// a keep-alive that comes due builds and sends nothing; once resumed it registers, and a second
+// resume does nothing. The test resumes before it stops the session and before the driver's
+// Abandon, as the pause's contract asks.
+func TestPauseRegistrationsWaitsForRecordingAndResumesDueKeepalives(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	requests := make(chan time.Time, 8)
+	releaseSecond := make(chan struct{})
+	releaseThird := make(chan struct{})
+	freeSecond := sync.OnceFunc(func() { close(releaseSecond) })
+	freeThird := sync.OnceFunc(func() { close(releaseThird) })
+	var calls, clockCalls atomic.Int64
+	var recording atomic.Bool
+	reachedRecording := make(chan struct{})
+	markRecording := sync.OnceFunc(func() { close(reachedRecording) })
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			_, _ = w.Write([]byte(`{"deleted":true}`))
+			return
+		}
+		n := calls.Add(1)
+		requests <- time.Now()
+		switch n {
+		case 2:
+			select {
+			case <-releaseSecond:
+				recording.Store(true)
+			case <-r.Context().Done():
+				t.Error("the pause cancelled the in-flight registration")
+				return
+			}
+		case 3:
+			select {
+			case <-releaseThird:
+			case <-r.Context().Done():
+				t.Error("the pause cancelled the due keepalive")
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      51, observed: true,
+		Now: func() time.Time {
+			clockCalls.Add(1)
+			if recording.Load() {
+				markRecording()
+			}
+			return time.Now()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Abandon)
+	ctx := testwait.Context(t)
+	const id = "ses_pause"
+	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "a", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the first registration", requests)
+	followed := make(chan error, 1)
+	go func() { followed <- driver.FollowTopics(ctx, id, []string{"notifications.team.pause"}) }()
+	testwait.Receive(t, "the in-flight registration", requests)
+	paused := make(chan struct{})
+	var resume func()
+	go func() {
+		resume = driver.PauseRegistrations()
+		close(paused)
+	}()
+	unlockRecord := func() {}
+	defer func() {
+		freeSecond()
+		freeThird()
+		unlockRecord()
+		testwait.Receive(t, "the registration pause before shutdown", paused)
+		resume()
+	}()
+	testwait.Quiet(t, "a pause before the in-flight answer", paused, 30*time.Millisecond,
+		"the held HTTP request has no answer yet; the pause must still wait for that request")
+	driver.mu.Lock()
+	unlockRecord = sync.OnceFunc(driver.mu.Unlock)
+	freeSecond()
+	testwait.Receive(t, "the answer reaching registration recording", reachedRecording)
+	testwait.Quiet(t, "a pause before the ledger append", paused, 30*time.Millisecond,
+		"the driver mutex blocks the transcript and ledger append after the HTTP answer; the gate must cover that append")
+	unlockRecord()
+	testwait.Receive(t, "the pause after the ledger append", paused)
+	if err := testwait.Receive(t, "the in-flight registration returning", followed); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.Registrations()) != 2 || len(driver.driverLedger().Registrations) != 2 {
+		t.Fatal("the pause returned before the in-flight registration reached both records")
+	}
+	before := clockCalls.Load()
+	if err := driver.SetRegistrationInterval(id, time.Nanosecond); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Quiet(t, "a due keepalive while paused", requests, 50*time.Millisecond,
+		"the nanosecond keepalive is due during the pause; it must wait rather than send")
+	if clockCalls.Load() != before {
+		t.Fatal("a registration stamped its request while paused")
+	}
+	resume()
+	resume()
+	testwait.Receive(t, "the due keepalive after resume", requests)
+	if err := driver.SetRegistrationInterval(id, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	freeThird()
+	testwait.Until(t, "the due keepalive recorded after resume", func() (int, bool) {
+		n := len(driver.Registrations())
+		return n, n == 3 && len(driver.driverLedger().Registrations) == 3
+	})
+	if err := driver.StopSession(ctx, id); err != nil {
+		t.Fatalf("stop after resume: %v", err)
+	}
 }

@@ -11,6 +11,9 @@ const (
 	DeadLetterFormInherited = "inherited"
 )
 
+// deadLetterForms is every form, in DEAD_LETTER_FORMS's order.
+var deadLetterForms = []string{DeadLetterFormSession, DeadLetterFormRole, DeadLetterFormInherited}
+
 type DeadLetter struct {
 	Form            string                  `json:"form"`
 	Identity        DeadLetterCopyIdentity  `json:"identity"`
@@ -141,8 +144,8 @@ const (
 // capabilityPattern is one capability word a session advertises, and visibleASCII a role-side
 // cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
-	capabilityPattern = regexp.MustCompile("^[a-z][a-z0-9-]*$")
-	visibleASCII      = regexp.MustCompile("^[\\x21-\\x7e]+$")
+	capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	visibleASCII      = regexp.MustCompile(`^[\x21-\x7e]+$`)
 )
 
 // The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where

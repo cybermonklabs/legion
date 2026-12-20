@@ -36,7 +36,13 @@ type reasoningRig struct {
 
 func newReasoningRig(t *testing.T) reasoningRig {
 	t.Helper()
-	handler, database := newTestHandlerWithStore(t)
+	return newReasoningRigOn(t, testServerOptions{})
+}
+
+// newReasoningRigOn is newReasoningRig on a server built with options.
+func newReasoningRigOn(t *testing.T, options testServerOptions) reasoningRig {
+	t.Helper()
+	handler, database, _ := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
 	rig := reasoningRig{t: t, handler: handler, database: database, issue: issue.Key}

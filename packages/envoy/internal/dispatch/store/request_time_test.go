@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // captureRequestLines sends the default logger's lines to a buffer for the test's lifetime, as
@@ -99,7 +100,7 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 			_, err := database.Pool.Exec(ctx, `select pg_sleep(0.05)`)
 			return err
 		}
-		must("sleep 50 ms twice side by side", ReadSideBySide(ctx, sleep, sleep))
+		must("sleep 50 ms twice side by side", poolguard.ReadSideBySide(ctx, sleep, sleep))
 
 		_, err = database.Pool.Exec(context.Background(), `select 1`)
 		must("run a statement on a background context", err)

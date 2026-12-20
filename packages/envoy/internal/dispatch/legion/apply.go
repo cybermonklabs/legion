@@ -78,7 +78,7 @@ type messageAttempt struct {
 	msg     *natsgo.Msg
 	// seq is the message's sequence in the stream, which names it as the message that holds its
 	// project's owed read (cursor.readHolder), and delivered how many times this durable has
-	// delivered it, which the log lines name: a take-over creates the durable again and starts it
+	// delivered it, which the log lines name: a take-over that creates the durable again starts it
 	// again at 1, so the hold's own count is the cursor's (stateMaxHolds). Both are read off the
 	// message's JetStream metadata (deliveryOf).
 	seq       int64

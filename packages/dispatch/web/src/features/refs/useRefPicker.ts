@@ -7,11 +7,11 @@ import { useEffect, useMemo, useState } from "react";
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
-import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
-import { useAgentText } from "./AgentName";
+import { useCachedAgentText } from "./AgentName";
+import { useAgentRows } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
@@ -48,6 +48,7 @@ import {
   parseNodeReference,
   shortForm,
 } from "./routes";
+import { cutScope, EMPTY_CUT } from "./task-comments";
 import { textSourceKind, textSourceOf } from "./text-references";
 import { bodyWordsOf } from "./tree-fragment";
 
@@ -128,7 +129,12 @@ function oneLine(text: string): string {
  *  as nothing while any other raw HTML reads as written. The server reads a body's snippet in the
  *  body mode, which tells a comment from a `<!--` in code, so such a hit's label is the words of
  *  that tree (`bodyWordsOf`); a hit with no tree, which only a client that asked for none gets,
- *  is its snippet with every `<!--` read as a comment, in code or not (`withoutComments`). */
+ *  is its snippet with every `<!--` read as a comment, in code or not (`withoutComments`).
+ *
+ *  The snippet's tree is a cut of the record's text, which may have dropped the task around a
+ *  `<!-- -->` or the words after it, so the row draws it with a cut's scope: the comments the
+ *  server judged on the whole text to be the task form's (`snippet_tree_task_comments`), and
+ *  none where it names none (`EMPTY_CUT`). */
 function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const markdown = snippetSegments(hit.snippet)
     .map((segment) => segment.text)
@@ -140,7 +146,9 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
   const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
-  return tree === undefined ? { label } : { label, prose: { markdown, source, tree } };
+  if (tree === undefined) return { label };
+  const taskComments = cutScope(hit.snippet_tree_task_comments ?? []);
+  return { label, prose: { markdown, source, taskComments, tree } };
 }
 
 /** What a hit's node row is called: the thing's own name where it has one - an issue's title, a
@@ -306,7 +314,8 @@ function blockDetail(
  *  edge's excerpt carries the block's own first words, with the tree the server read them into
  *  (`RefPickerRow.prose`). A block's record is the one its node names as its parent - its
  *  document, or the ask, comment or message it is a part of - whose document names a `#id` in
- *  it. */
+ *  it. An excerpt is a cut of the block's text, whose tree the server reads with the task form's
+ *  comment already left out where it can tell, so the row draws it with the empty cut. */
 function blockRows(
   holder: Pick<RefPickerRow, "kind" | "label">,
   address: string,
@@ -335,7 +344,9 @@ function blockRows(
         kind: blockKindOf(holder.kind),
         label: oneLine(markdown),
         reference: buildDispatchReference(blockRoute),
-        ...(tree === undefined ? {} : { prose: { markdown, source, tree } }),
+        ...(tree === undefined
+          ? {}
+          : { prose: { markdown, source, taskComments: EMPTY_CUT, tree } }),
       },
     ];
   });
@@ -439,7 +450,7 @@ export function useRefPicker({
     words: wordsToFind,
   });
   const readsParties = open && (door === "parties" || (door === "all" && query !== ""));
-  const live = useAgents(readsParties, true);
+  const live = useAgentRows(readsParties);
   const { refetch: refreshAgents } = live;
   useEffect(() => {
     // Refresh as the picker starts to read parties even if the cached list is fresh, but
@@ -447,7 +458,7 @@ export function useRefPicker({
     // the picker reads parties.
     if (readsParties) void refreshAgents({ cancelRefetch: false });
   }, [readsParties, refreshAgents]);
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const readsCollaborators = readsParties && issueKey !== undefined;
   const collaborators = useQuery({
     ...issueCollaboratorsQuery(issueKey),

@@ -1,442 +1,268 @@
-// The container half of the fixture. Every NATS server this package starts is a container of a
-// published NATS image, and the package drives it through the docker CLI: create, copy the
-// configuration in, start, wait for the server's ready line, read the published ports, remove.
+// The container half of the fixture: a nats-server of a published release image, for a test of a
+// release itself (StartContainer); the pool is the target's service and starts no container. The
+// containers run through the Testcontainers NATS module in a helper process, Envoy's
+// internal/testnats/cmd/natsimage, which owns their start, its wait, their published ports, their
+// logs and their removal. The daemon's test binaries start themselves again (internal/daemon's
+// idle rig), so they link no testcontainers-go, whose package init each start would pay
+// (.github/scripts/testcontainers_links.py): a test binary starts the helper at most once, on its
+// first container, calls it through Go's net/rpc (net/rpc/jsonrpc) over its standard input and
+// output, and closes its input at the end of Main. The helper removes every container it started
+// when its input ends, also when this process is killed first, since its input then closes with
+// it, and those of starts still running then.
 //
-// A test binary that starts itself again links no testcontainers-go. The library's package init
-// (v0.41.0's internal/core; internal/core/bootstrap in later versions) reads every process on the
-// machine through gopsutil's process.Processes(), so each start of a binary that links it costs
-// seconds and hundreds of megabytes of allocation: 7.6 to 11.5 s and 600 to 910 MB per start of
-// internal/daemon's test binary, measured with GODEBUG=inittrace=1 on a machine that ran 13,000 to
-// 20,000 processes. A test binary pays the init at each start, and
-// internal/daemon's test binary starts itself again for each role process of its idle rig
-// (TestIdleRigRoleProcess). TestThisTestBinaryLinksNoTestcontainers in cmd/legion and internal/daemon
-// fails when the library is linked again.
-//
-// The reaper below removes the containers of a test binary that ends before it removes them
-// (a -timeout panic, a kill), with no image of its own.
+// A target whose tests start a container holds the helper in its data and names its runfiles path
+// in LEGION_TEST_NATS_IMAGE_HELPER; it runs outside the sandbox, which keeps the Docker socket out.
 
 package testnats
 
 import (
-	"archive/tar"
-	"bufio"
-	"bytes"
+	"cmp"
 	"context"
-	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
+	"net/rpc"
+	"net/rpc/jsonrpc"
 	"os"
 	"os/exec"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
+	"testing"
 	"time"
 )
 
-const (
-	// clientPort and monitorPort are the server's client port and its monitoring port in the
-	// container. On a daemon of this machine each is published on a loopback address of the
-	// container's own and a port the kernel picked there (loopbackPorts, start); on a daemon of
-	// another machine, on a port Docker picks on that machine (daemonHost).
-	clientPort  = "4222/tcp"
-	monitorPort = "8222/tcp"
+// Release is the nats-server release the package's pool runs and the clustered hub runs: 2.15.4.
+// The daemon refuses a server that can skip a message on a consumer filtering on a wildcard and a
+// literal at the same token (envoy's natsversion.Refusal, intake.OpenConsumers), which 2.10 is, and
+// the pool refuses a server older than 2.15.3 (oldestServer). The daemon's real-server grant test
+// runs on it.
+const Release = "2.15.4"
 
-	// configPath is where a server's configuration is copied, and what -config names.
-	configPath = "/etc/nats.conf"
+// SkippingRelease is nats-server 2.10.29, a server that can skip such a message (Release): the one
+// test that shows the daemon refusing it starts it.
+const SkippingRelease = "2.10.29"
 
-	// readyLine is the line nats-server logs when its Start returns, which is after its client
-	// listener accepts connections (server.go, Start: `defer s.Noticef("Server is ready")`, in
-	// v2.10 and v2.15). startupTimeout bounds the wait for it.
-	readyLine      = "Server is ready"
-	startupTimeout = 60 * time.Second
+// imageHelperEnv names the image helper's path in the test's runfiles, under RUNFILES_DIR, else
+// TEST_SRCDIR, as Bazel sets them.
+const imageHelperEnv = "LEGION_TEST_NATS_IMAGE_HELPER"
 
-	// sessionLabel is the label on each container this process creates, with the process's
-	// session as its value. The reaper removes the containers that carry it.
-	sessionLabel = "legion.testnats.session"
-)
+// endTimeout bounds the wait for the image helper to remove its containers and exit once its input
+// is closed.
+const endTimeout = 2 * time.Minute
 
-// Container is a NATS server container that this package started. The test or the Main that
-// started it removes it.
-type Container struct {
+// ContainerServer is a nats-server container of a release that the image helper runs for this
+// test binary.
+type ContainerServer struct {
+	release    string
 	id         string
 	url        string
 	monitorURL string
+	log        string
 }
 
-// Logs is all that the server has logged until now: its standard output and its standard error as
-// one text, as `docker logs` prints them. nats-server logs to its standard error.
-func (c *Container) Logs(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", "logs", c.id).CombinedOutput()
+// Logs is all that the server has logged until now, as the helper writes it to its log file.
+func (s *ContainerServer) Logs() (string, error) {
+	text, err := os.ReadFile(s.log)
 	if err != nil {
-		return "", fmt.Errorf("docker logs %s: %w: %s", c.id, err, bytes.TrimSpace(out))
+		return "", fmt.Errorf("read the log of nats-server %s: %w", s.release, err)
 	}
-	return string(out), nil
+	return string(text), nil
 }
 
-// remove removes the container and its anonymous volumes, and stops it first when it runs.
-func (c *Container) remove() error {
-	_, err := docker(context.Background(), nil, "rm", "--force", "--volumes", c.id)
-	return err
-}
-
-// startOptions is what one start of a container takes beyond its image. The zero value is a server
-// with no configuration file, the fixture's labels only, and the wait for readyLine.
-type startOptions struct {
-	// config is the server's whole configuration, copied to configPath. Empty is no file.
-	config string
-}
-
-// start runs a NATS container of image with JetStream, its debug and protocol trace (-DV), and its
-// monitoring endpoint on 8222, capped at one CPU and 512 MiB as every container the repository's
-// tests start is capped on a shared host. It returns once the server has logged its ready line,
-// which is after its client listener
-// accepts connections. A container that Docker created and that never became ready is returned
-// beside the error, and is removed before start returns: no test's end would remove a container
-// that the package shares.
-//
-// On a Docker daemon of this machine (dockerDaemon.local) the two ports are published on a
-// loopback address of the container's own and ports the kernel chose there
-// (loopbackPorts, loopback.go), so a client another test left dialing an earlier container's port
-// cannot reach this one; a publish Docker refuses because a probed port was taken in between is
-// tried again on a fresh address and ports, up to startTries starts, and the error then names
-// every refusal. On another machine's daemon Docker picks the published ports.
-func start(image string, o startOptions) (*Container, error) {
-	label, err := armReaper()
+// StartContainer runs a nats-server container of release for t alone, with JetStream, its debug
+// and protocol trace and its monitoring endpoint, removed when t ends. With users it admits those
+// nkey users alone, each held to its permissions, and returns once the server refuses a client with
+// no credential (answering); with none it admits any client and returns once its JetStream API
+// answers. It returns the server, for a test that reads its log, and its client URL. It is for a
+// test of a release itself (the hubs' releases, SkippingRelease); a test that needs only a server
+// takes the pool's through URL or an in-process one (StartNkeyAuthorizedInProcess).
+func StartContainer(t testing.TB, release string, users ...NkeyUser) (*ContainerServer, string) {
+	t.Helper()
+	config := ""
+	if len(users) > 0 {
+		config = nkeyConfig(users)
+	}
+	server, err := startContainer(release, config, filepath.Join(t.TempDir(), "nats-server.log"))
 	if err != nil {
-		return nil, err
+		t.Fatalf("start nats-server %s: %v", release, err)
 	}
-	daemon, err := reachedDaemon()
-	if err != nil {
-		return nil, err
-	}
-	if !daemon.local() {
-		return startAt(image, o, label, daemon.dial, clientPort, monitorPort)
-	}
-	var refused []error
-	for range startTries {
-		host, ports, err := loopbackPorts(2)
-		if err != nil {
-			return nil, errors.Join(append(refused, fmt.Errorf("choose loopback ports to publish NATS on: %w", err))...)
+	t.Cleanup(func() {
+		if err := server.stop(); err != nil {
+			t.Errorf("remove %s's own nats-server: %v", t.Name(), err)
 		}
-		c, err := startAt(image, o, label, host, publishAt(host, ports[0], clientPort), publishAt(host, ports[1], monitorPort))
-		if err == nil {
-			return c, nil
-		}
-		if !addressInUse(err) {
-			return c, errors.Join(append(refused, err)...)
-		}
-		refused = append(refused, err)
-	}
-	return nil, fmt.Errorf("every one of %d published addresses was refused as in use: %w", startTries, errors.Join(refused...))
-}
-
-// startTries bounds the starts start makes, each on a fresh loopback address and ports, while
-// Docker refuses to publish a port because something took the probed one first.
-const startTries = 5
-
-// startAt creates and runs one container of image, with clientPublish and monitorPublish as Docker
-// create's two --publish values, and dials the published ports at dial.
-func startAt(image string, o startOptions, label, dial, clientPublish, monitorPublish string) (*Container, error) {
-	ctx := context.Background()
-	args := []string{"create", "--label", label, "--cpus", "1", "--memory", "512m",
-		"--publish", clientPublish, "--publish", monitorPublish}
-	args = append(args, image, "-DV", "-js")
-	if o.config != "" {
-		args = append(args, "-config", configPath)
-	}
-	args = append(args, "--http_port", "8222")
-	// docker create prints the progress of a pull on its standard error and the container's ID as
-	// the last line of its standard output.
-	out, err := docker(ctx, nil, args...)
-	if err != nil {
-		return nil, fmt.Errorf("create a NATS container of %s: %w", image, err)
-	}
-	c := &Container{id: lastLine(out)}
-	if c.id == "" {
-		return nil, fmt.Errorf("create a NATS container of %s: docker create printed no container ID", image)
-	}
-	if err := c.run(ctx, o, dial); err != nil {
-		return c, errors.Join(fmt.Errorf("start the NATS container %s of %s: %w", c.id, image, err), c.remove())
-	}
-	return c, nil
-}
-
-// run copies the configuration into the created container, starts it, waits for its ready line and
-// reads its two published ports, which this process dials at dial.
-func (c *Container) run(ctx context.Context, o startOptions, dial string) error {
-	if o.config != "" {
-		archive, err := configArchive(o.config)
-		if err != nil {
-			return err
-		}
-		if _, err := docker(ctx, archive, "cp", "-", c.id+":/"); err != nil {
-			return fmt.Errorf("copy the configuration to %s: %w", configPath, err)
-		}
-	}
-	if _, err := docker(ctx, nil, "start", c.id); err != nil {
-		return err
-	}
-	if err := c.awaitLog(readyLine, startupTimeout); err != nil {
-		return err
-	}
-	client, err := c.port(ctx, clientPort)
-	if err != nil {
-		return err
-	}
-	monitoring, err := c.port(ctx, monitorPort)
-	if err != nil {
-		return err
-	}
-	c.url, c.monitorURL = "nats://"+net.JoinHostPort(dial, client), "http://"+net.JoinHostPort(dial, monitoring)
-	return nil
-}
-
-// configArchive is a tar stream holding config as configPath, mode 0644, for `docker cp -` into
-// the container's root. Extraction makes the directory when the image has none.
-func configArchive(config string) (io.Reader, error) {
-	var archive bytes.Buffer
-	w := tar.NewWriter(&archive)
-	if err := w.WriteHeader(&tar.Header{Name: strings.TrimPrefix(configPath, "/"), Mode: 0o644, Size: int64(len(config)), ModTime: time.Now()}); err != nil {
-		return nil, err
-	}
-	if _, err := io.WriteString(w, config); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	return &archive, nil
-}
-
-// awaitLog follows the container's log until a line contains want, and fails when within passes
-// first or when the log ends first, which is a container that exited. A failure carries the last
-// lines that the server logged.
-func (c *Container) awaitLog(want string, within time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), within)
-	defer cancel()
-	follow := exec.CommandContext(ctx, "docker", "logs", "--follow", c.id)
-	read, write, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer read.Close()
-	follow.Stdout, follow.Stderr = write, write
-	err = follow.Start()
-	write.Close()
-	if err != nil {
-		return fmt.Errorf("docker logs --follow %s: %w", c.id, err)
-	}
-	const kept = 20
-	var last []string
-	found := false
-	lines := bufio.NewScanner(read)
-	lines.Buffer(make([]byte, 64<<10), 1<<20)
-	for lines.Scan() {
-		if strings.Contains(lines.Text(), want) {
-			found = true
-			break
-		}
-		if last = append(last, lines.Text()); len(last) > kept {
-			last = last[1:]
-		}
-	}
-	timedOut := ctx.Err() != nil
-	cancel()
-	_ = follow.Wait()
-	switch {
-	case found:
-		return nil
-	case timedOut:
-		return fmt.Errorf("the server logged no line containing %q within %s; its last lines:\n%s", want, within, strings.Join(last, "\n"))
-	default:
-		return fmt.Errorf("the server's log ended before a line containing %q, so the container exited; its last lines:\n%s", want, strings.Join(last, "\n"))
-	}
-}
-
-// port is the port of the daemon's host that Docker published the container's port on.
-func (c *Container) port(ctx context.Context, port string) (string, error) {
-	out, err := docker(ctx, nil, "port", c.id, port)
-	if err != nil {
-		return "", err
-	}
-	// One line for each address the port is published on, as 0.0.0.0:32768, [::]:32768 or
-	// 127.0.0.1:32768; every line names the same host port.
-	first, _, _ := strings.Cut(out, "\n")
-	_, published, err := net.SplitHostPort(strings.TrimSpace(first))
-	if err != nil || published == "" {
-		return "", fmt.Errorf("docker port %s %s = %q, want <address>:<port>", c.id, port, out)
-	}
-	return published, nil
-}
-
-// dockerDaemon is where the Docker daemon the docker CLI reaches publishes a container's ports:
-// dial is the host this process dials a published port on.
-type dockerDaemon struct{ dial string }
-
-// local is whether the daemon runs on this machine and publishes on its loopback, where start
-// gives each container a loopback address of its own.
-func (d dockerDaemon) local() bool { return isLoopback(d.dial) }
-
-// publishAt is docker create's --publish value for the container's port at host's port.
-func publishAt(host string, port int, containerPort string) string {
-	return host + ":" + strconv.Itoa(port) + ":" + containerPort
-}
-
-// reachedDaemon is daemonHost of the endpoint the docker CLI resolves (cliEndpoint), with
-// TESTCONTAINERS_HOST_OVERRIDE applied (withHostOverride), read once per process: every `docker
-// create`, `start` and `port` of this file runs that CLI in this process's environment, so it acts
-// on that daemon.
-var reachedDaemon = sync.OnceValues(func() (dockerDaemon, error) {
-	endpoint, err := cliEndpoint(context.Background())
-	if err != nil {
-		return dockerDaemon{}, err
-	}
-	daemon, err := daemonHost(endpoint)
-	if err != nil {
-		return dockerDaemon{}, err
-	}
-	return withHostOverride(daemon, os.Getenv(hostOverrideVariable)), nil
-})
-
-// hostOverrideVariable is testcontainers-go's name for the host a test reaches a container's
-// published ports at, which the envoy module's container tests read through that library. This
-// fixture reads it too, so one setting serves both modules.
-const hostOverrideVariable = "TESTCONTAINERS_HOST_OVERRIDE"
-
-// withHostOverride is d dialled at override, when override names a host. daemonHost reads the
-// endpoint alone, and a process in a developer container that reaches the host's Docker socket
-// reads it as this machine, whose 127.0.0.1 is the container's own: such a process names the host
-// as it reaches it (the bridge gateway, host.docker.internal) in TESTCONTAINERS_HOST_OVERRIDE.
-// The fixture does not discover the bridge gateway itself: there the variable is how to reach it.
-func withHostOverride(d dockerDaemon, override string) dockerDaemon {
-	if override == "" {
-		return d
-	}
-	return dockerDaemon{dial: override}
-}
-
-// isLoopback is whether host names this machine's loopback interface: localhost, or a loopback
-// address.
-func isLoopback(host string) bool {
-	ip := net.ParseIP(host)
-	return host == "localhost" || ip != nil && ip.IsLoopback()
-}
-
-// cliEndpoint is the endpoint of the Docker daemon the docker CLI reaches from this process's
-// environment, as the CLI itself resolves it. `docker context inspect` with no name inspects the
-// context the CLI resolves, which reads DOCKER_HOST, DOCKER_CONTEXT and the configuration's
-// current context in the CLI's own order: in docker/cli's resolveContextName a non-empty
-// DOCKER_HOST selects the default context, whose endpoint it is, over DOCKER_CONTEXT. Asking the
-// CLI keeps the fixture on the daemon its commands reach whatever that order is in the CLI
-// installed, rather than on a copy of the order that can drift from it.
-func cliEndpoint(ctx context.Context) (string, error) {
-	endpoint, err := docker(ctx, nil, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
-	if err != nil {
-		return "", fmt.Errorf("read the Docker endpoint the docker CLI resolves: %w", err)
-	}
-	return endpoint, nil
-}
-
-// daemonHost is where this process dials ports Docker publishes on the daemon at endpoint. A daemon
-// on a unix socket, a named pipe or a loopback address runs on this machine. A daemon on another
-// machine (tcp:// or ssh:// to a host that is not loopback) is dialled at its host name.
-func daemonHost(endpoint string) (dockerDaemon, error) {
-	local := dockerDaemon{dial: "127.0.0.1"}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return dockerDaemon{}, fmt.Errorf("the Docker endpoint %q: %w", endpoint, err)
-	}
-	switch parsed.Scheme {
-	case "unix", "npipe":
-		return local, nil
-	case "tcp", "http", "https", "ssh":
-		host := parsed.Hostname()
-		if host == "" {
-			return dockerDaemon{}, fmt.Errorf("the Docker endpoint %q names no host", endpoint)
-		}
-		if isLoopback(host) {
-			return local, nil
-		}
-		return dockerDaemon{dial: host}, nil
-	default:
-		return dockerDaemon{}, fmt.Errorf("the Docker endpoint %q is not unix://, npipe://, tcp://, http(s):// or ssh://", endpoint)
-	}
-}
-
-// docker runs the docker CLI with args and stdin, and returns its standard output with the
-// surrounding white space removed, or an error that carries its standard error.
-func docker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, "docker", args...)
-	command.Stdin = stdin
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return strings.TrimSpace(stdout.String()), nil
-}
-
-func lastLine(text string) string {
-	return text[strings.LastIndexByte(text, '\n')+1:]
-}
-
-// The reaper removes the containers of this process when the process ends, however it ends.
-// The reaper is a shell that this process starts before its first container. The shell reads a pipe
-// whose one writer is this process, and the kernel closes that pipe when the process ends. The
-// shell then removes every container that carries this process's session label. The shell runs in
-// a process group of its own, so a signal
-// to the test's process group (an interrupt at a terminal, timeout(1) at its bound) does not stop
-// it too. Its output goes nowhere: a shell that held the test's standard output would keep `go
-// test` waiting for it. Main closes the pipe itself and waits for the shell, so a run that ends
-// normally leaves nothing of its own running. By then each container is removed, and the shell
-// finds none.
-const reaperScript = `cat >/dev/null
-ids=$(docker ps --all --quiet --filter "label=$1")
-[ -z "$ids" ] || docker rm --force --volumes $ids`
-
-var reaper struct {
-	once  sync.Once
-	label string
-	shell *exec.Cmd
-	pipe  io.WriteCloser
-	err   error
-}
-
-// armReaper starts the reaper once per process, and returns the session label that each
-// container of this process carries.
-func armReaper() (string, error) {
-	reaper.once.Do(func() {
-		// The session is random, so no other process's containers carry it. The process ID beside it
-		// tells a reader which process made them.
-		reaper.label = sessionLabel + "=" + strconv.Itoa(os.Getpid()) + "-" + rand.Text()
-		shell := exec.Command("sh", "-c", reaperScript, "sh", reaper.label)
-		shell.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		pipe, err := shell.StdinPipe()
-		if err == nil {
-			err = shell.Start()
-		}
-		if err != nil {
-			reaper.err = fmt.Errorf("start the reaper of this process's NATS containers: %w", err)
-			return
-		}
-		reaper.shell, reaper.pipe = shell, pipe
 	})
-	return reaper.label, reaper.err
+	if len(users) > 0 {
+		answering(t, server.url)
+	} else {
+		ctx, cancel := context.WithTimeout(t.Context(), readinessTimeout)
+		defer cancel()
+		conn, _, err := dialReady(ctx, server.url, t.Name())
+		if err != nil {
+			t.Fatalf("wait for nats-server %s at %s to answer within %s: %v", release, server.url, readinessTimeout, err)
+		}
+		conn.Close()
+	}
+	armServerLeakCheck(t, func() ([]Connection, error) { return connectionsAt(server.monitorURL) })
+	return server, server.url
 }
 
-// endReaper closes the reaper's pipe and waits for it to remove what is left of this process's
-// containers. It does nothing when this process started no container.
-func endReaper() error {
-	if reaper.shell == nil {
-		return nil
+// nkeyConfig is a server configuration with JetStream that admits users alone, each with its
+// permissions.
+func nkeyConfig(users []NkeyUser) string {
+	entries := make([]string, 0, len(users))
+	for _, user := range users {
+		entry := fmt.Sprintf("{ nkey: %q", user.Public)
+		if user.Permissions != "" {
+			entry += ", permissions: " + user.Permissions
+		}
+		entries = append(entries, entry+" }")
 	}
-	reaper.pipe.Close()
-	if err := reaper.shell.Wait(); err != nil {
-		return fmt.Errorf("the reaper of this process's NATS containers: %w", err)
+	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(entries, ", "))
+}
+
+// startContainer has the image helper run a container of release, its configuration config when
+// it is not empty, its log written to log, and checks that the server reports release: an image
+// the helper names for one release that runs another would otherwise pass for it.
+func startContainer(release, config, log string) (*ContainerServer, error) {
+	helper, err := imageHelperClient()
+	if err != nil {
+		return nil, err
+	}
+	var answer helperStarted
+	if err := helper.Call("Helper.Start", helperStart{Release: release, Config: config, Log: log}, &answer); err != nil {
+		return nil, fmt.Errorf("start nats-server %s: %w", release, err)
+	}
+	server := &ContainerServer{release: release, id: answer.Container, url: answer.URL, monitorURL: answer.Monitor, log: log}
+	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
+	defer cancel()
+	varz, err := readVarz(ctx, server.monitorURL)
+	var reported struct {
+		Version string `json:"version"`
+	}
+	if err == nil {
+		err = json.Unmarshal(varz, &reported)
+	}
+	switch {
+	case err != nil:
+		return nil, errors.Join(fmt.Errorf("read the version of nats-server %s at %s/varz: %w", release, server.monitorURL, err), server.stop())
+	case reported.Version != release:
+		return nil, errors.Join(fmt.Errorf("the container started as nats-server %s reports version %q at %s/varz: the image helper names another release's image for it", release, reported.Version, server.monitorURL), server.stop())
+	}
+	return server, nil
+}
+
+// stop has the image helper remove the server's container.
+func (s *ContainerServer) stop() error {
+	helper, err := imageHelperClient()
+	if err == nil {
+		var removed bool
+		err = helper.Call("Helper.Stop", s.id, &removed)
+	}
+	if err != nil {
+		return fmt.Errorf("remove the container of nats-server %s at %s: %w", s.release, s.url, err)
 	}
 	return nil
 }
+
+// helperStart and helperStarted are Helper.Start's arguments and reply (the image helper's doc):
+// net/rpc/jsonrpc matches them by field name.
+type helperStart struct {
+	Release string
+	Config  string
+	Log     string
+}
+
+type helperStarted struct {
+	Container string
+	URL       string
+	Monitor   string
+}
+
+// imageHelper is this test binary's image helper: its process and the net/rpc client over its
+// pipes, started by the first container (started, err) and ended by Main (endImageHelper).
+var imageHelper struct {
+	mu      sync.Mutex
+	started bool
+	cmd     *exec.Cmd
+	client  *rpc.Client
+	err     error
+}
+
+// imageHelperClient is the client of this test binary's image helper, which the first call starts.
+func imageHelperClient() (*rpc.Client, error) {
+	imageHelper.mu.Lock()
+	defer imageHelper.mu.Unlock()
+	if !imageHelper.started {
+		imageHelper.started = true
+		imageHelper.cmd, imageHelper.client, imageHelper.err = startImageHelper()
+	}
+	return imageHelper.client, imageHelper.err
+}
+
+// endImageHelper closes the client, which closes the image helper's input, if this test binary
+// started it, and waits within endTimeout for the helper to remove every container it still runs,
+// and exit.
+func endImageHelper() error {
+	imageHelper.mu.Lock()
+	cmd, client := imageHelper.cmd, imageHelper.client
+	imageHelper.mu.Unlock()
+	if client == nil {
+		return nil
+	}
+	if err := client.Close(); err != nil {
+		return fmt.Errorf("close the NATS image helper's input: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			return fmt.Errorf("the NATS image helper, removing its containers, exited: %w", err)
+		}
+		return nil
+	case <-time.After(endTimeout):
+		return fmt.Errorf("the NATS image helper did not exit within %s of its input closing", endTimeout)
+	}
+}
+
+// startImageHelper starts the image helper that LEGION_TEST_NATS_IMAGE_HELPER names, its errors on
+// this process's standard error, and returns a net/rpc client over its pipes.
+func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
+	path := os.Getenv(imageHelperEnv)
+	if path == "" {
+		return nil, nil, fmt.Errorf("%s names no NATS image helper: a target whose tests start a nats-server container holds //packages/envoy/internal/testnats/cmd/natsimage in its data and names its runfiles path there, and one whose tests take only the pool's server names the nats_jetstream service instead (bazel/go/services.bzl)", imageHelperEnv)
+	}
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	if root == "" {
+		return nil, nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
+	}
+	cmd := exec.Command(filepath.Join(root, filepath.FromSlash(path)))
+	// No reaper container: the helper removes its own containers when its input ends, and the
+	// reaper's image comes from Docker Hub by tag, which the test would pull unpinned.
+	cmd.Env = append(os.Environ(), "TESTCONTAINERS_RYUK_DISABLED=true")
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("open the NATS image helper's input: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("open the NATS image helper's output: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("start the NATS image helper %s: %w", cmd.Path, err)
+	}
+	return cmd, jsonrpc.NewClient(helperPipes{stdout, stdin}), nil
+}
+
+// helperPipes is the image helper's output and input as the one connection the client uses.
+// Closing it closes the helper's input, which ends it.
+type helperPipes struct {
+	io.Reader
+	input io.WriteCloser
+}
+
+func (p helperPipes) Write(b []byte) (int, error) { return p.input.Write(b) }
+func (p helperPipes) Close() error                { return p.input.Close() }

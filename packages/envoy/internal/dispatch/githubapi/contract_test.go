@@ -113,7 +113,7 @@ func renderContract() []byte {
 		WorkflowRunsQuery:  workflowRunsQuery.String(),
 		WorkflowRunsCommit: workflowRunsCommit,
 		WorkflowRunsChecks: verdicts(runsGroup, contractQueries),
-		ErrorCodes:         []string{codeMethodNotAllowed, codePathRefused, codeTokenUnavailable, codeUpstream, codeRateLimited},
+		ErrorCodes:         []string{codeMethodNotAllowed, codePathRefused, codeAppNotInstalled, codeTokenUnavailable, codeUpstream, codeRateLimited},
 		CheckRuns:          fieldsOf(reflect.TypeFor[checkRuns]()),
 		WorkflowRuns:       fieldsOf(reflect.TypeFor[workflowRuns]()),
 	}

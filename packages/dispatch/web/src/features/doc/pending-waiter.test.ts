@@ -8,7 +8,7 @@ const DOCUMENT = "artifact-1";
 const nothingPending: PendingState = {
   count: 0,
   readOnly: false,
-  rebuiltAt: undefined,
+  kept: 0,
   stored: true,
 };
 

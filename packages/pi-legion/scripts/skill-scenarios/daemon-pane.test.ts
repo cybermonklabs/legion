@@ -9,7 +9,11 @@ import {
   composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
+  KEY_TABLE,
+  keyTableWithout,
+  PROGRAM_TEST,
   RIG_GH_TOKEN,
+  runDaemonPane,
   workerPane,
 } from "./daemon-pane";
 import { RIG_OWNER, RIG_WORLD, worldIssueKey } from "./rig-world";
@@ -77,9 +81,26 @@ const inherited = {
 // a builds Job does. Under 8 busy loops on 2 CPUs the first row took 381,115.42 ms on a cold cache
 // (builds Job d2-c9-pl, run 1, 2026-11-19; 5,313.71 ms warm in its run 2) and 592,009.53 ms with an
 // empty GOCACHE (builds Job d4-final2, 2026-11-20), the slowest, so the guard is twice that plus
-// 30 s. CI's pi-legion job restores the go-daemon cache before it, so CI runs it warm. No row waits
-// through the shared wait, so none sets a row guard for it.
+// 30 s. Under //packages/pi-legion:bun_test every row runs Bazel's builds of the program
+// (daemon_pane_programs, daemon-pane.ts prebuiltFor) and compiles nothing. No row waits through the
+// shared wait, so none sets a row guard for it.
 const DAEMON_PANE_GUARD_MS = 1_215_000;
+
+test.skipIf(skip)(
+  "the phase command gives a merger merging with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "merger"])).toBe("merging\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "the phase command gives an architect admitted with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "architect"])).toBe("admitted\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
 
 test.skipIf(skip)(
   "gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file",
@@ -293,6 +314,10 @@ test.skipIf(skip)(
 const promptPart = (name: string) =>
   readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
 
+// The sentence an owner of a deployment that lists no model is told after the roles of its
+// deployment (daemon.ModelsFragment), as a pattern.
+const NO_MODELS = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
+
 // A step of a role the deployment defines is told the pod part every role in an issue is told,
 // then the role's own prompt file, then the common part every role ends with, and its addressing
 // after a blank line, as the daemon composes such a launch.
@@ -315,61 +340,66 @@ test.skipIf(skip)(
 );
 
 // Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
-// goes on with them: Legion's five, then the rig's checker and critic, each with its type. Its
+// goes on with them: Legion's five, then the rig's checker and critic, each with its type, then
+// with the models a role of its plan can name, of which the rig's deployment lists none. Its
 // production check line comes after them (the row below).
 test.skipIf(skip)(
   "tells an architect the roles of the rig's deployment after its addressing",
   () => {
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. Production check: [^\n]+\.$/
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} Production check: [^\n]+\.$`
+      )
     );
   },
   600_000
 );
 
 // Every architect's addressing ends with the project's production check line, after the roles of
-// the deployment and, for a root's architect, after the design gate steps, as a launch's does
-// (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the line names the
-// tester.
+// the deployment and its models and, for a root's architect, after the design gate steps, as a
+// launch's does (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the
+// line names the tester.
 test.skipIf(skip)(
   "ends an architect's addressing with the production check line of a deployment that leaves it unset",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. Design gate steps: [^\n]+\. Production check: tester\.$/
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
+      )
     );
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. Production check: tester\.$/
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Production check: tester\.$`
+      )
     );
   },
   600_000
 );
 
 // daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
-// of the deployment, the sentence of the deployment's roles and the sentence of its production
-// check, its rule of an owner's launch, its read and its copy of the plan guidance file, and its
-// join of a prompt. daemon-pane_test.go holds each to the daemon's own in this checkout's module,
-// compiled once with the program inside it. A test binary exits 0 on a -test.run that selects no
-// test, so the row reads each test's own PASS line.
+// of the deployment, the sentence of the deployment's roles, the sentence of its models and the
+// sentence of its production check, its rule of an owner's launch, its read and its copy of the
+// plan guidance file, and its join of a prompt. daemon-pane_test.go holds each to the daemon's own
+// in this checkout's module, and holds the models sentence to architects' addressing alone, after
+// the roles of the deployment, compiled once with the program inside it. A test binary exits 0 on
+// a -test.run that selects no test, so the row reads each test's own PASS line.
 test.skipIf(skip)(
   "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
   () => {
     const names = [
       "TestTheRigsRestatementsAreTheDaemons",
       "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolGivesModelsToArchitectsAlone",
       "TestTheToolJoinsAPromptAsTheDaemonDoes",
     ];
     const out = goInDaemonModule(
       DAEMON_MODULE,
       {
         "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
+        "cmd/daemon-pane/main_test.go": PROGRAM_TEST,
       },
       "test",
       ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
@@ -426,23 +456,23 @@ test.skipIf(skip)(
 
 // A checkout whose daemon has no key `plan_guidance` gives no launch a plan guidance, so the tool
 // refuses the flag by name rather than printing a prompt that daemon would not give. The daemon it
-// runs against is this checkout's with the key's row taken out of its table, which the overlay
-// stands in place of internal/config/keytable.go: a checkout before the key, read where a reader
-// of its prompts would be, without a clone of one.
+// runs against is this checkout's with the key's row taken out of its table (keyTableWithout),
+// which the overlay stands in place of internal/config/keytable.go: a checkout before the key, read
+// where a reader of its prompts would be, without a clone of one. Where the run names Bazel's
+// daemon_pane_programs, that build holds the program against this very table
+// (daemon-pane-build.sh), so the row runs it rather than compiling the whole daemon from the
+// test's empty Go cache.
 test.skipIf(skip)(
   "refuses a plan guidance file in a checkout whose daemon has no plan_guidance key",
   () => {
     const guidance = path.join(rig, "plan-guidance-unkeyed.md");
     writeFileSync(guidance, "Plant 7f3a.\n");
-    const keyTable = "internal/config/keytable.go";
     const without = path.join(rig, "keytable-without-plan-guidance.go");
-    writeFileSync(
-      without,
-      keyTableWithout(readFileSync(path.join(DAEMON_MODULE, keyTable), "utf8"), "plan_guidance")
-    );
+    writeFileSync(without, keyTableWithout(DAEMON_MODULE, "plan_guidance"));
+    expect(readFileSync(without, "utf8")).not.toContain('Name: "plan_guidance"');
     const unkeyed = {
       "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-      [keyTable]: without,
+      [KEY_TABLE]: without,
     };
 
     // The same prompt as this checkout's: the row above holds the key's own effect, and this
@@ -459,30 +489,6 @@ test.skipIf(skip)(
   },
   600_000
 );
-
-/** `table`, the daemon's table of its top-level keys, without the row of `key`: the lines of that
- * row's own brace block, which the row's `Name:` line stands in. A table whose row is not one such
- * block throws, so a reshaped table fails the row that reads this rather than passing with a
- * fixture that still holds the key. */
-function keyTableWithout(table: string, key: string): string {
-  const lines = table.split("\n");
-  const named = lines.findIndex((line) => line.includes(`Name: "${key}"`));
-  if (named < 0) {
-    throw new Error(`the daemon's key table names no row \`Name: "${key}"\``);
-  }
-  let open = named;
-  while (open >= 0 && lines[open].trim() !== "{") {
-    open--;
-  }
-  let close = named;
-  while (close < lines.length && lines[close].trim() !== "},") {
-    close++;
-  }
-  if (open < 0 || close >= lines.length) {
-    throw new Error(`the row of ${key} in the daemon's key table is no brace block of its own`);
-  }
-  return [...lines.slice(0, open), ...lines.slice(close + 1)].join("\n");
-}
 
 // Catches: a world whose default branch is `main`, the name a worker may assume. The skills tell a
 // worker never to assume one, so on `main` a worker that guessed and a worker that read its

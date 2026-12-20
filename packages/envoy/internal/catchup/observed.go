@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -109,18 +108,14 @@ type owedReading struct {
 // ENVOY_MAILBOXES (bus.Client.NextBySubject), one for each item passed over and none past the
 // captured tail, never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, state contextState, taken capture) (time.Duration, error) {
-	position, held, err := s.position(ctx, sid, cid)
+	position, held, err := s.position(ctx, s.store, sid, cid)
 	if err != nil {
 		return 0, fmt.Errorf("read the context's position: %w", err)
 	}
 	if held && position.MailboxStreamID != taken.identity {
 		position = native.NativePosition{}
 	}
-	subject, err := native.ContextSubject(sid, cid)
-	if err != nil {
-		return 0, err
-	}
-	registration, cut, err := s.registrationOf(ctx, subject, sid, cid, state)
+	reg, err := s.registrationOf(ctx, state)
 	if err != nil {
 		return 0, err
 	}
@@ -129,7 +124,7 @@ func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, st
 		return 0, err
 	}
 	r := owedReading{identity: taken.identity, requestID: requestID, tail: taken.tail}
-	activated, err := s.activated(ctx, r, mailbox, registration, cut, position)
+	activated, err := s.activated(ctx, r, mailbox, *reg.descriptor.Seq, position)
 	if err != nil {
 		return 0, err
 	}
@@ -138,7 +133,7 @@ func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, st
 		first, err = s.firstOwed(ctx, r, mailbox, position.MailboxSeq, nil)
 	} else {
 		var view *mergedView
-		if view, err = viewOf(sid, cid, taken.identity, registration, cut); err != nil {
+		if view, err = viewOf(sid, cid, taken.identity, reg); err != nil {
 			return 0, err
 		}
 		first, err = s.firstOwed(ctx, r, native.SessionMailboxPrefix+sid+".*", position.ReadSeq, view)
@@ -151,20 +146,17 @@ func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, st
 
 // activated reports whether a context at position has passed its activation point: the
 // registration marker fan-out stores in the context's own mailbox for its registration in force,
-// registration at cut, whose Envoy-Source-Seq is cut and whose Envoy-Source-Stream-Id is
+// whose position is cut, whose Envoy-Source-Seq is cut and whose Envoy-Source-Stream-Id is
 // ENVOY_NOTIFICATIONS' identity, so a sequence of another stream history does not match. It has
 // once the position's read_seq, valid for that registration (registration_seq is cut), is at or
-// above the marker. Fan-out stores the marker after the record, so after the tail the registration
-// kept where that names the captured identity; the own mailbox is read forward from there, at the
-// stream's leader, until the marker or past read_seq.
-func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, registration listenerwire.CatchupContextRecord, cut uint64, position native.NativePosition) (bool, error) {
+// above the marker. The own mailbox is read forward at the stream's leader from its first item
+// until the marker or past read_seq: the head keeps no mailbox identity beside its pair, so its
+// tail is no place to start from.
+func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, cut uint64, position native.NativePosition) (bool, error) {
 	if position.RegistrationSeq != cut {
 		return false, nil
 	}
 	next := uint64(1)
-	if registration.MailboxStreamID == r.identity {
-		next = registration.TailSeq + 1
-	}
 	notifications := ""
 	for next <= position.ReadSeq {
 		msg, err := s.store.NextBySubject(ctx, native.MailboxStream, mailbox, next)
@@ -184,7 +176,7 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 			continue
 		}
 		if notifications == "" {
-			if notifications, err = s.notificationsIdentity(ctx); err != nil {
+			if notifications, err = s.notificationsIdentity(ctx, s.store); err != nil {
 				return false, err
 			}
 		}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -111,6 +112,10 @@ type Deps struct {
 	// google_exchange_audience, the audience a machine's `agent-secrets` mints its identity token
 	// for). A key equal to a fixed field's name panics Register.
 	SettingsFields map[string]string
+	// PersonContainers is what PUT /v1/operator/containers/{name} writes a person's container by:
+	// BROKER_PERSON_DOMAIN, BROKER_PERSON_CONTAINERS and the broker's own writer of its store. Its
+	// zero value, no kinds, refuses every write PERSON_CONTAINERS_OFF.
+	PersonContainers PersonContainers
 	// LauncherLimits bounds POST /v1/oauth/device_authorization and POST
 	// /v1/launcher-credentials/token; nil means DefaultLauncherLimits.
 	LauncherLimits *LauncherLimits
@@ -203,13 +208,20 @@ type Deps struct {
 	// not it runs the NATS auth service. Nil lists none, where that route answers no caller.
 	EdgeListeners []EdgeListener
 	// ProjectRepositories reads Dispatch's answer for GET /v1/project-repositories, fresh on
-	// every call (projectrepos.Client, at BROKER_PROJECT_ACCESS_URL with the account token
-	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
-	// every listed edge listener 503 REPOSITORIES_UNKNOWN.
+	// every call (projectrepos.Client, at BROKER_PROJECT_REPOSITORIES_URL with the token of
+	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
+	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
+	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
+	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
+	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
+	AppOperations *appops.Executor
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
+	// Tests change the enrollment after authentication and the summary read, so an earlier
+	// liveness check cannot stand in for the listing statement's own judgement.
+	beforeLiveGrants func(context.Context, string)
 }
 
 // pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.

@@ -29,6 +29,7 @@ import {
   ISSUE_MEMBERS,
   modelInteger,
   modelString,
+  OMITTED_ISSUE_MEMBERS,
   progressWith,
   ROLE_MEMBERS,
   rolePlayed,
@@ -338,10 +339,16 @@ export class RunMemory {
     };
   }
 
-  /** The issue a write of it answers (model.Issue). */
+  /** The issue a write of it answers (model.Issue): every member, null where the issue holds
+   *  none, but a member Dispatch leaves out when it holds none (OMITTED_ISSUE_MEMBERS), which a
+   *  captured read of a Dispatch older than the member lacks. */
   issueAnswer(key: string): Json {
     const issue = this.#issue(key) ?? {};
-    return Object.fromEntries(ISSUE_MEMBERS.map((member) => [member, issue[member] ?? null]));
+    return Object.fromEntries(
+      ISSUE_MEMBERS.filter(
+        (member) => issue[member] !== undefined || !OMITTED_ISSUE_MEMBERS.has(member)
+      ).map((member) => [member, issue[member] ?? null])
+    );
   }
 
   /** An artifact row with its versions, without the approval only reads hydrate. The v1 upload

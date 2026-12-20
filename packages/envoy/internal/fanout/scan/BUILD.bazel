@@ -28,19 +28,30 @@ go_test(
     name = "scan_test",
     srcs = [
         "absence_live_test.go",
+        "heads_live_test.go",
+        "readers_live_test.go",
+        "replica_loss_live_test.go",
         "rig_live_test.go",
         "scan_live_test.go",
     ],
+    deadline = 600,  # keep
+    tagged = "natslive",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":scan",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/nativeaccounts",
         "//packages/envoy/internal/softlimit",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

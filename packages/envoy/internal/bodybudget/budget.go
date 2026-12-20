@@ -14,10 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// DefaultBodyBudget is the default total budget, 64 MiB. NewBodyBudget preserves the
-// listener's rule: one read may exceed it, by at most twice the largest route's cap
-// while growing its buffer. NewPartitioned instead enforces a hard total bound and
-// reserves room for an independent route.
+// DefaultBodyBudget is the default total budget, 64 MiB. A BodyBudget keeps the listener's rule:
+// one read may exceed it, by at most twice the largest route's cap while growing its buffer. The
+// partitions of NewPartitioned instead hold a hard total bound (Partition).
 // With the listener's 25 MiB largest route, the budget plus that growth can hold
 // 114 MiB before verification. Decoding verified bodies can take about two and a
 // half times their size again, about 400 MiB in all. A deployment sizes the
@@ -32,11 +31,10 @@ const bodyRetryAfter = "1"
 // ErrNoRoom is a read whose room wait ended before its next buffer fit.
 var ErrNoRoom = errors.New("no room in the webhook body budget")
 
-// bodyFirstRead is the most a listener body's first read takes into a buffer the budget does not
-// charge. Nothing is charged until that read delivers bytes, and the charged buffer then starts at
-// what it delivered, so a connection that has sent only headers holds no room at all. It is small
-// because every such connection holds one. A strict partition (NewPartitioned) instead charges a
-// first buffer of this size, or of the declared length when that is smaller, before it reads.
+// bodyFirstRead is the most a body's first read takes into a buffer the budget does not charge.
+// Nothing is charged until that read delivers bytes, and the charged buffer then starts at what it
+// delivered, so a connection that has sent only headers holds no room at all. It is small because
+// every such connection holds one.
 const bodyFirstRead = 512
 
 // BodyBudget is a byte budget that concurrent requests read their bodies against: the listener
@@ -60,13 +58,12 @@ const bodyFirstRead = 512
 // or the server's read timeout; a request that waits longer than its room wait meanwhile is
 // answered 503 rather than kept.
 type BodyBudget struct {
-	mu     sync.Mutex
-	limit  int64
-	held   int64
-	most   int64         // the most held at once, which the bound above caps
-	over   *bodyRead     // the one request that may take held past limit, or nil
-	room   chan struct{} // closed and replaced whenever held falls or over is given back
-	strict bool          // a partition cannot borrow room from the other route
+	mu    sync.Mutex
+	limit int64
+	held  int64
+	most  int64         // the most held at once, which the bound above caps
+	over  *bodyRead     // the one request that may take held past limit, or nil
+	room  chan struct{} // closed and replaced whenever held falls or over is given back
 	// refused counts the deliveries answered 503 for finding no room (refuseBody), by route path.
 	refused *metrics.Counter
 }
@@ -77,29 +74,16 @@ func NewBodyBudget(limit int64, refused *metrics.Counter) *BodyBudget {
 	return &BodyBudget{limit: limit, room: make(chan struct{}), refused: refused}
 }
 
-// NewPartitioned splits one hard total bound into ordinary and reserved room. Neither
-// partition can exceed its share, including the first buffer, which is charged before any
-// body byte is read into it, and the old and new buffers during growth.
-// The reserved share is clamped to the total, including a one-byte total.
-func NewPartitioned(limit, reserved int64) (ordinary, priority *BodyBudget) {
-	reserved = min(max(reserved, 1), max(limit-1, 1))
-	ordinary = NewBodyBudget(max(limit-reserved, 0), nil)
-	priority = NewBodyBudget(min(reserved, limit), nil)
-	ordinary.strict, priority.strict = true, true
-	return ordinary, priority
-}
-
-// Stats reports current and peak charged bytes and whether a listener read holds the
-// right to exceed the limit. It takes the same lock as charging and releasing.
+// Stats reports current and peak charged bytes and whether a read holds the right to exceed
+// the limit. It takes the same lock as charging and releasing.
 func (b *BodyBudget) Stats() (held, peak int64, over bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.held, b.most, b.over != nil
 }
 
-// bodyRead is one request's read against a budget. A listener read holds nothing until its
-// body's bytes arrive; a strict partition's read holds its first buffer from just before its
-// first read. release must be called once the request no longer holds its body.
+// bodyRead is one request's read against a budget. It holds nothing until its body's bytes
+// arrive, and release must be called once the request no longer holds its body.
 type bodyRead struct {
 	budget  *BodyBudget
 	charged int64
@@ -123,7 +107,7 @@ func (r *bodyRead) charge(ctx context.Context, n int64) error {
 	for {
 		b.mu.Lock()
 		fits := b.held+n <= b.limit
-		if !b.strict && !fits && (b.over == r || b.held <= b.limit) {
+		if !fits && (b.over == r || b.held <= b.limit) {
 			b.over = r
 			fits = true
 		}
@@ -136,25 +120,33 @@ func (r *bodyRead) charge(ctx context.Context, n int64) error {
 		}
 		room := b.room
 		b.mu.Unlock()
-		if err := ctx.Err(); err != nil {
+		if err := waitForRoom(ctx, room, &r.wait); err != nil {
 			return err
 		}
-		if r.wait <= 0 {
-			return ErrNoRoom
-		}
-		started := time.Now()
-		timer := time.NewTimer(r.wait)
-		select {
-		case <-room:
-			timer.Stop()
-			r.wait -= time.Since(started)
-		case <-timer.C:
-			r.wait = 0
-			return ErrNoRoom
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		}
+	}
+}
+
+// waitForRoom waits for room to close, at most what is left of wait, and takes the time it waited
+// from wait. It ends at ctx's end, which is that error, or once wait is spent, which is ErrNoRoom.
+func waitForRoom(ctx context.Context, room <-chan struct{}, wait *time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if *wait <= 0 {
+		return ErrNoRoom
+	}
+	started := time.Now()
+	timer := time.NewTimer(*wait)
+	defer timer.Stop()
+	select {
+	case <-room:
+		*wait -= time.Since(started)
+		return nil
+	case <-timer.C:
+		*wait = 0
+		return ErrNoRoom
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -189,26 +181,34 @@ func (b *BodyBudget) signalLocked() {
 	b.room = make(chan struct{})
 }
 
-// ReadBody is the listener's read path: it answers a refusal using the listener's
-// existing HTTP policy. The caller always defers release.
+// ReadBody is how every webhook route of the listener reads its body: body, r's body or a reader
+// over it, at most limit bytes and never past r's declared length, against the budget, waiting at
+// most wait in all for room. It runs before the route checks the sender or parses anything, and it
+// returns the body with the release the route must defer whatever the outcome, so a body stays
+// charged until the handler that read it returns, a refusal included. A body it does not take is
+// answered here (refuseBody) and its error returned, so the route only returns, or logs and
+// returns. A panic inside the read gives back what the read charged before it unwinds: net/http
+// recovers a handler's panic, and a charge it kept would shrink the budget for the life of the
+// process.
 func (b *BodyBudget) ReadBody(ctx context.Context, w http.ResponseWriter, r *http.Request, body io.Reader, limit int64, wait time.Duration) ([]byte, func(), error) {
-	data, release, err := b.Read(ctx, body, r.ContentLength, limit, wait)
+	read := b.begin(wait)
 	handed := false
 	defer func() {
 		if !handed {
-			release()
+			read.release()
 		}
 	}()
+	data, err := read.readAll(ctx, body, r.ContentLength, limit)
 	if err != nil {
 		b.refuseBody(w, r, err)
 	}
 	handed = true
-	return data, release, err
+	return data, read.release, err
 }
 
-// Read buffers body without writing an HTTP answer. Call release on every return,
-// after the caller no longer holds the body. A panic releases its charge as well.
-// The reader must honor a connection deadline or unblock when its body is closed.
+// Read is ReadBody without the HTTP answer: body, of declared length (-1 when unknown), read as
+// ReadBody reads it. Call release on every return, after the caller no longer holds the body. The
+// reader must honor a connection deadline or unblock when its body is closed.
 func (b *BodyBudget) Read(ctx context.Context, body io.Reader, declared, limit int64, wait time.Duration) ([]byte, func(), error) {
 	read := b.begin(wait)
 	handed := false
@@ -241,8 +241,7 @@ func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err erro
 	}
 }
 
-// readAll reads body, charging before each allocation but the listener's first read
-// (bodyFirstRead); a strict partition charges its first buffer too. A body longer
+// readAll reads body, charging the budget for its buffer before each time it grows. A body longer
 // than limit is an *http.MaxBytesError: at once, before a byte is read, when its declared length
 // says so, and otherwise once limit+1 bytes have arrived. With a declared length (declared >= 0)
 // the buffer never grows past it and a shorter body is io.ErrUnexpectedEOF.
@@ -254,23 +253,15 @@ func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit 
 	if target < 0 {
 		target = limit + 1
 	}
-	var head []byte
-	if !r.budget.strict {
-		head = make([]byte, min(bodyFirstRead, target))
-	}
+	head := make([]byte, min(bodyFirstRead, target))
 	var buf []byte
 	for {
-		if r.budget.strict {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-		}
 		if declared >= 0 && int64(len(buf)) == declared {
 			return buf, nil
 		}
 		var n int
 		var err error
-		if head != nil && buf == nil {
+		if buf == nil {
 			n, err = body.Read(head)
 			if n > 0 {
 				charged, growErr := r.grow(ctx, nil, int64(n))
@@ -281,11 +272,7 @@ func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit 
 			}
 		} else {
 			if len(buf) == cap(buf) {
-				size := min(2*int64(cap(buf)), target)
-				if buf == nil {
-					size = min(bodyFirstRead, target)
-				}
-				grown, growErr := r.grow(ctx, buf, size)
+				grown, growErr := r.grow(ctx, buf, min(2*int64(cap(buf)), target))
 				if growErr != nil {
 					return nil, growErr
 				}

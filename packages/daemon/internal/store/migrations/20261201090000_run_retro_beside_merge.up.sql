@@ -21,17 +21,15 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, in its place among the ways back of a rollback to a release that does not
--- hold this migration ("The ways back a rollback runs" in docs/kubernetes.md). A version number
--- does not say which release added a migration: this one ships with 20261204085751_cap_prompt,
--- after the releases of 20261201223437_done_by_checks, 20261204000400_tree_run and
--- 20261204000500_stacked_merge_snapshots, whose versions stand above its own, so a release that
--- holds those need not hold this one. The release before names each column of run_retros it reads
--- and writes (record's runRetroColumns and its inserts), so it fails on no row, but each row it
--- inserted under the default true would read, after the roll-forward, as a run of the retro beside
--- the merge that walked the other line. The drop takes the column, and the delete of this
--- migration's row makes store.Migrate read it as missing at the roll-forward, which applies each
--- migration the store does not record, so this file runs again and adds the column false on every
--- row.
+-- hold this migration ("The ways back a rollback runs" in docs/kubernetes.md).
+-- Migration stamps do not identify release order.
+-- This migration ships with 20261204085751_cap_prompt, after several migrations with larger stamps.
+-- The later stored-join release adds 20261203062644_plan_step_together and 20261203095600_join_reports.
+-- The rollback follows the store's recorded application order, not these stamps.
+-- The earlier release names each column it reads and writes, so the added column does not prevent boot.
+-- But its new rows would inherit true and falsely describe a run that walked the older line.
+-- The rollback drops the column and deletes this migration's version row.
+-- The roll forward then applies this file again and adds false to every existing row.
 --
 -- The release before walks one line, its steps then the retro and the merge, and holds a parent
 -- for its children (record.HoldForChildren) before its retro alone: held from retro, its task at

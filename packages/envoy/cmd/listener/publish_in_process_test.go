@@ -123,14 +123,14 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 		leader:  leader,
 		watch:   watch,
 		harness: harness,
-		d: &listenerDeps{
+		d: holdRouteBounds(&listenerDeps{
 			client:      client,
 			registry:    harness.registry,
 			sessions:    harness.sessions,
 			delivery:    &delivery,
 			confirmed:   newConfirmedRecord(t),
 			senderLimit: newSenderLimit(60, 8, func() time.Time { return senderLimitStart }),
-		},
+		}),
 		logs:   logs,
 		logger: logging.NewWithWriter("test", logs),
 	}
@@ -406,12 +406,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(caller, subject, item, msgID, timeout, keep, observer)
+			return forward(subject, item, msgID, timeout, keep)
 		}
-		wait, err := firstForwardOnClock(caller, subject, item, msgID, window, keep, observer)
+		wait, err := firstForwardOnClock(subject, item, msgID, window, keep)
 		if err != nil {
 			first <- err
 			return nil, err
@@ -591,7 +591,9 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 // A takeover's copy of a frame onto the role's kept lane publishes again while its message id is
 // still in process under another publish (bus.ErrDuplicateInProcess), under the id it refused,
 // until an answer names the copy, as the keep's own does (publishPastInProcess): a copy refused
-// twice and then stored is a copy made, under takenFrameMsgID each time.
+// twice and then stored is a copy made, under takenFrameMsgID each time. The frame carries an
+// epoch pair, as a forward to a holder does, and its copy on the kept lane carries neither half
+// of it (dropEpoch).
 func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -599,15 +601,16 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+"taken-in-process-"+id.New())
+	item.HolderEpoch, item.HolderGeneration = new(int64(1794992400000000)), new(int64(3))
 	const seq = 7
 	cfg := harness.config
 	var ids []string
-	cfg.keepPublish = func(ctx context.Context, caller bus.JetStreamCaller, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 		ids = append(ids, msgID)
 		if len(ids) <= 2 {
 			return bus.StoredAck{}, inProcess
 		}
-		return harness.client.PublishStoredAckBy(ctx, caller, subject, envelope, msgID)
+		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 	}
 	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
@@ -623,6 +626,9 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	var kept contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &kept); err != nil || kept.EventID != item.EventID {
 		t.Fatalf("the lane holds %s (%v), want event %s", stored.Data, err, item.EventID)
+	}
+	if kept.HolderEpoch != nil || kept.HolderGeneration != nil {
+		t.Fatalf("the kept copy carries holder epoch %v and holder generation %v, want neither: %s", kept.HolderEpoch, kept.HolderGeneration, stored.Data)
 	}
 }
 

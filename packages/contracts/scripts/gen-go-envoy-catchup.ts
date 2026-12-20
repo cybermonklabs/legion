@@ -19,10 +19,22 @@ import {
   CATCHUP_DAEMON_READ_KIND,
   CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
   CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+  CATCHUP_DISPATCH_ASKER_KINDS,
+  CATCHUP_DISPATCH_INBOX_PREFIX,
+  CATCHUP_DISPATCH_KIND,
+  CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG,
+  CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
+  CATCHUP_GENERATION_KEY_TOKEN,
+  CATCHUP_IMPORT_REPLY_PREFIX,
   CATCHUP_LIMITS,
   CATCHUP_OPERATOR_KIND,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PASS_OUTCOMES,
+  CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
@@ -33,6 +45,7 @@ import {
   CATCHUP_REPLAY_HEADER,
   CATCHUP_REPLAY_VERB,
   CATCHUP_REQUEST_MAX_BYTES,
+  CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_RETRY_REFUSALS,
@@ -40,19 +53,24 @@ import {
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
+  CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
   CATCHUP_TOPIC_BOUND_PENDING,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERBS,
 } from "../src/envoy-catchup";
-import { CATCHUP_CLOSED_LISTS } from "../src/envoy-catchup-codec";
+import { CATCHUP_CLOSED_LISTS, encodeCatchup } from "../src/envoy-catchup-codec";
 import {
+  CATCHUP_RESOLUTION_REFUSALS,
+  CATCHUP_RESOLUTION_VECTORS,
   CATCHUP_SHAPES,
   CATCHUP_VERB_TYPES,
   CATCHUP_WIRE_TYPES,
   type CatchupClosedListName,
   type CatchupField,
   type CatchupFieldType,
+  type CatchupNativePiece,
+  type CatchupResolutionJson,
   type CatchupShape,
 } from "../src/envoy-catchup-shapes";
 
@@ -144,6 +162,20 @@ const LISTS: Record<
     words: CATCHUP_CONTEXT_LOSS_MARKS,
     doc: "CatchupContextLossMark is the lost member of a head that a restore of envoy_context_records did not prove unchanged: kept, the replaced bucket's head, or stale, the restored head. Generated from CATCHUP_CONTEXT_LOSS_MARKS.",
   },
+  resolution_outcome: {
+    type: "CatchupResolutionOutcome",
+    prefix: "CatchupResolution",
+    all: "AllCatchupResolutionOutcomes",
+    words: CATCHUP_RESOLUTION_OUTCOMES,
+    doc: "CatchupResolutionOutcome is what ResolveRegistration gives for a registration: a pair, its position; unknown, which a complete and consistent read proves no position can decide; or unavailable. Generated from CATCHUP_RESOLUTION_OUTCOMES.",
+  },
+  dispatch_asker_kind: {
+    type: "CatchupDispatchAskerKind",
+    prefix: "CatchupAsker",
+    all: "AllCatchupDispatchAskerKinds",
+    words: CATCHUP_DISPATCH_ASKER_KINDS,
+    doc: "CatchupDispatchAskerKind is who asked Dispatch to remove a session's follow: a person, or the session itself, whose request's credential proves it. Generated from CATCHUP_DISPATCH_ASKER_KINDS.",
+  },
 };
 
 /** The Go name of each catch-up bound; a bound added in TypeScript fails here until it has one. */
@@ -181,6 +213,8 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   gap: "catchupGap",
   page: "catchupPage",
   commit: "catchupCommit",
+  binding: "catchupBinding",
+  challenge: "catchupChallenge",
 };
 
 const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
@@ -190,6 +224,7 @@ const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
   budget_record: "catchupBudgetRecord",
   record_part: "catchupRecordPart",
   recovery_record: "catchupRecoveryRecord",
+  native: "catchupNative",
 };
 
 /** A word's Go name: each part between underscores capitalized, and deadletter as two words. */
@@ -221,7 +256,7 @@ function comment(text: string, indent = ""): string {
 const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
   body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
   record:
-    "Compatibility: it carries protocol CatchupRecordProtocol, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
+    "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
   context_value:
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a value that gains a field, which is optional, takes a new v.",
   budget_record:
@@ -230,7 +265,23 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
     "Compatibility: that of the record, context value or budget record that holds it, which refuses a field it does not know.",
   recovery_record:
     "Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader does. Only the context bucket's record may carry epoch and sync_completed.",
+  native:
+    "Compatibility: that of the native piece it is, whose own codec reads and writes it whole.",
 };
+
+/** The Go type of each piece of native's catch-up codec a native shape is. */
+const NATIVE_GO_TYPES: Record<CatchupNativePiece, string> = {
+  progress_report: "native.ProgressReport",
+  predecessor_mail: "native.PredecessorMail",
+  inherited_request: "native.InheritedReadRequest",
+  inherited_answer: "native.InheritedReadAnswer",
+};
+
+/** The native piece `shape`, a native shape, is. */
+function nativePiece(name: string, shape: CatchupShape): CatchupNativePiece {
+  if (shape.native === undefined) throw new Error(`the native shape ${name} names no piece`);
+  return shape.native;
+}
 
 const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
 
@@ -256,6 +307,10 @@ function goType(type: CatchupFieldType, optional: boolean): string {
       return optional ? "*native.StoredReadPage" : "native.StoredReadPage";
     case "commit":
       return optional ? "*native.ContextCommitAnswer" : "native.ContextCommitAnswer";
+    case "binding":
+      return optional ? "*native.ContextBinding" : "native.ContextBinding";
+    case "challenge":
+      return optional ? "*native.ContextChallenge" : "native.ContextChallenge";
     default:
       return "string";
   }
@@ -267,13 +322,17 @@ function jsonTag(field: CatchupField): string {
 }
 
 function renderStruct(name: string, shape: CatchupShape): string {
+  const doc = comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`);
+  if (shape.kind === "native") {
+    return `${doc}\ntype ${name} ${NATIVE_GO_TYPES[nativePiece(name, shape)]}`;
+  }
   const fields = shape.fields
     .map(
       (field) =>
         `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true || field.nullable === true)} \`json:"${jsonTag(field)}"\``
     )
     .join("\n");
-  return `${comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`)}
+  return `${doc}
 type ${name} struct {
 ${fields}
 }`;
@@ -319,8 +378,16 @@ function renderFieldType(type: CatchupFieldType): string {
 
 function renderShapeTable(name: string, shape: CatchupShape): string {
   const head = [`kind: ${SHAPE_KINDS[shape.kind]}`];
+  if (shape.kind === "native") {
+    head.push(`native: ${JSON.stringify(nativePiece(name, shape))}`);
+    return `\t${JSON.stringify(name)}: {${head.join(", ")}},`;
+  }
+  if (shape.protocol !== undefined) head.push(`protocol: ${shape.protocol}`);
   if (shape.answer) head.push("answer: true");
   if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
+  if (shape.refusalMaxBytes !== undefined) {
+    head.push(`refusalMaxBytes: ${shape.refusalMaxBytes}`);
+  }
   const fields = shape.fields
     .map((field) => {
       const optional = field.optional ? ", optional: true" : "";
@@ -369,8 +436,8 @@ export function renderEnvoyCatchupGo(): string {
   }
   const verbTypes = Object.entries(CATCHUP_VERB_TYPES)
     .map(
-      ([verb, [request, answer]]) =>
-        `\t${generatedList("verb").prefix}${goWord(verb)}: {${JSON.stringify(request)}, ${JSON.stringify(answer)}},`
+      ([verb, types]) =>
+        `\t${generatedList("verb").prefix}${goWord(verb)}: {${types.map((name) => JSON.stringify(name)).join(", ")}},`
     )
     .join("\n");
   const exports = CATCHUP_SESSION_EXPORTS.map(
@@ -404,6 +471,19 @@ const (
 	CatchupDaemonReadKind = ${JSON.stringify(CATCHUP_DAEMON_READ_KIND)}
 	CatchupReplayVerb     = ${JSON.stringify(CATCHUP_REPLAY_VERB)}
 	CatchupOperatorKind   = ${JSON.stringify(CATCHUP_OPERATOR_KIND)}
+)
+
+// The caller kind of Dispatch's removal of a session's follow, which serves unfollow alone and which
+// the session export does not cover; the start of Dispatch's reply family under the reply root
+// (CatchupDispatchReplyPrefix); the reply family of the session account's import, through which a
+// session reaches the service; and the domain tag of CatchupDispatchUnfollowChangeID. Generated from
+// CATCHUP_DISPATCH_KIND, CATCHUP_DISPATCH_INBOX_PREFIX, CATCHUP_IMPORT_REPLY_PREFIX and
+// CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG.
+const (
+	CatchupDispatchKind              = ${JSON.stringify(CATCHUP_DISPATCH_KIND)}
+	CatchupDispatchInboxPrefix       = ${JSON.stringify(CATCHUP_DISPATCH_INBOX_PREFIX)}
+	CatchupImportReplyPrefix         = ${JSON.stringify(CATCHUP_IMPORT_REPLY_PREFIX)}
+	CatchupDispatchUnfollowChangeTag = ${JSON.stringify(CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG)}
 )
 
 // CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
@@ -440,6 +520,22 @@ const (
 	CatchupQueuedRequestMaxBytes = ${CATCHUP_QUEUED_REQUEST_MAX_BYTES}
 )
 
+// The bounds of Dispatch's removal: the most topics it names, the most UTF-8 bytes of a person
+// asker's id, and the encoded maxima of its request, its success answer and its refusal answer; the
+// request's decoder refuses an encoding past the first, and the answer's one past the second, or
+// past the third when it carries a refusal. Generated from CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
+// CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES, CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+// CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES and
+// CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES, whose comment gives each derivation;
+// catchup_live_test.go builds the largest legal value of each.
+const (
+	CatchupDispatchUnfollowTopicsMax             = ${CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX}
+	CatchupDispatchPersonIDMaxBytes              = ${CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES}
+	CatchupDispatchUnfollowRequestMaxBytes       = ${CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES}
+	CatchupDispatchUnfollowResultAnswerMaxBytes  = ${CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES}
+	CatchupDispatchUnfollowRefusalAnswerMaxBytes = ${CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES}
+)
+
 // The sender budget's bounds: the largest effective burst, which every writer refuses a setting
 // past at start; the most entries a budget record holds; the bytes one entry and the record's own
 // fields encode in at most, from which CatchupBudgetRecordMaxBytes is stated; and the domain tag
@@ -466,6 +562,16 @@ const (
 	CatchupBucketRecoveryRecordMaxBytes = ${CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES}
 )
 
+// CatchupPredecessorProgressMaxBytes is the largest encoded value of p.<pred>, past which a decoder
+// refuses. Generated from CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment gives its
+// derivation; catchup_live_test.go builds the largest legal value.
+const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
+
+// CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
+// envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical
+// generation of the bucket. Generated from CATCHUP_GENERATION_KEY_TOKEN.
+const CatchupGenerationKeyToken = ${JSON.stringify(CATCHUP_GENERATION_KEY_TOKEN)}
+
 // The encoded maxima of the values of a context's records, each the encoding with every field at
 // its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one
 // authority part. Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
@@ -480,10 +586,16 @@ const (
 	CatchupAuthorityPartMaxBytes          = ${CATCHUP_AUTHORITY_PART_MAX_BYTES}
 )
 
+// CatchupTailRegistrationMaxBytes is the most bytes a tail result's registration member adds to
+// it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
+// size of its largest legal value; catchup_live_test.go measures it.
+const CatchupTailRegistrationMaxBytes = ${CATCHUP_TAIL_REGISTRATION_MAX_BYTES}
+
 // CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
 // their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
-// answer's fields at the size its committed vector uses. Generated from CATCHUP_REQUEST_MAX_BYTES,
-// whose comment gives its derivation; catchup_live_test.go measures it.
+// answer's fields at the size its committed vector uses and acknowledges at the largest native
+// binding. Generated from CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation;
+// catchup_live_test.go measures it.
 ${comment(CATCHUP_TOPIC_BOUND_PENDING)}
 const CatchupRequestMaxBytes = ${CATCHUP_REQUEST_MAX_BYTES}
 
@@ -521,9 +633,8 @@ var CatchupSessionExports = []CatchupExport{
 ${exports}
 }
 
-// CatchupVerbTypes is the request and answer type of each session verb, by name. Generated from
-// CATCHUP_VERB_TYPES.
-var CatchupVerbTypes = map[CatchupVerb][2]string{
+// CatchupVerbTypes omits the context-change answers that INFRA-8631's native codec owns.
+var CatchupVerbTypes = map[CatchupVerb][]string{
 ${verbTypes}
 }
 
@@ -534,6 +645,14 @@ ${Object.entries(shapes)
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
 var AllCatchupWireTypes = ${goStrings(CATCHUP_WIRE_TYPES)}
+
+// AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
+// v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
+var AllCatchupContextValueTypes = ${goStrings(
+    Object.entries(shapes)
+      .filter(([, shape]) => shape.kind === "context_value")
+      .map(([name]) => name)
+  )}
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
@@ -563,4 +682,27 @@ ${Object.entries(shapes)
   .join("\n")}
 }
 `;
+}
+
+/**
+ * listenerwire/testdata/catchup/CatchupResolutionVector.json, the committed vector file of the
+ * resolver's form in the round-trip form of every catch-up wire type: each of
+ * CATCHUP_RESOLUTION_VECTORS as its canonical encoding, and each of CATCHUP_RESOLUTION_REFUSALS as
+ * its change of the first vector's encoding.
+ */
+export function renderCatchupResolutionVectors(): string {
+  const valid = CATCHUP_RESOLUTION_VECTORS.map((vector) => ({
+    name: vector.name,
+    value: encodeCatchup("CatchupResolutionVector", vector),
+  }));
+  const first = valid[0];
+  if (first === undefined) throw new Error("CATCHUP_RESOLUTION_VECTORS holds no vector");
+  const refused = CATCHUP_RESOLUTION_REFUSALS.map(({ name, change }) => {
+    const vector = JSON.parse(first.value) as CatchupResolutionJson;
+    change(vector);
+    return { name, value: JSON.stringify(vector) };
+  });
+  const description =
+    "ResolveRegistration's shared vectors, generated by packages/contracts/scripts/gen-go.ts from CATCHUP_RESOLUTION_VECTORS and CATCHUP_RESOLUTION_REFUSALS: each a descriptor, its accepted identity, the evidence and the result the resolver gives. Only tests read this file.";
+  return `${JSON.stringify({ description, type: "CatchupResolutionVector", valid, refused }, null, 2)}\n`;
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -102,12 +103,6 @@ const (
 	// grants its calls, so a hub that runs none refuses both its write and its read, which both
 	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
-	// CensusBucket holds the stream census's committed records (internal/censusstate): the
-	// census frontier and the floor checkpoint, on file storage, one entry of history and no
-	// maximum age. It is in no ListenerBuckets list: only the grants of a listener that gives its
-	// sessions consumer delivery hold its calls (natsgrant.Census), so the host, Dispatch and edge
-	// users neither reach it nor have their listener's keeper read it. A listener adds it to its
-	// keeper once its grant has let the store open it (Client.KeepBucket).
 	CensusBucket = "envoy_census"
 )
 
@@ -125,6 +120,49 @@ const (
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
+}
+
+// CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
+// interest and role-claim buckets (internal/store), the session registry and the known-session
+// store (internal/session), and the CI state bucket (internal/cistore). No program of a
+// deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
+// is lost when it is deleted and created again, and its writer was told it landed, so the operator
+// alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
+// only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
+// create. `recreate`, which would delete a bucket, refuses until a `recreate` that runs inside
+// the writer hold, `envoy-infra hold`, replaces the refusal. Each call returns a fresh slice.
+func CopiedBuckets() []string {
+	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
+}
+
+// The ages the copied buckets are created with: the session registry's record lifetime, which
+// ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
+// hour, plus an hour, written out here since this package cannot import that one); a known
+// session's 30-day record (session.KnownSessionRetention); and a pull request commit's CI record, a
+// week. The interest and role-claim buckets keep their records until they are deleted.
+const (
+	SessionBucketMaxAge      = 2 * time.Hour
+	KnownSessionBucketMaxAge = 30 * 24 * time.Hour
+	CIStateBucketMaxAge      = 7 * 24 * time.Hour
+)
+
+// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
+// replicas copies: file storage, and the age above where it has one. It answers false for any
+// other bucket.
+func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
+	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
+	switch bucket {
+	case InterestBucket, RoleClaimBucket:
+	case SessionBucket:
+		config.TTL = SessionBucketMaxAge
+	case KnownSessionBucket:
+		config.TTL = KnownSessionBucketMaxAge
+	case CIStateBucket:
+		config.TTL = CIStateBucketMaxAge
+	default:
+		return nats.KeyValueConfig{}, false
+	}
+	return config, true
 }
 
 // LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
@@ -265,6 +303,13 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
+// Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
+// (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
+// none, so the listener whose user holds the session consumers' calls creates it at its start when
+// it is absent (EnsureClickHouseDurable), and never updates it.
+const ClickHouseDurable = "clickhouse-notifications"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
@@ -421,19 +466,12 @@ func DeliverSubject(sessionID string) string {
 // none.
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
-// The replies a session sends on a relay frame's reply subject, each exactly one ASCII word: the
-// listener's session relay reads them (cmd/listener's sessionRelays.onReply), its relay socket
-// passes on no other body, and every session client and stand-in answers with them.
 const (
-	// RelayReplyReceived: the frame decoded, before any host work. The receipt.
 	RelayReplyReceived = "received"
-	// RelayReplyProgress: the frame is held unwritten; its ack wait starts again.
 	RelayReplyProgress = "progress"
-	// RelayReplyDone: the frame is written (or skipped); the message is acked. Also a receipt.
-	RelayReplyDone = "done"
-	// RelayReplyNak: the session cannot take the frame; the server delivers it again after the
-	// delay the message's own delivery count earns (cmd/listener's relayNakDelayFor).
-	RelayReplyNak = "nak"
+	RelayReplyDone     = "done"
+	RelayReplyNak      = "nak"
+	CensusDurable      = "envoy-stream-census"
 )
 
 // SessionReplySubject is the reply subject of one request made of session sessionID,
@@ -495,12 +533,13 @@ func SessionReplies(sessionID string) string {
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
-// deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
-// publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one to a
-// session: the stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects), and the census durable, which has no filter, only counts what it is handed
-// (CensusDurable).
+// deliver them and the drain cursors over them (cmd/listener/role_keep.go), the expiry notices
+// Dispatch's outbox reads (KeptExpiredSubjectPrefix), and the stored notices to each project's
+// daemon and to sessions (KeptDaemonSubjectPrefix, KeptSessionSubjectPrefix). No session may
+// register a topic under it (ReachesPrivateStreamSubject), and no consumer of the notification
+// stream that this package's filters build delivers one: the stream carries the prefix
+// (streamCarriedSubjects) where no consumer filter does (StreamSubjects). A reader of one of its
+// notice families reads that family from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -554,6 +593,42 @@ func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
 // ">". It does not match cursors or copies on the default lane.
 func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
+}
+
+// KeptDaemonSubjectPrefix begins the stored notices to each project's daemon (KeptDaemonSubject).
+// It lies under KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
+// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
+// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
+// sweep, which reads KeptRoleSubject(">") alone, walks none of it. The daemon of project <P>
+// reads its own notices through a durable consumer it creates on the stream itself, filtered to
+// KeptDaemonSubjectPrefix + <P> + ".>", which no other project's notice matches.
+const KeptDaemonSubjectPrefix = KeptTopicPrefix + "daemon."
+
+// KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
+// role: notifications.envoy.kept.daemon.<project>.<role>. project is the project's key, the token
+// a reader takes the project from (contracts.SubjectProject), never read from role; role keeps
+// its spelling, as KeptRoleSubject writes it.
+func KeptDaemonSubject(project, role string) string {
+	return KeptDaemonSubjectPrefix + project + "." + role
+}
+
+// KeptSessionSubjectPrefix begins the stored notices to sessions (KeptSessionSubject):
+// contracts.KeptSessionSubjectPrefix. It lies under KeptTopicPrefix as KeptDaemonSubjectPrefix
+// does, so it is one of the listener's own lanes as well: no consumer filter this package computes
+// takes it, no session may register an interest reaching it, the publish route refuses a topic
+// under it, and the kept-role sweep walks none of it.
+const KeptSessionSubjectPrefix = contracts.KeptSessionSubjectPrefix
+
+// KeptSessionSubject is the subject of a stored notice to session sid of project:
+// notifications.envoy.kept.session.<project>.<sid>. project is the project's key, the token a
+// reader takes the project from (contracts.SubjectProject), never read from sid. It refuses a sid
+// no session can hold (native.ValidNativeSessionID): no session could receive that notice, and its
+// letter could pass the bound of every letter a session can receive (rolenotice.Ceiling).
+func KeptSessionSubject(project, sid string) (string, error) {
+	if !native.ValidNativeSessionID(sid) {
+		return "", fmt.Errorf("bus: no session can hold the id %q, so no kept session subject names it", sid)
+	}
+	return KeptSessionSubjectPrefix + project + "." + sid, nil
 }
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
@@ -631,12 +706,8 @@ var streamSubjects = []string{
 // copy still carries its role topic in the envelope, so a consumer handed one would deliver it as
 // a role message and re-trigger role delivery on every listener, and a drain cursor, a resume
 // record and a takeover record are no envelope at all. The listener reads the lanes itself instead
-// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). The census durable
-// (CensusDurable) is the one consumer that carries them: it has no filter at all and is made
-// outside consumerFilterSubjects (SessionConsumers.MakeCensusConsumer), so it is handed every
-// stored message to count it, and it delivers none to a session, so a kept copy it is handed
-// starts no role delivery. A lane added here is carried by the stream and by the census, and kept
-// out of every other consumer's filter by that one list.
+// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
+// is carried by the stream and kept out of every consumer's filter by that one list.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
@@ -898,8 +969,8 @@ const streamGenerationKey = "dispatch.stream-generation"
 // that is refused its own (`maximum consumers limit reached`, code 10026) and falls back to core
 // delivery. Before 2.15 a stream with no cap has no limit at all: v2.10.29 normalises a deployed
 // 0 to -1 (server/stream.go:1227) and checks the cap only while it is positive
-// (server/consumer.go around 808). The hubs run 2.15 (the VM hub 2.15.1, the clustered hub
-// 2.15.3), where the default of 1000 is the failure this cap answers.
+// (server/consumer.go around 808). The clustered hub runs 2.15 (2.15.4), where the default of
+// 1000 is the failure this cap answers.
 //
 // That 1000 is what the version gate stands for: serverDefaultsAnUnsetCap reads "nats-server 2.15
 // or later" and this binary takes it to mean "a stream with no cap is capped at 1000". An
@@ -1111,11 +1182,7 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 
 // consumerFilterSubjects is subjects without the listener's own lanes
 // (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
-// those lanes (streamCarriedSubjects) and no consumer filter ever does. The census durable
-// (CensusDurable) is the one consumer that carries them: it is made outside this list, with no
-// filter at all (SessionConsumers.MakeCensusConsumer), and the migration of legacy filters
-// (migrateLegacyConsumerFilters) leaves it as it is, since it rewrites only a consumer whose one
-// filter is notifications.>.
+// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
 func consumerFilterSubjects(subjects []string) []string {
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
 		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {
@@ -1124,20 +1191,8 @@ func consumerFilterSubjects(subjects []string) []string {
 	})
 }
 
-// migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
-// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
-// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
-// ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
-// any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
-// legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
-// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
-// fails the migration with its error.
-func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
-	names, err := listConsumerNames(ctx, pages)
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
+func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) error {
+	for name := range js.ConsumerNames(Stream) {
 		info, err := js.ConsumerInfo(Stream, name)
 		if err != nil {
 			return err
@@ -1155,14 +1210,11 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 	return nil
 }
 
-// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
-// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
-// which lists them through pages within ctx), then the purge of the role lanes' messages.
-func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
+func migrateRoleLanesOffStream(js nats.JetStreamContext, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil
 	}
-	if err := migrateLegacyConsumerFilters(ctx, js, pages, newConfig.Subjects); err != nil {
+	if err := migrateLegacyConsumerFilters(js, newConfig.Subjects); err != nil {
 		return err
 	}
 	return purgeLegacyRoleMessages(js)
@@ -1299,10 +1351,7 @@ const (
 // cfg's Replicas is the deployment's replica count and its MaxBytes the deployment's byte limit, 0
 // when it sets none. defaultsAnUnsetCap is what the connected server is, read from the version it
 // answers (serverDefaultsAnUnsetCap): whether a deployed stream with no consumer cap is one the
-// server caps at a default of its own. pages is the page sender of the stream's consumer names on
-// the connection js sends on (consumerNamesOn), through which the move of the role lanes off a
-// deployed stream that still carries them lists the stream's consumers within ctx
-// (migrateRoleLanesOffStream); a page that fails fails the ensure with its error.
+// server caps at a default of its own.
 //
 // A deployed stream stamped with a generation higher than streamConfigGeneration was set by a
 // newer build, which owns its settings: it is left exactly as it is, so while two builds run the
@@ -1385,7 +1434,7 @@ const (
 // as leader (leaderNotServing). Its lines, the reconciliation's and those of its waits, go to
 // logger. The start's hang guard is startHangGuard unless ctx carries another, the client's own
 // (WithStartHangGuard, Client.ensureStream, withStartGuard).
-func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
+func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = WithReadLimit(ctx)
@@ -1456,7 +1505,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
-	if err := written("migrate", func() error { return migrateRoleLanesOffStream(ctx, js, pages, &info.Config, &desired) }); err != nil {
+	if err := written("migrate", func() error { return migrateRoleLanesOffStream(js, &info.Config, &desired) }); err != nil {
 		return nil, err
 	}
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
@@ -1704,7 +1753,11 @@ type streamUpdate struct {
 // unanswered, each send up to its read limit, for as long as ctx lasts (readAgain): an update
 // sent while the stream's group elects a leader can draw no answer, and a read sent then can be
 // lost too, so a read sent once could leave a raise that landed reported as one that failed. The
-// lines of those reads sent again go to logger.
+// lines of those reads sent again go to logger. After an update lost with its connection
+// (ErrRequestLostWithConnection) the read waits first for that connection to be back, at most
+// RequestTimeout and no longer than ctx (awaitReconnect), as sentAgain waits before it sends
+// again: the update may have landed, and a read made while nats.go reconnects is refused at once
+// (ErrReconnecting), which would end the step on it.
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
@@ -1724,7 +1777,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case !unanswered(err):
 			return result, err
 		}
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
+		// An update lost with its connection is read back once that connection is back.
+		limit := readLimitOf(ctx)
+		awaitReconnect(ctx, limit.clock, err)
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
 		switch {
 		case readErr == nil && holds(again):
 			return result, nil

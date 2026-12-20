@@ -49,14 +49,12 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		return false
 	}
 	seq := ack.Sequence
-	subject := contracts.LegacyAgentSubject(s.holder)
 	// The read has roleForwardTimeout of its own, as the withdrawal's own steps do: the send's
 	// window may have ended while the stream stored the forward.
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
-	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, subject, forwarded, seq)
+	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
 	cancelRead()
 	if err != nil {
-		s.record.publication.ReadBackFailed(subject, seq)
 		// The read's error names the holder's agent subject, which the edge answers only for a
 		// holder its scope shows (shownForwardError).
 		s.maybeStored(s.shownForwardError("edge listener could not read back a role forward acknowledged past its fence; its answer names no holder",
@@ -64,9 +62,6 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 				bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), err)))
 		return true
 	}
-	// Where a resend's Duplicate named the frame this read found, the frame is this request's
-	// record if its event_id is the request's own, as heldCopy's read decides (StoredCopy).
-	s.record.publication.StoredCopy(subject, seq, frame.EventID, s.sender.eventID)
 	storedAt := stored.Time
 	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, listenerSendRequestBudget) || !frameStoredLate(frame, storedAt) {
 		return false
@@ -200,8 +195,9 @@ func frameRole(frame contracts.Envelope, fallback string) string {
 	return fallback
 }
 
-// errLateFrameUnsettled means a stored forward cannot be confirmed for the requested
-// role. Wrap only this sentinel so the response remains 503 maybe_stored even if the
+// errLateFrameUnsettled means a stored forward cannot be confirmed for the requested role. The
+// recovery reads of lateFrameWithdrawn wrap their cause with it, so a caller holding a guard can
+// let it go and retry a loss of the connection; the response remains 503 maybe_stored even if the
 // recovery operation was refused.
 var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
@@ -257,7 +253,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.Keep)
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 	}
 	withdrawn := false
 	if ack.Duplicate {
@@ -270,7 +266,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
 		}
 		if err != nil {
-			return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}
 		if withdrawn && role != requestedRole {
 			return false, errLateFrameKeyConflict

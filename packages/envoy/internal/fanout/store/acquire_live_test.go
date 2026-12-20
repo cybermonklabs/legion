@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -104,6 +105,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		const p = 5
 		w.createDurable(t, p)
 		a, aJS, _ := w.acquire(t, 0, config(p, holderA))
+		created, _ := w.checkpoint(t, p)
 		sources := consumer(t, aJS, p)
 		s1 := w.source(t, p)
 		m1 := pull(t, sources)
@@ -139,8 +141,8 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		}}), store.ErrStateWriteRefused)
 		requireStop(t, "A's progress after its stop", a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil), store.ErrStateWriteRefused)
 
-		if checkpoint, ok := w.checkpoint(t, p); ok {
-			t.Fatalf("the refused batch stored the checkpoint %+v", checkpoint)
+		if checkpoint, _ := w.checkpoint(t, p); !reflect.DeepEqual(checkpoint, created) {
+			t.Fatalf("the refused batch stored the checkpoint %+v, want the one the owner key's creation stored, %+v", checkpoint, created)
 		}
 		if floor, pending := w.acked(t, p); floor != 0 || pending != 1 {
 			t.Fatalf("the durable's acknowledgement floor is %d with %d pending, want 0 with the source at %d pending", floor, pending, s1)
@@ -247,6 +249,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		const p = 9
 		w.createDurable(t, p)
 		b, bJS, _ := w.acquire(t, 0, config(p, holderB))
+		created, _ := w.checkpoint(t, p)
 		sources := consumer(t, bJS, p)
 		s1 := w.source(t, p)
 		m1 := pull(t, sources)
@@ -270,8 +273,8 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 			t.Fatalf("B's outstanding pull ended with %v, want its context's end", err)
 		}
 		requireStop(t, "B's state batch after its stop", b.Checkpoint(testnats.Context(t)), store.ErrFenceWriteFailed)
-		if checkpoint, ok := w.checkpoint(t, p); ok {
-			t.Fatalf("the stopped owner stored the checkpoint %+v", checkpoint)
+		if checkpoint, _ := w.checkpoint(t, p); !reflect.DeepEqual(checkpoint, created) {
+			t.Fatalf("the stopped owner stored the checkpoint %+v, want the one the owner key's creation stored, %+v", checkpoint, created)
 		}
 		if floor, pending := w.acked(t, p); floor != 0 || pending != 1 {
 			t.Fatalf("the durable's acknowledgement floor is %d with %d pending, want 0 with the source at %d pending", floor, pending, s1)
@@ -403,8 +406,9 @@ func TestAnActiveOwnerRenewsItsLivenessEveryFiveSeconds(t *testing.T) {
 // holds one.
 func (w *world) liveness(t *testing.T, partition uint32) (listenerwire.FanoutLiveness, uint64, bool) {
 	t.Helper()
-	msg, err := w.leader.LastBySubject(testnats.Context(t), "KV_"+topology.FanoutLivenessBucket,
+	msg, err := w.ops.Leader("KV_"+topology.FanoutLivenessBucket).LastBySubject(testnats.Context(t), "KV_"+topology.FanoutLivenessBucket,
 		"$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(partition))
+
 	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutLiveness{}, 0, false
 	}

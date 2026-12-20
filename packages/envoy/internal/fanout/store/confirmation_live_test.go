@@ -23,12 +23,13 @@ import (
 
 // The catch-up writer stops after committing a first registration. Hold the owner's mailbox
 // publish before the server receives it: the head must already name the commit's position then,
-// not a position filled in after the marker is visible to a reader.
+// not a position filled in after the marker is visible to a reader, and, as a rewrite of the
+// commit, name the commit's revision in its registration's identity and its change's.
 func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	const partition, partitions = uint32(1), uint32(2)
 	w := startWorld(t, scan.Durable(partition))
-	heads := fanouttest.ContextHeads(t, w.operatorConn)
-	if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(partition)); err != nil {
+	heads := fanouttest.ContextHeads(t, w.ops)
+	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(partition)); err != nil {
 		t.Fatalf("create the owner's scan durable: %v", err)
 	}
 	conn, proxy := w.rig.ConnectFanout(t, 0)
@@ -96,7 +97,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 		}
 	})
 
-	stored, err := w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
+	stored, err := w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
 	if err != nil {
 		t.Fatalf("read the head before the registration marker can store: %v", err)
 	}
@@ -110,6 +111,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	}
 	expected := committed
 	expected.Registration.Seq, expected.Registration.Stream = &activation.Seq, stream
+	expected.Registration.Identity.Revision, expected.Change.Identity.Revision = &revision, &revision
 	value, err := listenerwire.EncodeCatchup(expected)
 	if err != nil {
 		t.Fatalf("encode the expected confirmation: %v", err)
@@ -139,7 +141,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 		t.Fatalf("the registration marker names a different position than the confirmed head and checkpoint: %v", header)
 	}
 	testwait.Until(t, "the confirmation's sourced head to land", func() (uint64, bool) {
-		msg, err := w.leader.LastBySubject(testnats.Context(t), bus.Stream, activation.Subject)
+		msg, err := w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, activation.Subject)
 		if err != nil {
 			t.Fatalf("read the confirmation's sourced head: %v", err)
 		}
@@ -190,7 +192,7 @@ func commitUnconfirmedRegistration(t *testing.T, w *world, c *fanouttest.HeadCon
 	}
 	landed := func(what string, value []byte) uint64 {
 		return testwait.Until(t, what+"'s sourced head to land", func() (uint64, bool) {
-			msg, err := w.leader.LastBySubject(testnats.Context(t), bus.Stream, subject)
+			msg, err := w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, subject)
 			if errors.Is(err, bus.ErrNoMessage) {
 				return 0, false
 			}

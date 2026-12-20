@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/positions"
@@ -73,21 +74,23 @@ type NativeSessionOps interface {
 	Project() string
 }
 
-// NATSNativeOpsConfig is what NATSNativeOps needs: how a session's live connection is opened, the
-// store-account connection that stands in for the catch-up service's head writes and for the
-// writes the session credentials will carry, and the project.
+// NATSNativeOpsConfig keeps store access on each stream's owning account.
 type NATSNativeOpsConfig struct {
 	Live    func(sid, ctx string) (*nats.Conn, error)
-	Store   *nats.Conn
+	Stores  NativeStoreConnections
 	Project string
 }
 
 // NATSNativeOps is NativeSessionOps on raw NATS calls and the native codecs.
 type NATSNativeOps struct {
-	cfg    NATSNativeOpsConfig
-	js     jetstream.JetStream
-	leader *bus.Client
-	heads  jetstream.KeyValue
+	cfg         NATSNativeOpsConfig
+	js          jetstream.JetStream
+	mailboxes   jetstream.JetStream
+	leader      *bus.Client
+	mailboxRead *bus.Client
+	records     *bus.Client
+	heads       jetstream.KeyValue
+	origin      string
 
 	mu       sync.Mutex
 	contexts map[string]*nativeHead
@@ -104,25 +107,49 @@ type nativeHead struct {
 
 var _ NativeSessionOps = (*NATSNativeOps)(nil)
 
-// NewNATSNativeOps refuses a config with no live connection, no store connection or no project.
+// NewNATSNativeOps refuses a missing live connection, owning-account connection or project.
 func NewNATSNativeOps(cfg NATSNativeOpsConfig) (*NATSNativeOps, error) {
 	switch {
 	case cfg.Live == nil:
 		return nil, errors.New("native sessions: no way to open a live connection")
-	case cfg.Store == nil:
-		return nil, errors.New("native sessions: no store-account connection")
+	case cfg.Stores == nil:
+		return nil, errors.New("native sessions: no store-account connections")
 	case cfg.Project == "":
 		return nil, errors.New("native sessions: no project")
 	}
-	js, err := jetstream.New(cfg.Store)
+	for _, stream := range []string{bus.Stream, native.MailboxStream, "KV_" + native.ContextRecordsBucket, "KV_" + native.PositionsBucket, "KV_" + native.PresenceBucket} {
+		if cfg.Stores(stream) == nil {
+			return nil, fmt.Errorf("native sessions: no connection for %s's owning account", stream)
+		}
+	}
+	js, err := jetstream.New(cfg.Stores(bus.Stream))
 	if err != nil {
 		return nil, err
 	}
-	heads, err := js.KeyValue(context.Background(), native.ContextRecordsBucket)
+	headJS, err := jetstream.New(cfg.Stores("KV_" + native.ContextRecordsBucket))
+	if err != nil {
+		return nil, err
+	}
+	heads, err := headJS.KeyValue(context.Background(), native.ContextRecordsBucket)
 	if err != nil {
 		return nil, fmt.Errorf("native sessions: open %s: %w", native.ContextRecordsBucket, err)
 	}
-	return &NATSNativeOps{cfg: cfg, js: js, leader: &bus.Client{Conn: cfg.Store}, heads: heads, contexts: map[string]*nativeHead{}}, nil
+	headStream, err := headJS.Stream(context.Background(), "KV_"+native.ContextRecordsBucket)
+	if err != nil {
+		return nil, err
+	}
+	origin := headStream.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
+	if !native.ValidStreamID(origin) {
+		return nil, errors.New("native sessions: the context records stream has no valid identity")
+	}
+	mailboxes, err := jetstream.New(cfg.Stores(native.MailboxStream))
+	if err != nil {
+		return nil, err
+	}
+	return &NATSNativeOps{cfg: cfg, js: js, mailboxes: mailboxes,
+		leader: &bus.Client{Conn: cfg.Stores(bus.Stream)}, mailboxRead: &bus.Client{Conn: cfg.Stores(native.MailboxStream)},
+		records: &bus.Client{Conn: cfg.Stores("KV_" + native.ContextRecordsBucket)},
+		heads: heads, origin: origin, contexts: map[string]*nativeHead{}}, nil
 }
 
 func (o *NATSNativeOps) Project() string { return o.cfg.Project }
@@ -186,13 +213,21 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 		return NativeRegistration{}, err
 	}
 	follows := slices.Sorted(maps.Keys(accepted))
+	captured := time.Now().UTC()
+	mailboxes, err := o.mailboxes.Stream(ctx, native.MailboxStream)
+	if err != nil {
+		return NativeRegistration{}, err
+	}
+	mailboxInfo := mailboxes.CachedInfo()
+	identity := listenerwire.CatchupHeadIdentity{Origin: o.origin}
 	head := listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: statusBefore,
 		Registration: listenerwire.CatchupHeadRegistration{
-			ID: id, Accepted: follows, Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()},
+			ID: id, Identity: identity, Accepted: follows,
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: mailboxInfo.Config.Metadata[bus.StreamIDMetadataKey], Seq: mailboxInfo.State.LastSeq, At: captured},
 		},
 		Follows: follows,
-		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:   c.parts,
 	}
 	if c.head == nil {
@@ -208,9 +243,39 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 	if err != nil {
 		return NativeRegistration{}, err
 	}
+	commit := c.revision
 	confirmed := head
+	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &commit, &commit
 	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, stream
-	if _, err := o.write(ctx, sid, ctxID, c, confirmed); err != nil {
+	key, err := native.ContextHeadKey(sid, ctxID)
+	if err != nil {
+		return NativeRegistration{}, err
+	}
+	value, err := listenerwire.EncodeCatchup(confirmed)
+	if err != nil {
+		return NativeRegistration{}, err
+	}
+	revision, err := o.heads.Update(ctx, key, value, c.revision)
+	if errors.Is(err, jetstream.ErrKeyExists) {
+		stored, readErr := o.records.LastBySubject(ctx, "KV_"+native.ContextRecordsBucket, "$KV."+native.ContextRecordsBucket+"."+key)
+		if readErr != nil {
+			return NativeRegistration{}, readErr
+		}
+		current, decodeErr := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](stored.Data)
+		if decodeErr != nil {
+			return NativeRegistration{}, decodeErr
+		}
+		if current.Registration.ID != id || current.Change.ID != id || current.Registration.Seq == nil ||
+			*current.Registration.Seq != cut || current.Registration.Stream != stream {
+			return NativeRegistration{}, errors.New("native sessions: a refused confirmation found another registration")
+		}
+		revision, confirmed, err = stored.Sequence, current, nil
+	}
+	if err != nil {
+		return NativeRegistration{}, err
+	}
+	c.revision, c.head = revision, &confirmed
+	if _, err := o.landed(ctx, sid, ctxID, revision); err != nil {
 		return NativeRegistration{}, err
 	}
 	return NativeRegistration{Seq: cut, Stream: stream}, nil
@@ -230,18 +295,18 @@ func (o *NATSNativeOps) Retire(ctx context.Context, sid, ctxID string) error {
 	head := *c.head
 	head.StatusBefore = head.Status
 	head.Status = listenerwire.CatchupStatusRetired
-	head.Change = listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	head.Change = listenerwire.CatchupHeadChange{ID: id, Identity: listenerwire.CatchupHeadIdentity{Origin: o.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 	head.Collect = nil
 	_, err = o.write(ctx, sid, ctxID, c, head)
 	return err
 }
 
 func (o *NATSNativeOps) WritePosition(ctx context.Context, position native.NativePosition, revision uint64) (uint64, error) {
-	return positions.UpdateNative(ctx, o.cfg.Store, position, revision)
+	return positions.UpdateNative(ctx, o.cfg.Stores("KV_"+native.PositionsBucket), position, revision)
 }
 
 func (o *NATSNativeOps) WritePresence(ctx context.Context, record native.Presence) error {
-	_, err := presence.Write(ctx, o.cfg.Store, record.SessionID, record)
+	_, err := presence.Write(ctx, o.cfg.Stores("KV_"+native.PresenceBucket), record.SessionID, record)
 	return err
 }
 
@@ -258,14 +323,14 @@ func (o *NATSNativeOps) ReadMailbox(ctx context.Context, sid, ctxID string, afte
 	if err != nil {
 		return err
 	}
-	tail, err := o.leader.LastBySubject(ctx, native.MailboxStream, subject)
+	tail, err := o.mailboxRead.LastBySubject(ctx, native.MailboxStream, subject)
 	if errors.Is(err, bus.ErrNoMessage) || (err == nil && tail.Sequence <= after) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	stream, err := o.js.Stream(ctx, native.MailboxStream)
+	stream, err := o.mailboxes.Stream(ctx, native.MailboxStream)
 	if err != nil {
 		return err
 	}
@@ -274,12 +339,19 @@ func (o *NATSNativeOps) ReadMailbox(ctx context.Context, sid, ctxID string, afte
 	if err != nil {
 		return err
 	}
-	reader, err := o.js.OrderedConsumer(ctx, native.MailboxStream, jetstream.OrderedConsumerConfig{
+	reader, err := o.mailboxes.OrderedConsumer(ctx, native.MailboxStream, jetstream.OrderedConsumerConfig{
 		FilterSubjects: []string{subject}, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: after + 1,
 	})
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if info := reader.CachedInfo(); info != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), nativeMailboxWait)
+			defer cancel()
+			_ = o.mailboxes.DeleteConsumer(cleanup, native.MailboxStream, info.Name)
+		}
+	}()
 	previous := after
 	for previous < tail.Sequence {
 		msg, err := reader.Next(jetstream.FetchMaxWait(nativeMailboxWait))
@@ -402,19 +474,22 @@ func (o *NATSNativeOps) landed(ctx context.Context, sid, ctxID string, revision 
 	if err != nil {
 		return 0, err
 	}
-	want := strconv.FormatUint(revision, 10)
 	ticker := time.NewTicker(nativeHeadPoll)
 	defer ticker.Stop()
+	next := uint64(0)
 	for {
-		msg, err := o.leader.LastBySubject(ctx, bus.Stream, subject)
+		msg, err := o.leader.NextBySubject(ctx, bus.Stream, subject, next)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 		case err != nil:
 			return 0, err
 		default:
-			if source := nats.Header(msg.Header).Get("Nats-Stream-Source"); nativeSourceRevision(source) == want {
+			origin, ok := contextstate.ReadSourceOrigin(nats.Header(msg.Header).Get("Nats-Stream-Source"), "KV_"+native.ContextRecordsBucket, "")
+			if ok && origin.Revision == revision {
 				return msg.Sequence, nil
 			}
+			next = msg.Sequence + 1
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -422,26 +497,6 @@ func (o *NATSNativeOps) landed(ctx context.Context, sid, ctxID string, revision 
 		case <-ticker.C:
 		}
 	}
-}
-
-// nativeSourceRevision is the source sequence a Nats-Stream-Source header names: its second field,
-// the sequence of the key's write in the bucket's stream, which is the key's revision.
-func nativeSourceRevision(header string) string {
-	var fields [3]string
-	n := 0
-	start := -1
-	for i := 0; i <= len(header) && n < len(fields); i++ {
-		if i == len(header) || header[i] == ' ' {
-			if start >= 0 {
-				fields[n], n, start = header[start:i], n+1, -1
-			}
-			continue
-		}
-		if start < 0 {
-			start = i
-		}
-	}
-	return fields[1]
 }
 
 // registrationStream is native.RegistrationStream of ENVOY_NOTIFICATIONS' identity now.

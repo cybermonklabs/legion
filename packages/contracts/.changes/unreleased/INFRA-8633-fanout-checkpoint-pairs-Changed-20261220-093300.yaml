@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `FanoutCheckpoint` (`src/envoy-fanout.ts`) declares `FANOUT_CHECKPOINT_CODEC_VERSION = 1` and
+  seven optional pairs, each present whole or absent: the lowest held source, R11's first unlinked
+  position and first withheld source, the coverage pair (`covered_copy_seq` beside
+  `mailbox_stream_id`), the applied pass (`pass_stream_id` with `last_pass_seq` and `last_pass_at`),
+  and the presence and positions readers' positions. `FANOUT_CHECKPOINT_MAX_BYTES` is 1,688.
+time: 2026-12-20T09:33:00Z
+custom:
+    Issue: INFRA-8633

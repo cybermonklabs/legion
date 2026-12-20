@@ -23,11 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // adoptionTree is the live tree each release here releases into, and adoptionChild the issue that
@@ -53,7 +55,7 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	h := newHarness(t)
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log, workflowtest.Core)
 	admission := admit.New(records, engine, cap, testDispatchProject, log)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
 		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
@@ -436,9 +438,11 @@ func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 
 // A child the release cannot adopt is refused with the reason, naming the child, and nothing is
 // written: a root that ran as a tree of its own, one the operator runs a tree under, one carrying
-// a run handed over to it, and a child running in another live tree. In a wave, one such child
-// refuses the whole wave: an adoptable child beside it stays queued where it was, takes no slot
-// that stands free, and no Dispatch write is made.
+// a run handed over to it, a child of another live tree, in backlog or past admitted, and a member
+// of a parked tree still in its linger. A child at work in another live tree that Dispatch shows
+// in progress is refused as already released. In a wave, one such child refuses the whole wave:
+// an adoptable child beside it stays queued where it was, takes no slot that stands free, and no
+// Dispatch write is made.
 func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 	const other, otherChild = "LEGION-300", "LEGION-301"
 	project, err := claim.ProjectToken(testProject)
@@ -451,7 +455,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 	}
 	seed := func(a *adoptionHarness, write func(tx pgx.Tx) error) {
 		a.t.Helper()
-		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return write(tx)
 		}); err != nil {
 			a.t.Fatalf("seed: %v", err)
@@ -511,6 +515,40 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 				seed(a, func(tx pgx.Tx) error {
 					return a.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
 				})
+				a.shows(otherChild, "backlog", adoptionTree, 2, false)
+			}},
+		{name: "a child that ran in another live tree", child: otherChild, code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of " + other + ", not " + adoptionTree,
+			seed: func(a *adoptionHarness) {
+				parent := other
+				a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: other,
+					Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "C"})
+				a.recordIssue(record.Issue{Key: otherChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: otherChild,
+					Parent: &parent, Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "D", LastDispatchSeq: 1})
+				seed(a, func(tx pgx.Tx) error {
+					return a.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
+				})
+				// A person's backlog that the daemon has not taken yet.
+				a.shows(otherChild, "backlog", adoptionTree, 2, false)
+			}},
+		{name: "a child at work in another live tree", child: otherChild, code: "ISSUE_ALREADY_RELEASED", reason: otherChild + " is in_progress; release_children releases only",
+			seed: func(a *adoptionHarness) {
+				parent := other
+				a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: other,
+					Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "C"})
+				a.recordIssue(record.Issue{Key: otherChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: otherChild,
+					Parent: &parent, Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "D", LastDispatchSeq: 1})
+				seed(a, func(tx pgx.Tx) error {
+					return a.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
+				})
+				a.shows(otherChild, "in_progress", adoptionTree, 2, false)
+			}},
+		{name: "a member of a parked tree still in its linger", child: otherChild, code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of " + other + ", not " + adoptionTree,
+			seed: func(a *adoptionHarness) {
+				parent, until := other, time.Now().Add(time.Hour)
+				a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: other,
+					Phase: phase.Done, Generation: 2, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &until})
+				a.recordIssue(record.Issue{Key: otherChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: otherChild,
+					Parent: &parent, Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "D", LastDispatchSeq: 1})
 				a.shows(otherChild, "backlog", adoptionTree, 2, false)
 			}},
 	} {
@@ -763,6 +801,81 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 		a.t.Fatalf("read the mirror of %s: %v", key, err)
 	}
 	return waits
+}
+
+// A member of a parked tree that ran, in progress when a person parked its root and then made a
+// child of a live tree in Dispatch, is taken by one release of that tree's architect: the release
+// reads the record in the parked tree, adopts it with the records of that tree beneath it, and
+// writes it todo, which runs it again in the live tree at its next generation, waiting for a slot
+// of its own. The parked tree keeps the rest of its records. Before the release the architect's
+// register_plan of it is refused ISSUE_OUTSIDE_TREE, since the record holds it in the parked
+// tree; after it, the same plan is taken. The records beneath it that were at work or in retro
+// when the tree was parked stand parked at done in the live tree, still open in Dispatch, and the
+// same architect's release of each runs it again there.
+func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
+	const parked, member, beneath, working, accepted, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-704", "LEGION-705", "LEGION-703"
+	const memberDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
+	a := newAdoptionHarness(t, 1)
+	lingered := time.Now().Add(-time.Hour)
+	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
+		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
+	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
+		Parent: record.ParentOf(parked), Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: beneath,
+		Parent: record.ParentOf(member), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B1", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: working, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: working,
+		Parent: record.ParentOf(member), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B2", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: accepted, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: accepted,
+		Parent: record.ParentOf(member), Phase: phase.Retro, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B3", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: sibling, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: sibling,
+		Parent: record.ParentOf(parked), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "D", LastDispatchSeq: 1})
+	a.shows(member, "in_progress", adoptionTree, 2, false)
+	a.statuses.documents = map[string]string{memberDoc: member}
+	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 1}}
+	a.statuses.plans = map[string]dispatch.DocumentVersion{}
+	a.statuses.givePlan(memberDoc, 1, taskBlock("a", "implementer reviewer"))
+	siblingBefore := a.record(sibling)
+
+	refusedSaying(t, registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
+		"issue is outside the architect tree")
+
+	if recorder := a.release(member); recorder.Code != http.StatusOK {
+		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
+	}
+	// The adoption parks it at done at generation 3, and the release's todo runs it again at 4.
+	a.assertJoinedAndWaiting(member, 4)
+	if got := a.record(member); got.Parent == nil || *got.Parent != adoptionTree || got.LastDispatchSeq != 3 {
+		t.Fatalf("%s = %#v, want it under %s, the parent the release read, at its write's sequence 3", member, got, adoptionTree)
+	}
+	if want := []statusWrite{{issue: member, status: "todo", seq: 2}}; !reflect.DeepEqual(a.statuses.writes, want) {
+		t.Fatalf("Dispatch writes = %#v, want %#v", a.statuses.writes, want)
+	}
+	for _, key := range []string{beneath, working, accepted} {
+		if got := a.record(key); got.Tree != adoptionTree || got.Phase != phase.Done || got.Generation != 2 || got.Parent == nil || *got.Parent != member {
+			t.Fatalf("%s = %#v, want it parked at done under %s in the tree of %s at generation 2", key, got, member, adoptionTree)
+		}
+	}
+	if got := a.record(sibling); !reflect.DeepEqual(got, siblingBefore) {
+		t.Fatalf("%s after the release = %#v, want it as it stood in the parked tree, %#v", sibling, got, siblingBefore)
+	}
+
+	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
+		t.Fatalf("register_plan of %s after the release = %d %s, want 200", member, recorder.Code, recorder.Body)
+	}
+
+	for i, child := range []struct{ key, status string }{{working, "in_progress"}, {accepted, "retro"}} {
+		a.shows(child.key, child.status, member, 2, false)
+		if recorder := a.release(child.key); recorder.Code != http.StatusOK {
+			t.Fatalf("release of %s, %s in Dispatch = %d %s, want released", child.key, child.status, recorder.Code, recorder.Body)
+		}
+		a.assertJoinedAndWaiting(child.key, 3)
+		if got := a.statuses.writes[1+i]; got != (statusWrite{issue: child.key, status: "todo", seq: 2}) {
+			t.Fatalf("Dispatch write of the release of %s = %#v, want todo at sequence 2", child.key, got)
+		}
+	}
+	if len(a.statuses.writes) != 3 {
+		t.Fatalf("Dispatch writes = %#v, want the three releases' todo", a.statuses.writes)
+	}
 }
 
 // A queued root the release adopts and starts, waiting on nothing, is named started: the records

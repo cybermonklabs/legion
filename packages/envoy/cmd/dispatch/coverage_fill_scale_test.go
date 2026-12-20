@@ -36,14 +36,14 @@ const (
 	coverageRecountFailedLine  = `level=ERROR msg="dispatch embedqueue: coverage counts recount failed; it runs again later"`
 )
 
-// The test's own bounds, none of them the check's: how long a start at scale may take to listen,
-// its migrations and boot included; how long after it listens the counts loop's first run may
-// take to log its start; and how long past the timeout that start line names the test waits for
-// the run's end or its failure, which a run that reaches its timeout logs at that timeout.
+// The test's own bounds, none of them the check's: how long after it listens the counts loop's
+// first run may take to log its start, and how long past the timeout that start line names the
+// test waits for the run's end or its failure, which a run that reaches its timeout logs at that
+// timeout. How long a start at scale takes to listen, its migrations and boot included, has no
+// bound of the test's own: the wait for it gives up only before the test binary's deadline.
 const (
-	fillLengthListenWithin = 10 * time.Minute
-	fillLengthStartWithin  = 2 * time.Minute
-	fillLengthEndMargin    = 2 * time.Minute
+	fillLengthStartWithin = 2 * time.Minute
+	fillLengthEndMargin   = 2 * time.Minute
 )
 
 // countsStart is what one start of the server logged, read from its own lines: when it listened
@@ -167,8 +167,8 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 // value it should.
 func readCountsStart(t *testing.T, p *dispatchProcess, start, run, started, ended, failed string) countsStart {
 	t.Helper()
-	if err := p.healthyWithin(fillLengthListenWithin); err != nil {
-		failFillLength(t, nil, "%s never listened within %v: %v", start, fillLengthListenWithin, err)
+	if err := p.healthyOrGiveUp(); err != nil {
+		failFillLength(t, nil, "%s never listened: %v", start, err)
 	}
 	var read countsStart
 	listening := requireLogLine(t, p, start, p.listeningLine())

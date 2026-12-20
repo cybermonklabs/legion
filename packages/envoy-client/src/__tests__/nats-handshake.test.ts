@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
   recordTimers,
   type TimerOnTheWay,
@@ -11,6 +12,7 @@ import { type ConnectionOptions, connect, Events, type NatsConnection } from "na
 import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
 import { setTransportFactory } from "nats/lib/nats-base-client/transport";
 import { NodeTransport } from "nats/lib/src/node_transport";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { LoggableError } from "../errors";
 import {
   connectNats,
@@ -405,26 +407,36 @@ describe("a NATS dial's bound", () => {
 
   // On the process's own clock, to its end, with nats.js's own timers held: the one timer that can
   // run out is the bound connectNats armed, so the dial waited that whole bound, and the bound's
-  // error ended it. nats.js's own handshake timer was armed with the same timeout.
-  test("a server that never answers fails the dial when the bound armed with NATS_DIAL_TIMEOUT_MS, 10 s, runs out", async () => {
-    const server = fake(() => "silent");
-    holdNats();
-    const record = recordTimed();
-    const dialed = record.mark("dial");
-    const dial = await settled(
-      "the silent dial",
-      outcomeOf(connectNats(connect, options([server.url]), ONCE))
-    );
-    const failed = record.mark("failed");
-    const ran = ranBetween(record.steps, dialed, failed);
-    expect(ran, `the timers that ran out on the way: ${JSON.stringify(ran)}`).toEqual([
-      { delayMs: NATS_DIAL_TIMEOUT_MS, from: expect.stringContaining("/src/nats-connection.ts:") },
-    ]);
-    expect(handshakeTimers(record.steps, dialed, failed)).toEqual([NATS_DIAL_TIMEOUT_MS]);
-    expect(dial.error?.message).toBe(
-      `the NATS dial did not complete within ${NATS_DIAL_TIMEOUT_MS} ms`
-    );
-  });
+  // error ended it. nats.js's own handshake timer was armed with the same timeout. That whole 10 s
+  // is past Bun's 5000 ms default, so the row takes test:main's guard of its own, and a bare
+  // `bun test` of this file holds it too.
+  test(
+    "a server that never answers fails the dial when the bound armed with NATS_DIAL_TIMEOUT_MS, 10 s, runs out",
+    async () => {
+      useRowGuard(TEST_MAIN_GUARD_MS);
+      const server = fake(() => "silent");
+      holdNats();
+      const record = recordTimed();
+      const dialed = record.mark("dial");
+      const dial = await settled(
+        "the silent dial",
+        outcomeOf(connectNats(connect, options([server.url]), ONCE))
+      );
+      const failed = record.mark("failed");
+      const ran = ranBetween(record.steps, dialed, failed);
+      expect(ran, `the timers that ran out on the way: ${JSON.stringify(ran)}`).toEqual([
+        {
+          delayMs: NATS_DIAL_TIMEOUT_MS,
+          from: expect.stringContaining("/src/nats-connection.ts:"),
+        },
+      ]);
+      expect(handshakeTimers(record.steps, dialed, failed)).toEqual([NATS_DIAL_TIMEOUT_MS]);
+      expect(dial.error?.message).toBe(
+        `the NATS dial did not complete within ${NATS_DIAL_TIMEOUT_MS} ms`
+      );
+    },
+    TEST_MAIN_GUARD_MS
+  );
 
   // nats.js's own timers are held, so the bound is ended while nats.js still waits on the first
   // server's half of it.

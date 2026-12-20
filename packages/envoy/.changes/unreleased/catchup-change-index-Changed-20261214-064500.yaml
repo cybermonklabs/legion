@@ -1,0 +1,6 @@
+kind: Changed
+body: |
+  A catch-up replica finds a context change's earlier records by reading only the head records stored since that context's previous search, so each later change no longer reads the whole retained head history.
+time: 2026-12-14T06:45:00Z
+custom:
+  Issue: INFRA-8632

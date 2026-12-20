@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,14 +30,14 @@ type object = map[string]any
 // noCI is the CI store of a test whose events record no CI observation.
 type noCI struct{ t *testing.T }
 
-func (c noCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+func (c noCI) Record(context.Context, contracts.CIObservation) error {
 	c.t.Error("a pull request, review, push or workflow run recorded a CI observation")
-	return cistore.DecisionNew, nil
+	return nil
 }
 
-func (c noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+func (c noCI) RecordSuite(context.Context, contracts.CIObservation) error {
 	c.t.Error("a pull request, review, push or workflow run recorded a CI suite")
-	return cistore.DecisionNew, nil
+	return nil
 }
 
 // The listener publishes each envelope to NATS whole, and the server refuses a message past its max

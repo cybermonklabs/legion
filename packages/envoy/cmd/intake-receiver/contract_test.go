@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,8 +63,17 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				body   string
 				err    error
 			}
-			send := func(request *http.Request) <-chan answer {
-				answered := make(chan answer, 1)
+			// exchange is one request in flight: responded closes at the first byte of the
+			// answer, before its status line and body are read, so a row that holds an
+			// acknowledgement sees an answer begun before it; answered receives the whole answer.
+			type exchange struct {
+				responded <-chan struct{}
+				answered  <-chan answer
+			}
+			send := func(request *http.Request) exchange {
+				responded, answered := make(chan struct{}), make(chan answer, 1)
+				trace := &httptrace.ClientTrace{GotFirstResponseByte: sync.OnceFunc(func() { close(responded) })}
+				request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
 				go func() {
 					response, err := http.DefaultClient.Do(request)
 					if err != nil {
@@ -73,13 +84,13 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 					body, err := io.ReadAll(response.Body)
 					answered <- answer{code: response.StatusCode, header: response.Header, body: string(body), err: err}
 				}()
-				return answered
+				return exchange{responded: responded, answered: answered}
 			}
-			noAnswer := func(answered <-chan answer) {
+			noAnswer := func(sent exchange) {
 				t.Helper()
 				select {
-				case got := <-answered:
-					t.Fatalf("receiver answered before acknowledgement: %+v", got)
+				case <-sent.responded:
+					t.Fatal("receiver began its answer before acknowledgement")
 				case <-time.After(100 * time.Millisecond):
 				}
 			}
@@ -152,18 +163,18 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				// acknowledgements cross, so none can hide a missing wait for this one.
 				held := proxy.WithholdPublishAck(stream, sequence)
 				defer held.Release()
-				answered := send(request)
+				sent := send(request)
 				testwait.Receive(t, row+" acknowledgement held", held.Held())
-				noAnswer(answered)
+				noAnswer(sent)
 				if !deliveryAck {
 					require.Zero(t, stored(), "receipt published before the whole body was acknowledged")
 				} else {
 					require.EqualValues(t, 1, stored())
 					readStored(route, senderID, body)
-					noAnswer(answered)
+					noAnswer(sent)
 				}
 				held.Release()
-				got := testwait.Receive(t, "receiver 2xx after all acknowledgements", answered)
+				got := testwait.Receive(t, "receiver 2xx after all acknowledgements", sent.answered)
 				require.NoError(t, got.err)
 				require.Equal(t, 200, got.code, got.body)
 				readStored(route, senderID, body)
@@ -180,19 +191,19 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 					body, route, senderID = []byte(`{"type":"app_rate_limited","team_id":"TTEST","minute_rate_limited":123}`), delivery.Slack, ""
 					request = intaketest.SlackRequest(t, public+"/webhook/slack", body, time.Now())
 				}
-				answered := send(request)
+				sent := send(request)
 				testwait.Receive(t, "small delivery acknowledgement held", held.Held())
-				noAnswer(answered)
+				noAnswer(sent)
 				require.EqualValues(t, 1, stored())
 				held.Release()
-				got := testwait.Receive(t, "small delivery answered", answered)
+				got := testwait.Receive(t, "small delivery answered", sent.answered)
 				require.NoError(t, got.err)
 				require.Equal(t, 200, got.code, got.body)
 				readStored(route, senderID, body)
 			case "bad signature":
 				request := github("bad", []byte(`{}`))
 				request.Header.Set("X-Hub-Signature-256", "sha256=bad")
-				got := testwait.Receive(t, "bad signature refused", send(request))
+				got := testwait.Receive(t, "bad signature refused", send(request).answered)
 				require.NoError(t, got.err)
 				require.Equal(t, 401, got.code)
 				require.Zero(t, stored())
@@ -210,7 +221,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 					request.Header.Set("X-Slack-Signature", "v0=bad")
 					status = http.StatusUnauthorized
 				}
-				got := testwait.Receive(t, "invalid Slack envelope refused", send(request))
+				got := testwait.Receive(t, "invalid Slack envelope refused", send(request).answered)
 				require.NoError(t, got.err)
 				require.Equal(t, status, got.code)
 				require.Zero(t, stored())
@@ -245,7 +256,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				require.NoError(t, err)
 				old, err := js.GetMsg(bus.IntakeDeliveriesStream, before.State.FirstSeq)
 				require.NoError(t, err)
-				got := testwait.Receive(t, "full store refused", send(github("new", []byte(`{}`))))
+				got := testwait.Receive(t, "full store refused", send(github("new", []byte(`{}`))).answered)
 				require.NoError(t, got.err)
 				require.Equal(t, 503, got.code)
 				process.WaitForOutput(t, `"reason":"full_store"`)
@@ -259,14 +270,14 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				body := bytes.Repeat([]byte("x"), 1024)
 				first := send(github("budget-held", body))
 				testwait.Receive(t, "first body held in store", held.Held())
-				got := testwait.Receive(t, "body budget refused", send(github("budget-full", body)))
+				got := testwait.Receive(t, "body budget refused", send(github("budget-full", body)).answered)
 				require.NoError(t, got.err)
 				require.Equal(t, 503, got.code)
 				require.Equal(t, "1", got.header.Get("Retry-After"))
 				process.WaitForOutput(t, `"reason":"no_room"`)
 				require.EqualValues(t, 1, stored())
 				held.Release()
-				accepted := testwait.Receive(t, "held body answered", first)
+				accepted := testwait.Receive(t, "held body answered", first.answered)
 				require.NoError(t, accepted.err)
 				require.Equal(t, 200, accepted.code)
 			case "slow store":

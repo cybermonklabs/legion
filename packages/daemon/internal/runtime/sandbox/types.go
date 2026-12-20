@@ -199,9 +199,12 @@ type Store interface {
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
-	// in), with the role of its first step: every step of the issue's generation but the owner's,
-	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
-	// project's record, have none.
+	// in), with its own role: the role its stored claim records once that claim exists, else the
+	// role of its first step in the plan in force by task and place, so a plan edit that removes a
+	// claimed agent's first place does not move its App. Every step of the issue's generation counts
+	// but the owner's, whose agent holds no name on the issue. A name that is a role of the runtime
+	// keeps that role's own slot whether or not it is answered here (agentSlots). An issue with no
+	// plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 
@@ -249,9 +252,6 @@ type Options struct {
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
-	// GitHubSessionRESTBudget is every role's hourly REST allowance per agent session, including
-	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
-	GitHubSessionRESTBudget int
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime
@@ -261,12 +261,14 @@ type Options struct {
 	ControllerSlackChannels []string
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the
-	// GitHub App it acts as. The runtime reads a pod's Apps over it (podAppRoles) in its drift
-	// check (movedGhDirs), and the daemon builds the runtime's bundle source over the same map
-	// (internal/daemon's sandboxRuntime, appauth.GitHubBundles). Nil is a deployment that
-	// defines no role.
-	DeploymentApps appauth.DeploymentApps
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
+	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
+	// role the plan in force of an issue defines, which acts as the App of its type there. The
+	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
+	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
+	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
+	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
+	RoleApps appauth.RoleApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim
@@ -421,7 +423,8 @@ type Options struct {
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
-	// each change to its Sandbox or pod triggers (probe_interval_seconds).
+	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
+	// (probe_interval_seconds).
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
 	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
@@ -440,7 +443,9 @@ type Options struct {
 	// token. A launch takes one when the pod's role Secrets are written (writeLauncherSecrets) and
 	// asks it for every launcher role, and the refresher (refreshGitHubCredentials) takes one per
 	// walk and asks it again for each, and rewrites the Secret when the render changed: every
-	// workflow role of an issue pod. Required: configure refuses nil as it refuses a nil Tokens.
+	// workflow role of an issue pod. Each ask names the claim's issue, whose plan can define the
+	// role and then decides its App (appauth.RoleApps.Of). Required: configure refuses nil as it
+	// refuses a nil Tokens.
 	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the Secret holds
@@ -491,6 +496,19 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// RepositoryRenames is the deployment's repository equivalence (`repository_renames`): a
+	// configured pair's two names are one repository, so a launch keeps a pod still in
+	// workspace-init that fills the other name of its own repository (relaunch). The zero value
+	// compares names without case alone.
+	RepositoryRenames ghrepo.Renames
+	// Paused is the project's pause flag: the id of the open pause and true while the project is
+	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
+	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes
+	// none and deletes every cache it made without waiting for the retention, once no issue pod
+	// still sets up from the cache and the cache sends no tar (retirePausedCache), since a paused
+	// project launches no issue pod, the one kind of pod that reads a cache. The first sweep after
+	// the resume makes the cache set's caches again. nil is a daemon whose project is never paused.
+	Paused func() (int64, bool)
 	// GitBaseURL is the deployment's git base URL (`git_base_url`, workspace.GitOrigin's Base), ""
 	// for GitHub, and GitCA the CA bundle git trusts for that base alone (`git_ca_file`, as boot
 	// read it), nil for none. An issue pod's workspace-init and a repository cache's pod are told
@@ -530,7 +548,7 @@ type Options struct {
 	LeakCheckSetting leakguard.Setting
 	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
 	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
-	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// carries the floor kind (Contracts.Below). checkSupervision refuses a runtime without
 	// them.
 	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it
@@ -593,23 +611,20 @@ type PodResources struct {
 	Issue, Controller corev1.ResourceRequirements
 }
 
-// DispatchCredential is the Dispatch credential a launch's role holds, in exactly one of two ways.
+// DispatchCredential is the Dispatch credential a launch's role holds.
 //
-// Bearer is the shared Dispatch bearer (dispatch_token_file): every launch carries it as
-// DISPATCH_TOKEN in its start command's Files, which the launcher writes into the generation's
-// private directory, and its role reads it through DISPATCH_TOKEN_FILE.
-//
-// Broker is dispatch_token_broker: a launch into a pod that carries an exchange identity
-// (launch.trades) carries no Dispatch token at all, and its role is told DISPATCH_TOKEN_BROKER=1,
-// under which its Dispatch client trades that identity at the secrets broker for a token of its
-// own session. It needs AgentSecrets.ExchangeAudience, so every pod a launch builds carries the
-// identity. Transition, given only with Broker, is the shared token
-// dispatch_token_transition_file holds: a launch that keeps a live pod built before the identity
-// carries it as a launch carries Bearer, since a role of such a pod has no identity to trade until
-// its update round replaces the pod; with no Transition such a launch is refused, nothing of the
-// pod touched, and waits for that round (runtime.ErrAwaitingPodRound).
+// Broker is dispatch_token_broker, which every launch of a daemon that writes Dispatch runs under:
+// a launch into a pod that carries an exchange identity (launch.trades) carries no Dispatch token
+// at all, and its role is told DISPATCH_TOKEN_BROKER=1, under which its Dispatch client trades that
+// identity at the secrets broker for a token of its own session. It needs
+// AgentSecrets.ExchangeAudience, so every pod a launch builds carries the identity. Transition,
+// given only with Broker, is the shared token dispatch_token_transition_file holds: a launch that
+// keeps a live pod built before the identity carries it as DISPATCH_TOKEN in its start command's
+// Files, which the launcher writes into the generation's private directory and its role reads
+// through DISPATCH_TOKEN_FILE, since a role of such a pod has no identity to trade until its update
+// round replaces the pod; with no Transition such a launch is refused, nothing of the pod touched,
+// and waits for that round (runtime.ErrAwaitingPodRound).
 type DispatchCredential struct {
-	Bearer     string
 	Broker     bool
 	Transition string
 }
@@ -633,9 +648,8 @@ type DispatchTokens struct {
 // AgentSecrets is the secrets broker the runtime enrolls every pod with: the URL the
 // pod's `agent-secrets` client calls, and the audience and lifetime of the projected token each
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
-// variables, or the shim flags. ExchangeAudience, when set, is the audience of a second projected
-// token every enrolled pod carries, the identity the broker's exchange trades for a broker token
-// (runtime.kubernetes.agent_secrets.exchange_audience); empty, no pod carries one.
+// variables, or the shim flags. ExchangeAudience is the audience of a second projected token
+// every enrolled pod carries. Empty, no pod carries an exchange identity.
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration

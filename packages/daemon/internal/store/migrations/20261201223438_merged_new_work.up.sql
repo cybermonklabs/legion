@@ -32,6 +32,9 @@
 -- delete of the requests and the restore of the two kind checks run only while 20261201223437 is
 -- still applied, and the statement that names the column only where it still exists, so the block
 -- run again, or after the done-by-checks blocks, prints nothing it cannot read.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- the destination release.
 --
 -- begin;
 -- do $$ begin

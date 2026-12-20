@@ -53,10 +53,8 @@ import (
 // With PRODUCTION_RENDER_OUT set, TestProductionRender writes the document to that file. Without
 // it, the test compares the document against testdata/production-render.golden and fails on
 // any byte of difference, printing testify's whole diff of the two and the command that writes the
-// golden again (prodRenderRegenerate), and under Bazel it keeps the document it rendered as
-// production-render.golden among the test's outputs (keepGoldenCandidate).
-// TestProductionRenderSeesAOneInputChange is the instrument's control: one input changed must
-// change the document, and the comparison must report it.
+// golden again (prodRenderRegenerate). TestProductionRenderSeesAOneInputChange is the instrument's
+// control: one input changed must change the document, and the comparison must report it.
 // TestProductionRenderHarnessMatchesPulumitest holds the construct path the document takes to
 // pulumitest.Construct's, which cannot serve the PriorityClass reads production's shapes make.
 
@@ -863,8 +861,7 @@ func prodRenderKey(t *testing.T, v any) string {
 
 // TestProductionRender renders production's calls twice in one process, requires the two
 // documents to be the same bytes, and then writes the document to PRODUCTION_RENDER_OUT or, with
-// that unset, requires it to be testdata/production-render.golden byte for byte, keeping the
-// document among the test's outputs when it is not.
+// that unset, requires it to be testdata/production-render.golden byte for byte.
 func TestProductionRender(t *testing.T) {
 	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
@@ -878,7 +875,6 @@ func TestProductionRender(t *testing.T) {
 	want, err := os.ReadFile(golden)
 	require.NoError(t, err, "read the golden; run %s from packages/envoy/infra to write it", prodRenderRegenerate)
 	if !prodRenderCompare(t, golden, want, got) {
-		keepGoldenCandidate(t, prodRenderGolden, bytes.NewReader(got))
 		t.FailNow()
 	}
 }

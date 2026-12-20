@@ -104,7 +104,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
 					t.Fatalf("UNKNOWN: edgeWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}
-				m.acknowledgeWithheld(payloadSession, msg, verdict.reason)
+				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict.reason)
 
 				requireWithheldLine(t, logs.String(), "edge listener withheld a frame from a session", own, tc.reason)
 				if got := withheldCount(t, met, tc.reason); got != 1 {
@@ -136,8 +136,8 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				socket.forward(1, frame(tc.data))
 
 				requireWithheldLine(t, logs.String(), "listener: the relay socket withheld a frame from its session", own, tc.reason)
-				if line := edgeLogLines(logs.String(), "INFO", "listener: the relay socket withheld a frame from its session"); len(line) == 1 && line[0]["answer"] != bus.RelayReplyDone {
-					t.Errorf("the socket answered %v, want %s: a withheld frame is acknowledged undelivered", line[0]["answer"], bus.RelayReplyDone)
+				if line := edgeLogLines(logs.String(), "INFO", "listener: the relay socket withheld a frame from its session"); len(line) == 1 && line[0]["answer"] != relayReplyDone {
+					t.Errorf("the socket answered %v, want %s: a withheld frame is acknowledged undelivered", line[0]["answer"], relayReplyDone)
 				}
 				if got := withheldCount(t, met, tc.reason); got != 1 {
 					t.Errorf(`envoy_edge_github_withheld_total{reason=%q} = %d, want 1`, tc.reason, got)

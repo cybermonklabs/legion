@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,10 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // movingWorkflow is the workflow a route's fact reaches, with move committed first: a fact that
@@ -93,7 +97,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil)
+				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 			moving := &movingWorkflow{engine: engine}
 			h := freshSessionHarness(t, moving)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
@@ -123,16 +127,42 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			if c := m.Claim(); c.State != supervise.StateSuspended || c.Session != "ses_keyed" {
 				t.Fatalf("key a's claim is %s recording %q, want it suspended on its session: the case's premise", c.State, c.Session)
 			}
-			moved := record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: later, StepTask: "a", StepPlace: 3, Entry: 3}
+			move := func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				runs, err := records.OpenRuns(ctx, tx, []string{"LEGION-209"})
+				if err != nil {
+					return err
+				}
+				run, found := recordtest.RunOfRole(runs, "LEGION-209", claim.RoleTester)
+				if !found {
+					return fmt.Errorf("the tester of LEGION-209 has no open run to replace")
+				}
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+				at, place := time.Now().UTC(), run.Ref.Place()
+				if _, err := records.StartRun(ctx, tx, run.Ref.Task(), place.TaskPlace(), record.RunStart{
+					Claim: later, StartedAt: at, Entry: record.RunEntry{Entry: 3},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+							Task: place.Task, Step: place.Place, Kind: place.Kind, Role: string(claim.RoleTester),
+							Agent: string(later), Generation: ref.Generation(), StartedAt: &at}
+					},
+				}); err != nil {
+					return err
+				}
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: later,
+					StepTask: place.Task, StepPlace: place.Place})
+			}
 			switch tc.at {
 			case "act":
 				h.supervisor.beforeMachine = func() {
-					if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPhase(ctx, tx, moved) }); err != nil {
+					if err := store.Transact(ctx, h.store.Pool(), move); err != nil {
 						t.Errorf("move the tester's step: %v", err)
 					}
 				}
 			case "fact":
-				moving.move = func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPhase(ctx, tx, moved) }
+				moving.move = move
 			}
 
 			recorder := h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
@@ -210,7 +240,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil)
+				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 			h := freshSessionHarness(t, engine)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 			if err != nil {

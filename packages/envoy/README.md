@@ -57,6 +57,11 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
 
+- `github-app-kms`: stores an App id and the full name of the Cloud KMS key version that holds the App's private key, and no key;
+  releases installation tokens as `github-app` does, each App JSON Web Token signed by Cloud KMS, and no App JSON Web Token itself.
+  `BROKER_KMS_APP_SECRETS` binds each such secret, by name, to its one key version (whitespace-separated `<SECRET NAME>=<key version>` entries), and the binding, not the value, chooses what Cloud KMS signs: a secret it binds to no version, or to another, is refused and signs nothing (`class=binding`).
+  The broker's Google identity needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` for each binding check to log the key version's public-key fingerprint, in the form the App's settings page lists its keys in.
+
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
@@ -111,6 +116,38 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `docs` — architecture, constraints, external repo touchpoints
 
+## Signed GitHub authority events
+
+With `ENVOY_WEBHOOKS=github`, the listener verifies the signature at `/webhook/github` before it normalizes a delivery.
+Repository events use `notifications.github.<owner>.<repo>.repository`.
+The supported actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+Their flat string payload carries the numeric `repository_id`, current `repo`, `kind`, `action` and optional `installation_id`.
+
+The listener also publishes these repository-less events:
+
+| Event and action | Subject |
+| --- | --- |
+| `installation.deleted` and `installation.suspend` | `notifications.github.unknown.unknown.installation` |
+| `installation_repositories.removed` | `notifications.github.unknown.unknown.installation_repositories` |
+| `github_app_authorization.revoked` | `notifications.github.unknown.unknown.github_app_authorization` |
+
+Installation payloads carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
+A list longer than 2,048 characters becomes `repositories_truncated: "true"`.
+The listener logs that case, and Dispatch invalidates every repository instead of losing part of the list.
+A suspension with no listed repositories changes no repository authority.
+Authorization payloads carry the sender's numeric `github_user_id`.
+Each envelope keeps the existing GitHub delivery id and deduplication key.
+Unknown delivery fields remain readable, and unsupported actions publish nothing.
+
+Dispatch applies these events through its existing JetStream intake.
+The transaction records delivery deduplication and ends authority before acknowledgement.
+A failed transaction is retried, not acknowledged.
+The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
+No new table or migration is required.
+The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
+The browser event is `github_repository.invalidated`.
+
+
 ## Development
 
 Run the Go commands from `packages/envoy`:
@@ -121,11 +158,24 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
+dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
 package deadline").
+
+The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
+`go vet ./...` runs none of them, so the last line builds the tool and vets the module with
+it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
+files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
+file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
+vet with `GOOS=linux` as the Bazel test
+`//packages/envoy:code_rules_vet`, once for each tag set that
+`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
+that linux builds under some tags. It starts from an empty `GOCACHE` under its own
+`TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
+root).
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -134,14 +184,14 @@ vet `infra/` too (`infra/README.md`, "Changing the module").
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 `BROKER_TEST_DATABASE_URL` (the secrets broker). Without them most of those tests skip, and
 `go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres and
-prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) fails a run on any
-skip.
+prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's
+`go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
 `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
-(`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
-the repository root show how CI runs each.
+(`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show
+how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
@@ -177,7 +227,8 @@ entry. With the variable unset, each call generates its own.
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
-`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
+CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0ba29150f1a6`, at
+`MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
@@ -188,9 +239,10 @@ Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
 They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
 Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+A commit beside a parent the branch already holds brings no `base` commit in: both rules accept it only where it records the tree of its other parent, so it hides no edit.
 `forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
-`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
-Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+`base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
+Both rules reject ordinary commits and merges of three or more parents.
 
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
 For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
@@ -236,7 +288,8 @@ no authentication of its own, so its deployment admits Dispatch's pods alone.
 | `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
+`docker/merge-window.Dockerfile`. CI builds that file too, in its image target
+`//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
@@ -267,9 +320,12 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 - **Behind Google's load balancer**: the edge is reached through Google's global external Application Load Balancer, so every request comes from one of its proxies, in `35.191.0.0/16` or `130.211.0.0/22`, or `2600:2d00:1:1::/64` over IPv6 (Google's "GFE proxy ranges").
   That holds for container-native backends (zonal NEGs), which the edge's route uses: behind instance-group backends kube-proxy rewrites the source to a node's address, and every request would be keyed on the node.
-  From those ranges the edge reads its caller's address from the second-to-last entry of the one `X-Forwarded-For` line the balancer writes, and keys the broker token's introspection bucket on it (a burst of 20, then five a second, per address and process: `ciphertoken.DefaultAddressLimit`); an IPv6 caller is keyed by its `/64`.
-  A request from those ranges with no `X-Forwarded-For`, more than one line, a line of one entry, or an entry there that is no IP address gets `400` before the broker is asked anything, logged as `listener: edge request without the address Google's load balancer forwards`.
-  A request from any other address is keyed on its connection, as on every other listener, and its `X-Forwarded-For` chooses nothing (`edgeCallerAddress`, `cmd/listener/edge_forwarded.go`).
+  From those ranges the edge reads its caller's address from the second-to-last entry of the one `X-Forwarded-For` line the balancer writes, keys the broker token's introspection bucket on it (a burst of 20, then five a second, per address and process: `ciphertoken.DefaultAddressLimit`), and names it as the caller record's `peer`; an IPv6 caller is keyed by its `/64`.
+  This holds for every listener, the edge or not, from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, such as an internal Application Load Balancer's proxy-only subnet (`deploy/README.md`).
+  A listener serves a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES` on a verified broker token alone, since every machine that reaches the proxy reaches the listener through it: one with no credential, the shared `ENVOY_API_TOKEN` bearer, an identity token, or a broker token that does not verify gets `401`, is counted in `envoy_listener_proxy_refusals_total{path}` and is logged as `listener: request through a trusted proxy without a broker token` with its forwarded `caller`, the class of what it `presented` (`none`, `bearer`, `dpop` or `other`, never a byte of the header) and the `reason` (`no_broker_token`, or the broker token's own class, such as `not_active`) (`recordProxyRefusal`). A check the listener could not finish (a broker that did not answer, a rate limit) keeps its own `503` or `429` and is not counted. A peer outside the ranges is served as before.
+  A request from those ranges with no `X-Forwarded-For`, more than one line, a line of one entry, or an entry there that is no IP address gets `400` before the broker is asked anything, logged as `listener: request from a forwarding proxy without the address it forwards`; its caller record names the connection.
+  Every entry left of the second-to-last is the client's own text and chooses nothing.
+  A request from any other address is keyed on its connection, as on every other listener, and its `X-Forwarded-For` chooses nothing (`forwardedCallerAddress`, `cmd/listener/edge_forwarded.go`).
   The `400` body is the listener's plain error (`listenerwire.APIError`), since no project rule refused the request.
   That trust rests on the deployment, not on the code: only Google's Application Load Balancer may front the edge port. Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
   Keying an IPv6 caller by its `/64` hands one host that holds a `/48` 65,536 buckets (read from the code, not measured); a `/56` or `/48` key, or one ceiling shared by every bucket, would bound that.
@@ -277,12 +333,14 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 - **Health**: every listener serves `GET /readyz`, which answers whether /v1 can serve; the edge's load balancer health check reads it, and the deployment's health-check policy for the edge names the path.
   It answers `503 {"status":"starting"}` until the /v1 gate opens, `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer after that, the same check that turns `/healthz` `503` (`busAnswers`), and `200 {"status":"serving"}` otherwise, again as soon as the bus answers. It takes no credential and reads no store (`readyzHandler`).
   So the load balancer's check drops a replica whose bus is cut, whose `/v1` answers bus-unavailable `503`s, and takes it back when the bus returns. The pod's readiness does not do that: GKE's standalone NEGs keep a NOT-READY endpoint, since ingress-gce's `EndpointsDataFromEndpointSlices` drops only terminating endpoints and records Ready without reading it (`pkg/neg/types/types.go:394-417` at `ba5195c`), and `toZoneNetworkEndpointMap` adds every address with no Ready check (`pkg/neg/syncers/utils.go:254`).
-  `/healthz` is unchanged for its other callers: in the fixed naming mode it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, and so does the fresh mode once its selection state admits calls; a fresh start whose bucket is missing, whose sentinel is absent, malformed or of another family, or whose cutover is not done answers `503 {"status":"not_ready"}` instead (`healthzHandler`, `startingSelectionHealth`; `/healthz` under the consumer names below).
+  `/healthz` is unchanged for its other callers: while the start waits for a required copied bucket it answers `503 {"status":"waiting"}` naming the bucket in `missing_buckets` (`waitingForBuckets`); otherwise, in the fixed naming mode it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, and so does the fresh mode once its selection state admits calls; a fresh start whose bucket is missing, whose sentinel is absent, malformed or of another family, or whose cutover is not done answers `503 {"status":"not_ready"}` instead (`healthzHandler`, `startingSelectionHealth`; `/healthz` under the consumer names below).
   So a balancer that read it would send requests to a starting pod whose `/v1` answers them `503`.
 
 - **A `503` and the balancer's retry**: Google's balancer sends a request that carries no body once more after a `502`, `503` or `504`, with the same headers, its DPoP proof among them, and a proof is good for one request.
   So the listener answers every `503` it can before it checks or records the proof: the closed `/v1` gate answers before any credential is read (`startingGate.ahead`, `v1API`), on every listener, and a broker or a spent-proof store that did not answer ends the check before the proof is recorded.
-  On the edge alone, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
+  The proof's create waits at most the listener's route budget, 3.5 s (`spentProofCreateBound`): a create the bucket does not answer by then is that `503`, `Retry-After: 1`, `this access token could not be checked; try again in a minute`, logged as `listener: broker token rejected` with the reason `check_failed`, and the client sends the request again with a fresh proof.
+  The bucket handle alone would wait 10 s, past the 5 s the client gives each attempt; with the bound the listener answers inside that attempt wherever the broker's introspection, which runs first under a 5 s bound of its own, answered in the 1.5 s the attempt has left.
+  On the edge, and on any listener for a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
   The balancer's retry is then served, and a proof presented again after a request it served is still refused as a replay.
   A `503` says the listener cannot tell whether it acted, and the body-less routes are idempotent, so the retry has the outcome the client's own retry with a fresh proof would have.
   A proof signs the method, the path and the token, and not the query, the body or any other header.
@@ -293,13 +351,13 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
   - a spent-proof store that did not answer while its write of the proof landed;
   - a release whose delete did not reach the bucket in its second (`proofReleaseBudget`), which a bus that did not answer the route makes likely, logged as `listener: a 503 could not give its request's DPoP proof back`;
   - a `502` or `504` the balancer wrote itself after the proof was recorded: a connection that ended before an answer (a killed pod, a handler that panicked, a shutdown that ended with the request in flight), or a request past the backend timeout;
-  - a retry whose create meets the release's delete marker while its read of the key from the stream's leader gets no answer: the create cannot tell the marker from a live record, so it reports the key held (`nats.ErrKeyExists`, `bus`'s `streamMessageReads.Create`) and the retry reads as a replay, failing closed.
+  - a retry whose create meets the release's delete marker while its read of the key from the stream's leader gets no answer: the create cannot tell the marker from a live record, so it reports the key held (`nats.ErrKeyExists`, `bus`'s `createFromLeader`) and the retry reads as a replay, failing closed.
 
-  The retry's create reads the delete marker from the stream's leader, since the edge's bucket handles read with stream message gets (`bus.WithStreamMessageReads`), so `ENVOY_NATS_REPLICAS` changes none of this.
+  The retry's create reads the delete marker from the stream's leader, never from a copy of the bucket that has not applied the release, so `ENVOY_NATS_REPLICAS` changes none of this: the edge's bucket handles read with stream message gets (`bus.WithStreamMessageReads`), and a listener with `ENVOY_TRUSTED_PROXY_RANGES` set reads its spent-proof bucket that way (`spentProofHandle`, `bus.KeyValue.ReadingFromLeader`).
 
   The relay socket's client reads an upgrade refused `401` as a refused token and opens the socket again after a second with a fresh token and a fresh proof.
   A plain `/v1` call gets the generic `401` body every refused credential gets, which names nothing, and the client sends no request again on a `401`; the listener logs it as `listener: broker token rejected` with the reason `proof_invalid`, the class a replay is logged under.
-  Every other listener gives no proof back, since no such balancer stands in front of it.
+  A request from a peer that reaches the listener directly gets no proof back, since no such balancer stands in front of it.
 
 - **Topics**: a registration follows only the session's own agent subject, the topics of the token's projects, and the GitHub topics of one repository each that the repository answer of those projects names.
   The `403` of a refused registration lists each refused topic, with the reason `repository_not_in_project` when each is a GitHub topic and `topic_not_in_project` otherwise, and nothing of the registration is stored (`edgeTopicHold`).
@@ -361,7 +419,7 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
   A message on the session's own agent subject that carries a role - a role-lane forward, whose topic names the lane, or a role-marked send, whose role mark names the role - passes only for the project its role's claim works for, judged by the role and not by the subject it is stored on, so a forged role claim cannot deliver another project's role message and a kept or taken copy of the session's own project's role still reaches it; the role is read as the session relay reads it (`readRoleFrame`), by the exact `topic` key, as the plugins read it, and the exact `role` key, so a field `encoding/json` refuses does not hide it.
   A role mark counts only where a role message's topic is (`roleFrameVerdict`, `roleMarkOnAgentSubject`): on a role lane, or on an agent subject in the old form or in the new form under one of the token's projects; the edge checks the topic's form alone, since it cannot tell which session held a role before. A role-marked frame whose topic is another project's event, a GitHub event, another project's or the wildcard project's agent subject, or no topic is judged by its topic as a frame with no role mark, since the plugin shows it by that topic; on the session's own agent subject a role mark of a project the token does not list is withheld on any topic, a lane forward of the token's project's lane among them.
   Any other message there, one whose role that read cannot tell among them, is judged by the topic its envelope names, a send or a dead letter to the session passing.
-  The rule reads each field of a frame it judges by - the topic, the role mark, the `source`, a GitHub event's payload and the payload's `repo`, and a Dispatch payload's `event`, `delivery`, `project` and `issue_key` - by its exact key, past one leading byte order mark and at any depth, as the session's plugin reads the frame (`exactFrameField`, `exactFramePayload`, through `topLevelJSONFields`, the one reader of a frame's top-level fields, which the relay's `readRoleFrame` reads through too), and withholds a frame that names such a field under more than one key or under a key that differs from the field's name only in case (`"Topic"`, `"TOPIC"`), on which readers disagree, a role message among them. It also withholds a frame with a top-level `"__proto__"` key, however escaped: the plugin's envelope read copies that key onto the envelope as its prototype and reads the fields the frame lacks through it. A frame on an agent subject that `encoding/json` does not read (`json.Valid`) and that is no role message whose topic is a role lane or an agent subject is withheld, and a GitHub event whose envelope or payload it does not read names no repository, as before; on any other subject such a frame is judged by the topic the rule reads, or by its subject when it names none.
+  The rule reads each field of a frame it judges by - the topic, the role mark, the `source`, a GitHub event's payload and the payload's `repo`, and a Dispatch payload's `event`, `delivery`, `project` and `issue_key` - by its exact key, past one leading byte order mark and at any depth, as the session's plugin reads the frame (`githubevent.ExactField`, `githubevent.ExactPayload`, through `githubevent.TopLevelFields`, the one reader of a frame's top-level fields, which the relay's `readRoleFrame` reads through too), and withholds a frame that names such a field under more than one key or under a key that differs from the field's name only in case (`"Topic"`, `"TOPIC"`), on which readers disagree, a role message among them. It also withholds a frame with a top-level `"__proto__"` key, however escaped: the plugin's envelope read copies that key onto the envelope as its prototype and reads the fields the frame lacks through it. A frame on an agent subject that `encoding/json` does not read (`json.Valid`) and that is no role message whose topic is a role lane or an agent subject is withheld, and a GitHub event whose envelope or payload it does not read names no repository, as before; on any other subject such a frame is judged by the topic the rule reads, or by its subject when it names none.
   A Dispatch frame (an envelope whose `source` is `dispatch`) is withheld on every branch unless its payload is an event the session's plugin shows, of a project the token lists (`dispatchFrameWithheld`, `dispatchEventProject`): Dispatch sends an issue's event to a session by the session's name - an owner route, a claim, a primary document's or an author's route, a follow, the previous claimant, a mention, a targeted message, a role forward - on the session's own agent subject or the role's lane, under a topic that names no project. The plugin's `renderInbound` reads every Dispatch payload with one function, `readDispatchPayload` (`packages/contracts`), and the edge judges a payload only when it has the shape that function reads an event by (`contracts.DispatchPayloadIsEvent`, over the JSON Schema `bun run gen:go` renders from the same zod schemas, `schemas/dispatch-frame.schema.json`); a targeted frame must hold `event` and `delivery` and nothing else, so no field beside the event the plugin shows decides the frame, and the plugin shows nothing of a Dispatch payload it reads no event of. The project is the event's `project`, or, where Dispatch leaves that empty (a mention's and a targeted message's event), the project its `issue_key` names; both named must agree. A person's message to the session in its own conversation, which names no project, passes on the session's own agent subject when it is that and nothing else (`dispatchDirectMessage`: a `message.created` event of no issue, document or project, whose message is aimed at this session, in this session's thread, with a delivery line of an attempt and a mode alone). Any other frame the edge cannot place in one project - no payload, a payload the plugin reads as no event, an event naming neither, two that disagree - is withheld under `reason="dispatch_project_unread"` and logged with its subject, never its content; a comment mention's event names its project on every send, the first and every re-send. A listener that is no edge one hands every Dispatch frame on as before.
   Every frame withheld this way is acknowledged undelivered and counted in `envoy_edge_github_withheld_total` under `reason="project_not_held"`, a frame with a repeated or case-variant key under `reason="ambiguous_key"`, a frame with a `"__proto__"` key under `reason="prototype_key"`, and a Dispatch frame the edge cannot place in a project under `reason="dispatch_project_unread"`.
   A relay replica that admitted no registration or role claim of the session since it started relays it nothing until the session registers or claims a role through it again, at its next heartbeat, and its messages wait in its consumer.
@@ -389,7 +447,7 @@ A role message on a lane in the form that names a project, for a Legion role of 
 or held by the caller's `previous_session_id`.
 It accepts `if_holder_session_id` when that value matches `session_id` after whitespace is trimmed.
 It cannot be combined with `if_claim_revision`.
-A third holder is refused with status 409 and, where the caller may see it, the holder's session ID.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 The listener does not authenticate the caller-named predecessor against the worker's registration.
 The worker keeps that predecessor fixed across retries. The condition prevents an accidental
 takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.
@@ -413,7 +471,7 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
 - **Frames**: text frames of JSON. The listener sends a frame of more than 4 KiB as one text message in fragments of 4 KiB (`relaySocketWriteFragment`), which a WebSocket client joins again.
   `{"op":"sub","sid":<int>,"subject":<s>}` subscribes the session's own relay subject (`bus.DeliverSubject`) on the sockets' own NATS connection; any other subject gets `{"op":"err","sid":<int>,"code":"subject_not_granted"}`, and a second `sub` gets `subscription_limit`, since a socket has one subject to subscribe.
   `{"op":"unsub","sid":<int>}` ends a subscription.
-  `{"op":"pub","subject":<s>,"data":<base64>}` publishes a receipt, whose subject must be the `reply` of a frame the socket forwarded in the last 10 minutes and whose data one of the relay's reply words (`received`, `progress`, `done`, `nak`), else `publish_not_granted`.
+  `{"op":"pub","subject":<s>,"data":<base64>}` publishes a receipt, whose subject must be the `reply` of a frame the socket forwarded in the last 10 minutes and whose data one of the relay's reply words (`received`, `progress`, `done`, `nak`), a refusal's class the relay parses (`refused:<class>`, one of `busy`, `switch`, `shutdown`, `claim_release`, `startup_deferral` or `other`, sent before a `nak`) or a refusal summary the relay parses (`refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`, at most 128 bytes), else `publish_not_granted`.
   The server's `{"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>}` is one relay frame; `headers` is always present, each name to every one of its values in order.
   A frame the socket cannot read gets `{"op":"err","code":"bad_frame"}` and a close `1008`; a frame over 1 MiB closes the socket `1009`, and a binary frame `1003 text_frames_only`.
 
@@ -465,7 +523,7 @@ Evidence remains in `packages/envoy/out/e2e/` after the run:
 The OS chooses the NATS and listener ports, and the run builds each URL from the port its own process reports.
 `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly: it is used as given, and one already in use fails the run with `address already in use`.
 The session opens no port of its own.
-CI runs the driver as the `envoy-e2e-local` job of `.github/workflows/ci.yaml`.
+CI runs the driver as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
 
 ## The listener's session consumers
 

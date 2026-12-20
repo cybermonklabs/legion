@@ -1,170 +1,156 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy`:
-Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
-`AGENTS.md` says how to work in it, and `docs/architecture.md` describes the transport, the listener's API and each session's state.
+The Go module `github.com/sjawhar/envoy` holds three of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server and the secrets broker.
+Agent sessions reach the first two through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
+`AGENTS.md` says how to work here, `docs/architecture.md` describes the transport and the listener's API, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
-## Principles
+## Parts
 
-- Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
-  Envoy carries events and messages between agent sessions through the listener's delivery and role routing.
+The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
 
-- Deliver to a session of a cohort that has not moved to the native path only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
-  The session reads its inbox and followed topics through that consumer, regardless of the sender.
-  Deliver to a session of a moved cohort only through the native path: fan-out's mailbox copies in `ENVOY_MAILBOXES`, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
-  JetStream delivery is at-least-once, and events can arrive out of order across topics.
+- The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
+  Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
+  WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
+  `internal/rolenotice` builds the dead letter Envoy sends the session that published a role message Envoy dropped, with its summary and its text, under the listener's own identity (`ListenerDeadLetter`) or under a role service's complete notice id, `role-expired:<publication id>:<nonce>` (`ServiceDeadLetter`).
 
-- A role claim belongs to a session, not its process.
-  The listener forwards a role message only to the role's current holder, never to role-topic subscribers, and drops an echo whose source session is that holder (`cmd/listener/api.go`, `cmd/listener/confirmed.go`).
+- The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
+  `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
+  It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
+  Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
-## Components
-
-- `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch,routing}`:
-  the per-machine listener, its webhooks, its `/v1` API and each session's delivery; `deploy/README.md` has its settings and operations.
-
-- `cmd/dispatch` with `internal/dispatch`: the Dispatch server, on Postgres with pgvector; `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` describe it.
-
-- `cmd/cipherd` and `internal/cipher`: the secrets broker, with its clients `cmd/cipher` and `cmd/cipher-helper`;
-  `cmd/cipherd/README.md`, `cmd/cipher/README.md` and `docs/site/src/content/docs/broker/` at the repository root describe them.
-  `cmd/cipher` builds `agent-secrets`, which requests a broker grant and execs one command with the secrets in that command's environment, never in the calling shell's environment.
-  For a secret behind the broker's airlock, the command gets a placeholder instead of the real credential.
-  The default placeholder prefix is `agent-secrets-placeholder-` (`internal/cipher/placeholder`).
-  `cmd/cipher/airlock.go` sets the command's `HTTPS_PROXY` and proxy trust.
-  `internal/cipher/proxy` inserts the real credential only into requests its rules allow.
-
-- `cmd/intake-receiver` and `internal/intake/{receiver,delivery,bodies,stores}`:
-  the standalone public webhook receiver, its stored-receipt contract and provisioned-store checks.
-  `cmd/intake-receiver/README.md` documents its closed settings table, metrics and lifecycle.
-  `delivery` owns the validated receipt identity, route-aware token grammar and receipt codec; `bodies` owns whole-body puts and two-purge deletes.
-  `stores` declares the two stores and two provisioned route durables and checks them without topology writes.
-  The receiver links Envoy's NATS dial and credential packages, the shared `listenerwire.Health`, signature verification, metrics and redaction, and no broker implementation, CI store, Dispatch package or GitHub client.
-  Its image contains only `envoy-intake-receiver` with its runtime and license files, and exposes webhook ingress and a separate metrics and health port, with no administrative API.
+- The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
 - `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
 
+- `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
+  It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
+
+- `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
+  The edge relay, fan-out and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.
+
 - `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, today's rate, scope and refunds with a burst of at most 2,000, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; a reservation lends a message to an open entry, which counts toward the burst until it is settled or one refill time old, when it is settled as charged; each entry holds its reservation key's digest and the instance a settle names, and lives one refill time, within which a duplicate reuses it; each write gives the record a TTL of two refill times, so a sender's record leaves once it would read as a full budget; catch-up's reserve and settle endpoints serve it.
 
-- `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
-  `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
-  `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, presence, positions and transfer keys), which import the standard library alone;
-  `presence` writes and reads presence records, and `positions` writes session positions, on NATS: each write publishes to its key's subject on a NATS connection and reads the publish acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+- `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery.
+  `listenerwire/native` holds native subjects, context ids, records, digests, frames, receipt answers, presence, positions and transfer keys.
+  It imports only the standard library, so the daemon, Dispatch, client libraries and Envoy services share contracts without linking each other.
+  `presence` writes and reads presence records, and `positions` writes session positions, on NATS.
+  Both publish to the record's key subject and wait for the publish acknowledgement, so sessions without JetStream access use the same write path.
 
-- `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
-  Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
-  A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
+### The Dispatch server
 
-- `cmd/natstail` prints the envelopes on a NATS subject;
-  `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
-  `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
+- `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
 
-- `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the Envoy image and `docker/merge-window.Dockerfile` the merge window's conflict worker; `infra/` is a Go module of its own, with its own guide.
+- Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
+  The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
+  A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
 
-- `cmd/mcp` and `internal/mcpbridge` turn a configured MCP server's resource notifications into Envoy envelopes.
-  WhatsApp delivery needs a configured `whatsapp` MCP server as that source, rather than a WhatsApp-specific listener webhook.
+- A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
-## The Dispatch server
+- A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
+  A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
-- `cmd/dispatch` builds `envoy-dispatch`: the Dispatch API, document rooms, sign-in and the GitHub read proxy.
-  It also serves the web app's build, `packages/dispatch/web/dist`, whose own architecture is `packages/dispatch/ARCHITECTURE.md`.
+- Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
-- Dispatch produces the `merge-window` check through `internal/dispatch/mergewindow`, not through the Legion daemon.
-  `cmd/dispatch` starts `delivery.WindowReconcile.Run` and `mergewindow.Run` for configured `DISPATCH_MERGE_WINDOW_REPOS` with the GitHub App's private key.
-
-- `cmd/dispatch` is the server's composition root: it reads its boot configuration from the environment and assembles the server.
-
-- `internal/dispatch/routes` is the router: it mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the web app's files.
-
-- A setting is a row declared through `declareSettingGroup` in its `cmd/dispatch/settings_<feature>.go` file, never an `os.Getenv`.
-
-- A route is a file of its own in `internal/dispatch/api`, named by `internal/dispatch/routefile`.
-  A `/api/v1` file holds one `declareRoute(routeDecl{...})`; a `/api/v2` file holds one `declareRow` of a `routeRow` (`internal/dispatch/api/routes_table.go`).
-  New routes use `/api/v2` row files, `route_api_v2_<path>+<method>.go`, except test hooks.
-
-- Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
-  So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
+- Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
+  Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
-- `internal/dispatch/text` is a leaf: it imports no other package of the server.
+- Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
+  A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since a pull request's run tests nothing from then, and the newest ci-ok run from before then still decides a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`; the CI record keeps that run for the check states settler, `cistore.Check.BeforeCIOKEnd`).
+  A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
+  Dispatch records GitHub's commit statuses, which the listener drops since they name no pull request; a commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
-- An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
+- Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
-- Dispatch delivers a comment's role mention to its holder and retries undelivered mentions (`internal/dispatch/api/comment_delivery.go`).
-  Senders need no separate liveness check or relay through the controller.
+- An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
-- A check carrying `ci_check` is proved by CI, not by an agent's result; Dispatch refuses such a result with `CHECK_PROVED_BY_CI` (`internal/dispatch/api/results.go`).
+- Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
+  Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
+  Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
+  The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
 
-## The infrastructure module
+### The infrastructure module
 
-- `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register, `routes` records a clustered hub's pods and checks its routes over its route authorization's rollout).
+- `infra/` is the Go module `github.com/sjawhar/envoy/infra`, released on its own: the Pulumi plugin whose components deploy Envoy, and the `envoy-infra` command.
 
-- The root `go.work` binds this module with `packages/daemon`, `packages/envoy` and `tools`.
-  Go and Bazel resolve one version of each dependency across those four modules; there is no nested workspace.
+- Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
-- It imports packages of this module, `internal/bus` and `internal/contracts` among them, but builds apart from it.
+- Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 
-- Each Envoy package that `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
+## Invariants
 
-- A NATS subject Envoy sends gets an exported name in its owning package, such as `internal/bus`, `internal/contracts` or `legiontasks`.
-  `natsgrant` builds permission sets from those names, and `infra/core` wraps them, so a client and its grant share one spelling.
+- The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
+  Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
-- `infra/AGENTS.md`, "Writing a component", says how a component resolves its inputs, refuses an input and registers its resources.
+- A session of a cohort that has not moved to the native path reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
+  A session of a moved cohort reads only through the native path: fan-out's mailbox copies in `ENVOY_MAILBOXES`, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
+  Delivery is at least once, and topics are not ordered against each other.
 
-## Dependency rules
+- A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
+  A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
+  Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
+  An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
-- The envelope, the shared constants, the Dispatch tool specs and the typed-block schema come from `packages/contracts`: `packages/contracts/scripts/gen-go.ts` writes the `*generated.go` files of `listenerwire`, `internal/contracts` and `internal/dispatch/pmdoc`.
+- A session's state comes from its last registration alone.
+  An `unresponsive` session keeps its claims, and messages wait for it.
 
-- A topic is compared only through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
+- The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
-- The Legion daemon (`packages/daemon`) is a Go module of its own, and Go's internal rule bars it from `internal/`.
-  A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports the token client of `internal/cipherclient` for that reason alone.
+- A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
+
+- A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+
+- The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
+
+- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+
+- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` and `listenerwire/native` alone, so it links no NATS.
+  It bounds every letter's encoded body (`MaxBody`, at most `Ceiling` for a sender a session can hold) and is the one decoder of a sender notice, so a reader takes the bound from it and keeps no copy of the rule.
+  `cmd/listener` and `cmd/role-notice-probe` import it, and a role service, which this module does not hold yet, is to import it too, rather than `cmd/listener`, and render no letter of its own.
+  Nothing imports `cmd/role-notice-probe`.
+
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers) and imports the standard library alone.
+  `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
+
+- Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
+  A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
+  Work that writes no context record, such as the queue's pull, frames and admission's readings, stays on the reconnecting storage client.
+
+- Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
+  CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
+  `internal/dispatch/text` is a leaf: it imports no other package of the server.
+
+## Decisions
+
+- Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
+
+- `agent-secrets` runs one command with the secrets in its environment, never the shell's.
+  For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
+
+## Build and deploy
+
+- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+  `cmd/role-notice-probe` stores the dead letters `internal/rolenotice` builds from controlled facts, for the role proof's notice-meaning capture alone (`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or installation carries it.
+
+- `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+
+- A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
+
+## Where to start
+
+- `docs/architecture.md`, then `cmd/listener/main.go`.
+
+- `cmd/dispatch/main.go` and `internal/dispatch/api/routes_table.go`.
+
+- `infra/README.md`.
 
 ## Component notes
 
-The notes in `.dispatch/architecture/` at the repository root that describe this module's packages:
+The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `.dispatch/architecture/envoy.md`: Envoy, with the packages no child note claims.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
 
-- `.dispatch/architecture/envoy-listener.md`: the Envoy listener.
-
-- `.dispatch/architecture/mcp-bridge.md`: the generic MCP ingestion bridge.
-
-- `.dispatch/architecture/contracts.md`: the contracts, whose Go package is `internal/contracts`.
-
-- `.dispatch/architecture/dispatch-server.md`: the Dispatch server, the parent of the notes below.
-
-- `.dispatch/architecture/dispatch-api.md`: the API handlers.
-
-- `.dispatch/architecture/dispatch-architecture.md`: the architecture importer.
-
-- `.dispatch/architecture/dispatch-auth.md`: Dispatch sign-in.
-
-- `.dispatch/architecture/dispatch-broadcast.md`: the multi-agent broadcast.
-
-- `.dispatch/architecture/dispatch-delivery.md`: the delivery timeline's intake and reconcile.
-
-- `.dispatch/architecture/dispatch-docs.md`: the Proof document service.
-
-- `.dispatch/architecture/dispatch-duty.md`: the shapes of the background loops, and their leases.
-
-- `.dispatch/architecture/dispatch-embedqueue.md`: the embedding queue of meaning search.
-
-- `.dispatch/architecture/dispatch-events.md`: the event broker and the outbound Envoy client.
-
-- `.dispatch/architecture/dispatch-legion.md`: the Legion daemon state Dispatch records.
-
-- `.dispatch/architecture/dispatch-model.md`: the shared domain model.
-
-- `.dispatch/architecture/dispatch-outbox.md`: the event outbox.
-
-- `.dispatch/architecture/dispatch-pmdoc.md`: the Proof document schema.
-
-- `.dispatch/architecture/dispatch-redeliver.md`: GitHub webhook redelivery.
-
-- `.dispatch/architecture/dispatch-refs.md`: the reference graph.
-
-- `.dispatch/architecture/dispatch-store.md`: the Postgres store and its migrations.
-
-- `.dispatch/architecture/dispatch-text.md`: text extraction and diff.
-
-- `.dispatch/architecture/dispatch-textversions.md`: the keyword fill of past text versions.
+- `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.

@@ -14,7 +14,7 @@ import (
 // directory does. The next top-level key ends that section.
 func TestRenameScopesRootModuleSymbolsToItsYAMLSection(t *testing.T) {
 	testrepo.Isolate(t)
-	const target = ".github/go-legs.yaml"
+	const target = ".github/legs.yaml"
 	const before = `# Keep internal/redact outside the module section.
 ".":
   root-go:

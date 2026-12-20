@@ -333,7 +333,8 @@ type authorityRule struct {
 
 // projectPath names the object of a route's path whose project a write belongs to, which is the
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
-// path's issue, project, artifact, ask, comment, message or check result.
+// path's issue, project, artifact, ask, comment, message or check result, or, for the document
+// check alone (documentPathOf), of the document a mark's path names.
 type projectPath int
 
 const (
@@ -346,6 +347,7 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	projectPathMarkedDocument
 )
 
 // documentOwnerKind is whose documents a route's path looks a document up among by its slug or
@@ -382,6 +384,13 @@ type routeRow struct {
 	Description string
 	// Handler answers the route.
 	Handler http.HandlerFunc
+	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
+	// the route answers a document's markdown in the form that header asks for (readsAsks). Every
+	// answer the document check or the handler writes names Dispatch-Asks in Vary (varyOnAsks), so
+	// no cache between a reader and Dispatch hands a reader that sent it the answer written for one
+	// that did not, and the document check's refusal of a document the caller cannot see carries
+	// the Vary a missing document's refusal carries (withinSeenDocument).
+	VariesOnAsks bool
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
 	// which neither path decodes (apiRoute.decoded). A row that answers for /api/v1 routes which
@@ -495,6 +504,13 @@ type routeRow struct {
 	RefusesClosedOwner bool
 	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
 	NoRequestKey bool
+	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
+	// one project, so the project check (withinProjectScope) answers before the handler: a key of
+	// no project is 403 PROJECT_SCOPE, never 404, and the route answers an existing project's key
+	// of another project with that same refusal, byte for byte, so its answer says nothing of
+	// which keys exist. The route tour holds such a route to that (TestV2RouteTour,
+	// missing-objects); a route without it is held to a 404 for a missing object.
+	ProjectScopedCallers bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered
 	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
 	// that commits no recovery point.
@@ -612,6 +628,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		VariesOnAsks: declaration.VariesOnAsks,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -676,7 +693,20 @@ func testHookRoutes(s *server, hook routeDecl) []apiRoute {
 	return []apiRoute{atV1, atV2}
 }
 
-// servedAt is the routes version serves, in the table's order.
+// servedAt is the routes version serves, in the table's order. It allocates for those routes
+// alone, since register asks it of each version for every server built.
 func servedAt(version apiVersion, routes []apiRoute) []apiRoute {
-	return slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool { return route.Version != version })
+	count := 0
+	for index := range routes {
+		if routes[index].Version == version {
+			count++
+		}
+	}
+	served := slices.Grow(routes[:0:0], count)
+	for index := range routes {
+		if routes[index].Version == version {
+			served = append(served, routes[index])
+		}
+	}
+	return served
 }

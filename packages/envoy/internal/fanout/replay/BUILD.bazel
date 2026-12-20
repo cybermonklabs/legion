@@ -6,6 +6,7 @@ go_test(
         "actions_live_test.go",
         "arm_live_test.go",
         "compare_live_test.go",
+        "held_live_test.go",
         "model_live_test.go",
         "replay_live_test.go",
         "steps_live_test.go",
@@ -14,6 +15,17 @@ go_test(
     data = [
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
+    deadline = 600,  # keep
+    # Each arm's replay runs about six minutes at ci depth, one after the other for longer than the
+    # 600 s deadline; three shards are meant to give the scan arm's and the router arm's replays a
+    # shard each.
+    shard_count = 3,  # keep
+    tagged = "natslive",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",

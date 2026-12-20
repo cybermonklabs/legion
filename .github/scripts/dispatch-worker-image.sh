@@ -75,7 +75,7 @@
 #
 # Run from anywhere: GH_TOKEN=... GITHUB_REPOSITORY=... REF=... SHA=...
 #   .github/scripts/dispatch-worker-image.sh
-# Its tests are in dispatch-worker-image.test.sh, which ci.yaml's test job runs.
+# Its tests are in dispatch-worker-image.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

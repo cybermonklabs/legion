@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -13,6 +13,9 @@ go_library(
         "legion_project_token_generated.go",
         "listenerwire.go",
         "recovery.go",
+        "role_claim.go",
+        "role_claim_generated.go",
+        "role_lane_exception.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -33,25 +36,53 @@ go_test(
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "notice_bodies_test.go",
         "outage_test.go",
         "recovery_live_test.go",
+        "role_claim_test.go",
+        "role_read_wire_test.go",
     ],
+    # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
+    # which compiles the clients' export data) in the tree of the files declared here (source_tree,
+    # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
+    # test's package, whose Go files go list reads with the files they embed, and the workspace and
+    # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
+    # runs in the sandbox and Bazel can reuse its result.
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
+        "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
-        "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/loadtest:all_files",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":listenerwire"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/testcheckout",
+    ],
+)
+
+# The tests of listenerwire_test's //go:build natslive files, in its build with that tag. Each
+# starts its NATS server in the test process (internal/testnats), on localhost, and dials it.
+# keep
+go_tagged_test(
+    name = "listenerwire_natslive_test",
+    of = "listenerwire_test",
+    deadline = 600,
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -66,6 +97,7 @@ filegroup(
         "envelope_generated.go",
         "fanout_generated.go",
         "legion_project_token_generated.go",
+        "role_claim_generated.go",
     ] + glob([
         "testdata/catchup/*.json",
         "testdata/fanout/*.json",
@@ -73,16 +105,25 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The seven client packages clients_test.go inspects with host `go list -deps -export`
+# The resolver's shared vectors, which internal/contextstate's tests read; no production code
+# embeds them.
+# keep
+filegroup(
+    name = "reads_contextstate",
+    srcs = ["testdata/catchup/CatchupResolutionVector.json"],
+    visibility = ["//packages/envoy/internal/contextstate:__pkg__"],
+)
+
+# The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
 # (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
-# built, so a run of listenerwire_test compiles none of them.
+# built, so a run of listenerwire_test compiles none of them with Bazel.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
-        "//packages/envoy/cmd/envoy-probe/probe",
+        "//packages/daemon/internal/registrywrite",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/testnats/cmd/refillrig",

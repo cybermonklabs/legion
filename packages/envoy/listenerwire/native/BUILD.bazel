@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "native",
@@ -18,11 +18,13 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
+        "leaseread.go",
         "position.go",
         "presence.go",
         "receipt.go",
         "records.go",
         "records_generated.go",
+        "roles_generated.go",
         "scopepermits.go",
         "sizes.go",
         "subjects.go",
@@ -52,6 +54,7 @@ go_test(
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
+        "role_lease_read_vectors_test.go",
         "scope_permits_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
@@ -75,6 +78,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
@@ -92,6 +96,20 @@ go_test(
     ],
 )
 
+# The tests of native_test's //go:build natslive files, in its build with that tag. Each
+# starts its NATS server in the test process (internal/testnats), on localhost.
+# keep
+go_tagged_test(
+    name = "native_natslive_test",
+    of = "native_test",
+    deadline = 600,
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
 # read, named in their data.
 # keep
@@ -101,6 +119,7 @@ filegroup(
         "envelope_generated.go",
         "frames_generated.go",
         "records_generated.go",
+        "roles_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],

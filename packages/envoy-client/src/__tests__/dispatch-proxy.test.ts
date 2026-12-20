@@ -18,9 +18,9 @@
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { dirname, join, posix } from "node:path";
+import { join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   dispatchToolSpecs,
@@ -816,33 +816,6 @@ function unreachableUrl(): string {
   return url;
 }
 
-/** Field 22 of /proc/<pid>/stat: the process's start time, in clock ticks since boot. */
-function startOf(pid: number): string {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf-8");
-  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
-}
-
-/**
- * The record a live AskGate gate writes for session `id` (`dispatch-askgate.test.ts`'s
- * `writeRecord`): this test process stands in for Oh My Pi, and `mode` is the check mode the
- * owner file carries.
- */
-function writeRecord(
-  id = SESSION,
-  owner: { pid: number; start: string | null; store: string } = {
-    pid: process.pid,
-    start: startOf(process.pid),
-    store: join(stateDir, "askgate", String(process.pid)),
-  },
-  mode: "warn" | "block" | null = "block"
-): void {
-  const name = owner.start === null ? String(owner.pid) : `${owner.pid}-${owner.start}`;
-  const file = join(stateDir, "sessions", id, "askgate", `${name}.json`);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ v: 2, ...owner, ...(mode === null ? {} : { mode }) }));
-  mkdirSync(join(owner.store, "markers"), { recursive: true });
-}
-
 /** Leaves a socket at `path` with nothing listening on it: a process that listened there and was
  *  killed before it could remove it, as a killed proxy leaves its socket. */
 function leftBehindSocket(path: string): void {
@@ -1184,28 +1157,6 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
   expect(new Set(jtis).size).toBe(2);
 
-  expect((await finish(run)).code).toBe(0);
-}, 15_000);
-
-test("sends the comment POST with no AskGate marker while the session holds a live AskGate record in block mode", async () => {
-  const broker = standInBroker({ kind: "token", seconds: 3600 });
-  const dispatch = standInDispatch();
-  // A live gate of this session, in block mode, that minted no marker for anything.
-  writeRecord(SESSION);
-  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
-  const body = JSON.stringify({ body: "Reviewed nowhere, and posted." });
-
-  const answer = await viaSocket(run.socket, COMMENTS, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
-    body,
-  });
-
-  expect(answer.status).toBe(201);
-  expect(dispatch.received.map((asked) => [asked.method, asked.path])).toEqual([
-    ["POST", COMMENTS],
-  ]);
-  expect(dispatch.received[0]?.body.toString("utf8")).toBe(body);
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
@@ -2465,6 +2416,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   updateIssue: "issue-update",
   // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.
   changeIssueStatus: "issue-update",
+  // Its dry run, which `dispatch issue-update` asks before a close with one of them posts its reason.
+  dryRunStatusChange: "issue-update",
   claimIssue: "claim",
   releaseIssueClaim: "claim",
   ask: "ask",
@@ -2496,6 +2449,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   agentMessage: "send-to-agent",
   artifact: "artifact",
   projectArtifact: "artifact",
+  deleteArtifact: "artifact-delete",
+  restoreArtifact: "artifact-restore",
   // `dispatch artifact` checks an inline text before it uploads the text.
   markdownRoundTrip: "artifact",
   // And a Markdown `--path` file's bytes, the same check of a file.
@@ -2525,6 +2480,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
   related: "related",
+  deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   // The route, and the older route where Dispatch has no route for the newer one.
   syncArchitectureSources: "architecture-sync",
@@ -2719,7 +2675,6 @@ test("dispatch proxy --help says what the proxy does and how a tool calls it", a
     "GET /api/...",
     "GET /metrics",
     "Idempotency-Key",
-    "AskGate",
     "--unix-socket",
     "AF_UNIX",
   ]) {

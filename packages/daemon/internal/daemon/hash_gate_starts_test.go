@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -135,6 +136,7 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return r.clock },
 	}
 	parent := startsRoot
 	for _, issue := range []record.Issue{
@@ -170,8 +172,11 @@ func (r *startsRig) moves(key string, at phase.Phase, role claim.Role, from phas
 	issue.Phase = at
 	putOutboxIssue(r.t, r.pool, r.records, issue)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Entry: 1, EntryFrom: from, EntryTask: "Work it.",
-			EntryRaisedAt: r.clock})
+		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role}); err != nil {
+			return err
+		}
+		_, err := recordtest.SeedEntry(ctx, tx, r.records, key, role, record.RunEntry{Entry: 1, Task: "Work it.", From: from}, r.clock)
+		return err
 	}); err != nil {
 		r.t.Fatalf("record the %s row of %s: %v", role, key, err)
 	}
@@ -260,7 +265,8 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		return r.runner.execute(r.ctx, removal)
 	}
 	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered"})
+		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
+		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is

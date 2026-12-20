@@ -151,7 +151,7 @@ type bootDiagnostic struct {
 }
 
 func newBootDiagnostics(writer io.Writer, arm, scenario string) *bootDiagnostics {
-	d := &bootDiagnostics{writer: writer, arm: bootDiagnosticLabel(arm, "base", "candidate"),
+	d := &bootDiagnostics{writer: writer, arm: bootDiagnosticLabel(arm, "base", "candidate", "unpaced"),
 		name:      bootDiagnosticLabel(scenario, "restart", "replace", "all", "upgrade", "stall", "cancel"),
 		integrity: bootDiagnosticIntegrity{BudgetBytes: bootDiagnosticBudgetBytes}}
 	d.setPhase("setup")
@@ -631,6 +631,35 @@ func bootTCPDialSide(err error) string {
 		return "harness"
 	default:
 		return "unknown"
+	}
+}
+
+func TestBootDiagnosticsPreservesArmLabels(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		arm, want string
+	}{
+		{arm: "base", want: "base"},
+		{arm: "candidate", want: "candidate"},
+		{arm: "unpaced", want: "unpaced"},
+		{arm: "credential-sentinel", want: "unknown"},
+	} {
+		t.Run(row.arm, func(t *testing.T) {
+			t.Parallel()
+			var output bytes.Buffer
+			d := newBootDiagnostics(&output, row.arm, "all")
+			d.record(bootDiagnostic{Component: "transport", Operation: "dial-connected", Side: "unknown", Direction: "caller-to-sidecar"}, nil)
+			if account := d.finish(true); !account.complete() || account.KeptLines != 1 {
+				t.Fatalf("incomplete diagnostics: %+v", account)
+			}
+			var event bootDiagnostic
+			if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Arm != row.want {
+				t.Errorf("record arm = %q, want %q", event.Arm, row.want)
+			}
+		})
 	}
 }
 

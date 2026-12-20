@@ -29,20 +29,22 @@ import yaml
 # The directories walk does not enter. .codegraph is the launcher's CodeGraph index, which no
 # check reads.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
-# The checks main's ruleset requires, by check run name: the one list every checker reads them
-# from. private-names joins the ruleset once its pull_request_target workflow reports it.
+# The checks main's ruleset requires, by check run name, and the one list every checker reads them
+# from: ci-ok and pr-title, which .github/workflows/ci.yaml posts on every pull request and merge
+# group, and private-names, which .github/workflows/private-names.yaml posts on a pull request's
+# head and ci.yaml's private-names job on a merge group's first attempt.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
-# The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
-# check's own id posts it on a pull request's head. Each one's ci.yaml job runs where
-# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
-# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
-# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
-# evaluates no name for a job it skips, so every other run posts the expression's text and never
-# the check's name, a skip hands no event a passing required check, and a run no merge group
-# started carries no check of the required name. Those two jobs are the only ones that may carry
-# the check's name (check-workflow-files.sh, rule 9).
+# The required checks another workflow posts on a pull request's head, each mapped to that
+# workflow, whose job of the check's own id is, with a ci.yaml job of that id, the only job that may
+# carry the check's name (check-workflow-files.sh, rule 9). A ci.yaml job of that id would run
+# where MERGE_GROUP_CHECK_JOB_IF holds: on the first attempt of a merge group, GitHub's or the
+# merge bot's staging push (MERGE_GROUP_CHECK_IF; ci.yaml's push trigger names the bot's branches
+# alone), and on a scheduled run (SCHEDULE_IF). It carries the name merge_group_check_name gives
+# it: the check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run;
+# GitHub evaluates no name for a job it skips, so every other run posts the expression's text and
+# never the check's name. ci_workflow_rules.py's rule 13 holds ci.yaml to that job.
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
-MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
+MERGE_GROUP_CHECK_IF = "(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
 MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
 
@@ -162,15 +164,17 @@ def _command(instruction: str) -> tuple[str, str]:
 def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
     """(line, command, arguments) of each instruction of a Dockerfile, as Docker reads one: its
     lines as BuildKit ends them (docker_lines), comment lines dropped, also inside a continuation,
-    continuation lines joined, blank lines skipped, the command in upper case and ended by any white
-    space (_command), the line the one the instruction starts on. check-image-trigger-paths.sh
-    reads the context sources of each, and check-image-build-inputs.sh where each puts them."""
+    continuation lines joined, blank lines skipped, also inside a continuation (BuildKit carries the
+    instruction on past one, and warns NoEmptyContinuation), the command in upper case and ended by
+    any white space (_command), the line the one the instruction starts on.
+    check-image-trigger-paths.sh reads the context sources of each, check-image-build-inputs.sh
+    where each puts them, and check-go-work-sum.sh the go work edit flags of a stage's RUNs."""
     pending, start = "", 0
     for number, raw in enumerate(docker_lines(text), start=1):
         stripped = raw.strip()
         if not pending:
             start = number
-        if stripped.startswith("#") or (not pending and not stripped):
+        if stripped.startswith("#") or not stripped:
             continue
         if stripped.endswith("\\"):
             pending += stripped[:-1] + " "

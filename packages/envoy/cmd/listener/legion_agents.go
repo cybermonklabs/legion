@@ -30,8 +30,10 @@ import (
 type legionAgentRegistry struct {
 	logger *logging.Logger
 	// openBucket opens the bucket on a connection, under the retry's context: legionagents.Open
-	// with the listener's options.
+	// with the listener's options. moveStore moves the store an open returned to a later
+	// connection: legionagents.Store's Reopen.
 	openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error)
+	moveStore  func(*legionagents.Store, context.Context, *nats.Conn) error
 	// conn is the connection the next open uses, the latest a connection event brought.
 	conn  atomic.Pointer[nats.Conn]
 	state atomic.Pointer[legionAgentState]
@@ -66,17 +68,21 @@ const (
 func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, opts ...legionagents.Option) *legionAgentRegistry {
 	return startLegionAgentRegistry(conn, logger, func(ctx context.Context, conn *nats.Conn) (*legionagents.Store, error) {
 		return legionagents.Open(ctx, conn, opts...)
-	}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+	}, (*legionagents.Store).Reopen, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
 }
 
 // startLegionAgentRegistry opens the bucket on conn through openBucket, and, when that fails,
 // starts the retry with a backoff doubling from firstWait to maxWait. Every open, the first
-// included, runs under the retry's context, so close ends an open that waits on the cluster.
-func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait time.Duration) *legionAgentRegistry {
+// included, runs under the retry's context, so close ends an open that waits on the cluster. A
+// store moves to a later connection through moveStore.
+func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error),
+	moveStore func(*legionagents.Store, context.Context, *nats.Conn) error, firstWait, maxWait time.Duration,
+) *legionAgentRegistry {
 	ctx, stop := context.WithCancel(context.Background())
 	r := &legionAgentRegistry{
 		logger:      logger,
 		openBucket:  openBucket,
+		moveStore:   moveStore,
 		reconnected: make(chan struct{}, 1),
 		firstWait:   firstWait,
 		maxWait:     maxWait,
@@ -115,7 +121,7 @@ func (r *legionAgentRegistry) open(ctx context.Context) bool {
 	}
 	r.state.Store(&legionAgentState{store: store})
 	if latest := r.conn.Load(); latest != conn {
-		if err := store.Reopen(context.Background(), latest); err != nil {
+		if err := r.moveStore(store, context.Background(), latest); err != nil {
 			reason := fmt.Sprintf("envoy: the legion agent registry is unavailable: it opened the %s bucket, then could not move it to the new NATS connection: %v", bus.LegionAgentBucket, err)
 			r.state.Store(&legionAgentState{unavailable: reason})
 			if r.failing != "move" {
@@ -171,7 +177,7 @@ func (r *legionAgentRegistry) close(context.Context) {
 func (r *legionAgentRegistry) reconnect(ctx context.Context, conn *nats.Conn) error {
 	r.conn.Store(conn)
 	if store := r.state.Load().store; store != nil {
-		return store.Reopen(ctx, conn)
+		return r.moveStore(store, ctx, conn)
 	}
 	select {
 	case r.reconnected <- struct{}{}:

@@ -1,0 +1,306 @@
+package catchup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type PredecessorState string
+
+const (
+	PredecessorLive         PredecessorState = "live"
+	PredecessorUnresponsive PredecessorState = "unresponsive"
+	PredecessorGone         PredecessorState = "gone"
+)
+
+type ChainRow struct {
+	Successor    string
+	Predecessor  string
+	EffectiveEnd time.Time
+	State        PredecessorState
+}
+
+type ChainPage struct {
+	Rows         []ChainRow
+	Continuation string
+	Restart      bool
+}
+
+// The role service owns the chain's transport. Restart invalidates the whole walk so a changed
+// chain or an unavailable page cannot authorize copies from an incomplete predecessor list.
+type ChainReader interface {
+	ReadChain(ctx context.Context, sid, continuation string) (ChainPage, error)
+}
+
+var errNoChainReader = errors.New("catchup: no chain reader is bound")
+
+func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error) {
+	if s.chain == nil {
+		return nil, errNoChainReader
+	}
+	var rows []ChainRow
+	continuation := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		page, err := s.chain.ReadChain(ctx, sid, continuation)
+		if err != nil {
+			return nil, fmt.Errorf("read the chain of %s: %w", sid, err)
+		}
+		if page.Restart {
+			if continuation == "" {
+				return nil, fmt.Errorf("the first page of the chain of %s answered restart", sid)
+			}
+			rows, continuation = nil, ""
+			continue
+		}
+		rows = append(rows, page.Rows...)
+		if page.Continuation == "" {
+			break
+		}
+		continuation = page.Continuation
+	}
+	seen := map[string]bool{sid: true}
+	successor := sid
+	for _, row := range rows {
+		switch {
+		case row.Successor != successor:
+			return nil, fmt.Errorf("the chain of %s links %s to %s after %s", sid, row.Successor, row.Predecessor, successor)
+		case !native.ValidNativeSessionID(row.Predecessor) || seen[row.Predecessor]:
+			return nil, fmt.Errorf("the chain of %s names the predecessor %q again or no session id of the native path", sid, row.Predecessor)
+		case row.State != PredecessorLive && row.State != PredecessorUnresponsive && row.State != PredecessorGone:
+			return nil, fmt.Errorf("the chain of %s names %s in the state %q", sid, row.Predecessor, row.State)
+		}
+		seen[row.Predecessor] = true
+		successor = row.Predecessor
+	}
+	return rows, nil
+}
+
+type progressKey struct {
+	name    string
+	subject string
+	last    uint64
+	value   listenerwire.CatchupPredecessorProgress
+}
+
+func (s *Service) readProgress(ctx context.Context, sid, cid, pred, identity string) (progressKey, error) {
+	name, err := native.PredecessorProgressKey(sid, cid, pred)
+	if err != nil {
+		return progressKey{}, err
+	}
+	subject, err := native.PredecessorProgressKeySubject(sid, cid, pred)
+	if err != nil {
+		return progressKey{}, err
+	}
+	msg, err := s.store.LastBySubject(ctx, positionsStream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return progressKey{name: name, subject: subject}, nil
+	}
+	if err != nil {
+		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)
+	}
+	key := progressKey{name: name, subject: subject, last: msg.Sequence}
+	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+		return key, nil
+	}
+	value, err := listenerwire.DecodeCatchup[listenerwire.CatchupPredecessorProgress](msg.Data)
+	if err != nil {
+		s.logger.Warn("catch-up read a predecessor progress that does not decode, and takes it as none", "subject", subject, "error", err)
+		return key, nil
+	}
+	if value.MailboxStreamID == identity {
+		key.value = value
+	}
+	return key, nil
+}
+
+// An unacknowledged write may already be durable. Reading its revision again avoids overwriting
+// progress another replica committed while this replica waited for the acknowledgement.
+func (s *Service) changeProgress(ctx context.Context, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (bool, error) {
+	var unconfirmed *listenerwire.CatchupPredecessorProgress
+	for {
+		key, err := s.readProgress(ctx, sid, cid, pred, identity)
+		if err != nil {
+			return false, err
+		}
+		if unconfirmed != nil && key.value == *unconfirmed {
+			return true, nil
+		}
+		next, changed := change(key.value)
+		if !changed {
+			return false, nil
+		}
+		next.MailboxStreamID = identity
+		data, err := listenerwire.EncodeCatchup(next)
+		if err != nil {
+			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
+		}
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		_, err = s.store.UpdateKey(attempt, native.PositionsBucket, key.name, data, key.last)
+		cancel()
+		switch {
+		case err == nil:
+			return true, nil
+		case ctx.Err() != nil:
+			return false, ctx.Err()
+		case errors.Is(err, bus.ErrWrongLastSequence):
+		case errors.Is(err, bus.ErrUnacknowledged):
+			unconfirmed = &next
+		default:
+			return false, fmt.Errorf("write the predecessor progress %s: %w", key.subject, err)
+		}
+	}
+}
+
+func (s *Service) storeProgress(ctx context.Context, sid, cid, identity string, chain []ChainRow, report native.ProgressReport) error {
+	states := make(map[string]PredecessorState, len(chain))
+	for _, row := range chain {
+		states[row.Predecessor] = row.State
+	}
+	for _, entry := range report {
+		if state, ok := states[entry.Session]; !ok || state == PredecessorLive {
+			continue
+		}
+		var capped bool
+		changed, err := s.changeProgress(ctx, sid, cid, entry.Session, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+			capped = entry.LastSeq > value.SentThrough
+			target := min(entry.LastSeq, value.SentThrough)
+			if target <= value.Progress {
+				return value, capped && value.MailboxStreamID != identity
+			}
+			value.Progress = target
+			return value, true
+		})
+		if err != nil {
+			return err
+		}
+		if changed && capped {
+			s.logger.Warn("catch-up stored a predecessor progress report capped at the last sequence it sent", "session", sid, "context", cid, "predecessor", entry.Session, "reported", entry.LastSeq)
+		}
+	}
+	return nil
+}
+
+func (s *Service) raiseSentThrough(ctx context.Context, sid, cid, pred, identity string, seq uint64) error {
+	_, err := s.changeProgress(ctx, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+		if value.SentThrough >= seq {
+			return value, false
+		}
+		value.SentThrough = seq
+		return value, true
+	})
+	return err
+}
+
+type inheritance struct {
+	sid, cid     string
+	identity     string
+	tail         uint64
+	requestID    string
+	scope        contextScope
+	visibilities visibilities
+}
+
+type predecessor struct {
+	row      ChainRow
+	progress progressKey
+	floors   *mergedView
+}
+
+func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainRow) (*predecessor, error) {
+	progress, err := s.readProgress(ctx, in.sid, in.cid, row.Predecessor, in.identity)
+	if err != nil {
+		return nil, err
+	}
+	return &predecessor{row: row, progress: progress, floors: &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}}}, nil
+}
+
+func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string, floors *mergedView, frame native.Frame) (bool, error) {
+	item := frame.Item.Copy
+	if frame.Mailbox != native.MailboxKindSession || frame.MailboxSession != pred || frame.Item.Type != native.ItemTypeCopy || item == nil {
+		return false, nil
+	}
+	// A predecessor's own agent input is its direct mail; the successor must receive it only to
+	// refuse and dead-letter it, never as ordinary mail.
+	input := native.ParseAgentInputSubject(item.OriginSubject)
+	if !directTo(item.OriginSubject, pred) && (input.Class != native.AgentInputInFamily || input.Input.Session != pred) {
+		return false, nil
+	}
+	floor, err := s.floor(ctx, floors, frame.MailboxContext)
+	if err != nil || frame.Sequence <= floor {
+		return false, err
+	}
+	visibility, err := s.originVisibility(ctx, &in.visibilities, item.OriginProject)
+	if err != nil {
+		return false, fmt.Errorf("read the visibility of project %s: %w", item.OriginProject, err)
+	}
+	return in.scope.permits(item.OriginProject, item.OriginSubject, visibility), nil
+}
+
+func (s *Service) nextCopy(ctx context.Context, in *inheritance, p *predecessor, from uint64) (bus.SubjectMessage, bool, bool, error) {
+	if from > in.tail {
+		return bus.SubjectMessage{}, false, false, nil
+	}
+	msg, err := s.store.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
+	if errors.Is(err, bus.ErrNoMessage) || err == nil && msg.Sequence > in.tail {
+		return bus.SubjectMessage{}, false, false, nil
+	}
+	if err != nil {
+		return bus.SubjectMessage{}, false, false, fmt.Errorf("read the mailboxes of %s from %d: %w", p.row.Predecessor, from, err)
+	}
+	if p.row.State == PredecessorLive || msg.Sequence <= p.progress.value.Progress || !msg.Time.Before(p.row.EffectiveEnd) {
+		return msg, true, false, nil
+	}
+	frame, err := storedFrame(msg, in.identity, in.requestID)
+	if err != nil {
+		return msg, true, false, nil
+	}
+	eligible, err := s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame)
+	return msg, true, eligible, err
+}
+
+func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
+	for _, row := range chain {
+		if row.State == PredecessorLive {
+			continue
+		}
+		p, err := s.predecessorOf(ctx, in, row)
+		if err != nil {
+			return false, err
+		}
+		for from := p.progress.value.Progress + 1; ; {
+			msg, held, eligible, err := s.nextCopy(ctx, in, p, from)
+			if err != nil || eligible {
+				return eligible, err
+			}
+			if !held {
+				break
+			}
+			from = msg.Sequence + 1
+		}
+	}
+	return false, nil
+}
+
+func (s *Service) applyProgress(ctx context.Context, sid, cid string, report native.ProgressReport) error {
+	if len(report) == 0 {
+		return nil
+	}
+	taken, err := s.captureTail(ctx, s.store)
+	if err != nil {
+		return err
+	}
+	chain, err := s.readChain(ctx, sid)
+	if err != nil {
+		return err
+	}
+	return s.storeProgress(ctx, sid, cid, taken.identity, chain, report)
+}

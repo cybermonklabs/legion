@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A conflict notice to the tester, and a merge-forward ask to the merger, whose role's one
@@ -74,7 +75,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 					Why: record.ConflictMergeNext, AskedAt: time.Now()}
 			}
 			runner, sup, pool, _ := mergeForwardRunnerAt(t, notify.New(server.URL, ""), at, status, record.PullRequestOpen, asked)
-			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			token := launchedClaim(t, sup, key, key, role)
 			machine, ok := sup.Machine(token)
 			if !ok {
@@ -101,7 +102,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			credited := func(want uint64) {
 				t.Helper()
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					pr, err := runner.records.PullRequestRow(ctx, tx, key)
+					pr, err := runner.records.PullRequestRowOnBranch(ctx, tx, key, claim.IssueBranch(key))
 					if err != nil {
 						return err
 					}

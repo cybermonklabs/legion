@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,16 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/jsapitap"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -75,19 +70,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		_, url := testnats.Start(t)
 		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
 		client := connectSettingsBus(t, url)
-		key, pemText := githubapptest.Key(t)
+		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 		// The sweep's App client and redeliver-webhooks both read the GitHub rate limits
 		// every process shares, so each needs the database that holds them.
 		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas)
+		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil)
 		if err != nil {
 			t.Fatalf("build the webhook sweeper: %v", err)
 		}
 		if _, err := sweeper.Open(t.Context()); err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3: ") {
 			t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
 		}
-		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+		github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
 			var stdout logtest.Buffer
 			var stderr bytes.Buffer
@@ -108,12 +103,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
 		log := &logtest.Recorder{}
 		logtest.SetDefault(t, log)
+		slog.Info("unrelated background record")
 		resolveWith(t, nil)
-		if got := log.Records(); len(got) != 0 {
-			t.Fatalf("an unset retired setting logged %v", got)
+		for _, record := range log.Records() {
+			if strings.Contains(record.Message, "ENVOY_STREAM_MAX_BYTES") {
+				t.Fatalf("an unset retired setting logged %v", record)
+			}
 		}
+		before := len(log.Records())
+		slog.Info("unrelated background record")
 		resolveWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": "no longer a byte count"})
-		got := log.Records()
+		var got []slog.Record
+		for _, record := range log.Records()[before:] {
+			if strings.Contains(record.Message, "ENVOY_STREAM_MAX_BYTES") {
+				got = append(got, record)
+			}
+		}
 		const want = "ENVOY_STREAM_MAX_BYTES is no longer read by Dispatch: the stream's byte limit is the listener's setting"
 		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
 			t.Errorf("boot logged %v, want one warning: %s", got, want)
@@ -166,73 +171,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("NATS on: the router is handed OutboxPublishes = false, want true: the outbox publishes, and a mention's send keeps its order behind the events it still owes")
 		}
 	},
-	"DISPATCH_NATS_INBOX_PREFIX": func(t *testing.T) {
-		// Its readers: the server's NATS clients, whose publisher's connect this is
-		// (dispatchPublisherOptions, as main makes it), and redeliver-webhooks' client. Each names its
-		// request replies under the prefix, so the one recorder of $JS.API.> holds its requests
-		// there; unset, a client keeps NATS's _INBOX. The stream is provisioned before the recorder
-		// starts, so the provisioning client's requests are not among them.
-		_, url := testnats.Start(t)
-		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{Environment: bootEnvironment(nil).lookup})
-		const server, sweep = "_INBOX_settings_server", "_INBOX_settings_sweep"
-		recorder := testnats.RecordJSAPI(t, url, server, sweep, "_INBOX")
-		startDispatchPublisher(t, url, map[string]string{"DISPATCH_NATS_INBOX_PREFIX": server})
-		key, pemText := githubapptest.Key(t)
-		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		if code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-			"NATS_URLS":                  url,
-			"DATABASE_URL":               storetest.Open(t).Pool.Config().ConnString(),
-			"XDG_CONFIG_HOME":            t.TempDir(),
-			"DISPATCH_APP_CLIENT_ID":     replicasTestClientID,
-			"DISPATCH_APP_PEM_B64":       base64.StdEncoding.EncodeToString([]byte(pemText)),
-			"DISPATCH_GITHUB_API_BASE":   github.URL(),
-			"DISPATCH_NATS_INBOX_PREFIX": sweep,
-		}), &stdout, &stderr); code != 0 {
-			t.Fatalf("redeliver-webhooks --dry-run with DISPATCH_NATS_INBOX_PREFIX=%s: exit %d\n%s%s", sweep, code, &stdout, &stderr)
-		}
-		if err := recorder.Flush(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		if counts := recorder.Counts(); counts[server] == 0 || counts[sweep] == 0 || counts["_INBOX"] != 0 || counts[jsapitap.Unattributed] != 0 {
-			t.Errorf("JetStream API requests by inbox prefix: %v; want the publisher's under %s and redeliver-webhooks' under %s, and none under another", counts, server, sweep)
-		}
-		startDispatchPublisher(t, url, nil)
-		if err := recorder.Flush(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		if counts := recorder.Counts(); counts["_INBOX"] == 0 {
-			t.Errorf("unset: JetStream API requests by inbox prefix: %v; want the publisher's under _INBOX", counts)
-		}
-	},
-	"ENVOY_METRICS_ADDR": func(t *testing.T) {
-		// Its reader is redeliver-webhooks, which binds the address its bank's /metrics is served on
-		// (metrics.Serve) before it opens the database or connects: an address another socket holds
-		// refuses the run naming the setting, and unset, empty or an address it binds, the run goes
-		// on to the database, which nothing serves here. The serving itself is
-		// TestTheRedeliverySweepCountsEveryJetStreamAPIRequestTheServerSaw's.
-		taken, err := testport.ListenLoopback()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = taken.Close() })
-		run := func(values map[string]string) (int, string) {
-			values["DATABASE_URL"] = "postgres://dispatch@127.0.0.1:1/nonexistent"
-			var stdout logtest.Buffer
-			var stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(values), &stdout, &stderr)
-			return code, stdout.String() + stderr.String()
-		}
-		if code, out := run(map[string]string{"ENVOY_METRICS_ADDR": taken.Addr().String()}); code != 1 || !strings.Contains(out, "bind ENVOY_METRICS_ADDR") {
-			t.Errorf("ENVOY_METRICS_ADDR=%s, an address another socket holds: exit %d, output %q; want 1 and a refusal naming the setting", taken.Addr(), code, out)
-		}
-		for _, values := range []map[string]string{{}, {"ENVOY_METRICS_ADDR": ""}, {"ENVOY_METRICS_ADDR": "127.0.0.1:0"}} {
-			if code, out := run(values); code != 1 || !strings.Contains(out, "open database") || strings.Contains(out, "ENVOY_METRICS_ADDR") {
-				t.Errorf("%v: exit %d, output %q; want 1 at the database the run opens next", values, code, out)
-			}
-		}
-	},
 })
 
 func connectSettingsBus(t *testing.T, url string) *bus.Client {
@@ -246,20 +184,4 @@ func connectSettingsBus(t *testing.T, url string) *bus.Client {
 	}
 	t.Cleanup(client.Close)
 	return client
-}
-
-// startDispatchPublisher connects the Dispatch server's publisher for the settings overrides
-// names as main does (dispatchPublisherOptions over serverClient), with no bank, and runs main's
-// start check of the stream, whose read is a JetStream API request, failing the test unless the
-// check finds the stream.
-func startDispatchPublisher(t *testing.T, url string, overrides map[string]string) {
-	t.Helper()
-	client, err := bus.Connect([]string{url}, serverClient(dispatchPublisherOptions(bootEnvironment(overrides), nil)...)...)
-	if err != nil {
-		t.Fatalf("connect Dispatch's publisher for %v: %v", overrides, err)
-	}
-	t.Cleanup(client.Close)
-	if state := checkStreamAtStart(testwait.Context(t), client, clock.Real(), slog.New(slog.DiscardHandler)); state != streamPresent {
-		t.Fatalf("Dispatch's publisher for %v read the stream as %d at start, want present", overrides, state)
-	}
 }

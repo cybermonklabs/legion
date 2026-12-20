@@ -5,7 +5,7 @@
 // is not a failure, and a condition that never holds still fails, naming what it waited for.
 // Eventually is the wait a test usually wants, and Until is Eventually for a condition that can
 // say what it read; Context gives a call that takes a context the same bound. The three give up
-// 30 s (margin) before the test binary's deadline and at no other moment, with no cap of their
+// Margin (30 s) before the test binary's deadline and at no other moment, with no cap of their
 // own, and under -timeout 0 they have no end. WithinPolling takes a bound and a pace of its own;
 // Holds answers rather than fails, for a caller whose failure text is its own; Bounded is the
 // clamp alone, for a wait that holds the rest itself; and Receive waits for a channel with no
@@ -63,9 +63,10 @@ import (
 // value, so the package's waits and those loops cannot come to ask at two paces.
 const Poll = pace
 
-// margin is how long before the test binary's deadline a wait gives up: the time the failing
-// test's cleanups and the failure itself have to run in before Go's alarm panics the binary.
-const margin = 30 * time.Second
+// Margin is how long before the test binary's deadline Eventually, Until, Context and Remaining
+// give up: the time the failing test's cleanups and the failure itself have to run in before Go's
+// alarm panics the binary.
+const Margin = 30 * time.Second
 
 // pace is how often a condition is asked. It is short enough that a test which passes in
 // milliseconds still does, and long enough that a waiting test costs a loaded machine little.
@@ -105,7 +106,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -168,7 +169,7 @@ func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bo
 // waits (a quarter of a 25 s -timeout is 6.25 s, and its waits give up 18.75 s after the binary
 // began).
 const (
-	marginCap   = margin
+	marginCap   = Margin
 	marginShare = 4
 )
 
@@ -345,7 +346,7 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-margin), true
+	return deadline.Add(-Margin), true
 }
 
 // flagDeadline is the -timeout flag's span from the process's start, and false when the flag is
@@ -373,7 +374,7 @@ var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 // stderr at once and returns it. reading is the wait's last reading, or nil for a wait that has
 // none.
 func announce(name, what string, reading func() string) string {
-	text := fmt.Sprintf("testwait: %s: gave up waiting for %s %s before the test binary's deadline", name, what, margin)
+	text := fmt.Sprintf("testwait: %s: gave up waiting for %s %s before the test binary's deadline", name, what, Margin)
 	if reading != nil {
 		text += "; last read: " + reading()
 	}
@@ -391,5 +392,5 @@ func announce(name, what string, reading func() string) string {
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(margin)})
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(Margin)})
 }

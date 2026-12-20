@@ -1,0 +1,130 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func main() {
+	if err := seed(); err != nil {
+		fmt.Fprintln(os.Stderr, "release-owned-seed:", err)
+		os.Exit(1)
+	}
+}
+
+func seed() error {
+	if len(os.Args) != 2 {
+		return fmt.Errorf("expected the private seed input file")
+	}
+	body, err := os.ReadFile(os.Args[1])
+	if err != nil {
+		return err
+	}
+	var input struct {
+		DSN, Project, Issue, Title, Head, Rank, Repository, Unrelated string
+		Number                                                        int
+		LastSeq, UnrelatedSeq                                         int64
+	}
+	if err := json.Unmarshal(body, &input); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, input.DSN)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if _, err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: input.Project}, nil)
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = engine.OpenFact(ctx)
+		issue := record.Issue{Key: input.Issue, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
+			Tree: input.Issue, Project: input.Project, Title: input.Title, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+			DispatchStatus: "in_progress", Rank: input.Rank, LastDispatchSeq: input.LastSeq}
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := engine.StartArchitect(ctx, tx, issue); err != nil {
+			return err
+		}
+		issue.Phase = phase.Implementing
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		defaults := config.Project{}.RunsByDefault()
+		roles := plan.BuiltinRoles()
+		steps := make([]record.PlanStep, len(defaults))
+		implementer := 0
+		for i, step := range defaults {
+			steps[i] = record.PlanStep{Issue: input.Issue, Generation: issue.Generation, Task: plan.DefaultTask, Position: i + 1, Role: step.Role,
+				Type: roles[step.Role].Type, AgentKey: step.Key}
+			if step.Role == string(claim.RoleImplementer) {
+				implementer = i + 1
+			}
+		}
+		if implementer == 0 {
+			return fmt.Errorf("the release's default steps name no implementer")
+		}
+		if err := seedNativePlan(ctx, tx, records, issue, steps, implementer); err != nil {
+			return err
+		}
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: input.Unrelated, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
+			Tree: input.Unrelated, Project: input.Project, Title: "Unrelated task", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			DispatchStatus: "in_progress", Rank: "z", LastDispatchSeq: input.UnrelatedSeq}); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: input.Issue, Repo: input.Repository,
+			Number: input.Number, Branch: claim.IssueBranch(input.Issue), HeadSHA: input.Head, Base: "main", Failing: []string{},
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}); err != nil {
+			return err
+		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: input.Issue, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		held, err := startNativeWorker(ctx, tx, engine, issue)
+		if err != nil {
+			return err
+		}
+		if held {
+			return fmt.Errorf("the fixture's implementing start is held")
+		}
+		return engine.SettleFact(ctx, tx)
+	}); err != nil {
+		return err
+	}
+	project, err := claim.ProjectToken(input.Project)
+	if err != nil {
+		return err
+	}
+	if _, err := st.OpenTreeLifecycle(ctx, project, input.Issue, treelifecycle.AuthorityWorkflow); err != nil {
+		return err
+	}
+	_, _, err = st.Pause(ctx, store.PauseRequest{Project: input.Project,
+		By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now(), StopRow: pause.StopRow,
+		Reason: "Select the explicitly paired client plugins before fresh launches."})
+	return err
+}
+
+func putDefaultPlan(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue, steps []record.PlanStep, implementer int) error {
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: implementer}}
+	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
+}

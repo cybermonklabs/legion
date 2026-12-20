@@ -50,7 +50,7 @@ func TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline(t *testing.T)
 	if sudo == "" {
 		environ = append(environ, testMainEnv+"=1")
 	}
-	environ = append(environ, testDeadlineEnviron()...)
+	environ = append(environ, legionCopyEnviron()...)
 	rig := newPaneWorkspaceRig(t, under, account, sudo, legion, environ, false)
 	// Under the Job's sudo the row leaves a clone and a workspace of the pane user's in this
 	// test's directory, which testtmp.Dir's removal, run as this test's user, cannot take apart.

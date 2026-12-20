@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -226,6 +227,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	state := budgetRouteDeps(t, client, fake, target)
 	handler := sendHandler(state, logging.New("test"))
@@ -302,6 +304,7 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
+			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			state := budgetRouteDeps(t, client, fake)
 			entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + target, Title: "frozen target"}
@@ -363,6 +366,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
+			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			rig := openStampRig(t, client)
 			if row.interest {
@@ -720,7 +724,7 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 	// holder the answer's own body names, and the copy the answer names.
 	const lapsedHolder = "ses_recorded_lapsed_holder"
 	lapsedRole := "recorded-lapsed"
-	if _, err := registry.SetRole(lapsedHolder, "test-machine", lapsedRole, false); err != nil {
+	if _, _, err := registry.SetRole(lapsedHolder, "test-machine", lapsedRole, false); err != nil {
 		t.Fatalf("claim role %s for a session the store does not hold: %v", lapsedRole, err)
 	}
 	lapsedTopic := contracts.RoleTopicPrefix + lapsedRole

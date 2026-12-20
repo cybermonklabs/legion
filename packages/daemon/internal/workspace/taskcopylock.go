@@ -73,7 +73,7 @@ func lockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
 		_ = file.Close()
 		return nil, err
 	}
-	return func() { _ = file.Close() }, nil
+	return func() { unlockTaskCopy(file) }, nil
 }
 
 // tryLockTaskCopy takes the lock of the working copy of a task at dir without waiting
@@ -97,7 +97,7 @@ func tryLockTaskCopy(dir string) (func(), error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("the working copy %s is locked (a flock of %s is held by another holder); refusing to snapshot it", dir, path)
 	}
-	return func() { _ = file.Close() }, nil
+	return func() { unlockTaskCopy(file) }, nil
 }
 
 // openTaskCopyLock opens (creating if absent) the regular lock file beside dir without following
@@ -120,4 +120,13 @@ func tryFlock(file *os.File) (bool, error) {
 	default:
 		return false, fmt.Errorf("flock %s, the lock of a task's working copy: %w", file.Name(), err)
 	}
+}
+
+// unlockTaskCopy gives back the flock tryFlock took on file with LOCK_UN, then closes it. A close
+// alone would leave the flock held while a child that any goroutine forked still holds a copy of
+// the descriptor, until its exec closes it, and the next provision or snapshot would find the
+// working copy locked by no holder.
+func unlockTaskCopy(file *os.File) {
+	_ = flockFD(int(file.Fd()), unix.LOCK_UN)
+	_ = file.Close()
 }

@@ -30,7 +30,7 @@ export type ProviderTurnOutcome =
 const ANTHROPIC_REFUSAL = /^Refusal(?: \(([^)]{0,200})\))?(?::|$)/;
 
 /** What OpenAI's own filter leaves: the chat completion's `finish_reason`
- * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag) and the
+ * (`packages/ai/src/providers/openai-completions.ts:3049-3050` at the pinned tag) and the
  * responses API's incomplete reason. */
 const OPENAI_FILTER_TEXTS = [
   "Provider finish_reason: content_filter",
@@ -39,11 +39,10 @@ const OPENAI_FILTER_TEXTS = [
 
 /** OpenAI's refusal of content it flags for cybersecurity risk, as the host's own
  * `isCyberPolicyRefusal` reads it (`packages/ai/src/error/flags.ts:268` at tag
- * `v18.18.6-sami.20261202-115805`): the `cyber_policy` code, and the sentences its message carries
- * without that code. The same code names the error of a call the host's hold held
- * (`cyberPolicyHoldMessage`, `session/cyber-policy-closure.ts:13-18` there) and the reason of the
- * host's switch off a held route before a call (`session/turn-recovery.ts:2630-2642` there), so a
- * held call and that switch read as the refusal they follow. */
+ * `v18.18.6-sami.20261215-204018`): the `cyber_policy` code, and the sentences its message carries
+ * without that code. The same code names the error of a call the host's refusal guard refuses
+ * after such a refusal (`refusalScopeMessage`, `session/refusal-scope.ts:90-95` there), so that
+ * error reads as the refusal it follows. */
 const OPENAI_CYBER_POLICY =
   /\bcyber_policy\b|trusted access for cyber|\bflagged for possible cybersecurity risk\b/i;
 
@@ -84,7 +83,7 @@ const BEDROCK_FILTER_TEXTS = [
 
 /** What the host puts in front of the provider's own error text when it names why it walked the
  * fallback chain: ``this.#lastFailureReason = `Request failed: ${failed.errorMessage ?? "provider
- * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3703`
+ * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3832`
  * at the pinned tag). It is taken off before the texts above are read, so one list of patterns
  * reads both a message's own error text and that reason. */
 const REQUEST_FAILED = /^Request failed: /;

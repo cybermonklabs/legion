@@ -298,7 +298,6 @@ const projectReaders = (project: string): QueryKey[] => [
   ["components", project],
   projectArchitectureSourcesQuery(project).queryKey,
   legionDaemonQuery(project).queryKey,
-  ["inbox", project],
 ];
 // Keyed by their project, but each reads issues or documents in it, which a project id alone does
 // not name: a document summary, the related-items search, a board's missing parents, a board.

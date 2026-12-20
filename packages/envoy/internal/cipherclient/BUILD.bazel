@@ -1,8 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "cipherclient",
     srcs = [
+        "accountsession.go",
         "brokerclient.go",
         "connproof.go",
         "detect.go",
@@ -11,6 +13,7 @@ go_library(
         "environment.go",
         "github_actions.go",
         "githubactions.go",
+        "lifetimebound.go",
         "pool.go",
         "remedy.go",
         "signinauthority.go",
@@ -23,6 +26,8 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/dpopproof",
@@ -43,6 +48,7 @@ go_library(
 go_test(
     name = "cipherclient_test",
     srcs = [
+        "accountsession_test.go",
         "airlock_placeholder_test.go",
         "connproof_test.go",
         "detect_test.go",
@@ -56,6 +62,7 @@ go_test(
         "githubactions_test.go",
         "googleprinted_test.go",
         "issuer_ended_test.go",
+        "lifetimebound_test.go",
         "machine_identities_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
@@ -77,18 +84,19 @@ go_test(
         "wire_test.go",
         "x509tls_linux_test.go",
     ],
-    data = glob(["testdata/**"]),
-    embed = [":cipherclient"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = glob(["testdata/**"]) + [
+        ":google_auth_srcs",
     ],  # keep
+    embed = [":cipherclient"],
+    env = {
+        "LEGION_GOOGLE_AUTH_SOURCES": "$(rlocationpaths :google_auth_srcs)",
+    },  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
@@ -106,6 +114,20 @@ go_test(
         "@com_google_cloud_go_auth//credentials",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# The sources of the packages of Google's auth library whose types
+# TestTheMirroredTypesAreGooglesLibrarys holds credentialFields and certificateConfig to, as its
+# credentials package, which this package's library imports, builds with them (bazel/go:srcs.bzl):
+# the test reads them from its runfiles, so it reads no module cache and runs in the sandbox.
+# keep
+go_srcs(
+    name = "google_auth_srcs",
+    external_importpaths = [
+        "cloud.google.com/go/auth/internal/credsfile",
+        "cloud.google.com/go/auth/internal/transport/cert",
+    ],
+    deps = ["@com_google_cloud_go_auth//credentials"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

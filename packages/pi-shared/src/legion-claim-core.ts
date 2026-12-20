@@ -10,6 +10,7 @@ import {
   type RegisterInput,
 } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
+import { ROLE_CLAIM_RETRY_FIRST_DELAY_MS } from "./role-claim-retry-delay";
 
 /** What a host gives the claim boot: the registration it sends, and how it claims the Envoy role,
  * hears a regain, records the capability, logs and stops. */
@@ -327,8 +328,9 @@ function claimRoleAtFirstTurn(
   return done.promise;
 }
 
-/** The first wait before a claim the listener answered 503 is made again, and the longest. */
-const ROLE_CLAIM_RETRY_FIRST_DELAY_MS = 1_000;
+/** The longest wait before a claim the listener answered 503 is made again; the first is
+ * `ROLE_CLAIM_RETRY_FIRST_DELAY_MS` (`src/role-claim-retry-delay.ts`) unless the caller names
+ * one. */
 const ROLE_CLAIM_RETRY_MAX_DELAY_MS = 30_000;
 
 /**

@@ -488,12 +488,30 @@ func TestEachInsertPassesTheSearchCount(t *testing.T) {
 const parallelIndexSettings = "set local debug_parallel_query = on; set local enable_seqscan = off; " +
 	"set local enable_bitmapscan = off; set local enable_indexonlyscan = off"
 
+// workerPool is held by each test whose statements PostgreSQL runs with parallel workers, from
+// before its first transaction to its end: those tests take turns. Every client of the server
+// draws its workers from one pool of max_worker_processes, 8 on the test servers, less the slot
+// the logical replication launcher holds: 7. The six tests and subtests that hold it plan 1, 2, 2,
+// 2, 1 and 1 workers for their statements, 9 when all of them run at once, and PostgreSQL launches
+// no worker for a statement that asks while no background worker slot is free, so that test's
+// assertion of a launched worker would fail though nothing it tests is wrong. One at a time, they
+// ask for at most 2.
+var workerPool sync.Mutex
+
+// holdTheWorkerPool holds workerPool until t ends.
+func holdTheWorkerPool(t *testing.T) {
+	t.Helper()
+	workerPool.Lock()
+	t.Cleanup(workerPool.Unlock)
+}
+
 // A parallel index scan whose one worker runs the whole plan passes the search count with the
 // worker's search taken from the shared statistics, where the leader's own counter does not move.
 func TestAWorkersSearchIsCountedFromTheSharedStatistics(t *testing.T) {
 	t.Parallel()
 	meter := New(t, "claims")
 	pool := onePool(t, Copy(t, pointTemplate(t)), nil)
+	holdTheWorkerPool(t)
 	inTx(t, pool, meter, func(tx pgx.Tx) {
 		exec(t, tx, parallelIndexSettings)
 		query(t, tx, "select count(state) from claims where project = $1", "p")
@@ -571,6 +589,7 @@ func TestAParallelStatementCountsItsWorkersRows(t *testing.T) {
 			t.Parallel()
 			meter := New(t, "claims")
 			pool := onePool(t, Copy(t, template), nil)
+			holdTheWorkerPool(t)
 			inTx(t, pool, meter, func(tx pgx.Tx) {
 				exec(t, tx, parallelSettings)
 				exec(t, tx, workersAloneSettings)
@@ -596,6 +615,7 @@ func TestMeasureWithKeepsPlannerSettingsInItsTransaction(t *testing.T) {
 	ctx := context.Background()
 	meter := New(t, "claims")
 	pool := onePool(t, Copy(t, pointTemplate(t)), meter)
+	holdTheWorkerPool(t)
 	// These session settings make the ordinary measurements parallel. MeasureWith must override
 	// the worker limit only for its own transaction, not for the next use of this connection.
 	if _, err := pool.Exec(ctx, `set parallel_setup_cost = 0; set parallel_tuple_cost = 0;
@@ -650,6 +670,40 @@ func TestMeasureWithKeepsPlannerSettingsInItsTransaction(t *testing.T) {
 	}
 }
 
+// Under forced parallel plans (zero parallel costs and debug_parallel_query) the Meter's own
+// statements ask for no parallel worker: a statement PostgreSQL never runs in parallel (it calls
+// set_config, which is parallel unsafe) is measured, and the database's count of the workers its
+// executions asked for stays 0, where each read of the counters, of the relation's indexes, of a
+// value as its literal and of the transaction's own settings asks for some unless it runs
+// serially. PostgreSQL adds a backend's count to the database's when the backend next goes idle
+// after pg_stat_force_next_flush.
+func TestTheMetersOwnStatementsAskForNoParallelWorker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	meter := New(t, "claims")
+	pool := onePool(t, Copy(t, pointTemplate(t)), nil)
+	inTx(t, pool, meter, func(tx pgx.Tx) {
+		exec(t, tx, parallelSettings+"; "+workersAloneSettings+"; set local debug_parallel_query = on")
+		query(t, tx, "select token from claims where token = $1 and set_config('pgplan.probe', 'on', true) = 'on'", "t000042")
+	})
+	for _, measured := range onlyStatement(t, meter).Measured {
+		if measured.Workers != 0 || len(ParallelNodes(t, measured.Plan)) != 0 {
+			t.Fatalf("the %s plan of a statement PostgreSQL never runs in parallel launched %d workers:\n%s",
+				measured.Form, measured.Workers, Outline(t, measured.Plan))
+		}
+	}
+	if _, err := pool.Exec(ctx, "select pg_stat_force_next_flush()"); err != nil {
+		t.Fatal(err)
+	}
+	var asked, launched int64
+	if err := pool.QueryRow(ctx, "select parallel_workers_to_launch, parallel_workers_launched from pg_stat_database where datname = current_database()").Scan(&asked, &launched); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 0 || launched != 0 {
+		t.Errorf("the Meter's own statements asked for %d parallel workers and PostgreSQL launched %d, want none", asked, launched)
+	}
+}
+
 // A backend that connects once the first sample is read cannot read claims until the measurement
 // ends, so its read adds nothing to the counts; a backend that read claims before and is still
 // connected makes a parallel measurement fail, naming it.
@@ -683,6 +737,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 			})
 		}
 		pool := onePool(t, dsn, nil)
+		holdTheWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)
 			query(t, tx, "select count(*) from claims where project = $1", "p")
@@ -711,6 +766,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 		recorded := &recording{TB: t}
 		meter := New(recorded, "claims")
 		pool := onePool(t, dsn, nil)
+		holdTheWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)
 			query(t, tx, "select count(*) from claims where project = $1", "p")

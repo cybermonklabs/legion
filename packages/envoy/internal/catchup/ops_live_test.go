@@ -360,10 +360,10 @@ func TestTheOldestOwedCheckCreatesNoReader(t *testing.T) {
 	clock := &fixedClock{}
 	r := newRig(t, rigConfig{sessions: []string{second}})
 	a := r.start("a", 0, replicaConfig{now: clock.now})
-	first := newContext()
-	r.register(rigSession, first)
-	other := newContext()
-	r.register(second, other)
+	// The debt is read through the context's merged view, which takes its scope from the authority
+	// parts, so each context's id is their hash.
+	first, _ := r.registerContext(rigSession)
+	other, _ := r.registerContext(second)
 	older := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: first})
 	r.apart(older)
 	newer := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: second, ContextID: other})

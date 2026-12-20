@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `internal/nativeaccounts` renders INFRA-7053 v63's account layout for fan-out's tests and the
+  load harness from one declaration: fan-out's users alone in an account with JetStream disabled,
+  each store in its store account, and crossings only through same-name service imports. A layout
+  that puts fan-out's users in a JetStream account is refused.
+time: 2026-12-20T09:32:00Z
+custom:
+    Issue: INFRA-8633

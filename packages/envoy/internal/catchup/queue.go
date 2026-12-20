@@ -84,7 +84,7 @@ func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, req
 	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupQueuedRequest{
 		SessionID:    sid,
 		ContextID:    cid,
-		Request:      request,
+		Request:      &request,
 		ReplySubject: req.Reply(),
 		ReceivedAt:   receivedAt,
 	})
@@ -173,30 +173,47 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 		s.logger.Error("catch-up dropped a queued request it cannot read", "subject", msg.Subject, "error", err)
 		return bus.Poison("not a catch-up queued request")
 	}
-	var answer listenerwire.CatchupCatchupAnswer
-	switch age := s.now().Sub(queued.ReceivedAt); {
-	case age > s.settings.MaxQueueAge:
-		s.logger.Info("catch-up answered a request unavailable: it waited longer than its queue bound", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "age", age, "bound", s.settings.MaxQueueAge)
-		answer = unavailableAnswer(queued.Request.RequestID)
-	default:
+	var frames *listenerwire.CatchupFramesResult
+	var inherited *listenerwire.CatchupInheritedResult
+	var refusal *listenerwire.CatchupRefusal
+	id := queuedID(queued)
+	if age := s.now().Sub(queued.ReceivedAt); age > s.settings.MaxQueueAge {
+		s.logger.Info("catch-up answered a request unavailable: it waited longer than its queue bound", "session", queued.SessionID, "context", queued.ContextID, "request_id", id, "age", age, "bound", s.settings.MaxQueueAge)
+		refusal = unavailableRefusal()
+	} else {
 		s.hooks.runStarted(ctx, queued)
-		readCtx, cancel := context.WithDeadline(ctx, started.Add(s.settings.ReadBound))
-		result, err := s.read(readCtx, queued)
+		deadline := started.Add(s.settings.ReadBound)
+		readCtx, cancel := context.WithDeadline(ctx, deadline)
+		if queued.Inherited != nil {
+			var result native.InheritedReadAnswer
+			result, err = s.inherited(readCtx, deadline, queued)
+			converted := listenerwire.CatchupInheritedResult(result)
+			inherited = &converted
+		} else {
+			var result listenerwire.CatchupFramesResult
+			result, err = s.read(readCtx, queued)
+			frames = &result
+		}
 		cancel()
-		var refused *refusedError
-		switch {
-		case ctx.Err() != nil:
+		if ctx.Err() != nil {
 			return s.handBack(queued)
-		case errors.As(err, &refused):
-			answer = listenerwire.CatchupCatchupAnswer{RequestID: queued.Request.RequestID, Refusal: refused.refusal}
-		case err != nil:
-			s.logger.Warn("catch-up answered a request unavailable: its read failed", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
-			answer = unavailableAnswer(queued.Request.RequestID)
-		default:
-			answer = listenerwire.CatchupCatchupAnswer{RequestID: queued.Request.RequestID, Result: &result}
+		}
+		if err != nil {
+			refusal = s.readRefusal(err, msg.Subject, id)
+			frames, inherited = nil, nil
 		}
 	}
-	published := s.publishAnswer(ctx, queued, answer)
+	var body []byte
+	if queued.Inherited != nil {
+		body, err = listenerwire.EncodeCatchup(listenerwire.CatchupInheritedAnswer{RequestID: id, Result: inherited, Refusal: refusal})
+	} else {
+		body, err = listenerwire.EncodeCatchup(listenerwire.CatchupCatchupAnswer{RequestID: id, Result: frames, Refusal: refusal})
+	}
+	if err != nil {
+		s.logger.Error("catch-up could not encode a request's answer", "request_id", id, "error", err)
+		return bus.Done()
+	}
+	published := s.publishAnswer(ctx, queued, body)
 	if !published && ctx.Err() != nil {
 		return s.handBack(queued)
 	}
@@ -219,12 +236,19 @@ func queuedRequest(msg bus.SubjectMessage) (listenerwire.CatchupQueuedRequest, e
 	return queued, nil
 }
 
+func queuedID(queued listenerwire.CatchupQueuedRequest) string {
+	if queued.Inherited != nil {
+		return queued.Inherited.Request
+	}
+	return queued.Request.RequestID
+}
+
 // handBack is the outcome of a request a stop ended before its answer was published: handed back
 // to the durable at once, unanswered (bus.Retry(0)), so another replica runs it. The consumption
 // logs a hand-back that fails to send, and the durable then delivers the request again at its
 // AckWait.
 func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome {
-	s.logger.Info("catch-up hands a request back at its stop", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID)
+	s.logger.Info("catch-up hands a request back at its stop", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued))
 	return bus.Retry(0)
 }
 
@@ -236,32 +260,27 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome
 // and a flush that fails is logged, never sent again. At the minute's end, or at ctx's end, the
 // answer is given up and nothing more is published for the request, since an answer that late can
 // reach the library after it counted the attempt lost.
-func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, answer listenerwire.CatchupCatchupAnswer) bool {
+func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte) bool {
 	within, cancel := context.WithTimeout(ctx, answerMinute)
 	defer cancel()
-	body, err := listenerwire.EncodeCatchup(answer)
-	if err != nil {
-		s.logger.Error("catch-up could not encode a request's answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
-		return false
-	}
 	s.hooks.answerDue(within, queued)
 	if within.Err() == nil {
 		if err := s.store.Flush(within); err != nil {
-			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
+			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
 		}
 	}
 	for {
 		if within.Err() != nil {
 			if ctx.Err() == nil {
 				s.answersGivenUp.Inc()
-				s.logger.Warn("catch-up gave up a request's answer at the end of the minute after its reads", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "bound", answerMinute)
+				s.logger.Warn("catch-up gave up a request's answer at the end of the minute after its reads", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "bound", answerMinute)
 			}
 			return false
 		}
 		err := s.answer.Send(bus.SubjectWrite{Subject: queued.ReplySubject, Data: body})
 		if err == nil {
 			if err := s.answer.Flush(within); err != nil {
-				s.logger.Warn("catch-up could not confirm a request's answer reached NATS", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
+				s.logger.Warn("catch-up could not confirm a request's answer reached NATS", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
 			}
 			return true
 		}

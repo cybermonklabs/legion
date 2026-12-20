@@ -11,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -34,9 +36,11 @@ const (
 // seedRetroAfterClose records the run key stands on as started, its retro step row as started,
 // and the retro Legion runs after key's close as open on that run, its agent the claim token
 // agent: what the close leaves for a run that had no retro (workflow's openRetroAfterClose), and
-// what the completion route reads to take the retro's report (INFRA-5602's P2). key is a root, its
-// own tree, as seedIssueAt records it. It answers the run.
-func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token) uint64 {
+// what the completion route reads to take the retro's report. entry is the phase
+// entry of the retro's own turn that was running at the close and that the close kept
+// (record.RunRetro.Entry), and 0 for a retro the close started. key is a root, its own tree, as
+// seedIssueAt records it. It answers the run.
+func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token, entry int64) uint64 {
 	t.Helper()
 	run := issueGeneration(t, h, key)
 	records := record.NewStore()
@@ -48,7 +52,7 @@ func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token
 			return err
 		}
 		return records.OpenRetroAfterClose(ctx, tx, key, run, key, retroStepStartedAt.Add(time.Minute),
-			retroStepStartedAt.Add(workflow.RetroAfterCloseBound), agent, 0)
+			retroStepStartedAt.Add(workflow.RetroAfterCloseBound), agent, entry)
 	}); err != nil {
 		t.Fatalf("open the retro after the close of %s: %v", key, err)
 	}
@@ -86,8 +90,33 @@ func newRetroAfterCloseClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	run := seedRetroAfterClose(t, h, "LEGION-208", implementer.token)
+	run := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, 0)
 	implementer.worksRetro(t, run)
+	return implementer, run
+}
+
+// newClosedInRetroClaim records the issue done with the retro its close kept open on its run
+// (workflow's retroAtClose, a retro running at the close): the implementer, the agent of the retro
+// on main, took the task of the retro phase of entry served before the close and is still in that
+// turn, and the run's record names kept as the entry of the retro's turn the close kept. The close
+// sent the claim no task of its own, so the claim serves no retro after a close (ServingRetro), and
+// serves the run and entry served of the retro's role. It answers the implementer's live claim and
+// the run.
+func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveClaim, uint64) {
+	t.Helper()
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	run := issueGeneration(t, h, "LEGION-208")
+	machine := implementer.worksTask(t, supervise.RequestDeliver{Task: retroTaskOf("LEGION-208"),
+		ID: fmt.Sprintf("outbox:retro-phase:%s:%d", implementer.token, served), Phase: phase.Retro, Generation: run, Entry: served})
+	if got := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, kept); got != run {
+		t.Fatalf("the retro after the close is of run %d, want run %d, the run of the retro phase's task", got, run)
+	}
+	role := recordtest.LineRole(phase.Retro)
+	if c := machine.Claim(); c.ServingRetro() != 0 || c.ServingRun() != run || c.ServingEntry(role) != served {
+		t.Fatalf("the claim serves the retro after a close of run %d, run %d and entry %d of the %s; want none, run %d and entry %d",
+			c.ServingRetro(), c.ServingRun(), c.ServingEntry(role), role, run, served)
+	}
 	return implementer, run
 }
 
@@ -167,6 +196,50 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 			}
 			if report, ok := got[0].(intake.RetroReport); !ok || report.Generation != run {
 				t.Fatalf("the fact after the report in its right shape = %#v, want the report of run %d", got[0], run)
+			}
+		})
+	}
+}
+
+// The retro's own turn that was running when a person closed its issue reports the retro the close
+// kept for it (servedRetroRun's second rule). The claim took the task of the
+// retro phase before the close, which carries no retro after a close, so ServingRetro answers none,
+// and the record of that retro names the phase entry of the turn it kept (record.RunRetro.Entry).
+// A completion from the retro's agent serving that run and that entry of the retro's stored role
+// (record.Run.Role) is the retro's report: answered 200, with the one fact of that report applied.
+// The control: the same turn on an earlier entry of the retro, which the record does not name, is
+// no report of that retro, and the done issue refuses it, CHECK_LOOK_NOT_SERVED, with nothing
+// recorded.
+func TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept(t *testing.T) {
+	const kept = 3
+	for _, tc := range []struct {
+		name   string
+		served int64
+		taken  bool
+	}{
+		{"the turn on the entry the record names", kept, true},
+		{"the control: a turn on an earlier entry of the retro", kept - 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			implementer, run := newClosedInRetroClaim(t, h, tc.served, kept)
+
+			answer := h.complete(retroReportBy(implementer.grant(t)))
+			if !tc.taken {
+				refused(t, answer, http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts = %#v, want none: a turn on an entry the retro's record does not name reports no retro", got)
+				}
+				return
+			}
+			completion(t, answer)
+			want := intake.RetroReport{Issue: "LEGION-208", Claim: implementer.token, Generation: run,
+				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
+			if got := facts.recorded(); len(got) != 1 || got[0] != want {
+				t.Fatalf("facts = %#v, want the one report %#v", got, want)
+			}
+			if got := h.handoffs.writes; len(got) != 0 {
+				t.Fatalf("status writes = %+v, want none: the retro after a close moves the issue nowhere", got)
 			}
 		})
 	}
@@ -301,7 +374,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 		}
 
 		rated := retroReportBy(implementer.grant(t))
-		rated.Commit, rated.HandoffID, rated.HandoffVersion = headSHA, handoffID, 1
+		rated.Commit = headSHA
 		completion(t, h.complete(rated))
 		want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
 			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
@@ -361,29 +434,25 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	if got := c.ServingRetro(); got != supervise.RetroRun(run) {
 		t.Fatalf("with the returned phase's task queued the claim serves retro run %d, want run %d", got, run)
 	}
-	if serving, entry := c.ServingAt(run, phase.Implementing); serving != run || entry != 1 {
+	if serving, entry := c.ServingAt(run, phase.Implementing, claim.RoleImplementer); serving != run || entry != 1 {
 		t.Fatalf("the claim serves run %d entry %d, want run %d entry 1: the unread task must not supply its entry", serving, entry, run)
 	}
-	reported := len(facts.recorded())
-
 	unrated := completionOf(t, implementer, "implement", headSHA, 1)
 	recorder := h.complete(unrated)
 	if recorder.Code != http.StatusConflict {
-		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY naming queued task %s, not PLAN_RATING_REQUIRED",
-			recorder.Code, recorder.Body, queued)
+		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY, not PLAN_RATING_REQUIRED",
+			recorder.Code, recorder.Body)
 	} else {
 		var failure Failure
 		decodeInto(t, recorder, &failure)
-		if failure.Code != intake.StaleEntryCode || !strings.Contains(failure.Error, queued) {
-			t.Errorf("the unrated implementing completion's refusal = %+v, want HANDOFF_STALE_ENTRY naming queued task %s", failure, queued)
+		if failure.Code != "HANDOFF_STALE_ENTRY" || !strings.HasSuffix(failure.Error, coreworkflow.StaleEntryInstruction) {
+			t.Errorf("the unrated implementing completion's refusal = %+v, want HANDOFF_STALE_ENTRY", failure)
 		}
-	}
-	if got := facts.recorded(); len(got) != reported {
-		t.Errorf("facts after the refused completion = %#v, want no fact beyond the %d already recorded", got, reported)
 	}
 	if keys := completionKeys(t, h, key); len(keys) != 0 {
 		t.Errorf("the refused completion left processed completion keys %v, want none", keys)
 	}
+	reported := len(facts.recorded())
 
 	refused(t, h.complete(rated), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	if got := facts.recorded(); len(got) != reported {
@@ -398,11 +467,14 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	if len(got) != reported+1 {
 		t.Fatalf("facts after the same completion in the task's turn = %#v, want one new phase completion", got)
 	}
+	// The refused completion wrote its record under its own key, the entry it was behind on, so the
+	// accepted one names the record written last.
+	last := h.handoffs.written[len(h.handoffs.written)-1]
 	done := lastCompletion(t, facts)
 	if done.Issue != key || done.Role != claim.RoleImplementer || done.Claim != implementer.token ||
-		done.Generation != run || done.Entry != start.Entry || done.HandoffRecord != unrated.HandoffID ||
-		done.HandoffVersion != unrated.HandoffVersion || done.Commit != unrated.Commit {
-		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d", done, start.Entry, run)
+		done.Generation != run || done.Entry != start.Entry || last.body != unrated.Report || done.HandoffRecord != last.record.ID ||
+		done.Report != unrated.Report || done.Commit != unrated.Commit {
+		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d, naming the record written last, %+v", done, start.Entry, run, last.record)
 	}
 	if keys := completionKeys(t, h, key); len(keys) != 1 {
 		t.Fatalf("processed completion keys after the accepted completion = %v, want its one key: the refusal spent none", keys)

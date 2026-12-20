@@ -38,6 +38,16 @@ export function itemOfBlock(
   return routeItem(route);
 }
 
+/** Whether the reference names a block of the document itself, not of an item on it. */
+export function isDocumentBlock(route: DispatchReferenceRoute | undefined): boolean {
+  return (
+    route !== undefined &&
+    "block" in route &&
+    route.block !== undefined &&
+    itemOfBlock(route) === undefined
+  );
+}
+
 /** The ask, comment or issue message `route` names, itself or through a block of it; undefined
  *  for every other route. */
 export function routeItem(

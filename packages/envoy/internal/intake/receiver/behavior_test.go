@@ -3,6 +3,8 @@ package receiver_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,10 +23,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -77,11 +83,11 @@ func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
 	for _, size := range []int{2 << 20, 25 << 20} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			body := paddedBody(size)
-			var checked bool
-			rig, served := realReceiver(t, nil, intaketest.BodiesLimit(64<<20))
+			var readBack atomic.Bool
+			rig, _ := realReceiver(t, nil, intaketest.BodiesLimit(64<<20))
 			store, err := receiver.NATSStore(rig.JS)
 			require.NoError(t, err)
-			served = newRouteRig(t, func(c *receiver.Config) {
+			served := newRouteRig(t, func(c *receiver.Config) {
 				c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
 					duplicate, err := store.Publish(ctx, msg)
 					if err != nil {
@@ -98,13 +104,13 @@ func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
 					if !bytes.Equal(body, d.Body) {
 						return false, errors.New("body read back incomplete")
 					}
-					checked = true
+					readBack.Store(true)
 					return duplicate, nil
 				}}
 			})
-			answer := served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", fmt.Sprint(size), body, nil))
+			answer, readBackFirst := served.serveAfter(intaketest.GitHubRequest(t, "/webhook/github", "push", fmt.Sprint(size), body, nil), &readBack)
 			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-			require.True(t, checked, "2xx before the entire acknowledged body read back")
+			require.True(t, readBackFirst, "2xx before the entire acknowledged body read back")
 			require.Len(t, rig.Objects(t), 1)
 			require.Equal(t, uint64(1), rig.Stored(t))
 		})
@@ -226,7 +232,7 @@ func TestTheReceiverDeletesItsObjectWhenTheStreamRefuses(t *testing.T) {
 		err             error
 		duplicate, keep bool
 	}{
-		{name: "full store", err: receiver.ErrStoreFull}, {name: "store error", err: errors.New("refused")}, {name: "duplicate", duplicate: true},
+		{name: "full store", err: receiver.ErrStoreFull}, {name: "duplicate", duplicate: true},
 		{name: "late acknowledgement", err: context.DeadlineExceeded, keep: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -261,6 +267,359 @@ func TestTheReceiverDeletesItsObjectWhenTheStreamRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A reconnect that fails the publish of a delivery the stream has stored, before its
+// acknowledgement arrives, leaves the delivery stored: nats.go fails the waiting request with
+// nats.ErrDisconnected, which is no answer of the stream's. So the receiver keeps the delivery's
+// object and answers store_timeout (R6), as it does after a timeout.
+func TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery(t *testing.T) {
+	t.Parallel()
+	rig := intaketest.NewRig(t)
+	proxy := testnats.StartProxy(t, rig.URL)
+	conn := testnats.Connect(t, proxy.URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	store, err := receiver.NATSStore(js)
+	require.NoError(t, err)
+	served := newRouteRig(t, func(c *receiver.Config) { c.Store = store })
+	held := proxy.WithholdPublishAck(bus.IntakeDeliveriesStream, 1)
+	defer held.Release()
+	request := signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- served.serve(request) }()
+	testwait.Receive(t, "the stream's acknowledgement to be held", held.Held())
+	require.NoError(t, conn.ForceReconnect())
+	answer := testwait.Receive(t, "the receiver's answer", answered)
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Contains(t, answer.Body.String(), string(receiver.StoreTimeout))
+	require.Equal(t, uint64(1), rig.Stored(t), "the stream did not store the delivery")
+	require.Len(t, rig.Objects(t), 1, "the receiver deleted the object of a stored delivery")
+}
+
+// A body of unknown length past its route's cap is answered 413 on both routes, Slack's read to its
+// cap within Slack's share. provocations[TooLarge] covers a body that declares its length.
+func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
+	// Not parallel: GitHub's row holds a 25 MiB body.
+	for _, route := range receiver.Routes() {
+		t.Run(string(route.Route), func(t *testing.T) {
+			served := newRouteRig(t, nil)
+			limit := 25 << 20
+			if route.Route == delivery.Slack {
+				limit = 1 << 20
+			}
+			request := signedRequest(t, route.Route, route.Path, bytes.Repeat([]byte(" "), limit+1))
+			request.ContentLength = -1
+			answer := served.serve(request)
+			require.Equal(t, http.StatusRequestEntityTooLarge, answer.Code, answer.Body.String())
+			require.Empty(t, served.store.Calls())
+		})
+	}
+}
+
+// refuseEveryDelivery cuts rig's delivery stream's largest message below a delivery's headers, so
+// nats-server answers each publish of a delivery with a JetStream API error.
+func refuseEveryDelivery(t *testing.T, rig *intaketest.Rig) {
+	t.Helper()
+	info, err := rig.JS.StreamInfo(bus.IntakeDeliveriesStream)
+	require.NoError(t, err)
+	config := info.Config
+	config.MaxMsgSize = 64
+	_, err = rig.JS.UpdateStream(&config)
+	require.NoError(t, err)
+}
+
+// A delivery nats-server itself refuses is not stored, so the receiver deletes its attempt's object
+// and answers store_error (R6).
+func TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError(t *testing.T) {
+	t.Parallel()
+	rig, served := realReceiver(t, nil)
+	refuseEveryDelivery(t, rig)
+	answer := served.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10)))
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Contains(t, answer.Body.String(), string(receiver.StoreError))
+	require.Zero(t, rig.Stored(t))
+	require.Empty(t, rig.Objects(t), "the receiver kept the object of a delivery the stream refused")
+}
+
+// fixedClock is the real clock but for Now, which is at.
+type fixedClock struct {
+	clock.Clock
+	at time.Time
+}
+
+func (c fixedClock) Now() time.Time { return c.at }
+
+// wireHeaderBlock is the length of header's block as NATS sends it: the version line, each
+// header's name, ": ", value and line end, and the blank line that ends the block.
+func wireHeaderBlock(header nats.Header) int {
+	n := len("NATS/1.0\r\n") + len("\r\n")
+	for name, values := range header {
+		for _, value := range values {
+			n += headerLine(name, value)
+		}
+	}
+	return n
+}
+
+func headerLine(name, value string) int { return len(name) + len(": ") + len(value) + len("\r\n") }
+
+// A signed Slack object whose published header block is exactly the 65,535 bytes nats-server
+// stores keeps its event, and one byte more is stored without it; inline and object-backed, each
+// stored in the real stream and read back. The clock gives Envoy-Intake-Received its longest form,
+// a nanosecond part of nine digits, within the five minutes Slack's signature check allows, and
+// the test sizes each block from the headers a stored delivery holds: its message id, the stream it
+// expects, its event, received time, digest, size and, where the body is an object, its object's
+// name.
+func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWithout(t *testing.T) {
+	t.Parallel()
+	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
+	for _, row := range []struct {
+		name  string
+		pad   int
+		block int
+	}{
+		{name: "inline at the cap", block: 65_535},
+		{name: "inline one byte past the cap", block: 65_536},
+		{name: "object at the cap", pad: delivery.InlineLimit - 64_000, block: 65_535},
+		{name: "object one byte past the cap", pad: delivery.InlineLimit - 64_000, block: 65_536},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sender = "EvLimit"
+			body := func(n int) []byte {
+				b := fmt.Sprintf(`{"type":%q,"event_id":%q`, strings.Repeat("t", n), sender)
+				if row.pad > 0 {
+					b += `,"pad":"` + strings.Repeat("p", row.pad) + `"`
+				}
+				return []byte(b + "}")
+			}
+			// published is the block of the delivery of a type of n bytes with its event.
+			published := func(n int) int {
+				b := body(n)
+				digest := sha256.Sum256(b)
+				block := len("NATS/1.0\r\n") + len("\r\n") +
+					headerLine("Nats-Msg-Id", "slack."+bus.SenderToken(sender)) +
+					headerLine("Nats-Expected-Stream", bus.IntakeDeliveriesStream) +
+					headerLine("Envoy-Intake-Event", strings.Repeat("t", n)) +
+					headerLine("Envoy-Intake-Received", at.Format(time.RFC3339Nano)) +
+					headerLine("Envoy-Intake-Digest", hex.EncodeToString(digest[:])) +
+					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b)))
+				if len(b) > delivery.InlineLimit {
+					// <route>.<token>.<digest>.<attempt>, the attempt a 22-byte nuid.
+					block += headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
+				}
+				return block
+			}
+			n := 65_000
+			for published(n) != row.block {
+				n += row.block - published(n)
+			}
+			require.Equal(t, row.pad > 0, len(body(n)) > delivery.InlineLimit)
+
+			rig, served := realReceiver(t, func(c *receiver.Config) { c.Clock = fixedClock{Clock: clock.Real(), at: at} }, intaketest.BodiesLimit(4<<20))
+			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", body(n), time.Now()))
+			require.Equal(t, http.StatusOK, answer.Code, "a type of %d bytes: %s", n, answer.Body.String())
+			msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
+			bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
+			require.NoError(t, err)
+			d, err := delivery.Read(testnats.Context(t), msg, bodies)
+			require.NoError(t, err)
+			require.Equal(t, body(n), d.Body)
+			require.True(t, at.Equal(d.Received), "received %s, the clock read %s", d.Received, at)
+			if row.block == 65_535 {
+				require.Equal(t, strings.Repeat("t", n), d.Event, "the event was cleared from a block that fits")
+				require.Equal(t, 65_535, wireHeaderBlock(msg.Header))
+			} else {
+				require.Empty(t, d.Event, "the event was kept in a block past the cap")
+				require.Equal(t, 65_536-headerLine("Envoy-Intake-Event", strings.Repeat("t", n)), wireHeaderBlock(msg.Header))
+			}
+		})
+	}
+}
+
+// A signed Slack delivery whose stored message, its header block as nats.go sends it and its
+// content, takes exactly delivery.LargestMessage is stored, and one byte more is refused with 503
+// store_error before any object is put, so nothing is left behind; inline, where the content holds
+// the event_id and the body, and object-backed, where it holds the event_id alone. The clock gives
+// Envoy-Intake-Received its longest form, as in the header block's test.
+func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeItsObject(t *testing.T) {
+	t.Parallel()
+	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
+	for _, row := range []struct {
+		name    string
+		object  bool
+		message int
+	}{
+		{name: "inline at the largest message", message: delivery.LargestMessage},
+		{name: "inline one byte past", message: delivery.LargestMessage + 1},
+		{name: "object at the largest message", object: true, message: delivery.LargestMessage},
+		{name: "object one byte past", object: true, message: delivery.LargestMessage + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body := func(id, pad int) []byte {
+				return []byte(fmt.Sprintf(`{"type":"e","event_id":%q,"pad":%q}`, strings.Repeat("E", id), strings.Repeat("p", pad)))
+			}
+			// stored is the size of the stored message of the delivery of b, whose event_id has id
+			// bytes: the headers a stored Slack delivery holds, and its content, the length-framed
+			// event_id and, for an inline body, the body.
+			stored := func(b []byte, id int) int {
+				sender := strings.Repeat("E", id)
+				digest := sha256.Sum256(b)
+				size := len("NATS/1.0\r\n") + len("\r\n") +
+					headerLine("Nats-Msg-Id", "slack."+bus.SenderToken(sender)) +
+					headerLine("Nats-Expected-Stream", bus.IntakeDeliveriesStream) +
+					headerLine("Envoy-Intake-Event", "e") +
+					headerLine("Envoy-Intake-Received", at.Format(time.RFC3339Nano)) +
+					headerLine("Envoy-Intake-Digest", hex.EncodeToString(digest[:])) +
+					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b))) +
+					len(strconv.Itoa(id)) + len(":") + id
+				if len(b) > delivery.InlineLimit {
+					// <route>.<token>.<digest>.<attempt>, the attempt a 22-byte nuid.
+					return size + headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
+				}
+				return size + len(b)
+			}
+			// Each event_id byte adds one to an object-backed message, and two to an inline one,
+			// whose body holds the event_id too; the pad, which only the body holds, gives an
+			// inline message its odd byte.
+			id, perByte := 500_000, 2
+			if row.object {
+				id, perByte = 1_000_000, 1
+			}
+			for step := (row.message - stored(body(id, 0), id)) / perByte; step != 0; step = (row.message - stored(body(id, 0), id)) / perByte {
+				id += step
+			}
+			for stored(body(id, 0), id) > row.message {
+				id--
+			}
+			pad := 0
+			if !row.object {
+				pad = row.message - stored(body(id, 0), id)
+			}
+			b := body(id, pad)
+			require.Equal(t, row.message, stored(b, id), "the test sized no body to its row")
+			require.Equal(t, row.object, len(b) > delivery.InlineLimit)
+
+			rig, _ := realReceiver(t, nil, intaketest.BodiesLimit(4<<20))
+			store, err := receiver.NATSStore(rig.JS)
+			require.NoError(t, err)
+			var puts atomic.Int32
+			served := newRouteRig(t, func(c *receiver.Config) {
+				c.Clock = fixedClock{Clock: clock.Real(), at: at}
+				// A 1 MiB object and a 1 MiB message, stored on a loaded test runner.
+				c.SlackBound = 7 * time.Second
+				c.Store = storeOps{Store: store, put: func(ctx context.Context, name string, body []byte) error {
+					puts.Add(1)
+					return store.PutBody(ctx, name, body)
+				}}
+			})
+			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", b, time.Now()))
+			if row.message <= delivery.LargestMessage {
+				require.Equal(t, http.StatusOK, answer.Code, "an event_id of %d bytes: %s", id, answer.Body.String())
+				msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
+				require.Equal(t, row.message, wireHeaderBlock(msg.Header)+len(msg.Data))
+				return
+			}
+			require.Equal(t, http.StatusServiceUnavailable, answer.Code, "an event_id of %d bytes: %s", id, answer.Body.String())
+			require.Contains(t, answer.Body.String(), string(receiver.StoreError))
+			require.Zero(t, puts.Load(), "the receiver put the object of a delivery whose message the stream cannot store")
+			require.Zero(t, rig.Stored(t))
+			require.Empty(t, rig.Objects(t))
+		})
+	}
+}
+
+// A body put is classed as a publish is (receiver.Store): one the store refused stores nothing, so
+// the receiver deletes the attempt's object and answers store_error, or full_store for want of
+// room; after any other error, a lost connection's or an unreadable acknowledgement's, chunks of it
+// may remain, so the object stays for the processor's reclaim and the answer is store_timeout.
+func TestABodyPutTheStoreRefusedDeletesItsObjectAndAnyOtherFailureKeepsIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		err    error
+		reason receiver.Reason
+		delete bool
+	}{
+		{name: "refused before sending", err: errors.Join(receiver.ErrRefused, nats.ErrMaxPayload), reason: receiver.StoreError, delete: true},
+		{name: "full store", err: errors.Join(receiver.ErrStoreFull, errors.New("insufficient resources")), reason: receiver.FullStore, delete: true},
+		{name: "lost connection", err: nats.ErrDisconnected, reason: receiver.StoreTimeout},
+		{name: "unreadable acknowledgement", err: nats.ErrInvalidJSAck, reason: receiver.StoreTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			served := newRouteRig(t, func(c *receiver.Config) {
+				c.Store = storeOps{Store: c.Store, put: func(context.Context, string, []byte) error { return row.err }}
+			})
+			answer := served.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10)))
+			require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+			require.Contains(t, answer.Body.String(), string(row.reason))
+			var deletes, publishes int
+			for _, call := range served.store.Calls() {
+				switch {
+				case strings.HasPrefix(call, "delete "):
+					deletes++
+				case strings.HasPrefix(call, "publish "):
+					publishes++
+				}
+			}
+			require.Zero(t, publishes, "the receiver published a delivery whose body put failed")
+			if row.delete {
+				require.Equal(t, 1, deletes, "the receiver kept the object of a put the store refused")
+			} else {
+				require.Zero(t, deletes, "the receiver deleted an object the store may hold")
+			}
+		})
+	}
+}
+
+// The NATS store marks as refused (receiver.Store) only an error after which nothing of the write
+// can be stored: a refusal nats.go makes before it sends, as of a message above the server's
+// max_payload, bodies' refusal of a name that holds no attempt id, and a publish no stream answers.
+// A context's end, which nats.go returns both before and after it sends, stays unmarked. The
+// stream's own refusal is TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError's row, and
+// a reconnect's TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery's.
+func TestTheNATSStoreMarksAsRefusedOnlyAWriteNothingOfWhichCanBeStored(t *testing.T) {
+	t.Parallel()
+	rig := intaketest.NewRig(t)
+	store, err := receiver.NATSStore(rig.JS)
+	require.NoError(t, err)
+	message := func(t *testing.T) *nats.Msg {
+		t.Helper()
+		msg, err := intaketest.Delivery(delivery.Slack, "EvClass", []byte(`{}`)).Message()
+		require.NoError(t, err)
+		return msg
+	}
+	t.Run("above max_payload", func(t *testing.T) {
+		msg := message(t)
+		msg.Data = make([]byte, rig.Conn.MaxPayload()+1)
+		_, err := store.Publish(testnats.Context(t), msg)
+		require.ErrorIs(t, err, nats.ErrMaxPayload)
+		require.ErrorIs(t, err, receiver.ErrRefused)
+	})
+	t.Run("no stream answers", func(t *testing.T) {
+		msg := message(t)
+		msg.Subject = "intake-test.no-stream"
+		_, err := store.Publish(testnats.Context(t), msg)
+		require.ErrorIs(t, err, nats.ErrNoStreamResponse)
+		require.ErrorIs(t, err, receiver.ErrRefused)
+	})
+	t.Run("a name with no attempt id", func(t *testing.T) {
+		err := store.PutBody(testnats.Context(t), "noattempt", []byte("x"))
+		require.ErrorIs(t, err, receiver.ErrRefused)
+	})
+	t.Run("a context's end", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(testnats.Context(t))
+		cancel()
+		_, err := store.Publish(ctx, message(t))
+		require.Error(t, err)
+		require.NotErrorIs(t, err, receiver.ErrRefused)
+		require.NotErrorIs(t, err, receiver.ErrStoreFull)
+	})
+	require.Zero(t, rig.Stored(t))
 }
 
 func TestAnUnsignedRequestAddsNoHookLabel(t *testing.T) {
@@ -397,4 +756,20 @@ func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "equal", d.SenderID, "the delivery stored on %s", route)
 	}
+}
+
+// A refusal line written before the signature checks carries at most the first 128 bytes of the
+// unverified X-GitHub-Delivery in its sender_id: the signature covers no header, and the public
+// server reads up to 48 KiB of them.
+func TestAnUnverifiedDeliveryIDIsCutTo128BytesInItsRefusalLine(t *testing.T) {
+	t.Parallel()
+	rig := newRouteRig(t, nil)
+	id := strings.Repeat("0123456789", 20)
+	request := intaketest.GitHubRequest(t, "/webhook/github", "push", id, []byte(`{}`), nil)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+strings.Repeat("0", 64))
+	answer := rig.serve(request)
+	require.Equal(t, http.StatusUnauthorized, answer.Code, answer.Body.String())
+	lines := intaketest.LinesOf(t, rig.logs, receiver.RefusedLine)
+	require.Len(t, lines, 1, "one %q line for the 401:\n%s", receiver.RefusedLine, rig.logs.String())
+	require.Equal(t, id[:128], lines[0]["sender_id"])
 }

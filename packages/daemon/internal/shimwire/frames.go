@@ -749,7 +749,7 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 // for at the secrets broker, and nothing else: under it the client reads no bearer from any source
 // (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
 // refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
-// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+// Sandbox runtime tells it, as 1, to every trading role under dispatch_token_broker.
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is
@@ -910,11 +910,19 @@ const PromptStatusCompleted = "completed"
 //
 // AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
 // the sender reports; older senders omit it. Error is the sender's error object, when present.
+//
+// TurnSequence is the sequence of the turn report the Claude Code bridge sent for the prompt's
+// turn (claim.TurnOutcomeRequest.Sequence), and 0 where no report names the turn: Oh My Pi
+// sends none. The bridge numbers a report by when the provider answered the turn's newest own
+// step, so a clean result whose report is numbered before a refused report of another turn ended
+// before that refusal, and ends no run of provider errors that refusal is part of (supervise's
+// promptResulted).
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
 	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
+	TurnSequence uint64       `json:"turnSequence,omitempty"`
 }
 
 // PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
@@ -925,13 +933,18 @@ type PromptResult struct {
 // could not get through, where Retryable says it may still succeed later — and for one it failed
 // outright before any turn.
 //
-// Code is Oh My Pi's class of the failure, when it gives one, and it declares three values there:
-// `cost_cap`, the session reached `session.maxCost` and Oh My Pi sent no request; `session_busy`,
-// the agent was busy: the prompt was refused, or it waited at least 30 s and another run still
-// held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk,
-// or Oh My Pi held the request after such a refusal. A `cyber_policy` failure always has Retryable
-// false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
-// them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
+// Code is Oh My Pi's class of the failure, when it gives one, and it declares six values there
+// (`code` in packages/coding-agent/src/modes/rpc/rpc-types.ts): `cost_cap`, the session reached
+// `session.maxCost` and Oh My Pi sent no request; `session_busy`, the agent was busy: the prompt
+// was refused, or it waited at least 30 s and another run still held the agent; `cyber_policy`,
+// OpenAI refused the session's content for cybersecurity risk; `model_cooldown`, every model the
+// turn can use is cooling past `retry.maxDelayMs`, so Oh My Pi sent nothing (retryable, after
+// `retryAtMs`); `context_overflow`, the model the turn chose cannot hold its context, so Oh My Pi
+// sent nothing; and `no_route`, no model the turn can use may serve it and none is cooling, so it
+// sent nothing.
+// A `cyber_policy` failure always has Retryable false, and the status it carries is whatever a
+// gateway relayed the refusal under, a 503 among them (`promptError` in
+// packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
 //
 // Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own

@@ -307,6 +307,29 @@ func TestTheFakeMergesTwoBranchesAsGitHubDoes(t *testing.T) {
 	}
 }
 
+// A merge's head may be a full commit id, as GitHub's merge API takes one: that commit is merged,
+// not the newer head of a branch that holds it, and a commit id the repository lacks is 404.
+func TestTheFakeMergesACommitIdAsGitHubDoes(t *testing.T) {
+	g := GitRepository(t, "acme", "widgets", "main")
+	api := serveRepo(t, g)
+	a := g.Commit(t, "a", map[string]string{"a.txt": "a\n"}, "a")
+	c := g.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c")
+	g.Commit(t, "c", map[string]string{"c2.txt": "c2\n"}, "c2")
+	status, body := send(t, http.MethodPost, api+"/repos/acme/widgets/merges", map[string]string{"base": "a", "head": c, "commit_message": "ACME-1: join the work of task c"})
+	var merged struct {
+		SHA string `json:"sha"`
+	}
+	if status != http.StatusCreated || json.Unmarshal([]byte(body), &merged) != nil || merged.SHA == "" {
+		t.Fatalf("merge of c's first commit into a = %d %s, want 201 with the merge commit's sha", status, body)
+	}
+	if parents := gitIn(t, g.Dir(), "rev-list", "--parents", "-n", "1", merged.SHA); parents != merged.SHA+" "+a+" "+c {
+		t.Fatalf("the merge commit and its parents = %q, want %s %s %s", parents, merged.SHA, a, c)
+	}
+	if status, _ := send(t, http.MethodPost, api+"/repos/acme/widgets/merges", map[string]string{"base": "a", "head": strings.Repeat("0", 40), "commit_message": "x"}); status != http.StatusNotFound {
+		t.Fatalf("merge of a commit the repository lacks = %d, want 404", status)
+	}
+}
+
 // Two branches that change the same line of one file conflict: GitHub answers 409 "Merge conflict"
 // and the base stays where it was.
 func TestTheFakeAnswersAConflictWith409(t *testing.T) {

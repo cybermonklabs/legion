@@ -197,9 +197,9 @@ func restrictedLane(subject string) bool {
 		native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside
 }
 
-// scopeOf is the scope of context cid of session sid, read from its record in force
-// (contextStateOf): a context whose subject holds no record in force is refused unknown, and one
-// whose record in force is a retirement retired.
+// scopeOf is the scope of context cid of session sid, read from the authority parts its head in
+// force names (contextStateOf, authorityScope): a context with no registration in force is refused
+// as the tail check refuses it.
 func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, error) {
 	state, err := s.contextStateOf(ctx, sid, cid)
 	if err != nil {
@@ -208,7 +208,7 @@ func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, e
 	if err := state.refusal(); err != nil {
 		return contextScope{}, err
 	}
-	return scopeOfRecord(state.record), nil
+	return s.authorityScope(ctx, state.head)
 }
 
 // subjectVisible reports whether a context of session sid under scope may read subject, reading

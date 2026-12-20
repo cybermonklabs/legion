@@ -15,7 +15,8 @@ import (
 )
 
 // These tests are of the rig's execution trace, which the race build does not take, so they are
-// out of it and run in envoy-go's plain step (xidwindow_gaps_test.go says how).
+// out of it and run in the plain targets storetest_alone_test and storetest_host_test
+// (xidwindow_gaps_test.go says how).
 
 // A measured operation may stop its test: the docs package's runRigTransactionDoing calls
 // t.Fatalf on a transaction's error, inside the window. That exit runs only Measure's deferred

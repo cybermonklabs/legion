@@ -141,9 +141,10 @@ const calloutSchema = new Schema({
       attrs: {
         blockId: { default: null },
         kind: { default: "note" },
-        // A server-owned attribute this file has never heard of.
+        // The server owns resolved_by. The header must hide it.
         resolved_by: { default: null },
         title: { default: null },
+        issue: { default: null },
       },
       content: "paragraph+",
       group: "block",
@@ -189,6 +190,17 @@ test("a typed block's header shows the author's attributes and hides the schema'
   expect(text).not.toContain("blockId");
   expect(text).not.toContain("alice");
   expect(text).not.toContain("resolved_by");
+});
+
+test("an issue scalar is drawn as source text, not as a block pointer", () => {
+  const type: BlockTypeSchema = {
+    ...calloutType,
+    attributes: { issue: { kind: "issue" } },
+  };
+  const node = calloutSchema.node("callout", { blockId: "child", issue: "dispatch://ACME-2" }, [
+    calloutSchema.node("paragraph", undefined, [calloutSchema.text("Build.")]),
+  ]);
+  expect(renderedText(renderTypedBlock(node, type))).toContain("dispatch://ACME-2");
 });
 
 // A `check` block, whose `serves` points at the requirements it proves. The drawing printed

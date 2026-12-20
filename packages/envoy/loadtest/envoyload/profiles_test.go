@@ -60,9 +60,8 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 		for _, field := range version.Axes.fields() {
 			held = append(held, field.name)
 		}
-		// The native path's axes are a native run's alone, which RequireMeasuredNative requires.
-		for _, axis := range profileAxisNames {
-			if axis != axisRecipientsByFamily && axis != axisAbsentContexts && axis != axisContextsPerSession && !slices.Contains(held, axis) {
+		for _, axis := range listenerProfileAxisNames {
+			if !slices.Contains(held, axis) {
 				t.Errorf("version %s lacks axis %s", version.Name, axis)
 			}
 		}
@@ -405,7 +404,7 @@ func TestTheCompareCommandNamesEachAxisPastTwentyPercent(t *testing.T) {
 	if strings.Count(output.String(), "PAST 20%") != 1 || !strings.Contains(output.String(), "registrations_per_s: PAST 20%") {
 		t.Fatalf("wrong compare report:\n%s", output.String())
 	}
-	for _, axis := range profileAxisNames {
+	for _, axis := range listenerProfileAxisNames {
 		if !strings.Contains(output.String(), axis+": ") {
 			t.Errorf("report omitted %s", axis)
 		}

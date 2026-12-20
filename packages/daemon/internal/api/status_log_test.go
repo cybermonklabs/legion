@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// The two lines a status write of a route leaves in the daemon's log, one for a write Dispatch
-// took and one for a write it refused or that failed before it answered. The production check
-// reads the first by its message, so each is held whole.
+// Two of the lines a status write of a route leaves in the daemon's log: one for a write Dispatch
+// took, and one for a write that never lands, because Dispatch's refusal settled it or the route
+// sent none. A write whose answer settles nothing leaves the third, statusWriteUnsettled. The
+// production check reads the first by its message, so each is held whole.
 const (
 	statusWrittenLine    = "api: a route wrote an issue status in Dispatch for its caller"
 	statusNotWrittenLine = "api: a route did not write an issue status in Dispatch for its caller"
@@ -105,31 +106,38 @@ func TestStatusWritesLogTheirCaller(t *testing.T) {
 	}
 }
 
-// A status write of set_status, release_children or rerun_child that Dispatch refuses, or that
-// fails before Dispatch answers, leaves one line naming the route, the issue, the status, the
-// sequence, the caller, the code and the error, and the route's answer carries the cause beside its
-// code: `Dispatch status write of <KEY> to <status> failed: <the error>` for a write that got no
-// answer, `Dispatch refused the status write of <KEY> to <status>: <Dispatch's message>` for
-// Dispatch's refusal. The Dispatch of the first rows answers each read and fails the status write
-// before it answers: the write meets a refused connection, which the architect routes reach only
-// after their reads.
+// A status write of set_status, release_children or rerun_child that Dispatch refuses, or whose
+// answer settles nothing, leaves one line naming the route, the issue, the status, the sequence,
+// the caller, the code and the error, and the route's answer carries the cause beside its code:
+// `Dispatch's answer to the status write of <KEY> to <status> at sequence <N> leaves it unsettled
+// (<the error>), so the write may have landed.` for a write that got no answer, under the line of
+// a write whose outcome the daemon cannot tell, and `Dispatch refused the status write of <KEY>
+// to <status>: <Dispatch's message>` for Dispatch's refusal, under the line of a write that did
+// not land. The Dispatch of the first rows answers each read and fails the status write before it
+// answers: the write meets a refused connection, which the architect routes reach only after
+// their reads. A refused dial sent nothing, but the daemon reads every error that carries no
+// answer of Dispatch's as one that settles nothing (dispatch.VerdictOf) and keeps the write's row,
+// so its words keep the same rule.
 func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 	for _, row := range statusRoutes {
 		t.Run(row.name+" whose write meets a refused connection", func(t *testing.T) {
 			h, handlers, statuses := statusHarnessOver(t, refusingStatusWrites(t))
 			call := row.call(t, h, handlers, statuses)
 			cause := refused(t, call.answer, http.StatusBadGateway, "DISPATCH_FAILED")
-			if prefix := fmt.Sprintf("Dispatch status write of %s to %s failed: ", call.issue, call.status); !strings.HasPrefix(cause, prefix) ||
-				!strings.Contains(cause, "connection refused") {
-				t.Fatalf("the DISPATCH_FAILED answer says %q, want %q followed by the dial's error (connection refused)", cause, prefix)
+			if prefix := fmt.Sprintf("Dispatch's answer to the status write of %s to %s at sequence %d leaves it unsettled (", call.issue, call.status, call.sequence); !strings.HasPrefix(cause, prefix) ||
+				!strings.Contains(cause, "connection refused") || !strings.Contains(cause, "so the write may have landed") {
+				t.Fatalf("the DISPATCH_FAILED answer says %q, want %q followed by the dial's error (connection refused) and that the write may have landed", cause, prefix)
 			}
-			line := oneStatusLine(t, h, statusNotWrittenLine)
+			line := oneStatusLine(t, h, statusWriteUnsettled)
 			call.wantNamedBy(t, line)
 			if line["code"] != "DISPATCH_FAILED" || !strings.Contains(line["error"], "connection refused") {
-				t.Errorf("the line of the failed write has code %q and error %q, want DISPATCH_FAILED and the dial's error (connection refused)", line["code"], line["error"])
+				t.Errorf("the line of the unsettled write has code %q and error %q, want DISPATCH_FAILED and the dial's error (connection refused)", line["code"], line["error"])
+			}
+			if lines := statusLines(t, h, statusNotWrittenLine); len(lines) != 0 {
+				t.Errorf("the log holds %d lines %q for a write whose answer settled nothing, want none: %v", len(lines), statusNotWrittenLine, lines)
 			}
 			if lines := statusLines(t, h, statusWrittenLine); len(lines) != 0 {
-				t.Errorf("the log holds %d lines %q for a write that failed, want none: %v", len(lines), statusWrittenLine, lines)
+				t.Errorf("the log holds %d lines %q for a write whose answer settled nothing, want none: %v", len(lines), statusWrittenLine, lines)
 			}
 			wantNoGrantID(t, h, call.grant)
 		})
@@ -154,14 +162,23 @@ func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 	}
 }
 
+// named is what the log line of c's write names: its route, issue, status, caller and sequence.
+func (c statusCall) named() map[string]string {
+	return map[string]string{"route": c.route, "issue": c.issue, "status": c.status, "caller": c.caller, "sequence": strconv.FormatInt(c.sequence, 10)}
+}
+
 // wantNamedBy holds line to the route, issue, status, caller and sequence of the call.
 func (c statusCall) wantNamedBy(t *testing.T, line map[string]string) {
 	t.Helper()
-	for key, want := range map[string]string{
-		"route": c.route, "issue": c.issue, "status": c.status, "caller": c.caller, "sequence": strconv.FormatInt(c.sequence, 10),
-	} {
-		if line[key] != want {
-			t.Errorf("the line's %s = %q, want %q: %v", key, line[key], want, line)
+	wantLineNames(t, line, c.named())
+}
+
+// wantLineNames holds line to each attribute of want.
+func wantLineNames(t *testing.T, line, want map[string]string) {
+	t.Helper()
+	for key, value := range want {
+		if line[key] != value {
+			t.Errorf("the line's %s = %q, want %q: %v", key, line[key], value, line)
 		}
 	}
 }
@@ -254,8 +271,8 @@ func refusingStatusWrites(t *testing.T) func(*statusRecorder) dispatch.Client {
 	}
 }
 
-func (d refusedStatusWrites) SetStatusAt(ctx context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.client.SetStatusAt(ctx, reading, status)
+func (d refusedStatusWrites) SetStatusAtKeyed(ctx context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	return d.client.SetStatusAtKeyed(ctx, reading, status, key)
 }
 
 // SetStatusMarked meets the refused connection too, as SetStatusAt does: without it the embedded

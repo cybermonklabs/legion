@@ -20,7 +20,7 @@ import (
 // workflow is in neither half of that read (record.Postgres.LiveIssues): it holds no row, so the
 // loop never sees it and the mark stands for good.
 //
-// record.Store.PutIssue carries the stored mark through, by design, so the leave that writes
+// record.Store.PutStanding carries the stored mark through, by design, so the leave that writes
 // phase.Done (leave, which does it for every issue of a tree that is not its root) leaves the
 // mark behind. A person who closes a waiting child and later reopens it to todo re-enters it at
 // admitted inside its live tree, where the first loop of record.Waiting reads that stale mark
@@ -35,15 +35,15 @@ func TestAnIssueLeavingTheWorkflowCarriesNoReleasedForWaitMark(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 12, 7, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	root, child := "LEGION-300", "LEGION-301"
 	rootKey := root
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1})
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 	// The child waits on another issue, so admission took its row and marked it
 	// (record.Store.ReleaseSlotForWait writes exactly this pair: no slot row, and the moment).
 	released := now.Add(-72 * time.Hour)

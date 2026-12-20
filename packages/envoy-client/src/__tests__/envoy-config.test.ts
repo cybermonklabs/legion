@@ -31,7 +31,6 @@ import {
 } from "../dispatch-config";
 import type * as EnvoyConfigModule from "../envoy-config";
 import {
-  askgateSetting,
   askNudgeSetting,
   commandTimeoutMs,
   type EnvoyConfig,
@@ -654,7 +653,6 @@ describe("readEnvoyConfig", () => {
         path: checkout,
         dispatch: { enabled: false },
         envoyError: null,
-        askgateError: null,
         askNudgeError: null,
       },
       missing: null,
@@ -673,21 +671,6 @@ describe("readEnvoyConfig", () => {
         path: checkout,
         dispatch: { enabled: false },
         envoyError: `${checkout}: envoy is not read from a checkout's envoy.json; put it in ${file}`,
-      },
-    });
-  });
-
-  test("a checkout's askgate section is named as not read", async () => {
-    const cwd = tempDir();
-    const file = writeFile(path.join(tempDir(), "envoy.json"), {});
-    const checkout = writeFile(path.join(cwd, ".envoy", "envoy.json"), {
-      askgate: { enabled: false },
-    });
-    expect(await readEnvoyConfig(file, { HOME: tempDir() }, { cwd })).toMatchObject({
-      checkout: {
-        kind: "valid",
-        envoyError: null,
-        askgateError: `askgate in ${checkout} is not read; set it in ${file}`,
       },
     });
   });
@@ -2056,7 +2039,6 @@ describe("the ask self-check switch", () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: { unknown: true },
       envoy: { unknown: true },
-      askgate: { enabled: "no" },
       askNudge: { enabled: false },
       natsUrls: ["nats://old.example"],
     });
@@ -2108,72 +2090,35 @@ describe("the ask self-check switch", () => {
   });
 });
 
-describe("askgateSetting", () => {
-  test("is on with no file, no section, or enabled: true, and off with enabled: false", async () => {
-    const dir = tempDir();
-    expect(await askgateSetting(path.join(dir, "none.json"))).toEqual({
-      enabled: true,
-      error: null,
-    });
-    const file = path.join(dir, "envoy.json");
-    writeFile(file, { dispatch: { enabled: true } });
-    expect(await askgateSetting(file)).toEqual({ enabled: true, error: null });
-    writeFile(file, { askgate: { enabled: true } });
-    expect(await askgateSetting(file)).toEqual({ enabled: true, error: null });
-    writeFile(file, { askgate: { enabled: false } });
-    expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
-  });
-
-  test("a section that does not parse leaves it on and names the file and the key", async () => {
-    const file = path.join(tempDir(), "envoy.json");
-    writeFile(file, { askgate: { enabled: "no" } });
-    expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: askgate.enabled must be true or false; AskGate stays on`,
-    });
-    writeFile(file, { askgate: { on: false } });
-    expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: unrecognized askgate key(s): askgate.on; the one askgate key is askgate.enabled, true or false; AskGate stays on`,
-    });
-    for (const section of [false, null]) {
-      writeFile(file, { askgate: section });
-      expect(await askgateSetting(file)).toEqual({
-        enabled: true,
-        error: `${file}: askgate.enabled must be true or false; AskGate stays on`,
-      });
-    }
-  });
-
-  test("a file that cannot be read or is not JSON leaves it on", async () => {
-    const file = writeFile(path.join(tempDir(), "envoy.json"), "{");
-    expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: invalid JSON at line 1, column 2; askgate.enabled is not read; AskGate stays on`,
-    });
-    const dir = tempDir();
-    const unreadable = await askgateSetting(dir);
-    expect(unreadable.enabled).toBe(true);
-    expect(unreadable.error).toStartWith(`${dir}: could not be read (`);
-    expect(unreadable.error).toEndWith("askgate.enabled is not read; AskGate stays on");
-  });
-
-  test("the section never changes Dispatch's settings", async () => {
+// envoy.json's top level is loose: a section no setting reads, as an `askgate` section left in a
+// session's or a checkout's file is, loads as if it were not there, with no error and no notice.
+describe("a leftover askgate section", () => {
+  test("a leftover askgate section in the session's envoy.json and in a checkout's is ignored", async () => {
     const env = { HOME: tempDir() };
     const cwd = tempDir();
-    const dispatch = { enabled: true, serverUrl: "https://dispatch.example", token: "t" };
-    const read = async (askgate?: unknown) => {
-      const file = writeFile(
-        path.join(tempDir(), "envoy.json"),
-        askgate === undefined ? { dispatch } : { dispatch, askgate }
-      );
-      return dispatchSettings(env, await readEnvoyConfig(file, env, { cwd }));
+    const file = path.join(tempDir(), "envoy.json");
+    const checkout = path.join(cwd, ".envoy", "envoy.json");
+    const read = async (leftover: Record<string, unknown>) => {
+      writeFile(file, { dispatch: dispatchOn, envoy: envoyOn, ...leftover });
+      writeFile(checkout, { dispatch: { enabled: true }, ...leftover });
+      const config = await readEnvoyConfig(file, env, { cwd });
+      return {
+        config,
+        dispatch: await dispatchSettings(env, config),
+        envoy: await envoySettings(env, config),
+        askNudge: await askNudgeSetting(file),
+      };
     };
-    const plain = await read();
-    expect(plain.enabled).toBe(true);
-    for (const askgate of [{ enabled: false }, { enabled: "no" }, { on: false }]) {
-      expect(await read(askgate)).toEqual(plain);
-    }
+    const plain = await read({});
+    expect(plain.config).toMatchObject({
+      kind: "read",
+      checkout: { kind: "valid", envoyError: null, askNudgeError: null },
+      warnings: [],
+    });
+    expect(plain.dispatch.enabled).toBe(true);
+    expect(plain.envoy.enabled).toBe(true);
+    expect(plain.askNudge).toEqual({ enabled: true, error: null });
+    expect(await read({ askgate: { enabled: true } })).toEqual(plain);
   });
 });
 
@@ -2267,11 +2212,15 @@ describe("a file the settings read reads", () => {
     }
   }, 20_000);
 
-  test("AskGate's switch in envoy.json is read while the process goes on serving its timers", async () => {
+  test("the ask self-check switch in envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");
-    const stop = raceForFifo(file, { askgate: { enabled: false } }, { askgate: { enabled: true } });
+    const stop = raceForFifo(
+      file,
+      { askNudge: { enabled: false } },
+      { askNudge: { enabled: true } }
+    );
     try {
-      expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
+      expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
     } finally {
       stop();
     }

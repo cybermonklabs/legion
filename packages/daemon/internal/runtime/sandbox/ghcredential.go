@@ -11,12 +11,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -53,7 +53,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings each live pod's slot Secrets to the current render of their
 // GitHub credentials. A valid launch record supplies the role unless the stored claim is
 // newer. Otherwise the slot uses the stored claim's role, or its own name if there is no
-// stored holder (slotAppRole). A slot whose role names no App keeps its last credential.
+// stored holder (slotAppRole). A slot whose role names no App on the issue its Secret records
+// (appauth.RoleApps.Of: a role that neither Legion, the deployment nor that issue's plan
+// defines) keeps its last credential.
 // The kubelet rewrites the gh files each container projects (GHConfigDir) once its Secret changes.
 // The walk covers Pending and Running pods of this project that are not being deleted. It skips
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
@@ -131,7 +133,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			} else {
 				err = errors.New("the token is not 64 lowercase hex characters")
 			}
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			err = nil
 		}
 		if err != nil {
@@ -265,7 +267,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			}
 			return
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			failed(err)
 			return
 		}
@@ -276,6 +278,12 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // It chooses the role again on each Secret read so a conflict cannot hide a launch record.
 // It cannot update the Secret during a launch or if a launch overtakes its read: even a launch
 // using the same App can wait for a different token from the one this tick's bundle holds.
+// The role's App is read on the issue the Secret records (annotationIssue), whose plan can define
+// the role: the slot of an agent named for a role of that plan (`coder`) holds the App of its
+// type there. A role that neither Legion, the deployment nor that issue's plan defines
+// (appauth.ErrRoleNotDefined) is written nothing and logs nothing, so its lease expires without
+// another mint; a read of the plan that fails is logged, and the slot keeps its last tokens until
+// the next tick.
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
@@ -306,9 +314,19 @@ var (
 	errSlotLaunching  = errors.New("a launch into the slot is in flight or overtook the refresh")
 )
 
-func (r *Runtime) namesApp(role claim.Role) bool {
-	_, err := appauth.AppRoleFor(role, r.deploymentApps)
-	return err == nil
+// namesApp is whether role acts as an App for a claim of issue (appauth.RoleApps.Of over the
+// runtime's roleApps, the reader the daemon's bundle source reads too): each of Legion's roles,
+// each role the deployment defines, and each role the plan in force of issue defines, as the App
+// of its type there, and no role that none of them defines (appauth.ErrRoleNotDefined). A role
+// of a plan is its issue's alone, so two issues can define one name, and an issue whose plan does
+// not define it gives it no App. A read of the plan that fails is the error, and no answer that
+// the role names none.
+func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	_, err := r.roleApps.Of(ctx, issue, role)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 type slotFence struct {
@@ -429,7 +447,9 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 
 // writeSlotCredential updates the slot's projected gh files and, for a launch, its role record
 // in one Secret update. It keeps the launcher token and any keys the fixed projection still
-// names. A conflict retries once, deciding the role and render again on the fresh Secret.
+// names. A conflict retries once, deciding the role and render again on the fresh Secret. The
+// bundle is asked for on the issue the Secret records (annotationIssue), whose plan can define the
+// role and then decides its App (appauth.RoleApps.Of).
 //
 // A workflow role's credential is rendered for that repository, and not for the Secret's
 // recorded default, which names an owner and so could never name a repository: the repository
@@ -531,7 +551,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		if launcher == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, owner)
 		} else {
-			bundle, err = bundles.Bundle(minting, role, repo)
+			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
 		}
 		cancel()
 		if err != nil {
@@ -539,8 +559,14 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		served := servedLayout(pod, slot, repo, bundle)
 		written, ok := served[owner]
-		if !ok {
+		if !ok && (launcher != claim.RoleController || write.launched != nil || len(served) == 0) {
 			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
+		}
+		if !ok {
+			// The controller's default owner has no live repository left: the bundle is the
+			// owners the project's are still of (appauth.ControllerCredential), which are
+			// written, and the default's directory keeps what it holds.
+			written = served[bundle.Default]
 		}
 		wrote := slotCredential{owner: owner, app: written.App}
 		if write.launched != nil {
@@ -596,7 +622,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			}
 			return wrote, role, nil
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			return slotCredential{}, role, err
 		}
 	}

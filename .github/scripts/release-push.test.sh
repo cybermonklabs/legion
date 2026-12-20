@@ -75,17 +75,17 @@
 # byte for byte, over bodies holding that section nowhere, in the middle, at
 # the end, before another heading and already as it would be written, and over
 # a content or a heading it must refuse. The
-# `push-tag` cases push to a local bare origin through a URL rewrite, and two
-# more reach github.com itself: one with the pinned host keys, one with a copy
-# of the script whose pinned key GitHub does not hold. Those, and a comparison
-# of the pinned keys with `gh api meta`, print a SKIP line and count nothing
-# when the network or a gh sign-in is missing.
+# `push-tag` cases push to a local bare origin through a URL rewrite. The cases that reach
+# github.com itself, with the pinned host keys and with a copy of the script whose pinned key
+# GitHub does not hold, and the comparison of the pinned keys with `gh api meta`, are
+# release-push-host-keys.test.sh's, a target of their own that reads the network, so this harness
+# reads none and its result is reused until one of its inputs changes.
 # The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
 # drives each of the seven guarded writes twice, with a stand-in that finds the
-# invented MagicDNS host the case plants in what that write publishes and with
+# invented private internal host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
 # refusal and holds it to naming the write and carrying neither what matched
@@ -148,7 +148,7 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:release_push_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -202,12 +202,12 @@ ENGINE
 chmod +x "$work/bin/leak-engine"
 export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 leak_refuse=''
-# A Tailscale MagicDNS host the rule file refuses, invented and spelled in
+# A private internal host the rule file refuses, invented and spelled in
 # pieces so no line of this file carries it whole, as
 # check-private-names.test.sh spells its own fixtures. The refusing cases plant
 # it in what a write publishes.
-tailnet_suffix="ts.net"
-leak_host="quartz-lantern.marble-otter.$tailnet_suffix"
+leak_internal="internal"
+leak_host="quartz-lantern.$leak_internal.marble-otter"
 leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
   mkdir -p "$1/.github"
@@ -787,6 +787,15 @@ check "a tag another run pushed for another commit: the clone made no tag of its
   "$(is "$(git -C "$work/t2/a" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
 check "tag pushes nothing: origin holds only the tags the other clone pushed" \
   "$(is "$(git -C "$work/t2/origin.git" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
+# A clone that fetched only its own history, as release-envoy-listener.yaml's release jobs do,
+# keeps the remote's refspec of every branch: tag fetches the tags alone, so a branch the clone
+# never fetched stays unfetched while a newly pushed tag arrives.
+git -C "$work/t2/b" push -q origin HEAD:refs/heads/side
+git -C "$work/t2/b" tag pkg-v1.4.0
+git -C "$work/t2/b" push -q origin pkg-v1.4.0
+tag_run "$work/t2/a" 1.4.0 pkg-v1.4.0
+check "tag fetches the tags and no branch: the new tag arrives, refused as another commit's, and origin/side is not fetched" \
+  "$(is "$rc|$(git -C "$work/t2/a" rev-list -n 1 pkg-v1.4.0)|$(git -C "$work/t2/a" for-each-ref refs/remotes/origin/side)" "1|$other|")"
 
 echo
 echo "Case: one publish job releases two packages from the run's commit"
@@ -1716,7 +1725,7 @@ echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets 
 # Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
-# MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
+# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
 # never reaches gh (or, for the tag push, origin), and nothing of the material is published.
 # An asset carrying it in a member name, one carrying it in its own file name and one that is no
 # archive at all, whose bytes are read, each stand for a release's assets: the four archives and
@@ -1871,7 +1880,7 @@ check "the refusal is an ::error:: of this command naming the write it refused" 
 check "the refusal carries nothing of what matched" \
   "$(is "$(contains "$out" "$leak_host")|$(contains "$out" 'quartz-lantern')|$(contains "$out" 'marble-otter')" 'false|false|false')"
 check "the refusal names no class and no rule of the rule file" \
-  "$(is "$(contains "$out" 'MagicDNS')|$(contains "$out" 'tailnet')|$(contains "$out" 'private host')" 'false|false|false')"
+  "$(is "$(contains "$out" 'private internal host')|$(contains "$out" 'private_host_rule')|$(contains "$out" 'names a private')" 'false|false|false')"
 check "the engine's own output is discarded" \
   "$(is "$(contains "$out" 'the stand-in engine found something')" false)"
 check "the refusal says nothing was written" "$(contains "$out" 'so nothing was written')"
@@ -1882,7 +1891,7 @@ echo "Case: an inline gitleaks:allow comment excuses nothing"
 # gitleaks drops every finding of a line holding a `gitleaks:allow` comment, and
 # .github/scripts/check-private-names.sh, which this lane's rule file is ported
 # from, honours no such comment: left on, that comment would be an opt-out from
-# the four classes the rules it ports never had. The lane turns it off with
+# the classes the rules it ports never had. The lane turns it off with
 # --ignore-gitleaks-allow, and this case drives a second stand-in that honours
 # the escape exactly as gitleaks does and obeys that flag, so a release note
 # carrying both the host and the comment is refused all the same.
@@ -1990,7 +1999,7 @@ plugin_tree() {
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
     done
     files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
-      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-pr-state/SKILL.md"
+      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-fast-feedback/SKILL.md"
       "legion/roles/$role/legion/agents/spec-reviewer.md" "legion/roles/$role/legion/agents/deep-worker.md"
       "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
   done
@@ -2042,10 +2051,10 @@ built_tar good rebuilt
 check_built "$tars/good.tar"
 check "check-built, a good build: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 # A role's skill is copied whole, including files nested below its SKILL.md.
-built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-pr-state/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-pr-state/references/phases.md'
+built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-fast-feedback/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases.md'
 nested_listing=$(tar -tf "$tars/nested.tar")
 check "the rebuilt-only tar holds a nested skill file, agents, hooks and a role manifest" \
-  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-pr-state/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
+  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
 check_built "$tars/nested.tar"
 check "check-built, rebuilt plugins with nested skill files: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 built_tar legacy-commands rebuilt 'mkdir legion/commands && printf "x\n" > legion/commands/run.md'
@@ -2130,8 +2139,8 @@ echo "Case: extract-built replaces the two directories with exactly a checked bu
 # A checkout whose two directories hold the seed build and an untracked file of their own, as a
 # job's checkout holds them once verify-build.sh has run. Neither directory is tracked: nothing
 # commits them. extract-built runs from a subdirectory of the checkout with the tar's path
-# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build and
-# ci.yaml's claude-envoy job run it.
+# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build
+# runs it.
 xa="$pb/x"
 mkdir -p "$xa/packages/claude-envoy"
 git init -q -b main "$xa"
@@ -2171,63 +2180,6 @@ check "extract-built, a good build: the files hold the build's bytes" \
   "$(diff -r "$tars/land/dist" "$xa/packages/claude-envoy/dist" >/dev/null && diff -r "$tars/land/legion" "$xa/packages/claude-envoy/legion" >/dev/null && echo true || echo false)"
 check "extract-built, a good build: HEAD and the index as they were, the rest of the tree untouched" \
   "$(is "$(git -C "$xa" rev-parse HEAD)|$(git -C "$xa" diff --cached --name-only)|$(git -C "$xa" status --porcelain -- README.md)" "$xbase||")"
-
-echo
-echo "Case: push-tag holds GitHub's host keys and refuses any other"
-# These reach github.com over SSH with a throwaway key no repository trusts, so each push is
-# refused; what matters is which refusal. Without the network they are skipped, not counted.
-if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
-  # github_push <script> [VAR=value...]: runs <script> push-tag against a repository that does not
-  # exist, with the throwaway key; leaves rc, out and left as push_tag does.
-  github_push() {
-    local script=$1
-    shift
-    rm -rf "$pt/tmp" && mkdir "$pt/tmp"
-    set +e
-    out=$(cd "$pt/a" && env TMPDIR="$pt/tmp" GITHUB_REPOSITORY=sjawhar/release-push-test-nonexistent \
-      DEPLOY_KEY="$(<"$work/deploy")" "$@" "$script" push-tag pkg-v1.0.1 2>&1)
-    rc=$?
-    set -e
-    left=$(find "$pt/tmp" -mindepth 1 | wc -l)
-  }
-  github_push "$release_push"
-  check "the pinned keys: GitHub's host key is accepted and the throwaway key refused" \
-    "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
-  check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
-  mkdir -p "$pt/swapped/.github/scripts"
-  leak_rules_into "$pt/swapped"
-  ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
-  python3 - "$release_push" "$pt/swapped/.github/scripts/release-push.sh" "$(cut -d' ' -f2 "$pt/swapped/other.pub")" <<'PY'
-import re
-import sys
-
-source, target, other = sys.argv[1:]
-text = open(source).read()
-pinned = re.findall(r"(?m)^github\.com \S+ \S+$", text)
-assert len(pinned) == 3, pinned
-text = re.sub(r"(?m)^github\.com ssh-ed25519 \S+$", "github.com ssh-ed25519 " + other, text)
-text = re.sub(r"(?m)^github\.com (ecdsa-sha2-nistp256|ssh-rsa) \S+\n", "", text)
-open(target, "w").write(text)
-PY
-  chmod +x "$pt/swapped/.github/scripts/release-push.sh"
-  github_push "$pt/swapped/.github/scripts/release-push.sh"
-  check "a swapped host key: exits non-zero, the host key refused before any login" \
-    "$([ "$rc" != 0 ] && contains "$out" 'REMOTE HOST IDENTIFICATION HAS CHANGED\|Host key verification failed' || echo false)"
-  check "a swapped host key: no login was tried" "$(is "$(contains "$out" 'Permission denied (publickey)')" false)"
-  check "a swapped host key: nothing is left in TMPDIR" "$(is "$left" 0)"
-else
-  echo "  SKIP: the host-key cases (github.com:22 is unreachable)"
-fi
-
-echo
-echo "Case: push-tag's pinned host keys are the ones GitHub publishes"
-# A rotation shows up here first. It needs gh signed in and the network, and is skipped without.
-if command -v gh >/dev/null && published=$(gh api meta --jq '.ssh_keys[]' 2>/dev/null) && [ -n "$published" ]; then
-  pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
-  check "the pinned keys equal gh api meta's ssh_keys" "$(is "$pinned" "$(sort <<<"$published")")"
-else
-  echo "  SKIP: the published-keys comparison (gh api meta failed: no gh, no sign-in or no network)"
-fi
 
 echo
 echo "Case: handed refuses a version or a hand-over a compromised build could make, and prints the tag"
@@ -2641,8 +2593,7 @@ echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
 # The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
 # whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; lint's notices step writes them on every pull request
-# the filter selects.)
+# notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
@@ -2657,19 +2608,25 @@ check "an empty legion list: exits 1 with legion-targets' message, writing no no
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
 
 echo "Case: go-release-notices.sh refuses each failed target list read"
-# The go on PATH is a stub: a real go would stop on the fixture's packages/daemon, which holds no
-# go.mod, or be missing where CI's test job runs this harness, before its setup-go.
-mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
+# The go on PATH is a stub, which logs each call and lists the two envoy-infra commands: a real go
+# would stop on the fixture's packages/daemon, which holds no go.mod, or be missing where a CI test
+# leg runs this harness, before its setup-go. The notices stub logs each call and fails for the
+# target FAIL_NOTICES names.
+mkdir -p "$nf/packages/daemon" "$nf/packages/envoy/infra" "$nf/scripts" "$nf/bin"
 cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
 #!/usr/bin/env bash
 printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
+if [ "$GOOS/$GOARCH" = "${FAIL_NOTICES:-}" ]; then exit 1; fi
 printf 'notice\n' > "$1"
 NOTICES
 chmod +x "$nf/scripts/go-third-party-notices.sh"
 cat > "$nf/bin/go" <<'GO'
 #!/usr/bin/env bash
-printf 'go %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$*" >> "$CALLS"
-if [ "$GOOS/$GOARCH" = "$FAIL_BUILD" ]; then exit 1; fi
+printf 'go %s\n' "$*" >> "$CALLS"
+if [ "$*" = '-C packages/envoy/infra list ./cmd/...' ]; then
+  printf '%s\n' github.com/sjawhar/envoy/infra/cmd/envoy-infra \
+    github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra
+fi
 GO
 chmod +x "$nf/bin/go"
 printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
@@ -2694,37 +2651,94 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
   check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
 done
 
-echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
-# Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
-# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
-# line's by the loop's export.
-printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-notices_build_run() {
-  local name=$1
+# notices_run <name> [<variable>=<value>...]: the script over the records in $nf/built named by
+# the array records, writing into $nf/<name>, with the stubs' calls in $calls, its standard output
+# in $out, its standard error in $err and its status in $rc. Each run's environment holds
+# CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0 and target are set inside, by
+# the loop's export. LEGION_RELEASE_LDFLAGS is the -X list the release links, as the target sets
+# it, unless the run gives its own.
+release_ldflags='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
+digest=$(printf '%064d' 7)
+mkdir -p "$nf/built"
+for name in legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64 envoy-infra_linux_amd64 \
+  pulumi-resource-envoy-infra_linux_amd64; do
+  printf '%s\n' "$digest" > "$nf/built/$name"
+done
+notices_run() {
+  local name=$1 paths=() record
   shift
+  for record in "${records[@]}"; do paths+=("$nf/built/$record"); done
+  rm -rf "$nf/$name"
   mkdir -p "$nf/$name"
   nd=$(cd "$nf/$name" && pwd)
   : > "$nf/$name.calls"
   set +e
   out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
-    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name")
+    LEGION_RELEASE_LDFLAGS="$release_ldflags" PATH="$nf/bin:$PATH" "$@" \
+    "$nf/.github/scripts/go-release-notices.sh" "$nf/$name" "${paths[@]}" 2>"$nf/$name.err")
   rc=$?
   set -e
   calls=$(<"$nf/$name.calls")
+  err=$(<"$nf/$name.err")
 }
-legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
-notices_build_run notices-build
-check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
-    "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
+written() { find "$nd" -type f | wc -l | tr -d ' '; }
 
-echo "Case: a failed legion build stops the script"
-notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64
-check "a failed darwin/arm64 build: exits non-zero printing nothing (got $rc|$out)" \
+echo "Case: go-release-notices.sh holds release-build-legion.sh's link command to the built legion's, then writes each target's notices"
+# Bazel built the binaries before the test, so the script runs no go build: it runs link mode with
+# a recording go of its own, which the logging go on PATH never sees.
+printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
+records=(legion_linux_amd64 legion_darwin_arm64)
+notices_run notices-legion
+check "two legion targets with a record each: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
+check "each target's notices, with CGO_ENABLED 0 and its GOOS and GOARCH, and no go command (calls: ${calls//$'\n'/; })" \
+  "$(is "$calls" "$(printf 'notices 0 linux amd64 %s\nnotices 0 darwin arm64 %s' "$nd/legion-linux-amd64" "$nd/legion-darwin-arm64")")"
+check "names each record it read, with its SHA-256" \
+  "$(is "$(grep -c "^legion_\(linux_amd64\|darwin_arm64\) sha256:$digest\$" <<<"$out")" 2)"
+
+echo "Case: a link command the built legion does not match stops the script before any notice"
+notices_run notices-ldflags LEGION_RELEASE_LDFLAGS="${release_ldflags% -X *}"
+check "an -X list without the contract order: exits 1 (got $rc)" "$(is "$rc" 1)"
+check "names the link mode and the target" "$(contains "$err" '^::error::go-release-notices\.sh: release-build-legion\.sh link linux/amd64 runs')"
+check "shows the release's -X it lacks" "$(contains "$err" 'api\.contractOrder=v1:')"
+check "writes no notice and runs no notices script (calls: ${calls//$'\n'/; })" "$(is "$(written)|$calls" '0|')"
+notices_run notices-no-ldflags LEGION_RELEASE_LDFLAGS=
+check "an empty LEGION_RELEASE_LDFLAGS: exits 1, naming it (got $rc)" \
+  "$(is "$rc|$(contains "$err" 'LEGION_RELEASE_LDFLAGS')|$(written)" '1|true|0')"
+
+echo "Case: a target list and the built binaries that differ stop the script before any notice"
+records=(legion_linux_amd64)
+notices_run notices-missing
+check "a legion target with no record: exits 1 (got $rc)" "$(is "$rc" 1)"
+check "names the missing binary" "$(contains "$err" '^  legion_darwin_arm64$')"
+check "writes no notice (calls: ${calls//$'\n'/; })" "$(is "$(written)|$calls" '0|')"
+records=(legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64)
+notices_run notices-unlisted
+check "a record no target list names: exits 1 (got $rc)" "$(is "$rc" 1)"
+check "names the unlisted binary" "$(contains "$err" '^  cipher_darwin_arm64$')"
+check "writes no notice" "$(is "$(written)" 0)"
+
+echo "Case: each command of packages/envoy/infra/cmd needs its binary for each envoy-infra target"
+printf '{"envoy-infra":["linux/amd64"]}\n' > "$nf/.github/envoy-infra-targets.json"
+records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64 pulumi-resource-envoy-infra_linux_amd64)
+notices_run notices-infra
+check "both listed commands built: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
+check "lists the commands, then writes each command's notices with CGO_ENABLED 0 (calls: ${calls//$'\n'/; })" \
+  "$(is "$(grep -v '^notices 0 \(linux amd64\|darwin arm64\) .*/legion-' <<<"$calls")" \
+    "$(printf 'go -C packages/envoy/infra list ./cmd/...\nnotices 0 linux amd64 %s\nnotices 0 linux amd64 %s' \
+      "$nd/pulumi-resource-envoy-infra-linux-amd64" "$nd/envoy-infra-linux-amd64")")"
+records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64)
+notices_run notices-infra-missing
+check "a listed command with no binary: exits 1, naming it, writing no notice (got $rc)" \
+  "$(is "$rc|$(contains "$err" '^  pulumi-resource-envoy-infra_linux_amd64$')|$(written)" '1|true|0')"
+printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
+
+echo "Case: a failed notices write stops the script"
+records=(legion_linux_amd64 legion_darwin_arm64)
+notices_run notices-fail FAIL_NOTICES=darwin/arm64
+check "a failed darwin/arm64 notices write: exits non-zero printing nothing (got $rc|$out)" \
   "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
-check "its last call is the failed build (calls: ${calls//$'\n'/; })" \
-  "$(is "${calls##*$'\n'}" "go 0 darwin arm64 $legion_build")"
+check "its last call is the failed write (calls: ${calls//$'\n'/; })" \
+  "$(is "${calls##*$'\n'}" "notices 0 darwin arm64 $nd/legion-darwin-arm64")"
 check "linux/amd64's notices are written, darwin/arm64's are not" \
   "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
 
@@ -3178,7 +3192,11 @@ if command -v changie >/dev/null; then
   notes_run "$c2" 1.10.0 packages/rel rel-v
   check "fold-notes: the next release holds its own entry alone, the bump-shaped tag below it bounding the rest" \
     "$(is "$rc|$out|$(contains "$err" "from 1 fragments\$")|$(contains "$notes" '^- the second entry$')|$(contains "$notes" 'the first entry')" "0|notes=true|true|true|false")"
+  rm -rf "$ft/a/.git/objects/info/commit-graph" "$ft/a/.git/objects/info/commit-graphs"
   notes_run "$c3" 1.11.0 packages/rel rel-v
+  bloom=$(cd "$ft/a" && GIT_TRACE2_PERF=1 git --literal-pathspecs log -1 --format=%H HEAD -- packages/rel/.changie.yaml 2>&1 >/dev/null | grep -c '"definitely_not"' || true)
+  check "fold-notes writes HEAD's commit graph with changed-path filters, which a path-limited log then reads" \
+    "$(is "$rc|$([ -e "$ft/a/.git/objects/info/commit-graph" ] && echo graph)|$bloom" "0|graph|1")"
   check "fold-notes: a release with no tag of its own yet holds the entries added since the newest release" \
     "$(is "$rc|$(contains "$notes" '^- the third entry$')|$(contains "$notes" 'the second entry')" "0|true|false")"
   check "fold-notes: rel-v1.11.0-rc.1, a name under the prefix that is no release, bounded nothing" \
@@ -3377,8 +3395,8 @@ fi
 
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
-# ci.yaml's lint job runs it over .github/changelog-packages on every pull request, inside a
-# required check, so a fragment no release renders is caught before it reaches main.
+# The graph-selected fold-orphans check runs over .github/changelog-packages, so a fragment no
+# release renders is caught before it reaches main.
 # packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
 git init -q -b main "$ot"
@@ -3476,4 +3494,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"

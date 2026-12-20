@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -62,7 +63,7 @@ func dispatchSendRequest(t *testing.T, target, key, text string) *http.Request {
 
 // requireOneKeyedWake fails the test unless copies, the copies of the wake reports the stream holds
 // for one session or role (storedWakeCopies), are one report on the shared wake subject stored
-// under key as its stream message id and its dedupe key, with the event id keyedEventID makes of
+// under key as its stream message id and its dedupe key, with the event id rolenotice.KeyedEventID makes of
 // key.
 func requireOneKeyedWake(t *testing.T, what string, copies map[string][]wakeCopy, key string) {
 	t.Helper()
@@ -71,9 +72,9 @@ func requireOneKeyedWake(t *testing.T, what string, copies map[string][]wakeCopy
 		t.Errorf("%s: the stream holds %d such wake reports %v on %s, want one under %s", what, len(wakes), wakes, bus.LegionWakeTopic, key)
 		return
 	}
-	if wake := wakes[0]; wake.msgID != key || wake.item.DedupeKey != key || wake.item.EventID != keyedEventID(key) {
+	if wake := wakes[0]; wake.msgID != key || wake.item.DedupeKey != key || wake.item.EventID != rolenotice.KeyedEventID(key) {
 		t.Errorf("%s: the stream holds the wake report %v, want it under msg id and dedupe key %s with event %s",
-			what, wake, key, keyedEventID(key))
+			what, wake, key, rolenotice.KeyedEventID(key))
 	}
 }
 
@@ -166,7 +167,7 @@ func sendTwiceUnderOneKey(t *testing.T, rig *senderLimitRig, first, repeat, targ
 // record stores the message and raises the route's agent wake; the listener's durable then decides
 // the stored message as one whose session has no record and raises its own. Both reports cross
 // the bus under the stream message id made of the session and the stored message's dedupe key,
-// with the event id keyedEventID makes of it, and the stream holds one wake. A report under a key
+// with the event id rolenotice.KeyedEventID makes of it, and the stream holds one wake. A report under a key
 // of its own, as each took one before, is a second wake in the stream.
 func TestAnAgentWakeIsKeyedOnTheMessagesDedupeKey(t *testing.T) {
 	t.Parallel()
@@ -544,7 +545,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 			t.Fatalf("the stream holds the role wake reports %v naming %s, want the kept send's one", roleWakes, awayRole)
 		}
 		if wake := roleWakes[0]; !strings.HasPrefix(wake.msgID, "legion.wake.") || strings.HasPrefix(wake.msgID, "legion.wake.role.") ||
-			wake.item.DedupeKey != wake.msgID || wake.item.EventID != keyedEventID(wake.msgID) {
+			wake.item.DedupeKey != wake.msgID || wake.item.EventID != rolenotice.KeyedEventID(wake.msgID) {
 			t.Errorf("the kept send's role wake is %v, want a key legion.wake.<id> of its own as its msg id and dedupe key, with the event id made of it", wake)
 		}
 	})

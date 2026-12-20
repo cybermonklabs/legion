@@ -1,4 +1,7 @@
 name: Dispatch unit suite repeated
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # The Dispatch unit suite's three lanes, each under several seeds and the web and harness lanes
 # many times over, to find the rows that fail only sometimes. The web lane is
@@ -48,9 +51,9 @@ name: Dispatch unit suite repeated
 # preload (packages/dispatch/web/src/__tests__/hold-lazy-loads.ts) starts no run, and its author
 # runs that command when the change needs a run before the merge. Main's ruleset does not require
 # this workflow's check, so it gates nothing. The other route was a job in
-# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's two
-# jobs, since both of its crons start every job. And a dispatch of that file to prove this job
-# would start the eight-runner full browser lane beside it.
+# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on the new job
+# that names it, as each of that file's two jobs names its own cron. And a dispatch of that file
+# to prove this job would start the full browser lane, many runners at once, beside it.
 # why: .github/ci-notes/dispatch-unit-repeat.md#why-a-pull-request-starts-no-run
 #
 # Why 20 reruns a web or harness leg and three legs a lane. Under one seed every rerun repeats one
@@ -101,12 +104,20 @@ name: Dispatch unit suite repeated
 
 on:
   schedule:
-    # Saturday 09:23 UTC, hours from every other schedule of this repository:
-    # dispatch-browser-nightly.yaml's 02:17 and 13:41 daily, e2e.yaml's 04:41 daily and
-    # codeql.yaml's 04:17 on Tuesdays. Nine legs start at once, and a nightly starting beside them
-    # would queue with them for the account's runners. Off the hour, as codeql.yaml's cron is.
+    # Saturday 09:23 UTC. Nine legs start at once, so this cron is hours from the crons of
+    # dispatch-browser-nightly.yaml's full lane (02:17 daily), e2e.yaml (04:41 daily) and ci.yaml
+    # (16:37 daily), whose runs also start many machines, so that two such runs do not start
+    # together. GitHub can start a scheduled run hours late, and pull requests and merge groups
+    # use the account's runners too, so the spacing does not prevent a run from waiting for a
+    # runner. Off the hour, as codeql.yaml's cron is.
     - cron: "23 9 * * 6"
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # A running scheduled or dispatched run is never cancelled, so each of its legs ends with its
 # report. At most one more run of the group waits behind it, and a newer run replaces a waiting
@@ -177,7 +188,8 @@ jobs:
       # The web lanes read the generated API types; the harness lane reads the assembled document.
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
-      # As ci-job-dispatch-ui.yaml's step of this name, for its reason:
+      # zsh, as the test-arm64 legs of ci.yaml install it (.github/actions/install-zsh) for
+      # //packages/dispatch:bun_test_harness_cached, for its reason:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing. The runner image has no zsh (dash,
@@ -185,13 +197,15 @@ jobs:
       - name: Install zsh
         if: matrix.lane == 'harness'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
-      # The harness rows that ci-job-dispatch-ui.yaml skips for want of a database repeat here,
+      # The harness rows that //packages/dispatch:bun_test_harness_cached skips for want of a
+      # database (it inherits no job's server) repeat here,
       # as they run in a pod: e2e/__tests__/psql-session.test.ts, harness-stacks.test.ts's "psql
-      # reads its own stack's database", and the rows of replace-blocks-guard.test.ts that need a
-      # server. Each reads LEGION_TEST_PG_DSN and skips without it. They need a login role that
-      # may create databases: psql-session.test.ts and replace-blocks-guard.test.ts each make a
-      # database of their own and drop it with e2e/psql.ts's dropDatabase, which needs no
-      # superuser (dropDatabase's doc comment says why). They need a database the DSN names:
+      # reads its own stack's database", and the rows of replace-blocks-guard.test.ts and
+      # migration-tables.test.ts that need a server. Each reads LEGION_TEST_PG_DSN and skips
+      # without it. They need a login role that may create databases: psql-session.test.ts,
+      # replace-blocks-guard.test.ts and migration-tables.test.ts each make a database of their
+      # own and drop it with e2e/psql.ts's dropDatabase, which needs no superuser (its doc comment
+      # says why). They need a database the DSN names:
       # harness-stacks.test.ts runs `select 1` on it, and replace-blocks-guard.test.ts takes it
       # for the shared one its guard refuses. They need no extension, as psql-session.test.ts's
       # head says. psql is on the runner already.

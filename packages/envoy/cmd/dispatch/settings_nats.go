@@ -15,8 +15,7 @@ var _ = declareSettingGroup(settingGroup{
 				" Dispatch refuses a malformed list and gives the position of the rejected URL."},
 		{Name: "ENVOY_ALLOW_REMOTE_NATS", Required: "no",
 			Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one." +
-				" Dispatch reconciles the `ENVOY_NOTIFICATIONS` stream on its first connection. If this setting " +
-				"disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
+				" If this setting disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
 		{Name: "NATS_NKEY_SEED", File: true, Required: "no",
 			Description: "Nkey seed of the NATS user Dispatch connects as; unset, it connects with no credential. A set but unusable seed refuses startup." +
 				" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +
@@ -38,10 +37,6 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it." +
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
-		{Name: "DISPATCH_NATS_INBOX_PREFIX", Required: "no",
-			Description: "NATS reply-inbox prefix of every Dispatch NATS client that sends JetStream API requests: the server's publisher, its two delivery intakes and its Legion state intake, and `redeliver-webhooks`' client, each passed it unchanged (`bus.WithInboxPrefix`); unset or empty keeps NATS's `_INBOX`, as the agent conversation relay's connection always does, which sends none. A prefix of the process's own lets a recorder of `$JS.API.>` tell Dispatch's requests from another program's. A hub whose grant admits Dispatch's replies under `_INBOX.>` alone admits a prefix inside it (`_INBOX.<name>`), and no other."},
-		{Name: "ENVOY_METRICS_ADDR", Required: "no",
-			Description: "Address, as `host:port`, on which `redeliver-webhooks` serves its JetStream API counts at `/metrics` (`internal/metrics.Serve`), bound before it opens the database or connects and served until the run returns, its final GitHub call included; port `0` lets the kernel choose, and the run logs `metrics listening on <address>` with the address it bound. Unset or empty, it serves none; an address it cannot bind stops it. The server serves its counts on its own `/metrics` and does not read it."},
 		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
 			Description: "The webhook redelivery bucket's replica count, a whole number from 1 to 5. A sweep creates the bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",

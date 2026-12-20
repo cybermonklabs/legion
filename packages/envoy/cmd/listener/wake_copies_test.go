@@ -1,6 +1,6 @@
 package main
 
-// The two copies of a wake report of a known project: the wake producers (wakeProducerSites) store
+// The two copies of a wake report of a known project: the wake producers (wakeProducers) store
 // each report on the shared wake subject, notifications.legion.wake, which every daemon of today
 // reads, and on the wake subject of the report's project, notifications.legion.<token>.wake, one
 // envelope but for its topic. Each row reads what the stream stores on each subject (readStored),
@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -131,6 +132,16 @@ func (rig *wakeCopiesRig) publishToRole(t *testing.T, role string) (int, string)
 	return recorder.Code, recorder.Body.String()
 }
 
+// publishKeptToRole publishes a message from sender to role's topic through the rig's routes, which
+// keep it for the role's next holder while no session holds the role, and answers the status and
+// body.
+func (rig *wakeCopiesRig) publishKeptToRole(t *testing.T, role, sender string) (int, string) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", messageJSON(t, roleMessage(role, sender, "for the role's next holder"), nil)))
+	return recorder.Code, recorder.Body.String()
+}
+
 // store stores item on its own topic, as a publisher does, and answers its stream sequence.
 func (rig *wakeCopiesRig) store(t *testing.T, item contracts.Envelope) uint64 {
 	t.Helper()
@@ -193,16 +204,14 @@ type wakeRaised struct {
 	keyPrefix       bool
 }
 
-// wakeProducer is one call site of a wake producer (wakeProducerSites) that raises a wake of a
-// known project, and a row that drives it through the listener's own code on a rig, raising one
-// wake of project.
+// wakeProducer is a row that drives a producer through the listener's own code on a rig, raising
+// one wake of a known project.
 type wakeProducer struct {
 	site  string
 	raise func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised
 }
 
-// wakeProducers is one row for each call site of wakeProducerSites but listener_ready's, which
-// names no project.
+// wakeProducers drives the project-bearing wake producers; listener_ready names no project.
 func wakeProducers() []wakeProducer {
 	return []wakeProducer{
 		{
@@ -217,7 +226,7 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
-			site: "send_role.go handOffOrKeepRoleSend: a marked send kept for the role's next holder",
+			site: "send_role.go keepRoleSend: a marked send kept for the role's next holder",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
 				if status, body := rig.sendMarked(t, "ses_wake_row_kept_"+id.New(), role, "ses_wake_row_kept_sender"); status != http.StatusAccepted {
@@ -228,11 +237,22 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
-			site: "confirmed.go roleSend.noHolder: a role publish no live session holds",
+			site: "confirmed.go roleSend.noHolder: a role publish no live session holds, that keeps nothing",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
 				if status, body := rig.publishToRole(t, role); status != http.StatusNotFound {
 					t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
+				}
+				awaitNoWakeInFlight(t, rig.deps.wakes)
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+			},
+		},
+		{
+			site: "confirmed.go roleSend.noHolder: a role publish kept for the role's next holder",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				role := rig.role(project)
+				if status, body := rig.publishKeptToRole(t, role, "ses_wake_row_publish_kept_sender"); status != http.StatusAccepted {
+					t.Fatalf("the publish from a sender to %s, which no session holds: status %d, body %s; want 202 kept", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
@@ -368,7 +388,7 @@ func envelopeButTopic(t *testing.T, data []byte) map[string]any {
 // requireOneWakeOnEachSubject fails the test unless copies, a wake's copies as storedWakeCopies
 // reads them, are one copy on the shared subject and one on projectSubject and none on any other
 // subject: the shared copy under raised's key, as its stream message id and its dedupe key, with
-// the event id keyedEventID makes of it, the project copy under that key with its subject
+// the event id rolenotice.KeyedEventID makes of it, the project copy under that key with its subject
 // appended (bus.ForwardMsgID), each copy's topic the subject that stores it, and the two one
 // envelope but for their topics. It answers the shared copy.
 func requireOneWakeOnEachSubject(t *testing.T, what string, copies map[string][]wakeCopy, raised wakeRaised, projectSubject string) wakeCopy {
@@ -386,7 +406,7 @@ func requireOneWakeOnEachSubject(t *testing.T, what string, copies map[string][]
 	if raised.keyPrefix && !strings.HasPrefix(key, raised.key) || !raised.keyPrefix && key != raised.key {
 		t.Errorf("%s: the shared copy is stored under msg id %q, want the report's key %q (a prefix: %t)", what, key, raised.key, raised.keyPrefix)
 	}
-	if item := shared[0].item; item.Topic != bus.LegionWakeTopic || item.DedupeKey != key || item.EventID != keyedEventID(key) {
+	if item := shared[0].item; item.Topic != bus.LegionWakeTopic || item.DedupeKey != key || item.EventID != rolenotice.KeyedEventID(key) {
 		t.Errorf("%s: the shared copy %v carries topic %s, dedupe key %q and event %s; want %s, its msg id, and the event id made of it",
 			what, shared[0], item.Topic, item.DedupeKey, item.EventID, bus.LegionWakeTopic)
 	}
@@ -637,7 +657,7 @@ func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
 	agent := "ses_wake_copy_subject"
 	key := agentWakeKeyOf(agent, id.New())
 	report := wakeReport{Kind: wakeKindAgent, Session: agent, At: contracts.NowMillis()}
-	item, ok := wakeReportEnvelope(logging.New("test"), report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logging.New("test"), report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		t.Fatal("build the wake report")
 	}
@@ -724,7 +744,7 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		t.Fatalf("the stream holds the listener_ready reports %v, want one for each start, under keys of their own", reports)
 	}
 	for _, report := range reports {
-		if !strings.HasPrefix(report.msgID, "legion.wake.") || report.item.DedupeKey != report.msgID || report.item.EventID != keyedEventID(report.msgID) {
+		if !strings.HasPrefix(report.msgID, "legion.wake.") || report.item.DedupeKey != report.msgID || report.item.EventID != rolenotice.KeyedEventID(report.msgID) {
 			t.Errorf("the listener_ready report %v is not stored under a key of its own (legion.wake.<id>) with the event id made of it", report)
 		}
 	}

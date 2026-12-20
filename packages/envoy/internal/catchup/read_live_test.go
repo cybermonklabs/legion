@@ -115,7 +115,7 @@ func (rc *readCase) registration(ctx string, projects ...string) listenerwire.Ca
 // returns its client.
 func (rc *readCase) reader(projects ...string) *client {
 	rc.t.Helper()
-	ctx := newContext()
+	ctx := catchuptest.ContextID(rc.t, rigSession, projects...)
 	rc.r.writer.ContextRecord(rc.registration(ctx, projects...))
 	return rc.r.client(1, ctx)
 }
@@ -569,6 +569,41 @@ func TestAProjectReadOkay31AndFailed1SecondBeforeIsVisible(t *testing.T) {
 	noSuccessAt := rc.storedAt(rc.r.writer.PassRecord(failed(catchuptest.CopyProject, 0)))
 	rc.clock.set(noSuccessAt.Add(time.Second))
 	refusedWith(t, "a read after a failed pass naming no success", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
+}
+
+// A stored read takes a project's visibility from the newest pass record's line, whatever that
+// pass's Cipher read of the project gave: the earlier pass names H read and private, and the newest
+// pass names H's Cipher read failed, with the earlier pass as H's last success, and H public. A
+// public-scope context that does not list H, on a clock 30 seconds after the earlier pass, from which
+// the repository authority's freshness comes (lastRead), reads the GitHub subject of a repository
+// whose set names H alone, and a Dispatch issue subject of H's own.
+func TestAStoredReadTakesTheVisibilityOfAPassWhoseCipherReadFailed(t *testing.T) {
+	rc := newReadCase(t, catchup.Hooks{})
+	github := rc.r.writer.Notification(githubSubject, []byte(`{"github":1}`))
+	issue := contracts.DispatchIssueSubject(visibilityCipherFailed, visibilityCipherFailed+"-1", "comment.created")
+	own := rc.r.writer.Notification(issue, []byte(`{"issue":1}`))
+	rc.r.writer.AuthorityRecord(authority(visibilityCipherFailed))
+	earlier := rc.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		{Project: visibilityCipherFailed, Outcome: listenerwire.CatchupPassSucceeded, Visibility: native.ProjectVisibilityPrivate},
+	}})
+	rc.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		{Project: visibilityCipherFailed, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &earlier, Visibility: native.ProjectVisibilityPublic},
+	}})
+	n := rc.r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed).ctx
+	record := rc.registration(n, visibilityListed)
+	record.Scope = native.ProjectScopePublic
+	rc.r.writer.ContextRecord(record)
+	c := rc.r.client(1, n)
+	rc.clock.set(rc.storedAt(earlier).Add(30 * time.Second))
+
+	page := pageOf(t, "a read of the GitHub subject of H's repository", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
+	if got := seqsOf(page); !slices.Equal(got, []uint64{github}) {
+		t.Errorf("a public-scope read of the GitHub subject of a repository whose set names H read %v, want %d: the newest pass names H public, whatever its Cipher read of H gave", got, github)
+	}
+	page = pageOf(t, "a read of H's issue subject", c.storedRead(readAfter(issue, rc.identity, 0, 10)))
+	if got := seqsOf(page); !slices.Equal(got, []uint64{own}) {
+		t.Errorf("a public-scope read of H's issue subject %s read %v, want %d", issue, got, own)
+	}
 }
 
 // The set in force is the newest record of the repository's key, wherever the newest pass lies: a

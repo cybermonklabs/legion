@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -115,7 +116,8 @@ func TestASecondRequestOfAContextIsRefusedWhileOneIsOutstanding(t *testing.T) {
 // request stored after it. When a reader frees, it runs before that later request, and its answer
 // goes to the reply subject it was stored with.
 func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	const otherSession = "ses_takes_another_requests_id"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
 	fillers := make([]string, 0, readerLimit)
 	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool {
 		return strings.HasPrefix(request.ContextID, "f")
@@ -132,22 +134,46 @@ func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
 	ctx := "0" + newContext()[1:]
 	c := r.client(1, ctx)
 	id := newRequestID()
+	other := r.clientOf(2, otherSession, ctx)
+	otherCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: ctx})
+	ownCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
+	other.send(own(id, 0))
+	testwait.Until(t, "the other session to take the chosen request id first", func() (uint64, bool) {
+		info := r.requests()
+		return info.State.LastSeq, info.State.Msgs == readerLimit+1
+	})
 	c.send(own(id, 0))
 	stored := testwait.Until(t, "the request to be stored", func() (uint64, bool) {
 		info := r.requests()
-		return info.State.LastSeq, info.State.Msgs == readerLimit+1
+		return info.State.LastSeq, info.State.Msgs == readerLimit+2
 	})
 	c.sendAs(id+"-retry", own(id, 0))
 	retried, _ := c.answerOf(id + "-retry")
 	refusedUnavailable(t, "a retry under a stored request's id", id, retried)
-	if info := r.requests(); info.State.LastSeq != stored || info.State.Msgs != readerLimit+1 {
-		t.Fatalf("after the retry the queue's last sequence is %d with %d requests, want %d with %d: the retry stored a second request", info.State.LastSeq, info.State.Msgs, stored, readerLimit+1)
+	if info := r.requests(); info.State.LastSeq != stored || info.State.Msgs != readerLimit+2 {
+		t.Fatalf("after the retry the queue's last sequence is %d with %d requests, want %d with %d: the retry stored a second request", info.State.LastSeq, info.State.Msgs, stored, readerLimit+2)
 	}
 	later := newRequestID()
 	r.queue(rigSession, "1"+newContext()[1:], own(later, 0))
 	runs.releaseRun(fillers[0])
-	answer, _ := c.answerOf(id)
-	resultOf(t, "the stored request", id, answer)
+	otherAnswer, otherAt := other.answerOf(id)
+	if result := resultOf(t, "the other session's stored request", id, otherAnswer); result.LastFrameSeq != otherCopy {
+		t.Fatalf("other session ended at %d, want its copy at %d", result.LastFrameSeq, otherCopy)
+	}
+	for _, d := range other.framesOf(id, otherAt) {
+		if d.frame.MailboxSession != otherSession || d.frame.MailboxContext != ctx || d.frame.Sequence != otherCopy {
+			t.Fatalf("the other session received another mailbox: %+v", d.frame)
+		}
+	}
+	answer, atAnswer := c.answerOf(id)
+	if result := resultOf(t, "the stored request", id, answer); result.LastFrameSeq != ownCopy {
+		t.Fatalf("the session ended at %d, want its copy at %d", result.LastFrameSeq, ownCopy)
+	}
+	for _, d := range c.framesOf(id, atAnswer) {
+		if d.frame.MailboxSession != rigSession || d.frame.MailboxContext != ctx || d.frame.Sequence != ownCopy {
+			t.Fatalf("the session received another mailbox: %+v", d.frame)
+		}
+	}
 	runs.releaseAll()
 	resultOf(t, "the later request", later, r.queuedAnswerOf(later))
 	_, _, started := runs.state()
@@ -190,17 +216,18 @@ func TestAFullQueueAnswersUnavailableWithAOneSecondRetry(t *testing.T) {
 // replica runs them one after another in that order.
 func TestQueuedRequestsRunInArrivalOrder(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	fillers := make([]string, readerLimit)
+	fillers := make([]string, 2*readerLimit)
 	for i := range fillers {
 		fillers[i] = newRequestID()
 	}
-	runs := newHeldRuns(heldOnly(fillers))
+	runs := newHeldRuns(nil)
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
+	r.start("b", 1, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("b")}})
 	for _, id := range fillers {
 		r.queue(rigSession, newContext(), own(id, 0))
 	}
-	runs.waitUntil(t, "every reader to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
-		return holding["a"] == readerLimit
+	runs.waitUntil(t, "all 32 readers of both replicas to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
+		return holding["a"] == readerLimit && holding["b"] == readerLimit
 	})
 	const waiting = 5
 	ids := make([]string, waiting)
@@ -211,25 +238,34 @@ func TestQueuedRequestsRunInArrivalOrder(t *testing.T) {
 		clients[i].send(own(ids[i], 0))
 		testwait.Until(t, "the request to be stored", func() (uint64, bool) {
 			msgs := r.requests().State.Msgs
-			return msgs, msgs == uint64(readerLimit+i+1)
+			return msgs, msgs == uint64(2*readerLimit+i+1)
 		})
 	}
-	runs.releaseRun(fillers[0])
+	_, _, initial := runs.state()
+	for i, id := range ids {
+		replica := []string{"a", "b"}[i%2]
+		runs.releaseRun(initial[replica][i/2])
+		runs.waitUntil(t, "only the oldest waiting request to take the one free reader", func(holding, _ map[string]int, started map[string][]string) bool {
+			seen := 0
+			for _, requests := range started {
+				for _, request := range requests {
+					if slices.Contains(ids, request) {
+						seen++
+					}
+				}
+			}
+			return seen == i+1 && holding["a"] == readerLimit && holding["b"] == readerLimit
+		})
+		_, _, started := runs.state()
+		if !slices.Contains(started[replica], id) {
+			t.Fatalf("freeing %s's one reader started %v, want the next stored request %s", replica, started[replica], id)
+		}
+	}
+	runs.releaseAll()
 	for i, id := range ids {
 		answer, _ := clients[i].answerOf(id)
 		resultOf(t, "a waiting request", id, answer)
 	}
-	_, _, started := runs.state()
-	var order []string
-	for _, id := range started["a"] {
-		if slices.Contains(ids, id) {
-			order = append(order, id)
-		}
-	}
-	if !slices.Equal(order, ids) {
-		t.Errorf("the waiting requests ran in the order %v, want the order they were stored in, %v", order, ids)
-	}
-	runs.releaseAll()
 }
 
 // The replica that runs a request publishes its frames on the context's live subject, then answers
@@ -284,8 +320,9 @@ func TestASessionCannotPublishIntoTheQueueStream(t *testing.T) {
 	conn := r.cluster.Connect(t, 1, r.cluster.Session(t, rigSession, ctx), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		refusals <- err
 	}))
+	request := own(newRequestID(), 0)
 	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupQueuedRequest{
-		SessionID: rigSession, ContextID: ctx, Request: own(newRequestID(), 0), ReplySubject: "_INBOX_envoy.session.forged", ReceivedAt: time.Now(),
+		SessionID: rigSession, ContextID: ctx, Request: &request, ReplySubject: "_INBOX_envoy.session.forged", ReceivedAt: time.Now(),
 	})
 	if err != nil {
 		t.Fatalf("encode a queued request: %v", err)
@@ -402,14 +439,24 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 	answer, _ := c.answerOf(id)
 	result := resultOf(t, "the killed replica's request", id, answer)
 	mu.Lock()
-	defer mu.Unlock()
 	if killed == nil {
+		mu.Unlock()
 		t.Fatalf("no replica framed the request before its answer")
 	}
 	survivor := "a"
 	if killed.name == "a" {
 		survivor = "b"
 	}
+	mu.Unlock()
+	// The Answered hook runs once the replica has confirmed its answer reached NATS, which can be
+	// after the client already holds that answer.
+	testwait.Until(t, "the surviving replica's answered hook", func() (map[string]bool, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(answered), answered[survivor]
+	})
+	mu.Lock()
+	defer mu.Unlock()
 	started, ok := starts[survivor]
 	if !ok {
 		t.Fatalf("the surviving replica %s never started the request (starts %v)", survivor, starts)

@@ -1,10 +1,9 @@
 """The groups of //packages/envoy/cmd/listener's top-level tests that its race legs run apart,
 each as long as one leg.
 
-Each group but the last is a go_test_part of the package with a -test.run of its names; the
-package's own go_test skips them, so it runs the last group, and a test added later lands there
-with no edit. Moving names from the last group into another, or between groups, rebalances the
-legs.
+The first group runs in a go_test_part with a -test.run of its names. The package's go_test skips
+that group and runs every other test in its sources. The two host-Go guard files compile in a
+separate external target. Moving names between groups rebalances the legs.
 """
 
 GROUPS = [
@@ -331,11 +330,10 @@ GROUPS = [
         "TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject",
         "TestEachActReadsTheRecordInBothDirections",
         "TestEachExitOfTheSendRouteWakesAsToday",
-        "TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas",
         "TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart",
         "TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne",
         "TestEdgeAdmitsOnlyTokensOfItsProjects",
-        "TestEdgeAloneGivesAProofBackOnA503",
+        "TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503",
         "TestEdgeForwardedAddressIsReadByTheEdgeAlone",
         "TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward",
         "TestEdgeFrameVerdict",
@@ -350,7 +348,6 @@ GROUPS = [
         "TestEdgeSessionEntryRecordsTheRegisteringTokensProjects",
         "TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent",
         "TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo",
-        "TestEveryCallerOfAWakePublishHasARowInTheProducerInventory",
         "TestEveryProjectsWakeSubjectIsRetainedByTheStream",
         "TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment",
         "TestFullMux_StartingState",
@@ -421,6 +418,8 @@ GROUPS = [
         "TestResolveListenerOIDCAccounts",
         "TestResolveListenerOIDCConfig",
         "TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone",
+        "TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry",
+        "TestRoleDeadLetterReadStateIsOptionalAndOpen",
         "TestRoleGetHandlerReturnsLiveHolder",
         "TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed",
         "TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOutcomes",
@@ -428,8 +427,8 @@ GROUPS = [
         "TestRoleSetHandlerSoftClaim",
         "TestRoleSetHandler_Validation",
         "TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure",
+        "TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator",
         "TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection",
-        "TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket",
         "TestRunSelfHealthMonitor_RetriesPastTransientFailures",
         "TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError",
         "TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection",
@@ -511,6 +510,7 @@ GROUPS = [
         "TestTheAgentPathReadsTheSessionOfEitherForm",
         "TestTheConsumerDeleteReadsTheSessionBucketsLeader",
         "TestTheConsumerDeleteWaitSaysNothingWhenNoDeleteRan",
+        "TestTheDeadLetterOfALongSenderGoesToItsWholeSubject",
         "TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGoneHorizon",
         "TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption",
         "TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt",
@@ -532,6 +532,7 @@ GROUPS = [
         "TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount",
         "TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows",
         "TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet",
+        "TestTheListenerReadsLostAndUnknownDeadLetterReasons",
         "TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart",
         "TestTheListenerRefusesAGhostWisprWebhookAtItsStart",
         "TestTheListenerServesWhileItsIssuersCannotBeDiscovered",
@@ -591,6 +592,7 @@ GROUPS = [
         "TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx",
         "TestVersionAtLeastComparesEachPartAsANumber",
         "TestWithEveryWebhookProviderEnabledGhostWisprAnswers404",
+        "TestWriteTheRoleDeadLetterFixture",
     ],
     [
         "TestAChunkedRecordKeepsNoTopicTheFilterLeavesOut",
@@ -638,7 +640,6 @@ GROUPS = [
         "TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow",
         "TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds",
         "TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane",
-        "TestAHostGrantedListenerMakesNoCensusCall",
         "TestAHubRoleClaimSendsNoRelayResume",
         "TestAHundredPublishesSendNoJetStreamAPIRequest",
         "TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest",
@@ -797,7 +798,6 @@ GROUPS = [
         "TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict",
         "TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver",
         "TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold",
-        "TestAnEdgeListenerRunsNoCensusStore",
         "TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream",
         "TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd",
         "TestAnEdgePruneLogsARunOfFailedRemovalsOnce",
@@ -847,14 +847,13 @@ GROUPS = [
         "TestDispatchMentionResolvesASessionTheCacheHasNotRefilled",
         "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
         "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
-        "TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing",
         "TestDurableConsumerSurvivesUnsubscribe",
+        "TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing",
         "TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing",
         "TestEdgeForwardedAddressKeysEachCallersOwnBucket",
         "TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation",
         "TestEdgeFrameVerdictReadsEachFieldByItsExactKey",
         "TestEdgeGivesBackOnlyItsOwnRequestsProof",
-        "TestEdgeListenerLinksNoDispatchStore",
         "TestEdgePublishesOnlyRoleSubjectsOfItsProjects",
         "TestEdgeRefusesToStartBesideSharedCredentials",
         "TestEdgeRetryOfAProofAfterAPreAuth503IsServed",
@@ -988,7 +987,6 @@ GROUPS = [
         "TestSubscribeHandlerWarnsWhenAPullRequestSubscriptionCarriesOnlyItsLifecycle",
         "TestSubscribeHandlerWarnsWhenGitHubRepositoryIsUnwired",
         "TestSubscribeHandler_RejectsEmptySessionID",
-        "TestTheCensusStoreOpensOnceTheListenerGivesConsumerDeliveryAndItsKeeperRaisesTheBucket",
         "TestTheCountAndTheFilterJudgeAStoredTopicByOneRule",
         "TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies",
         "TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery",
@@ -1002,6 +1000,7 @@ GROUPS = [
         "TestTheListenerLogsItsOldFormCounterAndStart",
         "TestTheListenerStartEndsAtTheCredentialBound",
         "TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects",
+        "TestTheListenerSweepSkipsTheKeptDaemonLane",
         "TestTheListenersNATSClientReportsASilentCutWithinSeconds",
         "TestTheListsMakeNoNATSReadWhileNATSStalls",
         "TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect",

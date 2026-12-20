@@ -112,7 +112,9 @@ type BackfillReport struct {
 // (markStaleDocuments), by those two versions and by no row of either side, and the
 // reconciliation's index pass over the latest version then states each such block gone and
 // retracts each such link, from the version's render (refs.IndexBlocks). No release deletes a
-// comment's row (writeCommentBatch).
+// comment's row (writeCommentBatch): no route of any deletes one, a build before the deleted mark
+// removes a document only while no comment is on it, and this build's delete of a document keeps
+// every row of it, so a comment leaves nothing to state gone.
 //
 // Each pass walks only the rows its marker does not mark, which for the three projected tables is
 // the node column pair the view's old arms test (migration 20261109215947), names their nodes on

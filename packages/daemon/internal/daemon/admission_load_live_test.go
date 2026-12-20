@@ -221,19 +221,25 @@ func ticksWithin(ticks []loadTick, from, to time.Time) []string {
 }
 
 // bootApplied is whether every boot of the run has applied its own facts: internal/daemon's
-// runBooted applies the boot's DaemonBooted fact and then the repair of the owners' acceptances,
-// beside the serving API and under the fact lock, each under an id of the boot, and the repair's
-// processed_events row is the later of the two. At INFRA's size the boot fact's pass over the
-// whole project holds the fact lock for tens of seconds, and tens of seconds more for each
-// millisecond of round trip, so a reading before it ends reads a daemon whose every fact still
-// waits behind its boot.
+// runBooted applies the boot's DaemonBooted fact, under an id of the boot (`boot:<project>:<n>`),
+// and then the repair of the owners' acceptances, beside the serving API and under the fact lock.
+// The repair is applied under the one id the project keeps for it (`owners-acceptance-repair:
+// <project>`, repairOwnersAcceptances), so the first boot writes its processed_events row and
+// every later boot's apply is a duplicate that writes none; an arm whose daemon still names the
+// repair by its boot (`owners-acceptance-repair:<project>:<n>`) writes one a boot. So each boot's
+// own boot fact and at least one repair row must be there. At INFRA's size the boot fact's pass
+// over the whole project holds the fact lock for tens of seconds, and tens of seconds more for
+// each millisecond of round trip, so a reading before it ends reads a daemon whose every fact
+// still waits behind its boot.
 func (r *loadRig) bootApplied() bool {
-	var applied int
-	if err := r.pool.QueryRow(r.t.Context(), "select count(*) from processed_events where source = 'daemon' and event_id like $1",
-		"owners-acceptance-repair:"+loadProject+":%").Scan(&applied); err != nil {
+	var boots, repairs int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) filter (where event_id like $1),
+		count(*) filter (where event_id = $2 or event_id like $2 || ':%')
+		from processed_events where source = 'daemon'`,
+		"boot:"+loadProject+":%", "owners-acceptance-repair:"+loadProject).Scan(&boots, &repairs); err != nil {
 		r.t.Fatalf("read whether the boot's facts are applied: %v", err)
 	}
-	return applied >= r.boots
+	return boots >= r.boots && repairs > 0
 }
 
 // freeAtBoot is the free slots the state route shows once the first boot's own passes have run
@@ -654,7 +660,7 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 // that owes a pass, event id task-confirmed:<claim>:...) since the last boot either commit, in
 // processed_events, or fail, in the daemon's log (confirmationsSettled); and no task confirmation
 // of any claim, such as the architect of a root a step admitted, committed or failed in the last
-// 5 s. A failed confirmation is dropped for the next tick to decide (workflow.go's
+// 5 s. A failed confirmation is dropped for the next tick to decide (workflow_supervision.go's
 // taskConfirmed), and at INFRA's hourly wake no tick comes within the wait, so a planner whose
 // confirmation failed waits on nothing the timer's retry could be paid by.
 func (r *loadRig) launchesSettled() bool {

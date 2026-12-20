@@ -14,9 +14,9 @@ import (
 )
 
 // The reading and writing every record codec of this package shares: the twin of RecordReader in
-// packages/contracts' src/envoy-native-records.ts. A record is one JSON object; a field outside
-// the ones its record names, a missing field and a value past its bound are refused, and each
-// name is matched exactly, where encoding/json would match one in any case.
+// packages/contracts' src/envoy-native-record-reader.ts. A record is one JSON object; a field
+// outside the ones its record names, a missing field and a value past its bound are refused, and
+// each name is matched exactly, where encoding/json would match one in any case.
 
 // recordReader reads one record's fields. The first refusal of the record or of any object nested
 // in it is kept in *err, which they share, so that a decoder reads every field in one pass and
@@ -73,12 +73,18 @@ func (r *recordReader) fail(format string, args ...any) {
 	}
 }
 
-// keys refuses a field outside required and optional, and a missing required one.
+// keys refuses a field outside required and optional, naming the least in byte order so that a
+// record's refusal is the same on every read, and a missing required one.
 func (r *recordReader) keys(required []string, optional ...string) {
+	var unknown string
+	found := false
 	for key := range r.fields {
-		if !slices.Contains(required, key) && !slices.Contains(optional, key) {
-			r.fail("unknown field %s", key)
+		if !slices.Contains(required, key) && !slices.Contains(optional, key) && (!found || key < unknown) {
+			unknown, found = key, true
 		}
+	}
+	if found {
+		r.fail("unknown field %s", unknown)
 	}
 	for _, key := range required {
 		if _, ok := r.fields[key]; !ok {

@@ -267,14 +267,20 @@ func (p *Partition) storeContext(key ContextKey, st ContextState, wasRegistered 
 	}
 }
 
-// registrationMarker is the registration marker of key's registration record src.
+// registrationMarker is the registration marker of key's registration record src, naming the
+// registration identity src's head holds.
 func registrationMarker(key ContextKey, src Source) (Write, error) {
 	mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
 	if err != nil {
 		return Write{}, err
 	}
+	identity := src.Context.Head.Registration.Identity
+	revision := src.Context.Revision
+	if identity.Revision != nil {
+		revision = *identity.Revision
+	}
 	return Write{
 		Kind: WriteMarker, Marker: native.MarkerRegistration, Session: key.Session, Context: key.Context,
-		Mailbox: mailbox, Source: src.Position(),
+		Mailbox: mailbox, Source: src.Position(), RegistrationOrigin: identity.Origin, RegistrationRevision: revision,
 	}, nil
 }

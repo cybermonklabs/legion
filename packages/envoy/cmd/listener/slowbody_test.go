@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -44,16 +43,10 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
-// noCI is a CI store that answers each observation a check it did not hold.
 type noCI struct{}
 
-func (noCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
-}
-
-func (noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
-}
+func (noCI) Record(context.Context, contracts.CIObservation) error      { return nil }
+func (noCI) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
 
 // slowBodyReadTimeout is the server read timeout these rows pass to newHTTPServer in place of
 // production's 10 s, a caller-passed value no verdict depends on: each row waits for the
@@ -240,6 +233,24 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	defer pub.mu.Unlock()
 	if len(pub.published) != 0 {
 		t.Fatalf("published %d Slack envelopes for an incomplete body; want none", len(pub.published))
+	}
+}
+
+// The listener's server keeps an idle connection open past the 600 seconds an internal Application
+// Load Balancer keeps one to a backend (listenerIdleTimeout), as net/http reads its idle timeout:
+// IdleTimeout, or ReadTimeout where IdleTimeout is zero. A server that closed first would close a
+// connection the balancer had just sent a request on, and that request would fail with a 502. It
+// reads the server's own settings and dials nothing.
+func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.T) {
+	t.Parallel()
+	const balancerKeepalive = 600 * time.Second
+	server := newHTTPServer(http.NotFoundHandler(), 10*time.Second)
+	idle := server.IdleTimeout
+	if idle == 0 {
+		idle = server.ReadTimeout
+	}
+	if idle <= balancerKeepalive {
+		t.Fatalf("the server closes a connection idle for %v, no longer than the balancer's %v", idle, balancerKeepalive)
 	}
 }
 

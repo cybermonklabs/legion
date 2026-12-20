@@ -148,7 +148,9 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // (exchange.Claims.Grant), and Instance as any entry's: the pod uid where the entry fixes no
 // session, so a job pod registers as a person's pod does, and none where it fixes one.
 //
-// It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon).
+// It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
+// for an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS (entry.IssueCreate), which
+// never fixes a session and keeps its pod uid as Instance.
 func (p *Provider) pod(token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	account, err := exchange.ClaimString(token, "sub")
 	if err != nil {
@@ -180,6 +182,7 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 		return exchange.Claims{}, err
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
+	claims.IssueCreate = entry.IssueCreate
 	if entry.Session == "" {
 		claims.Instance = uid
 	}

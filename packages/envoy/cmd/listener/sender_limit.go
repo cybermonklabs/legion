@@ -168,8 +168,9 @@ func (l *senderLimit) admit(w http.ResponseWriter, r *http.Request, record *requ
 // cancels it, forgive included, since a repeat verdict after a send that may have stored the
 // message may name that send's own copy, and a keep that stored nothing after such a send leaves
 // that copy where it is. A message the route may have stored is a publish the stream did not
-// acknowledge, a duplicate verdict that answers the bus's resend after a closed connection
-// (published), and a role forward that failed with no refusal (sendToRole).
+// acknowledge, a duplicate verdict that answers a resend of its own (the bus's after a lost
+// connection, or publishPastInProcess's after an unanswered send) (published), and a role forward
+// that failed with no refusal (sendToRole).
 //
 // settle, which the route defers right after the take (senderLimit.admit), gives the take back
 // unless the message cost one (counted), so a path that marks nothing costs nothing: a refusal

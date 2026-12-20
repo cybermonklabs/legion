@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -235,7 +236,7 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 // ENVOY_NOTIFICATIONS.
 func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 	w := startWorld(t)
-	heads := fanouttest.ContextHeads(t, w.operator.Conn())
+	heads := fanouttest.ContextHeads(t, w.ops)
 	const p = 0
 	r := w.replica(t, 0, adapterSettings)
 	a := r.acquire(t, p, "replica-a")
@@ -310,7 +311,7 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 			held: inMailbox(mailbox),
 		},
-		"registration marker":        marker(store.Marker{Kind: native.MarkerRegistration, Registration: src.Position()}),
+		"registration marker":        marker(store.Marker{Kind: native.MarkerRegistration, Registration: src.Position(), RegistrationOrigin: "context-records-1", RegistrationRevision: 1}),
 		"rebuild_complete marker":    marker(store.Marker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"}),
 		"retention marker":           marker(store.Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: w.notifications, Seq: 1}}),
 		"stream_replaced marker":     marker(store.Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: w.mailboxes, Seq: 1}}),
@@ -336,7 +337,7 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			write: func(t *testing.T) error {
 				h := w.createHead(t, heads, "ses_kinds_registered")
 				confirmed = h.commit(t, w)
-				rec, err := store.NewHeadRecords(store.LeaderBucket{Client: w.leader}, 1).Record(testnats.Context(t), confirmed, nil)
+				rec, err := store.NewHeadRecords(store.LeaderBucket{Client: w.ops.Leader(store.ContextRecordsStream)}, 1).Record(testnats.Context(t), confirmed, nil)
 				if err != nil || rec == nil {
 					t.Fatalf("the head-record adapter's record of the registration's commit: %v, %v", rec, err)
 				}
@@ -596,7 +597,7 @@ const headStoredMaxBytes = 91_250
 // and an owner's ordinary control write is still refused.
 func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T) {
 	w := startWorld(t)
-	heads := fanouttest.ContextHeads(t, w.operator.Conn())
+	heads := fanouttest.ContextHeads(t, w.ops)
 	const partition, partitions = 1, 2
 	conn, _ := w.rig.ConnectFanout(t, 0)
 	owner, err := scan.ActivateRouted(testnats.Context(t), conn, scan.Config{
@@ -618,11 +619,12 @@ func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T
 	if err != nil {
 		t.Fatalf("encode the registration's commit: %v", err)
 	}
-	// The confirmation names a sequence the stand-in cannot know before its commit lands, so it is
-	// sized with the longest one the codec takes.
+	// The confirmation names a sequence and a revision the stand-in cannot know before its commit
+	// lands, so it is sized with the longest one the codec takes.
 	largest := uint64(native.JSONSequenceMax)
 	confirmation := h.head
 	confirmation.Registration.Seq, confirmation.Registration.Stream = &largest, stream
+	confirmation.Registration.Identity.Revision, confirmation.Change.Identity.Revision = &largest, &largest
 	confirmed, err := listenerwire.EncodeCatchup(confirmation)
 	if err != nil {
 		t.Fatalf("encode the registration's confirmation: %v", err)
@@ -635,7 +637,7 @@ func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T
 	if confirmationSize > headStoredMaxBytes {
 		t.Fatalf("the confirmation's head takes %d bytes in %s, past the %d a reservation holds", confirmationSize, bus.Stream, headStoredMaxBytes)
 	}
-	catchup, err := softlimit.New(bus.Stream, adapterSettings, statusBytes(w.leader, bus.Stream))
+	catchup, err := softlimit.New(bus.Stream, adapterSettings, statusBytes(w.ops.Leader(bus.Stream), bus.Stream))
 	if err != nil {
 		t.Fatalf("catch-up's writer of %s: %v", bus.Stream, err)
 	}
@@ -727,12 +729,14 @@ func (w *world) createHead(t *testing.T, heads *fanouttest.Heads, sid string) *r
 	}
 	h.created = w.sourcedHead(t, h.subject, creation)
 	id := fmt.Sprintf("%032x", h.created.Sequence)
+	identity := listenerwire.CatchupHeadIdentity{Origin: w.streamID(t, "KV_"+native.ContextRecordsBucket)}
 	h.head = listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-		Registration: listenerwire.CatchupHeadRegistration{ID: id, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}},
-		Follows:      []string{},
-		Change:       listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
-		Parts:        uint64(len(parts)),
+		Registration: listenerwire.CatchupHeadRegistration{ID: id, Identity: identity, Accepted: []string{},
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: w.mailboxes, At: time.Now().UTC()}},
+		Follows: []string{},
+		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
+		Parts:   uint64(len(parts)),
 	}
 	return h
 }
@@ -770,7 +774,7 @@ func (h *registrationHead) storedSize(revision uint64, data []byte, written map[
 // contextRecords is envoy_context_records as the operator writes it.
 func (w *world) contextRecords(t *testing.T) jetstream.KeyValue {
 	t.Helper()
-	kv, err := w.operator.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
+	kv, err := w.ops.JetStream("KV_"+native.ContextRecordsBucket).KeyValue(testnats.Context(t), native.ContextRecordsBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", native.ContextRecordsBucket, err)
 	}
@@ -782,7 +786,7 @@ func (w *world) contextRecords(t *testing.T) jetstream.KeyValue {
 func (w *world) sourcedHead(t *testing.T, subject string, value []byte) bus.SubjectMessage {
 	t.Helper()
 	return testwait.Until(t, "the bucket's source to store a head on "+subject, func() (bus.SubjectMessage, bool) {
-		msg, err := w.leader.LastBySubject(testnats.Context(t), bus.Stream, subject)
+		msg, err := w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, subject)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return msg, false
 		}
@@ -794,9 +798,10 @@ func (w *world) sourcedHead(t *testing.T, subject string, value []byte) bus.Subj
 }
 
 // confirmation is the confirmation of the registration whose commit is commit: the head key's value
-// read at its bucket stream's leader where it is commit's head with commit's own position, and that
-// value's head once the bucket's source stored it in ENVOY_NOTIFICATIONS; false where the head key
-// holds no such confirmation.
+// read at its bucket stream's leader where it is commit's head with commit's own position and, in
+// its registration's identity and its change's, the commit's revision, which commit's
+// Nats-Stream-Source names; and that value's head once the bucket's source stored it in
+// ENVOY_NOTIFICATIONS; false where the head key holds no such confirmation.
 func (w *world) confirmation(t *testing.T, commit protocol.Source) (stored, sourced bus.SubjectMessage, ok bool) {
 	t.Helper()
 	cls := protocol.Classify(commit.Subject)
@@ -812,12 +817,17 @@ func (w *world) confirmation(t *testing.T, commit protocol.Source) (stored, sour
 	if err != nil {
 		t.Fatalf("decode the registration's commit: %v", err)
 	}
+	origin, ok := contextstate.ReadSourceOrigin(natsgo.Header(commit.Header).Get("Nats-Stream-Source"), store.ContextRecordsStream, "")
+	if !ok {
+		t.Fatalf("the registration's commit at %d names no source of %s", commit.Seq, store.ContextRecordsStream)
+	}
 	head.Registration.Seq, head.Registration.Stream = &commit.Seq, stream
+	head.Registration.Identity.Revision, head.Change.Identity.Revision = &origin.Revision, &origin.Revision
 	value, err := listenerwire.EncodeCatchup(head)
 	if err != nil {
 		t.Fatalf("encode the registration's confirmation: %v", err)
 	}
-	stored, err = w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, subject)
+	stored, err = w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, subject)
 	if err != nil || !bytes.Equal(stored.Data, value) {
 		return stored, sourced, false
 	}

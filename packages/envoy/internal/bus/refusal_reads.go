@@ -23,6 +23,16 @@ func jsAPI(kind string, names ...string) string {
 	return subject
 }
 
+// JetStreamReadingRefusals builds a context that returns a bus Client's recorded publish
+// refusals for JetStream requests rather than waiting for a reply the server will not send.
+func JetStreamReadingRefusals(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	js, err := JetStreamOn(conn, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return readsRefusals(conn, js), nil
+}
+
 // readsRefusals is js with the JetStream API requests this package sends through it that the bus
 // makes once in a while (the methods below) sent through refusedBy, each under the subject that
 // request publishes to, so a request the connection's grant refuses ends at once with the server's
@@ -32,12 +42,10 @@ func jsAPI(kind string, names ...string) string {
 // consumer. It is the one path for those: the client's own JetStream context is one (install,
 // ensureConnWithContext), and EnsureKeyValue, SetKeyValueMaxAge, OpenKeyValue, the stream's ensure
 // and the stream's subject read take one over the context their caller hands them. A context
-// already wrapped is returned as it is. Every other method is js's own: the listing methods, such
-// as ConsumerNames, which no path of this package calls, since their list reports no error a
-// refusal could answer (a start's migration lists the consumers with a page request that reads the
-// refusal itself, consumerNamesOn); Publish and the asynchronous publishes, which the
-// bus makes for every message it stores and whose refusal they read off the same record
-// themselves, as the refusal arrives (sendStored, window.acknowledged);
+// already wrapped is returned as it is. Every other method is js's own: listing methods such as
+// ConsumerNames, whose channel exposes no error to wrap; Publish and the asynchronous publishes,
+// which the bus makes for every message it stores and whose refusal they read off the same
+// record themselves, as the refusal arrives (sendStored, window.acknowledged);
 // GetLastMsg, a read of one key that GetFromLeader reads the record for after the read
 // (refusedAfter); and CreateKeyValue, whose requests EnsureKeyValue makes one at a time through
 // the methods below (createBucketStream), since nats.go makes them in one call that no single
@@ -52,7 +60,7 @@ func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCont
 		return js
 	}
 	inner, bank := withoutOperations(js)
-	return refusalReads{JetStreamContext: inner, owner: clientOwning(conn), conn: conn, operations: bank}
+	return refusalReads{JetStreamContext: inner, owner: clientOwning(conn), conn: conn, operations: bank, unwatched: jetStreamUnwatched(js)}
 }
 
 // readsOwnRefusals is readsRefusals with c named as the client whose record is read, for c's own
@@ -64,7 +72,7 @@ func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nat
 		return wrapped
 	}
 	inner, bank := withoutOperations(js)
-	return refusalReads{JetStreamContext: inner, owner: c, conn: conn, operations: bank}
+	return refusalReads{JetStreamContext: inner, owner: c, conn: conn, operations: bank, unwatched: jetStreamUnwatched(js)}
 }
 
 // refusalReads is a JetStream context whose requests read the record of owner, the client that
@@ -72,12 +80,24 @@ func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nat
 // connection, whose server's version decides which subject a consumer's create is sent to
 // (consumerCreateSubject). operations is the bank each method of the inventory counts its call's
 // outcome in, once, under the method's fixed caller, as namedRequests' do (countedOperation); nil
-// where nothing counts them.
+// where nothing counts them. Publish leaves sendStored to read its own refusals; the embedded
+// namedRequests takes its watch.
 type refusalReads struct {
 	nats.JetStreamContext
 	owner      *Client
 	conn       *nats.Conn
 	operations *JetStreamAPIBank
+	unwatched  bool
+}
+
+// refusalCall watches the whole refusal-reading call, including any pre-send version read. Its
+// inner named requests keep their reconnect names but take no second watch.
+func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
+	return watchedRequest(namedRequests{conn: r.conn, unwatched: r.unwatched}, ctx, func() (T, error) {
+		r.unwatched = true
+		r.JetStreamContext = unwatchedJetStream(r.JetStreamContext)
+		return send(r)
+	})
 }
 
 // refusedVia is refusedBy through r's owner.
@@ -86,29 +106,46 @@ func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
-		return r.JetStreamContext.StreamInfo(stream, opts...)
+	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
+			return r.JetStreamContext.StreamInfo(stream, opts...)
+		})
 	})
 	return countedOperation(r.operations, CallerStreamSubjects, info, err)
 }
 
 func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
-		return r.JetStreamContext.AddStream(cfg, opts...)
+	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+			return r.JetStreamContext.AddStream(cfg, opts...)
+		})
 	})
 	return countedOperation(r.operations, CallerStreamSubjects, info, err)
 }
 
+func (r refusalReads) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+	outcome, err := refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
+			return createStream(r.JetStreamContext, cfg)
+		})
+	})
+	return countedOperation(r.operations, CallerStreamSubjects, outcome, err)
+}
+
 func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := refusedVia(r, []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
-		return r.JetStreamContext.UpdateStream(cfg, opts...)
+	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+			return r.JetStreamContext.UpdateStream(cfg, opts...)
+		})
 	})
 	return countedOperation(r.operations, CallerStreamSubjects, info, err)
 }
 
 func (r refusalReads) PurgeStream(stream string, opts ...nats.JSOpt) error {
-	_, err := refusedVia(r, []string{jsAPI("STREAM.PURGE", stream)}, func() (struct{}, error) {
-		return struct{}{}, r.JetStreamContext.PurgeStream(stream, opts...)
+	_, err := refusalCall(r, requestContext(opts), func(r refusalReads) (struct{}, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.PURGE", stream)}, func() (struct{}, error) {
+			return struct{}{}, r.JetStreamContext.PurgeStream(stream, opts...)
+		})
 	})
 	r.operations.operationReturned(CallerStreamSubjects, OperationAPI, err)
 	return err
@@ -122,8 +159,10 @@ func (r refusalReads) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) 
 // consumerInfo is ConsumerInfo's call, which counts no operation: AddConsumer's read of the
 // consumer is part of the one operation AddConsumer counts.
 func (r refusalReads) consumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	return refusedVia(r, []string{jsAPI("CONSUMER.INFO", stream, consumer)}, func() (*nats.ConsumerInfo, error) {
-		return r.JetStreamContext.ConsumerInfo(stream, consumer, opts...)
+	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
+		return refusedVia(r, []string{jsAPI("CONSUMER.INFO", stream, consumer)}, func() (*nats.ConsumerInfo, error) {
+			return r.JetStreamContext.ConsumerInfo(stream, consumer, opts...)
+		})
 	})
 }
 
@@ -208,11 +247,13 @@ func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, op
 // updateConsumer is UpdateConsumer's call, which counts no operation: AddConsumer's create is part
 // of the one operation AddConsumer counts.
 func (r refusalReads) updateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
-		return r.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
-	}
-	return refusedVia(r, []string{consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, cfg)}, func() (*nats.ConsumerInfo, error) {
-		return r.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
+	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
+		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
+			return r.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
+		}
+		return refusedVia(r, []string{consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, cfg)}, func() (*nats.ConsumerInfo, error) {
+			return r.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
+		})
 	})
 }
 
@@ -234,26 +275,30 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 }
 
 func (r refusalReads) addConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
-		return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
-	}
-	read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
-	_, err := r.consumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
-	switch {
-	case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
-		return r.updateConsumer(stream, cfg, opts...)
-	case err != nil:
-		return nil, err
-	}
-	return refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
-		return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
+	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
+		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
+			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
+		}
+		read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
+		_, err := r.consumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
+		switch {
+		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
+			return r.updateConsumer(stream, cfg, opts...)
+		case err != nil:
+			return nil, err
+		}
+		return refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
+			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
+		})
 	})
 }
 
 // DeleteConsumer is one request, the consumer's delete (nats.go@v1.55.0 jsm.go:599-630).
 func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
-	_, err := refusedVia(r, []string{jsAPI("CONSUMER.DELETE", stream, consumer)}, func() (struct{}, error) {
-		return struct{}{}, r.JetStreamContext.DeleteConsumer(stream, consumer, opts...)
+	_, err := refusalCall(r, requestContext(opts), func(r refusalReads) (struct{}, error) {
+		return refusedVia(r, []string{jsAPI("CONSUMER.DELETE", stream, consumer)}, func() (struct{}, error) {
+			return struct{}{}, r.JetStreamContext.DeleteConsumer(stream, consumer, opts...)
+		})
 	})
 	r.operations.operationReturned(CallerDurable, OperationAPI, err)
 	return err
@@ -262,8 +307,10 @@ func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt
 // KeyValue is the lookup of a bucket: one read of its stream (nats.go@v1.55.0 kv.go:397-418,
 // js.go:193-199).
 func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
-	kv, err := refusedVia(r, []string{jsAPI("STREAM.INFO", "KV_"+bucket)}, func() (nats.KeyValue, error) {
-		return r.JetStreamContext.KeyValue(bucket)
+	kv, err := refusalCall(r, context.Background(), func(r refusalReads) (nats.KeyValue, error) {
+		return refusedVia(r, []string{bucketOpenSubject(bucket)}, func() (nats.KeyValue, error) {
+			return r.JetStreamContext.KeyValue(bucket)
+		})
 	})
 	return countedOperation(r.operations, CallerKV, kv, err)
 }
@@ -271,8 +318,10 @@ func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
 // AccountInfo is one request, the account's JetStream info (nats.go@v1.55.0 jsm.go:400-430): the
 // first request of a bucket's create (createBucketStream).
 func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
-	info, err := refusedVia(r, []string{jsAPI("INFO")}, func() (*nats.AccountInfo, error) {
-		return r.JetStreamContext.AccountInfo(opts...)
+	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.AccountInfo, error) {
+		return refusedVia(r, []string{jsAPI("INFO")}, func() (*nats.AccountInfo, error) {
+			return r.JetStreamContext.AccountInfo(opts...)
+		})
 	})
 	return countedOperation(r.operations, CallerKV, info, err)
 }

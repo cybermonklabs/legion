@@ -166,15 +166,14 @@ func (c *Client) replyInboxPrefix() string {
 // candidate must deliver to a reply inbox of c's own connections (replyInboxPrefix), as the
 // family's create on c names it. A read that fails is its own error, never a refusal. A family's
 // consumernames.Config.Adopt asks here; every setting an update changes is the correction's to
-// write after it (CorrectedConfig). The read is a raw request of the caller durable, whichever
-// family asks, and what it returns one operation of that caller.
+// write after it (CorrectedConfig).
 func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jetstream.ConsumerConfig) (err error) {
 	defer func() { c.apiBank().operationReturned(CallerDurable, OperationAPI, err) }()
 	var response struct {
 		Config map[string]json.RawMessage `json:"config"`
 		Error  *jetstream.APIError        `json:"error"`
 	}
-	if err := c.consumerRequest(ctx, CallerDurable, true, consumerAPI("INFO", name), nil, &response); err != nil {
+	if err := c.consumerRequest(ctx, CallerDurable, consumerAPI("INFO", name), nil, &response); err != nil {
 		return err
 	}
 	if response.Error != nil {
@@ -324,8 +323,7 @@ func CorrectedConfig(current, create jetstream.ConsumerConfig) (jetstream.Consum
 // package is sent (consumerRequest), with every setting nats.go's jetstream package reads (push
 // settings and the pause among them). The server's refusal, no such consumer among them, is its
 // error, naming the consumer. A family that corrects a consumer it adopted reads it here
-// (CorrectedConfig, UpdateConsumer). The read is a raw request of the caller durable, and what it
-// returns one operation of that caller.
+// (CorrectedConfig, UpdateConsumer).
 func (c *Client) ConsumerInfo(ctx context.Context, name string) (info *jetstream.ConsumerInfo, err error) {
 	defer func() { c.apiBank().operationReturned(CallerDurable, OperationAPI, err) }()
 	info, err = c.consumerInfo(ctx, CallerDurable, name)
@@ -338,8 +336,7 @@ func (c *Client) ConsumerInfo(ctx context.Context, name string) (info *jetstream
 
 // UpdateConsumer sends config as the update of its consumer (config.Durable) of the stream on c, as
 // every consumer API request of this package is sent (consumerRequest). The server's refusal is
-// its error, naming the consumer. The update is a raw request of the caller durable, and what it
-// returns one operation of that caller.
+// its error, naming the consumer.
 func (c *Client) UpdateConsumer(ctx context.Context, config jetstream.ConsumerConfig) (err error) {
 	defer func() { c.apiBank().operationReturned(CallerDurable, OperationAPI, err) }()
 	_, err = c.upsertConsumer(ctx, CallerDurable, config.Durable, config, "update")

@@ -124,6 +124,7 @@ type proofManifest struct {
 	Sources    []sourceInput `json:"sources"`
 	Reports    []reportInput `json:"reports"`
 	Race       *raceInput    `json:"race,omitempty"`
+	Reading    *readingInput `json:"reading,omitempty"`
 	Moves      []moveInput   `json:"moves,omitempty"`
 	// PullRequest, Suites and InputExceptions are the run-provenance profile's candidate, the
 	// consumer's declared suite set and the reports whose base and head inputs may differ.
@@ -172,8 +173,13 @@ func (m *proofManifest) validate() error {
 	if m.Schema != 1 || m.Repository != proofRepository {
 		return fmt.Errorf("schema must be 1 and repository must be %s", proofRepository)
 	}
-	if !slices.Contains(supportedProfiles, m.Profile) {
+	switch {
+	case isReadingProfile(m.Profile):
+		return m.validateReading()
+	case !slices.Contains(supportedProfiles, m.Profile):
 		return fmt.Errorf("profile %q is unsupported; use profiles for the supported list", m.Profile)
+	case m.Reading != nil:
+		return fmt.Errorf("only a reading profile takes reading")
 	}
 	if m.Binding.Consumer == "" || m.Binding.Population == "" {
 		return fmt.Errorf("binding needs consumer and reviewed complete population description")

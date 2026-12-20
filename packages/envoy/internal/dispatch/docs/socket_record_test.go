@@ -251,11 +251,13 @@ func (l *recordingListener) find(remote string) *serverSocket {
 	return nil
 }
 
-// socketWrite is one Write to a server socket: when it began, the bytes it asked to send, when it
-// returned (zero while it has not), and the bytes the connection accepted of it - the n it
-// returned - which are the bytes that went on the wire.
+// socketWrite is one Write to a server socket: when it began, whether it began once the server
+// had closed the socket, the bytes it asked to send, when it returned (zero while it has not), and
+// the bytes the connection accepted of it - the n it returned - which are the bytes that went on
+// the wire.
 type socketWrite struct {
 	startedAt  time.Time
+	afterClose bool
 	asked      []byte
 	returnedAt time.Time
 	bytes      []byte
@@ -283,7 +285,7 @@ func (s *serverSocket) Read(buffer []byte) (int, error) {
 func (s *serverSocket) Write(payload []byte) (int, error) {
 	s.mu.Lock()
 	at := len(s.writes)
-	s.writes = append(s.writes, socketWrite{startedAt: time.Now(), asked: append([]byte(nil), payload...)})
+	s.writes = append(s.writes, socketWrite{startedAt: time.Now(), afterClose: !s.closedAt.IsZero(), asked: append([]byte(nil), payload...)})
 	s.mu.Unlock()
 	n, err := s.Conn.Write(payload)
 	returnedAt := time.Now()

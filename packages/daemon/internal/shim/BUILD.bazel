@@ -50,6 +50,7 @@ go_test(
     data = [
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":shim"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

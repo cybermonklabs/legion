@@ -40,8 +40,8 @@ func nativePositionFields(p native.NativePosition) map[string]any {
 // accounted_seq and accounted_at included, a registration-time position naming no source, a
 // later registration's naming the source its context handled and two accounted positions among
 // them, and encodes back to its exact bytes under its key; and every refused value, a client
-// resume hint, a role receipt's sequence and each half of the no-source pair alone among them, is
-// refused.
+// resume hint, a role receipt's sequence, each half of the no-source pair alone and a body that is
+// not UTF-8 among them, is refused, for its reason where it names one.
 func TestPositionVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -92,12 +92,12 @@ func TestPositionVectors(t *testing.T) {
 	for _, row := range vectors.Refused {
 		var err error
 		if row.Kind == "legacy" {
-			_, err = native.DecodeLegacyPosition([]byte(row.Value))
+			_, err = native.DecodeLegacyPosition(row.body())
 		} else {
-			_, err = native.DecodeNativePosition([]byte(row.Value))
+			_, err = native.DecodeNativePosition(row.body())
 		}
-		if err == nil {
-			t.Errorf("%s: the %s decoder took %s, want a refusal", row.Name, row.Kind, row.Value)
+		if !refusedFor(err, row.Reason) {
+			t.Errorf("%s: the %s decoder took %q (%v), want a refusal %s", row.Name, row.Kind, row.body(), err, row.Reason)
 		}
 	}
 }

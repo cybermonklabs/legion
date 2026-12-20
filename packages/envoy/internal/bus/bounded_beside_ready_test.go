@@ -51,7 +51,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		for run := range readyRuns {
-			value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()},
+			value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog,
 				func() connWatch { return connWatch{} },
 				func() (int, error) { return 7, nil })
 			if !answered || err != nil || value != 7 {
@@ -64,7 +64,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 // A call whose answer is the error its ctx ended with and nothing else is not answered: answered
 // false, with ctx's bare error, whichever of the answer and ctx's end the select takes. Such a call
 // was handed ctx and ended because ctx did, as the store's claim read from the role bucket stream's
-// leader does (store.Registry's roleClaimToWrite, KeyValue.ReadFromLeader): cmd/listener's
+// leader does (store.Registry's readRoleRecordFromLeader, KeyValue.ReadFromLeader): cmd/listener's
 // TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget holds its refusal to `read role
 // role-store-read's claim: context deadline exceeded` at the route's deadline, and in some runs
 // it read `read role role-store-read's claim: read key role-store-read of KV bucket envoy_roles
@@ -99,7 +99,7 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				for run := range readyRuns {
-					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()},
+					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog,
 						func() connWatch { return connWatch{} },
 						func() (int, error) { return 7, row.answer })
 					if answered != row.answered || err != row.want || value != row.value {
@@ -150,7 +150,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsConnectionIsLost(t *testing.T) 
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
-			value, answered, err := boundedBeside(&neverEnds{Context: context.Background(), never: make(chan struct{})},
+			value, answered, err := boundedBeside(&neverEnds{Context: context.Background(), never: make(chan struct{})}, discardLog,
 				func() connWatch { return watch },
 				func() (int, error) { return 7, nil })
 			if !answered || err != nil || value != 7 {

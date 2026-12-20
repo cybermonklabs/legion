@@ -21,14 +21,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // slotsProject is the Dispatch project of TestTheSlotsLineTheJSONAndTheTickAgree's daemon.
@@ -158,7 +161,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	slotIndex := 0
 	seed := func(what string, fn func(tx pgx.Tx) error) {
 		t.Helper()
-		if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
 			t.Fatalf("seed %s: %v", what, err)
 		}
 	}
@@ -167,11 +170,11 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	// running records issue as a root whose tree runs, its lifecycle open under the workflow,
-	// with its design gate approved where gateOpen says so, holding a slot taken three hours ago
-	// where slotted says so.
+	// running records issue as a root whose tree runs, standing at its Phase (recordtest.SeedAt),
+	// its lifecycle open under the workflow, with its design gate approved where gateOpen says so,
+	// holding a slot taken three hours ago where slotted says so.
 	running := func(tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, projectToken, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
@@ -262,14 +265,15 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 				return err
 			}
 		}
-		return records.PutIssue(ctx, tx, root("ACME-5", "todo", phase.Admitted, "g"))
+		_, err := recordtest.SeedAt(ctx, tx, records, root("ACME-5", "todo", phase.Admitted, "g"), phase.Admitted)
+		return err
 	})
 	seed("Dispatch's decision", func(tx pgx.Tx) error {
 		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.
 		d := &record.RankDecision{
 			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
-			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"}, Returned: []string{"ACME-7", "ACME-6"},
+			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"},
 			Holders: []record.RankHolder{
 				{Issue: "ACME-1"},
 				{Issue: "ACME-2", BelowFirst: true},
@@ -290,7 +294,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 
 	// The tick, through the daemon's own chain.
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Steps: steps, Clock: func() time.Time { return now }}, quiet)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Steps: steps, Clock: func() time.Time { return now }}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, slotCap, slotsProject, quiet)
 	admission.UseClock(func() time.Time { return now })
 	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick-slots", intake.ControllerTick{},
@@ -311,16 +315,19 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("the tick notice decoded to %T", decoded)
 	}
 
-	// The state, through the real route, as `legion state` and `legion state --json` read it.
+	// The state, through the real route, as `legion state` and `legion state --json` read it, with
+	// the operator's bearer, which every state read presents (contract entry 20261130025255).
+	const operatorToken = "operator-bearer-for-slots-tests"
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
 		State: slotsStateSource{store: st, steps: steps, cap: slotCap, now: now}, StateTransactions: st.Pool(),
-		Project: projectToken, DispatchProject: slotsProject, OperatorToken: "operator-bearer-for-slots-tests", Log: quiet,
+		Project: projectToken, DispatchProject: slotsProject, OperatorToken: operatorToken, Log: quiet,
 	}).Handler)
 	t.Cleanup(server.Close)
 	port := strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
+	tokenFile := writePrivate(t, t.TempDir(), "operator-token", operatorToken+"\n")
 	stateOutput := func(args ...string) string {
 		t.Helper()
-		code, out, errb := legionRun(t, append(append([]string{"state"}, args...), "--port", port)...)
+		code, out, errb := legionRun(t, append(append([]string{"state"}, args...), "--port", port, "--operator-token-file", tokenFile)...)
 		if code != 0 || errb != "" {
 			t.Fatalf("legion state %v = %d, stderr %q", args, code, errb)
 		}

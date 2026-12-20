@@ -348,9 +348,8 @@ type Store interface {
 type Server interface {
 	// Info reads consumer name; one the server does not hold is ErrNotFound.
 	Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
-	// Delete deletes consumer name and reports whether the server deleted it; one the server does
-	// not hold is no error, and reports false.
-	Delete(ctx context.Context, name string) (bool, error)
+	// Delete deletes consumer name; one the server does not hold is no error.
+	Delete(ctx context.Context, name string) error
 }
 
 // Start is where a consumer is created.

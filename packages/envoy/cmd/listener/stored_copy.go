@@ -20,10 +20,10 @@ import (
 // refuses while an earlier one under the same message id is still in process
 // (bus.ErrDuplicateInProcess) is no such error: it is made again until the stream names the
 // earlier one's copy (publishPastInProcess, which publishHeld and startRoleForward take), and a
-// request that ends first is the 503 under earlierAttemptInProcessPrefix. A read's cause is named
-// in the text and not wrapped, so no comparison of a read's error (a denial, a refused subject) can
-// turn the answer into another one: writeBusUnavailable answers it 503 with Retry-After: 1 under
-// storedCopyUnreadablePrefix, whatever the read met. A copy that may be the request's own also
+// request that ends first is the 503 under earlierAttemptInProcessPrefix. The read's cause stays
+// wrapped so a caller holding a lock can release it and retry after a connection loss.
+// writeBusUnavailable answers it 503 with Retry-After: 1 under storedCopyUnreadablePrefix,
+// whatever the read met. A copy that may be the request's own also
 // wraps bus.ErrUnacknowledged (mayBeOwnUnread), which the 503 then says with
 // listenerwire.CodeMaybeStored (mayHaveStored). Every error wrapping errStoredCopyUnread is written
 // "<its text>: <reason>", so writeBusUnavailable writes the reason alone after the prefix.
@@ -140,7 +140,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
 // with a new event_id, that no stored message carries. A verdict that answers the bus's own resend
-// after a closed connection (bus.StoredAck.Resent) can name the copy this request's first send
+// after a lost connection (bus.StoredAck.Resent) can name the copy this request's first send
 // stored, which carries its own event_id: that copy is this request's, answered with no duplicate
 // as any new copy is.
 //
@@ -150,15 +150,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
-//
-// Its call is where the request reaches its producer's publish (requestRecord.publishing), so the
-// request counts its logical publish whatever the publish answers. The read of the copy a
-// duplicate verdict names decides the verdict's record: a copy whose event_id is the request's
-// own, as the route built it (requestSender's eventID), is a record this request stored
-// (bus.LogicalPublish.StoredCopy), another request's copy is none, and a read that failed reports
-// nothing, so the send stays unresolved. The verdict itself, a resend's included, is no record.
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	record.publishing()
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
@@ -166,13 +158,11 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 	}
 	held, _, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
 	if err != nil {
-		record.publication.ReadBackFailed(item.Topic, ack.Sequence)
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
 		}
 		return false, err
 	}
-	record.publication.StoredCopy(item.Topic, ack.Sequence, held.EventID, sender.eventID)
 	return record.answerStored(item, held, sender), nil
 }
 
@@ -226,7 +216,7 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {

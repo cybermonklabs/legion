@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"math"
@@ -25,6 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+const capturedServerVersion = "2.15.1"
+const capturedServer = "nats-server v" + capturedServerVersion
+
+var captureFixtures = flag.Bool("capture", false, "write the pinned server's API response fixtures")
 
 // jetStreamBankMetrics are the series the bank registers (JetStreamAPIBank.Register), in the order
 // it registers them.

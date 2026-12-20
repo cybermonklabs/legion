@@ -7,6 +7,7 @@
 import type { RefObject } from "react";
 
 import type { ListMarks } from "../../components/MultiSelect";
+import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching } from "../shell/roving";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -159,13 +160,19 @@ export function useAgentsKeymap(
     if (next !== null) navigation.focusRow(next);
   };
   // Both actions that live inside a row's details open it first; the details render in the click's
-  // own commit, so the control they want exists on the next frame.
+  // own commit, so the control they want exists on the next frame. A reader who acts before that
+  // frame (`READER_ACTS`) - `j` to the next row, or a press in the search box and words typed
+  // there - has put the focus where they want it, so the frame does nothing then.
   const inOpenRow = (act: (row: HTMLElement) => void) => {
     const row = focusedAgentRow();
     if (row === null) return;
     const toggle = row.querySelector<HTMLElement>("[data-agent-toggle]");
     if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
-    requestAnimationFrame(() => act(row));
+    const acted = abortOnReaderAct();
+    requestAnimationFrame(() => {
+      if (!claimUnacted(acted)) return;
+      act(row);
+    });
   };
   useKeymapScope("agents");
   // Quote reply on words of a message in an open row (`threads/quote-reply.ts`). The page draws no

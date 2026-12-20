@@ -2,6 +2,7 @@ package docs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -147,24 +148,25 @@ func (v schemaVerdict) String() string {
 	return "unknown"
 }
 
-// residentRoom is room's resident document and rendering state. It answers nil, nil where no room
-// is resident, and the live document with a nil rendering state where the room's load listed none.
-func (s *Service) residentRoom(room string) (*crdt.Doc, *roomRendering) {
-	live := s.srv.GetDoc(room)
-	if live == nil {
-		return nil, nil
+// residentRendering is room's document and rendering state through the fenced room door
+// (residentRoom). A stale room is absent, as is one that is not resident; a live document whose
+// load listed no rendering state is returned with nil rendering.
+func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc, *roomRendering, error) {
+	live, err := s.residentRoom(ctx, room)
+	if err != nil || live == nil {
+		return nil, nil, err
 	}
-	return live, s.renderingOf(live)
+	return live, s.renderingOf(live), nil
 }
 
 // residentVerdict is the schemaVerdict the room's last commit, or its load, recorded. A room
-// without a resident rendering state has verdictUnknown.
-func (s *Service) residentVerdict(room string) schemaVerdict {
-	_, rendering := s.residentRoom(room)
-	if rendering == nil {
-		return verdictUnknown
+// without a resident rendering state, including a stale room, has verdictUnknown.
+func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, error) {
+	_, rendering, err := s.residentRendering(ctx, room)
+	if err != nil || rendering == nil {
+		return verdictUnknown, err
 	}
-	return schemaVerdict(rendering.verdict.Load())
+	return schemaVerdict(rendering.verdict.Load()), nil
 }
 
 // layoutRendering is the markdown, layout and block offsets of one immutable rendering of a

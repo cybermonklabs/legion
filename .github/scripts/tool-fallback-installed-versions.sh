@@ -5,7 +5,7 @@
 # get.helm.sh it refused since the probe, which is the half a version and a digest cannot say.
 #
 # Who runs it: the step "Check every tool is the version its row pins" of
-# .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job; the comments below say what each of
+# .github/workflows/tool-fallback.yaml's tool-fallback job; the comments below say what each of
 # those readings answers for. Its one argument is the docker provider plugin's tarball, which the
 # install-docker-plugin step hands back as `steps.docker-plugin.outputs.tarball`: a step's output
 # is a workflow expression, which no script can read, so the step passes it. That job checks this
@@ -17,7 +17,7 @@
 # GITHUB_ENV; the script runs it for uv's version. It reads it only inside a command
 # substitution, so an unset one ends that subshell alone (`set -u`): uv's reading is empty, and
 # the script ends naming uv among the tools that answered a version their rows do not pin.
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the step "Check every tool is
+# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check every tool is
 # the version its row pins".
 set -euo pipefail
 
@@ -36,8 +36,6 @@ wrong=""
 # The runner image carries a helm of its own at another version, so this reading is also what
 # tells the helm install-helm put first on PATH from the image's.
 "$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
-# promtool prints its version on the first of several lines, and the reading finds it there.
-"$proof" version-answers promtool "$(promtool --version)" || wrong="$wrong promtool"
 # bazelisk answers its own version only through `bazel version`, which starts a Bazel server
 # behind it, so its reading is the digest of the binary on PATH, by the one digest reader of this
 # repository, as the jj binary's is in the arm64 job. `bazel --version` is the Bazel binary's own

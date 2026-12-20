@@ -1,0 +1,19 @@
+Control unbounded-lost-answers of fanout-v-engine: a fence delete no answer came back for is sent
+again however many went unanswered, so a takeover that loses a third answer installs the mailbox
+fence late and never reports NATS unavailable.
+It must fail the "reads each second, three answers lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_three_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -228,7 +228,9 @@ type deleteBudget struct{ n int }
+ // and fails it unavailable once more than MaxLostDeleteAnswers were counted.
+ func (b *deleteBudget) spend(f Fence, seq uint64, why error) error {
+ 	b.n++
+-	if b.n > MaxLostDeleteAnswers {
++	// Control unbounded-lost-answers: a delete no answer came back for is sent again however
++	// many went unanswered, so a takeover never reports NATS unavailable.
++	if false {
+ 		return fmt.Errorf("%w: %d fence deletes came before a store or went unanswered, past the %d tolerated; the last was of the version at %d of %s: %w",
+ 			ErrUnavailable, b.n, MaxLostDeleteAnswers, seq, f.Subject, why)
+ 	}

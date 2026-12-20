@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The owner-cases feature record reads which steps attest an implementation task from the label head's code.
-  Where a composed prompt names attestation, `label-features.go -step-roles` reads the daemon's declared step roles into `attestation.stepRoles`.
+  Attestation is present only where the head's plan-check refuses a one-task plan whose steps are `implementer` alone, naming attestation; a prompt sentence alone never makes it present. Where it is present, `label-features.go -step-roles` reads the daemon's declared step roles into `attestation.stepRoles`.
   It reads each `Name` in `builtinRoles` in `packages/daemon/internal/plan`.
   `label-features.ts` probes each role except `implementer` through the head's plan-check with a one-task plan.
   The steps are `implementer <role>`, with `acceptance:owner` for `acceptance`.
@@ -10,10 +10,11 @@ body: |-
   Any other answer is a rig error.
   An unreadable `builtinRoles` declaration is also a rig error.
   Each error says what failed.
-  Without attestation, both recorded fields are null and no attestation plan is probed.
+  Without attestation, both recorded fields are null and no step's attestation plan is probed; split is then neither required nor run.
   The evidence still identifies any role declaration read to compose a sub-owner's prompt.
   The reader refuses a step outside the record's own role list.
   It also refuses a feature record, `case.json` or scored row saved before these fields.
+  The record keeps the request and answer of the `implementer`-alone probe as `attestation.rule`, which the schema requires, so a cached feature record that read attestation from a prompt's sentence is refused: remove it from `<work>/features` to read the label again.
   Owner-cases gains arm `a`, the attestation control for split cases, on label `ctl-a`.
   It takes (H) and removes each `attestation.sentences` sentence from every owner prompt part that holds it (`owner-cases.ts parts`).
   `attestation-tree.sh` builds that tree with `rig.sh label-tree`.

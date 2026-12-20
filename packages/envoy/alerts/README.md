@@ -115,4 +115,4 @@ The check module's tests alone run with:
 GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow)$' .
 ```
 
-In CI the `envoy-go-checks` job, which runs in the merge queue, installs promtool from its row with `.github/actions/install-promtool` and runs `test-rules.sh` as its Bazel target `//packages/envoy/alerts:test_rules`, so the script runs the installed promtool and fetches nothing.
+In CI, `//packages/envoy/alerts:test_rules`, the script's Bazel target, runs on an x86_64 test leg, which its tag `x86_64` chooses; there the script takes a promtool 3.16.0 on `PATH` or fetches the pinned archive, as above.

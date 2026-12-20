@@ -1,0 +1,266 @@
+{
+  "description": "Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.<identity>, one message and never parts: the session, one to 16 topics, Dispatch's change id and who asked. Its builders are the endpoint's subject, Dispatch's reply prefix and the change id each context's commit takes.",
+  "type": "CatchupDispatchUnfollowRequest",
+  "valid": [
+    {
+      "name": "a person removes one topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "the session removes 16 topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.legion.INFRA.issue.1\",\"notifications.legion.INFRA.issue.2\",\"notifications.legion.INFRA.issue.3\",\"notifications.legion.INFRA.issue.4\",\"notifications.legion.INFRA.issue.5\",\"notifications.legion.INFRA.issue.6\",\"notifications.legion.INFRA.issue.7\",\"notifications.legion.INFRA.issue.8\",\"notifications.legion.INFRA.issue.9\",\"notifications.legion.INFRA.issue.10\",\"notifications.legion.INFRA.issue.11\",\"notifications.legion.INFRA.issue.12\",\"notifications.legion.INFRA.issue.13\",\"notifications.legion.INFRA.issue.14\",\"notifications.legion.INFRA.issue.15\",\"notifications.legion.INFRA.issue.16\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"session\",\"id\":\"ses_a\"}}"
+    },
+    {
+      "name": "a person's id of 256 bytes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"}}"
+    },
+    {
+      "name": "a session asker whose id is a sid of 1,905 bytes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"session\",\"id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}}"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"},\"context\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\"}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud80012345678901234567890123456\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "no sid",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid that holds *",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses*a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid that holds >",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses>a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid that holds .",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses.a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid of 1,906 bytes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "no topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "zero topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "17 topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.legion.INFRA.issue.1\",\"notifications.legion.INFRA.issue.2\",\"notifications.legion.INFRA.issue.3\",\"notifications.legion.INFRA.issue.4\",\"notifications.legion.INFRA.issue.5\",\"notifications.legion.INFRA.issue.6\",\"notifications.legion.INFRA.issue.7\",\"notifications.legion.INFRA.issue.8\",\"notifications.legion.INFRA.issue.9\",\"notifications.legion.INFRA.issue.10\",\"notifications.legion.INFRA.issue.11\",\"notifications.legion.INFRA.issue.12\",\"notifications.legion.INFRA.issue.13\",\"notifications.legion.INFRA.issue.14\",\"notifications.legion.INFRA.issue.15\",\"notifications.legion.INFRA.issue.16\",\"notifications.legion.INFRA.issue.17\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a topic twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\",\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a topic outside notifications.",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"envoy.catchup.v1.x\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a topic past CatchupTopicMaxBytes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "no change",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a change id in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5F1D0C3A9B8E47D2A6C4E0F1B2D3C4A5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "no asker",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "an asker kind operator",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"operator\",\"id\":\"operator-1\"}}"
+    },
+    {
+      "name": "an asker with no kind",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "an asker with an empty id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"\"}}"
+    },
+    {
+      "name": "an asker id with a control character",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"a\\u0007b\"}}"
+    },
+    {
+      "name": "a person's id of 257 bytes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééa\"}}"
+    },
+    {
+      "name": "a session asker whose id is not sid",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"session\",\"id\":\"ses_b\"}}"
+    },
+    {
+      "name": "a part request body",
+      "value": "\u00015f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000'notifications.github.acme.widgets.pr.42"
+    },
+    {
+      "name": "a manifest body",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"unfollow\",\"topics\":[{\"t\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"f\":false}],\"parts\":0}"
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupDispatchUnfollowSubject",
+      "args": ["dispatch"],
+      "want": "envoy.catchup.v1.unfollow.dispatch.dispatch"
+    },
+    {
+      "fn": "CatchupDispatchUnfollowSubject",
+      "args": ["host%2Eexample%2Einternal"],
+      "want": "envoy.catchup.v1.unfollow.dispatch.host%2Eexample%2Einternal"
+    },
+    {
+      "fn": "CatchupDispatchUnfollowSubject",
+      "args": ["a*b"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowSubject",
+      "args": ["a>b"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowSubject",
+      "args": ["host.example"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowSubject",
+      "args": [""],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowSubject",
+      "args": [
+        "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchReplyPrefix",
+      "args": ["dispatch"],
+      "want": "_INBOX_envoy.dispatch.dispatch"
+    },
+    {
+      "fn": "CatchupDispatchReplyPrefix",
+      "args": ["host%2Eexample%2Einternal"],
+      "want": "_INBOX_envoy.dispatch.host%2Eexample%2Einternal"
+    },
+    {
+      "fn": "CatchupDispatchReplyPrefix",
+      "args": ["a*b"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchReplyPrefix",
+      "args": ["host.example"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchReplyPrefix",
+      "args": [""],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": [
+        "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73"
+      ],
+      "want": "cc750da2ab48f0033f9bb6974d41e020"
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": [
+        "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      ],
+      "want": "81b98512e75a2cc7a7945e6b0db1f34d"
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": [
+        "00000000000000000000000000000000",
+        "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73"
+      ],
+      "want": "8edc4f5650f37c7f814638b0484f89f0"
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": [
+        "5F1D0C3A9B8E47D2A6C4E0F1B2D3C4A5",
+        "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": [
+        "f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": [
+        "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "1661DB37852B3BB0837E5B3ABEC5F483BC87AA19EA6BFD259F3A66D12A432B73"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": [
+        "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchUnfollowChangeID",
+      "args": ["", ""],
+      "want": null
+    }
+  ]
+}

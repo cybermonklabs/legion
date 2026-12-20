@@ -13,20 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sessionChange is one change OnChange reported, with what Get answered for its session at the
-// time, as the relay that follows the cache reads it.
+// sessionChange is one id OnChange reported, with what Get answered for it at the time, as the
+// relay that follows the cache reads it.
 type sessionChange struct {
-	Change
-	entry SessionEntry
-	live  bool
+	sessionID string
+	entry     SessionEntry
+	live      bool
 }
 
 func watchSessionChanges(t *testing.T, r *SessionRegistry) (<-chan sessionChange, func()) {
 	t.Helper()
 	changes := make(chan sessionChange, 64)
-	stop := r.OnChange(func(change Change) {
-		entry, err := r.Get(change.SessionID)
-		changes <- sessionChange{Change: change, entry: entry, live: err == nil}
+	stop := r.OnChange(func(sessionID string) {
+		entry, err := r.Get(sessionID)
+		changes <- sessionChange{sessionID: sessionID, entry: entry, live: err == nil}
 	})
 	t.Cleanup(stop)
 	return changes, stop
@@ -47,9 +47,6 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 	}
 }
 
-// Each change reports the entry the follower's cache held before it, none for an entry the cache
-// first loads, and the entry the change left, none for a delete: another listener's first write and
-// its rewrite, the follower's own write, and a delete.
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -68,46 +65,27 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	}
 	changes, stop := watchSessionChanges(t, follower)
 
-	// Another listener's write reaches the follower through its watcher, as the first entry the
-	// follower holds of the session.
+	// Another listener's write reaches the follower through its watcher.
 	if err := writer.Put("ses_remote", SessionEntry{MachineID: "m2", Delivery: DeliveryConsumer, Epoch: "e1"}); err != nil {
 		t.Fatalf("put through the writer: %v", err)
 	}
-	first := awaitSessionChange(t, changes, func(c sessionChange) bool {
-		return c.SessionID == "ses_remote" && c.live && c.entry.Delivery == DeliveryConsumer && c.entry.Epoch == "e1"
+	awaitSessionChange(t, changes, func(c sessionChange) bool {
+		return c.sessionID == "ses_remote" && c.live && c.entry.Delivery == DeliveryConsumer && c.entry.Epoch == "e1"
 	}, "another listener's write of ses_remote")
-	if first.Previous != nil || first.Entry == nil || first.Entry.MachineID != "m2" {
-		t.Fatalf("the first write of ses_remote reported previous %+v and entry %+v, want no previous and m2's entry", first.Previous, first.Entry)
-	}
-
-	// Its rewrite names the entry the follower held before it.
-	if err := writer.Put("ses_remote", SessionEntry{MachineID: "m3", Delivery: DeliveryConsumer, Epoch: "e2"}); err != nil {
-		t.Fatalf("rewrite through the writer: %v", err)
-	}
-	moved := awaitSessionChange(t, changes, func(c sessionChange) bool {
-		return c.SessionID == "ses_remote" && c.Entry != nil && c.Entry.Epoch == "e2"
-	}, "another listener's rewrite of ses_remote")
-	if moved.Previous == nil || moved.Previous.MachineID != "m2" || moved.Previous.Epoch != "e1" || moved.Entry.MachineID != "m3" {
-		t.Fatalf("the rewrite of ses_remote reported previous %+v and entry %+v, want m2's entry at e1 and m3's", moved.Previous, moved.Entry)
-	}
 
 	// The follower's own write is reported at once.
 	if err := follower.Put("ses_local", SessionEntry{MachineID: "m1"}); err != nil {
 		t.Fatalf("put through the follower: %v", err)
 	}
-	awaitSessionChange(t, changes, func(c sessionChange) bool { return c.SessionID == "ses_local" && c.live },
+	awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_local" && c.live },
 		"the follower's own write of ses_local")
 
-	// A delete, whoever made it, leaves the session missing when it is reported, and names the
-	// entry it removed.
+	// A delete, whoever made it, leaves the session missing when it is reported.
 	if err := writer.Delete(context.Background(), "ses_remote"); err != nil {
 		t.Fatalf("delete through the writer: %v", err)
 	}
-	deleted := awaitSessionChange(t, changes, func(c sessionChange) bool { return c.SessionID == "ses_remote" && !c.live },
+	awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_remote" && !c.live },
 		"the delete of ses_remote")
-	if deleted.Entry != nil || deleted.Previous == nil || deleted.Previous.MachineID != "m3" {
-		t.Fatalf("the delete of ses_remote reported previous %+v and entry %+v, want m3's entry and none", deleted.Previous, deleted.Entry)
-	}
 
 	// Once stopped, nothing more is reported.
 	stop()
@@ -120,7 +98,7 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	for {
 		select {
 		case change := <-changes:
-			if change.SessionID == "ses_after_stop" {
+			if change.sessionID == "ses_after_stop" {
 				t.Fatalf("a change was reported after stop: %+v", change)
 			}
 		default:
@@ -151,12 +129,9 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 
 	r.PruneLapsed()
 
-	change := awaitSessionChange(t, changes, func(c sessionChange) bool { return c.SessionID == "ses_lapsed" }, "the lapse of ses_lapsed")
+	change := awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_lapsed" }, "the lapse of ses_lapsed")
 	if change.live {
 		t.Fatalf("ses_lapsed is still live when its lapse is reported: %+v", change)
-	}
-	if change.Entry != nil || change.Previous == nil || change.Previous.UpdatedAt != now.Add(-6*time.Minute).UnixMilli() {
-		t.Fatalf("the lapse of ses_lapsed reported previous %+v and entry %+v, want its lapsed entry and none", change.Previous, change.Entry)
 	}
 	if _, err := r.Get("ses_lapsed"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_lapsed) after its lapse: %v, want ErrKeyNotFound", err)

@@ -6,3 +6,13 @@ export function parsedJson(raw: string): unknown {
     return undefined;
   }
 }
+
+/** The own member `key` of `value` where `value` is a JSON object, or undefined. */
+export function memberOf(value: unknown, key: string): unknown {
+  return typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.hasOwn(value, key)
+    ? Reflect.get(value, key)
+    : undefined;
+}

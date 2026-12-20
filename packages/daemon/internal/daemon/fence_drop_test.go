@@ -9,14 +9,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A merging member of a tree whose root is done holds its merge open while the close of the
@@ -46,8 +47,8 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-			runner := &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			runner := &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 			lingered := time.Now().Add(-time.Hour)
 			parent := "LEGION-208"
@@ -58,11 +59,6 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 				Tree: "LEGION-208", Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Merging, Generation: 1,
 				Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 			putOutboxIssue(t, pool, records, member)
-			merge := record.StepPlace{Task: "default", Kind: "merge", Place: 0}
-			merger, err := claim.NewToken("legion", "LEGION-209", claim.RoleMerger)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestClosed, Issue: "LEGION-209", Repo: "sjawhar/legion",
 					Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}}); err != nil {
@@ -71,11 +67,14 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 				if err := records.PutHandover(ctx, tx, record.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}); err != nil {
 					return err
 				}
-				_, err := records.RaiseStepStarts(ctx, tx, "LEGION-209", merge, func(starts int64) record.StepRecord {
-					return record.StepRecord{ID: workflow.StepID("LEGION-209", 1, merge, starts), Task: "default", Kind: "merge", Role: "merger",
-						Agent: string(merger), Generation: 1}
-				})
-				return err
+				run, found, err := records.LatestRun(ctx, tx, member.Key, record.StepPlace{Task: "default", Kind: record.PlaceMerge})
+				if err != nil {
+					return err
+				}
+				if !found || run.Mark != record.RunOpen || run.Ref.Starts() != 1 {
+					return fmt.Errorf("the issue's seed (seedIssueAt) left the merge %+v (found %t), want its first run open", run, found)
+				}
+				return nil
 			}); err != nil {
 				t.Fatalf("seed the merging member, its closed pull request, its fence and its open merge: %v", err)
 			}
@@ -114,9 +113,9 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	racing := &factPutsTheFenceAgain{Store: records, pool: pool}
-	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}}
+	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	lingered := time.Now().Add(time.Hour)
 	parent := "LEGION-208"
@@ -179,7 +178,7 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 	s.put = make(chan error, 1)
 	backend := make(chan int32, 1)
 	go func() {
-		s.put <- store.Transact(context.Background(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		s.put <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var pid int32
 			if err := tx.QueryRow(context.Background(), "select pg_backend_pid()").Scan(&pid); err != nil {
 				close(backend)

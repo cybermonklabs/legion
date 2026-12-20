@@ -4,7 +4,7 @@
  * `$XDG_CACHE_HOME/bun/@t@` where that is set), and a HOME the test made starts empty: the child
  * transpiles each module larger than 4 KB cold and writes it into the test's directory (149 files
  * for the dispatch entry), which the test's removal then deletes. That file work is no part of what
- * a test checks, and stalling it on purpose reproduces the two-child AskGate row's time-out. "0"
+ * a test checks, and stalling it on purpose times out a row that starts two such children. "0"
  * turns the cache off (https://bun.com/docs/runtime/environment-variables), so the child writes
  * nothing there and transpiles as much as it did before.
  *

@@ -31,6 +31,7 @@ go_library(
         "start_at_branch.go",
         "steps.go",
         "taskcopylock.go",
+        "verified_history.go",
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
@@ -39,6 +40,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
@@ -74,6 +76,7 @@ go_test(
         "errwaitdelay_test.go",
         "fetch_test.go",
         "gitlocknote_test.go",
+        "gitlockpaths_test.go",
         "gitworktree_test.go",
         "isolation_test.go",
         "merged_heads_test.go",
@@ -96,14 +99,18 @@ go_test(
         "stream_test.go",
         "task_copy_test.go",
         "task_suffix_test.go",
+        "taskdir_fixture_test.go",
         "testhelpers_test.go",
+        "verified_history_test.go",
         "work_test.go",
         "workspace_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":workspace"],
     tags = ["x86_64"],
     deps = [
@@ -121,6 +128,7 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",
+        "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",

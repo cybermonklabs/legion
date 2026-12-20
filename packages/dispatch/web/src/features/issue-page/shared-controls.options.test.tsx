@@ -13,13 +13,13 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -182,6 +182,7 @@ interface Stubs {
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly listAgents: Mock<typeof api.listAgents>;
+  readonly listAgentStates: Mock<typeof api.listAgentStates>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
@@ -200,6 +201,10 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  const registry = [
+    listed(LIVE_SESSION, "Implementer"),
+    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+  ];
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
     getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
@@ -244,10 +249,8 @@ beforeEach(() => {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     }),
-    listAgents: spyOn(api, "listAgents").mockResolvedValue([
-      listed(LIVE_SESSION, "Implementer"),
-      listed(STALLED_SESSION, "Reviewer", "unresponsive"),
-    ]),
+    listAgents: spyOn(api, "listAgents").mockResolvedValue(registry),
+    listAgentStates: spyOn(api, "listAgentStates").mockImplementation(statesOf(registry)),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue(priorities),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
@@ -1169,11 +1172,11 @@ async function readClaim<T>(
   read: (chip: HTMLElement) => T
 ): Promise<T> {
   if (state === "unchecked") {
-    stubs.listAgents.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
+    stubs.listAgentStates.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
   }
   const view = draw(claimIn(state, inRow), surface);
   try {
-    await waitFor(() => expect(stubs.listAgents).toHaveBeenCalled());
+    await waitFor(() => expect(stubs.listAgentStates).toHaveBeenCalled());
     await settleReads();
     return read(within(view.container).getByTestId("issue-claim"));
   } finally {
@@ -1752,7 +1755,7 @@ function AuthorProbe({
 }: {
   actors: readonly (readonly [string, Actor | undefined])[];
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(actors);
   return (
     <ul>
       {actors.map(([name, actor]) => (
@@ -1769,8 +1772,8 @@ function AuthorProbe({
  *  rather than says what is drawn: `sessionText`, and the title of the mention picker's option for
  *  that session listed untitled, the `@` text a sent message keeps. */
 function SpelledProbe(): ReactNode {
-  const text = useAgentText();
-  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text).find(
+  const text = useAgentText(NAMELESS_SESSION);
+  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text.cached).find(
     (each) => each.target === `session:${NAMELESS_SESSION}`
   );
   return (
@@ -3836,10 +3839,10 @@ function setClipboard(clipboard: Pick<Clipboard, "writeText"> | undefined): void
 
 // Where the clipboard is missing (an origin that is not secure) or refuses, `copyText` copies
 // through a temporary text box that takes the focus and leaves the page, and gives the focus back
-// to the element that had it. On either surface the focus is on the copy button after each copy:
-// at once where the clipboard is missing, and once the copy settles where the clipboard refused,
-// on a second press made while the first copy's "Copied" still shows too.
-test("inside NoTooltips a copy pressed by Enter keeps the focus on its button", async () => {
+// to the copy button as the copy ends, on both surfaces: at once where the clipboard is missing,
+// and once the copy settles where the clipboard refused, on a second press made while the first
+// copy's "Copied" still shows too.
+test("a copy pressed by Enter keeps the focus on its button", async () => {
   const user = userEvent.setup();
   await withCopyFallback(async (copied) => {
     for (const surface of ["inside", "outside"] as const) {
@@ -3883,10 +3886,10 @@ test("inside NoTooltips a copy pressed by Enter keeps the focus on its button", 
   });
 });
 
-// A reader who moves the focus to another control while a copy is out keeps it there: the
-// clipboard refuses after the move, and the fallback's text box takes the focus and gives it back
-// to where the reader put it, not to the copy button, on either surface.
-test("inside NoTooltips a copy leaves a focus the reader moved elsewhere where it is", async () => {
+// When focus moves to another control without a reader act while a copy is out, on either surface,
+// the clipboard refuses after the move, the fallback's text box takes the focus and leaves the
+// page, and `copyText` gives the focus back to that control, not to the copy button.
+test("a copy leaves a focus the reader moved elsewhere where it is", async () => {
   const user = userEvent.setup();
   await withCopyFallback(async (copied) => {
     for (const surface of ["inside", "outside"] as const) {

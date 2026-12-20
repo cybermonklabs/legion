@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The dead letter Envoy sends the sender of a role message it dropped now has a bounded encoded
+  body: at most 4,096 bytes plus the sender's escaped bytes past 128 (`rolenotice.MaxBody`), and at
+  most 5,873 bytes for any sender a session can hold (`rolenotice.Ceiling`). Each field it copies
+  renders whole within its cap and past it as its longest prefix, `…~sha256:` and 32 hex digits of
+  the whole value's SHA-256; a `read_state` past 32 bytes renders as `unknown`; a Dispatch post
+  whose reference would pass 160 runes or 960 bytes is named by its event id alone. The sender is
+  never cut, so the letter's `topic` stays the sender's whole agent subject. The listener's message
+  id and event id still come from the whole role, the trace id is now derived from the event id, so
+  one notice always builds the same bytes, and `rolenotice.DecodeSenderNotice` refuses a sender
+  notice past its bound as malformed. `bus.KeptSessionSubject` now refuses a session id no session
+  can hold.
+time: 2026-12-20T10:00:00Z
+custom:
+    Issue: INFRA-8537

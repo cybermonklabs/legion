@@ -6,8 +6,10 @@
 package native_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -24,10 +26,39 @@ type recordVector struct {
 	Record json.RawMessage `json:"record"`
 }
 
+// refusedVector is a value every decoder of its record refuses, for its reason where it names one.
 type refusedVector struct {
-	Kind  string `json:"kind"`
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Kind   string      `json:"kind"`
+	Name   string      `json:"name"`
+	Value  string      `json:"value"`
+	Splice *byteSplice `json:"splice"`
+	Reason string      `json:"reason"`
+}
+
+func (v refusedVector) body() []byte {
+	return spliced(v.Value, v.Splice)
+}
+
+// byteSplice is raw bytes a refused vector puts in place of the first At of its text: bytes that
+// are not UTF-8, which a fixture's JSON string cannot hold. src/envoy-native-vectors.test-support.ts
+// reads it alike.
+type byteSplice struct {
+	At    string `json:"at"`
+	Bytes []byte `json:"bytes"`
+}
+
+// spliced is text with s's bytes in place of its first s.At, and text itself where s is nil.
+func spliced(text string, s *byteSplice) []byte {
+	if s == nil {
+		return []byte(text)
+	}
+	return bytes.Replace([]byte(text), []byte(s.At), s.Bytes, 1)
+}
+
+// refusedFor reports whether err refuses a vector whose reason is reason: any refusal where the
+// vector names none, else one whose text ends with it.
+func refusedFor(err error, reason string) bool {
+	return err != nil && strings.HasSuffix(err.Error(), reason)
 }
 
 // fields is a vector's record as plain JSON values, to compare with what a decoder read.
@@ -86,7 +117,9 @@ func presenceFields(p native.Presence) map[string]any {
 
 // Each presence decodes to its record and encodes back to its exact bytes; two instances of one
 // session have two keys, and a missing instance id keeps <sid>._ and instance_missing with no id
-// made up; and every refused value, a client timestamp among them, is refused.
+// made up; every refused value, a client timestamp among them, is refused, for its reason where it
+// names one, a body that is not UTF-8 and two unknown fields among them; and a refusal names the
+// first of two unknown fields in sorted order on every read, whatever order Go's map yields.
 func TestPresenceVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -118,8 +151,16 @@ func TestPresenceVectors(t *testing.T) {
 		}
 	}
 	for _, row := range vectors.Refused {
-		if p, err := native.DecodePresence([]byte(row.Value)); err == nil {
-			t.Errorf("%s: DecodePresence = %+v, want a refusal", row.Name, p)
+		if p, err := native.DecodePresence(row.body()); !refusedFor(err, row.Reason) {
+			t.Errorf("%s: DecodePresence = %+v, %v; want a refusal %s", row.Name, p, err, row.Reason)
 		}
 	}
+	t.Run("two unknown fields are refused for the first in sorted order", func(t *testing.T) {
+		raw := []byte(strings.Replace(vectors.Valid[0].Value, "{", `{"zz":1,"aa":1,`, 1))
+		for range 64 {
+			if _, err := native.DecodePresence(raw); err == nil || !strings.HasSuffix(err.Error(), "unknown field aa") {
+				t.Fatalf("DecodePresence = %v, want the refusal of unknown field aa", err)
+			}
+		}
+	})
 }
