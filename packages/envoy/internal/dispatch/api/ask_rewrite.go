@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,6 +111,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	chosen.Model.Effort = rewriteEffort(chosen.Model.Effort)
 	answer, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), chosen)
 	if found {
 		s.recordRewriteRequest(person, project)
@@ -119,6 +121,18 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusAccepted, answer)
+}
+
+// rewriteEffort is the effort a Rewrite asks of its model group, whose effort Define shares: where
+// the group asks for no reasoning ("off", thinking disabled at effort low), a Rewrite asks for no
+// thinking alone (agentloop.EffortThinkingOff), so its request is the one it made before effort
+// low: at effort low claude-opus-5-5's rewrites buried the decision, Rewrite's first rule
+// (dispatch://INFRA-1588/artifact/effort-low-quality-md). Every other effort is kept.
+func rewriteEffort(effort string) string {
+	if effort == "off" {
+		return agentloop.EffortThinkingOff
+	}
+	return effort
 }
 
 // startAskRewrite starts a run of person's Rewrite of the ask id with chosen, or answers the run

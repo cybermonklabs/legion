@@ -230,6 +230,49 @@ func TestAnthropicSendsEffortOffAsThinkingDisabledAtEffortLow(t *testing.T) {
 	}
 }
 
+// A model asked for no thinking alone (EffortThinkingOff) reaches the Messages API with its
+// thinking disabled and no output_config effort, the request main sent for "off", and reaches Chat
+// Completions as "none", as "off" does.
+func TestEffortThinkingOffDisablesThinkingAndSendsNoEffort(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 2, Output: 3}, anthropicText("The note says plum.")))
+			f := newFixture(t, s, kind, 1)
+			f.req.Model.Effort = EffortThinkingOff
+			if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+				t.Fatalf("result %+v, %v", result, err)
+			}
+			got := s.requests()
+			if len(got) != 1 {
+				t.Fatalf("%d model calls, want 1", len(got))
+			}
+			body := got[0].decoded(t)
+			if thinking, _ := body["thinking"].(map[string]any); thinking["type"] != "disabled" {
+				t.Errorf("the call's thinking is %v, want disabled", body["thinking"])
+			}
+			if config, _ := body["output_config"].(map[string]any); config != nil {
+				if effort, sent := config["effort"]; sent {
+					t.Errorf("the call's output_config carries effort %v, want none, as main sent for off", effort)
+				}
+			}
+		})
+	}
+	t.Run(string(OpenAIChat), func(t *testing.T) {
+		t.Parallel()
+		s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
+		f := newFixture(t, s, OpenAIChat, 1)
+		f.req.Model.Effort = EffortThinkingOff
+		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+			t.Fatalf("result %+v, %v", result, err)
+		}
+		if effort := s.requests()[0].decoded(t)["reasoning_effort"]; effort != "none" {
+			t.Errorf("the call's reasoning_effort is %v, want none", effort)
+		}
+	})
+}
+
 // An openai-chat run asking for a Final object sends that schema as the Chat Completions API's
 // json_schema response format, rather than the bare json_object the provider falls back to, and
 // in OpenAI's strict mode, so the reply is constrained as it is generated: every Final schema is

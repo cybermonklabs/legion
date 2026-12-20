@@ -47,11 +47,18 @@ func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Co
 // always thinks, such as claude-opus-5-5 behind the operator's LiteLLM gateway, has its disabled
 // thinking dropped and runs adaptive thinking, so the low effort is what keeps that thinking short;
 // effort applies to the reply's text too. Low effort limits thinking and does not promise none.
+// The loop's "thinking-off" (agentloop.EffortThinkingOff, named here as a word since this package
+// imports no part of agentloop) is thinking disabled with no effort, the provider's default for
+// the rest of the reply.
 func (SDK) Options(effort string) provider.ProviderOption {
 	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
-	if effort == "off" {
+	switch effort {
+	case "off":
 		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
 		options.Effort = "low"
+		return options
+	case "thinking-off":
+		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
 		return options
 	}
 	if effort == "minimal" {
