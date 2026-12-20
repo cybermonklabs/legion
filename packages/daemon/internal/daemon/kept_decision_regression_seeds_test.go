@@ -40,14 +40,17 @@ import (
 // (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410), which the oracle now
 // accepts once and only after such a failed write (keptRun.tell, afterFailedWrite). They run at
 // 300 steps because that is where each reaches it; 262 reaches its first only on some schedules of
-// its rows. 41, 427 and 713 reached their faults on some schedules only, so each runs under a seek
+// its rows. 41, 125 and 713 reached their faults on some schedules only, so each runs under a seek
 // that steers its run to the state of its fault (keptFaultSeeds), in this test and in
 // TestEachKeptFaultSeedReachesTheStateOfItsFault: 41 under seekToldAgainAfterAFailedWrite, whose
 // failed write is the told mark of a catch-up telling (toldKept), the one telling write whose
 // failure leaves the row untold and unclaimed for a ready's drop, so the fresh catch-up names the
-// decision again; 427 under seekDropBesideADeliveringTelling, which crashes a catch-up after its
+// decision again; 125 under seekDropBesideADeliveringTelling, which crashes a catch-up after its
 // receipt timeout and drops its tree's catch-ups while that row runs again and delivers beside its
-// re-held copy; and 713 under seekSpentRehold, which races a catch-up and its copies with receipt
+// re-held copy — 427, whose own run first found that fault, carried that seek until the opening of
+// a generation became a workflow-core event (INFRA-6532), whose events shift the row ids and
+// orderings its coincidence rested on, so its run no longer reaches the state at 300, 450 or 600
+// steps while 125's reaches it at 300; and 713 under seekSpentRehold, which races a catch-up and its copies with receipt
 // timeouts, while their architect holds its launch, until the last copy's re-holds are spent, and
 // then holds that state open for the rest of the run: the drive leaves out the listener's switch
 // (togglePublisher) and switches a listener that refuses or denies to delivering, so quiesce does
@@ -116,7 +119,7 @@ var keptFaultSeeds = []keptFaultSeed{
 	{seed: 41, fault: keptFaultToldAgainAfterAFailedWrite,
 		seek:   func(r *keptRun) { r.seekToldAgainAfterAFailedWrite = true },
 		marker: func(r *keptRun) int64 { return r.faults.toldAgainAfterAFailedWrite.Load() }},
-	{seed: 427, fault: keptFaultDropBesideADeliveringTelling,
+	{seed: 125, fault: keptFaultDropBesideADeliveringTelling,
 		seek:   func(r *keptRun) { r.seekDropBesideADeliveringTelling = true },
 		marker: func(r *keptRun) int64 { return r.faults.dropBesideADeliveringTelling.Load() }},
 	{seed: 713, fault: keptFaultSpentRehold,
@@ -135,7 +138,7 @@ func keptFaultSeek(seed int64) func(*keptRun) {
 	return nil
 }
 
-// Each of seeds 41, 427 and 713 of keptLongRegressionSeeds is kept for a named fault of the
+// Each of seeds 41, 125 and 713 of keptLongRegressionSeeds is kept for a named fault of the
 // kept-decision machinery; a seed that passes without ever reaching that state no longer guards it.
 // This test runs each at 300 steps and fails any whose marker does not fire.
 func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
