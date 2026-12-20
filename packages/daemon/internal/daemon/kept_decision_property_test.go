@@ -1793,15 +1793,19 @@ func keptCount(kept *record.KeptDecisions) int {
 	return len(kept.Decisions)
 }
 
-// handOverEnabled is whether the close of the root's linger has this member to hand over: it
-// still stands in the root's tree, in the workflow, the root lingers and its tree has not closed at
-// this generation, under whichever of the two rules the root's own status picks (workflow's
-// unfinishedHandOvers). A root that stayed done hands over every such member, whatever phase it
-// stands in (handsOverEveryMember). A root a person parked hands over only a member standing at
-// phase.Merging whose pull request is still open: a re-admission of that root resumes a member of
-// any other phase where it stood, and the one thing it cannot do is arm again the merge the park
-// disarmed. A hand-over is the close's alone (closeTheTree), so once the tree has closed at this
-// generation no member is left for one.
+// handOverEnabled is whether the model's rule names this member for the close of the root's linger
+// to hand over: it still stands in the root's tree, in the workflow, the root lingers and its tree
+// has not closed at this generation, under whichever of two rules the root's own status picks. In
+// the model, a root that stayed done hands over every such member, whatever phase it stands in
+// (handsOverEveryMember), as production's unfinishedHandOvers does. In the model, a root a person
+// parked hands over only a member standing at phase.Merging whose pull request on its issue branch
+// is still open (pullRequestOpen). Production's rule for a parked root is wider: it reads the pull
+// request of the member's task that merges, and hands over a member whose pull request merged
+// while a linked pull request of its set still holds the close too (workflow's mergeToLand). The
+// model's rule only decides which member a hand-over step may name and what the close must hand
+// over; the close itself makes every hand-over production makes, and the run applies each one
+// (closeTheTree reads the close's own status rows). A hand-over is the close's alone, so once the
+// tree has closed at this generation no member is left for one.
 func (r *keptRun) handOverEnabled(member *keptTree) bool {
 	if member.handed || !r.root.issue.Lingers() || r.closed[r.root.issue.Generation] || record.OutOfWorkflow(member.issue.Status) {
 		return false
@@ -1838,11 +1842,14 @@ func (r *keptRun) pullRequestOpen(key string) bool {
 func (r *keptRun) handOverChild() { r.handOverMember(r.child, keptRoot, true) }
 
 // handOverChildWithoutItsRun is the linger's end that hands over a child that carries no run: one
-// still at phase.Admitted that an issue Dispatch has not finished holds there (blockers.Holds),
-// which is the one admitted member a close hands to Legion (workflow's unfinishedHandOvers). The
-// child is put there before the close runs, since the close decides what it hands over from where
-// each member stands. Its new root starts nothing until that issue closes, so it waits in the line,
-// and the decisions a person made on it are owed to the architect that root will have.
+// still at phase.Admitted that an issue Dispatch has not finished holds there (blockers.Holds). In
+// the model this step is the one way a member reaches the close at phase.Admitted. Production's
+// close under a done root hands over every member still in the workflow, at any phase, admitted
+// among them (workflow's unfinishedHandOvers); the model offers this step only under such a root
+// (handsOverEveryMember). The child is put there before the close runs, since the close decides
+// what it hands over from where each member stands. Its new root starts nothing until that issue
+// closes, so it waits in the line, and the decisions a person made on it are owed to the architect
+// that root will have.
 func (r *keptRun) handOverChildWithoutItsRun() {
 	r.child.issue.Phase = phase.Admitted
 	r.putIssue(r.child.issue)
