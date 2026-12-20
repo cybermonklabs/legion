@@ -99,12 +99,23 @@ def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run 
 def agentWaitSubject (issue : String) (w : AgentWaiter) : String :=
   s!"{issue}/{w.task}/{w.place}/{w.role}/agent-wait"
 
+/-- Go's `memberStanding` (`group.go`): `place` is an active member of the group of joined steps `t` stands at, whose
+run stands beside the other members' while the group runs: `t` runs or is held, waits for nothing (as `stepStanding`
+reads a step's standing), at a group of more than one step. A group its pass or return holds at the gate waits for its
+attestation, so no member stands, and every member's run ends at the settle (CHECK's ruling of 2026-12-20 03:21Z). -/
+def memberStanding (t : Task) (place : Int64) : Bool :=
+  (t.state == TaskRunning || t.state == TaskHeld) && t.wait == "" && grouped t && (groupOf t).contains place
+
+/-- Go's `invalidAgentWait` (`agent_wait.go`): an obsolete owned wait, against a still-held one. A children-held start
+stays in the queue until the tree's own return releases it. A wait of a member of a group of joined steps
+(`waitMember`) holds while that member stands (`memberStanding`): the task itself waits for nothing and stands at its
+group's first member, beside the other members' runs. -/
 def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run do
   if w.generation != s.generation then return Core.RunEnd
   let (ti, ok) := taskIndex s.tasks w.task
   if !ok then return Core.TaskWithdrawn
   let t := s.tasks.getD ti default
-  if t.wait != WaitAgent || t.«at» != w.place then return Core.EntrySuperseded
+  if !memberStanding t w.place && (t.wait != WaitAgent || t.«at» != w.place) then return Core.EntrySuperseded
   if t.state != TaskRunning && t.state != TaskAwaitingChildren && t.state != TaskHeldForChildren &&
       t.state != TaskHeld then return Core.EntrySuperseded
   let (step, ok) := stepAt t w.place
@@ -125,15 +136,25 @@ def mootAgentWait (st : Stepping) (i : Nat) (by_ : Core.Withdrawal) : Stepping :
   let st := (emit st { (default : Effect) with kind := EffectMoot, moot }).2
   removeAgentWait st i
 
-def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Stepping := Id.run do
+/-- Go's `mootAgentWaits`: each wait of the queue that `of` names is withdrawn, by `by_`, a wait of another generation
+by run end; a wait no effect holds (Episode 0) is dropped with no withdrawal. -/
+def mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) : Stepping := Id.run do
   let mut st := st
   let mut i := 0
   for _ in st.s.agentWaiters do
     let w := st.s.agentWaiters.getD i default
-    if w.task != task then i := i + 1
+    if !of w then i := i + 1
     else if w.episode == 0 then st := removeAgentWait st i
     else st := mootAgentWait st i (if w.generation != st.s.generation then Core.RunEnd else by_)
   return st
+
+def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Stepping :=
+  mootAgentWaits st (fun w => w.task == task) by_
+
+/-- Go's `mootAgentMember`: the waits of the member of `task`'s group at `place` alone (`waitMember`) are withdrawn: a
+member's new entry or wait supersedes its own earlier wait and leaves the other members'. -/
+def mootAgentMember (st : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) : Stepping :=
+  mootAgentWaits st (fun w => w.task == task && w.place == place) by_
 
 /-- Go's `waitAgent`: `start` names the start's Claim, MovedBack, Report, Reason and Failed; `since` is the wait's
 Since. -/
@@ -159,6 +180,32 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
                               owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
   return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
 
+/-- Go's `waitMember` (`group.go`): holds `start`, the start of the member of `t`'s group at `place`, on a wait for its
+busy agent from `since`, as `waitAgent` holds the start of a step of its own: an `await_agent` of the member's start at
+its place, its start obligation, and its place in the agent queue, which shows it. Only that member's earlier wait is
+withdrawn (`mootAgentMember`); the task itself waits for nothing and stands where it stood, beside its other members'
+runs. -/
+def waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe) (since : Core.Time) :
+    Stepping := Id.run do
+  let mut st := mootAgentMember st t.id place Core.EntrySuperseded
+  let claim := start.claim
+  let o : Owe := { (default : Owe) with
+    claim, role := step.role, task := t.id, place, phase := step.phase, movedBack := start.movedBack,
+    report := start.report, reason := start.reason, failed := start.failed, groupReports := start.groupReports }
+  let a := agentOfStep step claim
+  let identity : AgentWaitIdentity :=
+    { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
+  let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
+  st := next
+  let w : AgentWaiter := { generation := identity.generation, task := t.id, place, role := step.role,
+                           claim, agent := identity.agent, claimAgent := identity.claimAgent,
+                           since := identity.since, episode := id, childrenHeld := false, start := o }
+  st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
+    (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
+  let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
+                              owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
+  return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
+
 def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : FailedInput) : Stepping := Id.run do
   let mut i := 0
   for w in st.s.agentWaiters do
@@ -176,11 +223,14 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let (ti, ok) := taskIndex s.tasks w.task
   if !ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
       (s.tasks.getD ti default).agentHeldByChildren then return false
-  let t := s.tasks.getD ti default
+  let t0 := s.tasks.getD ti default
+  let member := memberStanding t0 w.place
+  let t := if member then memberView t0 w.place else t0
   let (step, found) := stepAt t w.place
   let identity : AgentIdentity :=
     if found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
-  if agentRunning s w.task identity then return false
+  -- A member's agent is held, too, by another member of its group that has not reported.
+  if agentRunning s w.task identity || member && groupAgentRunning s t w.place identity then return false
   for earlier in s.agentWaiters.take index do
     if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
     let (ti, ok) := taskIndex s.tasks earlier.task
@@ -239,12 +289,16 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
     merge := { repo := t.pullRepo, number := t.pullNumber } }).2
 
+/-- Go's `enterReady`: raises the entry only after the start's holds and agent wait have cleared. An entry not from a
+wait withdraws the task's earlier waits; the entry of a member of a group withdraws that member's own alone
+(`mootAgentMember`), and leaves the other members' waits in the queue. -/
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
     Stepping := Id.run do
   let mut st := st
   if !fromAgent then
-    st := mootAgentTask st t.id Core.EntrySuperseded
+    st := if grouped t then mootAgentMember st t.id t.«at» Core.EntrySuperseded
+      else mootAgentTask st t.id Core.EntrySuperseded
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
   else if step.role == Reviewer then
@@ -280,10 +334,10 @@ def memberBusy (s : State) (view : Task) (step : LineStep) (claim : String) : Bo
   if view.id == "" || claim == "" || step.phase == Merging || step.owner then false
   else agentBusy s view step claim || groupAgentRunning s view view.«at» (agentOfStep step claim)
 
-/-- Go's `enterMember` (`group.go`): `t`'s member at `p` starts, or waits in the group where its agent is busy, its row's
-last completion cleared and any start still owed for it withdrawn either way. `fromAgent` and `failed` are
-`enterReady`'s: whether the start comes from a hand-off of the engine's (`awaitAgent`), and the input a failure returned
-it for. -/
+/-- Go's `enterMember` (`group.go`): `t`'s member at `p` starts, or holds its start in the agent queue where its agent
+is busy (`waitMember`): its row's last completion cleared and any start still owed for it withdrawn either way, so the
+held start answers for the owed start its entry withdraws. `fromAgent` and `failed` are `enterReady`'s: whether the
+start comes from a hand-off of the engine's (`awaitAgent`), and the input a failure returned it for. -/
 def enterMember (st : Stepping) (t : Task) (p : Int64) (movedBack : Bool) (carried : Handoff) (reason : String)
     (told : Notice) (fromAgent : Bool) (failed : FailedInput) : Stepping := Id.run do
   let mut st := st
@@ -297,6 +351,8 @@ def enterMember (st : Stepping) (t : Task) (p : Int64) (movedBack : Bool) (carri
     let (row, stands) := enteredRow st.s view step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == p && o.role == step.role) Core.EntrySuperseded
+    st := waitMember st t p step { (default : Owe) with
+      claim, movedBack, report := carried, reason, failed, groupReports := st.carry } st.«at»
     return tellEnded st told
   return enterReady st view step claim movedBack carried reason told fromAgent failed
 
@@ -308,27 +364,25 @@ def enterMembers (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handof
   | p :: ps, told =>
     enterMembers (enterMember st t p movedBack carried reason told false default) t movedBack carried reason ps default
 
-/-- Go's `enterGroup` (`group.go`): each active member of `t`'s group starts at its own place (`enterMember`); the owner
-is told the step the move ended once. -/
+/-- Go's `enterGroup` (`group.go`): each active member of `t`'s group starts at its own place (`enterMember`); a member
+whose agent is busy waits for it in the agent queue at its own place and starts once that agent is free. The group's
+entry supersedes every earlier wait of the task, as a step's entry does. The owner is told the step the move ended
+once. -/
 def enterGroup (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping :=
   let t := { t with groupTaken := [] }
-  enterMembers { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 t } t movedBack carried reason
-    (groupOf t) ended
+  let st := mootAgentTask { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 t } t.id
+    Core.EntrySuperseded
+  enterMembers st t movedBack carried reason (groupOf t) ended
 
 /-- Go's `memberStarted` (`group.go`): `t`'s member at `p` was started in this round of its group: the group took its
-report, a start of it is owed, or an open run of it stands (`OpenRuns`, of the state's generation). The record's running
-agents list a member waiting for its agent as running, so they do not say it started. -/
+report, a start of it is owed, an open run of it stands (`OpenRuns`, of the state's generation), or its start waits in
+the agent queue (`waitMember`). The record's running agents list a member waiting for its agent as running, so they do
+not say it started. -/
 def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
   if tookReport t p || s.owed.any (fun o => o.task == t.id && o.place == p) then true
+  else if s.agentWaiters.any (fun w => w.task == t.id && w.place == p && w.episode != 0) then true
   else s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation
-
-/-- Go's `memberStanding` (`group.go`): `place` is an active member of the group of joined steps `t` stands at, whose
-run stands beside the other members' while the group runs: `t` runs or is held, waits for nothing (as `stepStanding`
-reads a step's standing), at a group of more than one step. A group its pass or return holds at the gate waits for its
-attestation, so no member stands, and every member's run ends at the settle (CHECK's ruling of 2026-12-20 03:21Z). -/
-def memberStanding (t : Task) (place : Int64) : Bool :=
-  (t.state == TaskRunning || t.state == TaskHeld) && t.wait == "" && grouped t && (groupOf t).contains place
 
 /-- Go's `handGroup` loop over the places `ps` of the group of the task at `ti`: each member the group has not started
 this round (`memberStarted`) starts at its own place, or waits where its agent is busy (`enterMember`), carrying
@@ -365,21 +419,35 @@ def workFromHandoff (s : State) (t : Task) : Handoff :=
     let step := (stepAt t «from»).1
     handoffOfRow (rowAt s.rows t.id «from» step.role) step.phase
 
-/-- Go's `startWaitingMembers` (`group.go`): each active member of the task at `ti`'s group that waits in the group for
-its agent (`memberStarted` false) and whose agent is now free starts, in place order, its task carrying the report of
-the step whose work the group reads. -/
+/-- Go's `startMemberWait` (`group.go`): the member whose wait is the agent queue's at `i`, a member of the group of
+the task at `ti`, starts: its wait ends as started, and its task is owed from the wait at its own place, carrying the
+start's report, reason, failed input and the group's reports, as `agentAvailable` starts a free waiter of a step of
+its own. -/
+def startMemberWait (st : Stepping) (ti : Nat) (i : Nat) : Stepping :=
+  let w := st.s.agentWaiters.getD i default
+  let t := st.s.tasks.getD ti default
+  let step := (stepAt t w.place).1
+  let closed : Core.Close :=
+    { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode, outcome := Core.Started }
+  let st := removeAgentWait (emit st { (default : Effect) with kind := EffectClose, close := closed }).2 i
+  let st := enterReady { st with carry := w.start.groupReports } (memberView t w.place) step w.claim
+    w.start.movedBack w.start.report w.start.reason default true w.start.failed
+  { st with carry := [] }
+
+/-- Go's `startWaitingMembers` (`group.go`): each active member of the task at `ti`'s group whose start waits in the
+agent queue (`waitMember`) and whose agent is now free (`agentWaitReady`) starts, in place order, as `agentAvailable`
+starts a free waiter (`startMemberWait`): a member's report frees its agent in the step that takes it, so the member
+that waited for that agent starts in the same step. -/
 def startWaitingMembers (st : Stepping) (ti : Nat) : Stepping := Id.run do
-  let t0 := st.s.tasks.getD ti default
-  if t0.state != TaskRunning || !grouped t0 || st.s.lingers then return st
+  let t := st.s.tasks.getD ti default
+  if !memberStanding t t.«at» || st.s.lingers then return st
   let mut st := st
-  for p in groupOf t0 do
-    let t := st.s.tasks.getD ti default
-    if memberStarted st.s t p then continue
-    let view := memberView t p
-    let step := (stepAt t p).1
-    let claim := claimOf st.s view p
-    if step.phase == Accepting || memberBusy st.s view step claim then continue
-    st := enterReady st view step claim false (workFromHandoff st.s t) "" default false default
+  for p in groupOf t do
+    let i := (st.s.agentWaiters.findIdx? fun w => w.task == t.id && w.place == p && w.episode != 0).getD
+      st.s.agentWaiters.length
+    if i >= st.s.agentWaiters.length then continue
+    if invalidAgentWait st.s (st.s.agentWaiters.getD i default) != "" || !agentWaitReady st.s i then continue
+    st := startMemberWait st ti i
   return st
 
 /-- Go's `forgetMember` (`group.go`): the member of `task` at `place` holds its agent no more: the group took its report. -/
@@ -1342,6 +1410,9 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
       continue
     let (ti, _) := taskIndex st.s.tasks w.task
     let t := st.s.tasks.getD ti default
+    if memberStanding t w.place then
+      st := startMemberWait st ti i
+      continue
     let step := (stepAt t t.«at»).1
     let close : Core.Close := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode,
                                 outcome := Core.Started }
@@ -1358,8 +1429,6 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     st := enterReady { st with carry := w.start.groupReports } t step w.claim w.start.movedBack w.start.report
       w.start.reason default true w.start.failed
     st := { st with carry := [] }
-  for ti in List.range st.s.tasks.length do
-    st := startWaitingMembers st ti
   return (st.s, st.effects)
 
 /-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
