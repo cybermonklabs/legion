@@ -105,16 +105,16 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	if higher || (!lower && in.Generation > held.Generation) {
 		return applyWindowChecks(*held, known, in)
 	}
-	appRuns := mergeWindowAppRuns(windowAppRuns(*held), windowAppRuns(in), false)
+	appRuns := windowViewAppRuns(held.CheckRuns, mergeWindowAppRuns(windowAppRuns(*held), windowAppRuns(in), false))
 	statusNews := windowStatusNews(held.Statuses, in.Statuses)
-	if !statusNews && slices.Equal(appRuns, windowAppRuns(*held)) {
+	if !statusNews && slices.Equal(appRuns, held.CheckRunsByApp) {
 		return *held
 	}
 	view := *held
 	if statusNews {
 		view.Statuses = mergeWindowStatuses(held.Statuses, in.Statuses, true)
 	}
-	view.CheckRunsByApp = windowViewAppRuns(view.CheckRuns, appRuns)
+	view.CheckRunsByApp = appRuns
 	return view
 }
 
@@ -275,11 +275,17 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 }
 
 // windowViewAppRuns is appRuns, a view's runs by App in the order of name and then App, as the
-// view keeps them beside runs, its newest run of each name in name order: nil where they are runs
-// alone, so the view of a head whose every name has runs of one App is stored in the bytes of the
-// release before, which ignores the field and drops it at its next write of the view.
+// view keeps them beside runs, its newest run of each name in name order. A run named by no App
+// (AppID 0) is kept only where it is its name's newest run: any other may be an App's older run
+// the window saw named both ways, which no other entry still names once that App's newer run took
+// its place, and it counts for no App. nil where they are runs alone, so the view of a head whose
+// every name has runs of one App is stored in the bytes of the release before, which ignores the
+// field and drops it at its next write of the view.
 func windowViewAppRuns(runs, appRuns []cistore.CheckRunRef) []cistore.CheckRunRef {
-	if slices.Equal(runs, appRuns) {
+	appRuns = slices.DeleteFunc(slices.Clone(appRuns), func(ref cistore.CheckRunRef) bool {
+		return ref.AppID == 0 && !slices.Contains(runs, ref)
+	})
+	if slices.Equal(runs, appRuns) || len(appRuns) == 0 {
 		return nil
 	}
 	return appRuns
