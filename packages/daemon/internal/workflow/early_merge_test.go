@@ -20,24 +20,32 @@ import (
 // A pull request that finishes before the issue reaches merging — merged early, or closed without
 // merging — is the architect's to act on, as the shipped daemon routes it: the architect is told
 // once, naming the pull request and the phase the issue was in, and the issue's phase is left for
-// the architect to decide. A redelivered observation tells it nothing new.
+// the architect to decide. A redelivered observation tells it nothing new. The close reaches the
+// architect from every phase, implementing included (OwnPullChange.close_while_implementing).
 func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		fact intake.Fact
-		kind record.NoticeKind
+		name   string
+		at     phase.Phase
+		status string
+		fact   intake.Fact
+		kind   record.NoticeKind
 		// read is the end of the read of the branch that the first observation queues, nil for
 		// none.
 		read intake.Fact
 	}{
-		{name: "merged early", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged"},
-		{name: "closed without merging", fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, kind: "pr-closed-unmerged",
+		{name: "merged early", at: phase.Reviewing, status: "needs_review",
+			fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged"},
+		{name: "closed without merging", at: phase.Reviewing, status: "needs_review",
+			fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, kind: "pr-closed-unmerged",
+			read: noneOpenAfter("LEGION-208", "sjawhar/legion", 42)},
+		{name: "closed without merging while implementing", at: phase.Implementing, status: "in_progress",
+			fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, kind: "pr-closed-unmerged",
 			read: noneOpenAfter("LEGION-208", "sjawhar/legion", 42)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: tc.status, Rank: "U"}, tc.at)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 				Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 			for _, id := range []string{"finished", "read", "redelivered"} {
@@ -51,11 +59,11 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 					t.Fatalf("ApplyFact %s: %v", id, err)
 				}
 			}
-			assertPhase(t, pool, phase.Reviewing)
+			assertPhase(t, pool, tc.at)
 			got := architectNotices(t, pool)
 			if len(got) != 1 || got[0].Kind != tc.kind || got[0].Role != claim.RoleArchitect || !strings.Contains(got[0].Reason, "sjawhar/legion#42") ||
-				!strings.Contains(got[0].Reason, string(phase.Reviewing)) {
-				t.Fatalf("notices = %+v, want one %s to the architect naming sjawhar/legion#42 and the phase the issue was in, reviewing", got, tc.kind)
+				!strings.Contains(got[0].Reason, string(tc.at)) {
+				t.Fatalf("notices = %+v, want one %s to the architect naming sjawhar/legion#42 and the phase the issue was in, %s", got, tc.kind, tc.at)
 			}
 			wantReads := 0
 			if tc.read != nil {

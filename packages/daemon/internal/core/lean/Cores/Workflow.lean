@@ -224,6 +224,8 @@ import Cores.Workflow.FirstJoinRules
 import Cores.Workflow.Faults.FirstJoinStalls
 import Cores.Workflow.JoinWaitingRules
 import Cores.Workflow.Faults.LateReportJoinWait
+import Cores.Workflow.ReportSameRun
+import Cores.Workflow.Witnesses.ReportRefusals
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
