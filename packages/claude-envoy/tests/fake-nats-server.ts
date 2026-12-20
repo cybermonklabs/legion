@@ -126,6 +126,16 @@ export class FakeNatsServer {
     return `nats://${this.listener.hostname}:${this.listener.port}`
   }
 
+  /** Whether an open client subscribes `subject`: what the listener's no-responders probe reads. */
+  holds(subject: string): boolean {
+    for (const socket of this.clients) {
+      for (const pattern of socket.data.subscriptions.values()) {
+        if (matches(pattern, subject)) return true
+      }
+    }
+    return false
+  }
+
   deliver(subject: string, payload: string): void {
     for (const socket of this.clients) {
       for (const [sid, pattern] of socket.data.subscriptions) {

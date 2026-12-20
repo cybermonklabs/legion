@@ -7,6 +7,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -14,6 +15,8 @@ import {
 } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
+import { legacyAgentSubject } from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import * as sessionSettings from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
@@ -48,6 +51,7 @@ import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
+import { appServerStandIn } from "./codex-app-server-stand-in"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -481,8 +485,8 @@ describe("a shared owner's standby startup failures", () => {
     warnings: z.array(z.string()),
   })
 
-  /** `holdStandby`: the standby the owner starts does nothing until the owner has left the
-   *  election, as one that load slows past the owner's whole shutdown does. */
+  /** `holdStandby`: the standby the owner starts does nothing until the row calls
+   *  `releaseStandby`, as one that load slows past the owner's whole shutdown does. */
   async function ownerFixture(name: string, initialMode: Mode, holdStandby = false) {
     const directory = join(root, name)
     const stateDirectory = join(directory, "state")
@@ -493,8 +497,21 @@ describe("a shared owner's standby startup failures", () => {
     const generation = "standby-retry"
     const started = processStarted(process.pid)
     if (started === undefined) throw new Error("the test process's start cannot be read")
+    // A stand-in `codex` whose app server keeps each queued line as a file of its own, written
+    // whole before its rename, so a read sees a line's fields or none of them.
+    const queuedDirectory = join(directory, "queued")
+    mkdirSync(queuedDirectory, { recursive: true })
+    const codex = join(directory, "codex")
+    writeFileSync(
+      codex,
+      appServerStandIn(`const line = join(${JSON.stringify(queuedDirectory)}, clientId);
+        writeFileSync(line + ".part", JSON.stringify({ threadId, text }));
+        renameSync(line + ".part", line + ".json");`),
+    )
+    chmodSync(codex, 0o755)
+    const releaseFile = join(directory, "release-standby")
     const record = {
-      codex_executable: null,
+      codex_executable: codex,
       codex_home: directory,
       codex_started: started,
       cwd: directory,
@@ -604,15 +621,13 @@ describe("a shared owner's standby startup failures", () => {
         )
         if (process.argv[2] === "--codex-standby") {
           if (${JSON.stringify(holdStandby)}) {
-            // The owner removes its entry only after its shutdown, its registry writes among it.
-            const servers = ${JSON.stringify(codexServersDirectory(stateDirectory, process.pid))}
-            const left = Promise.withResolvers()
+            const released = Promise.withResolvers()
             const look = () => {
-              if (!fs.readdirSync(servers).some((name) => /^\\d+\\.json$/.test(name))) left.resolve()
+              if (fs.existsSync(${JSON.stringify(releaseFile)})) released.resolve()
             }
-            const watcher = fs.watch(servers, look)
+            const watcher = fs.watch(${JSON.stringify(directory)}, look)
             look()
-            await left.promise
+            await released.promise
             watcher.close()
           }
           await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false)
@@ -814,6 +829,32 @@ describe("a shared owner's standby startup failures", () => {
       deregistrations,
       registeredInstance: () => registry.get(thread)?.client_instance_id,
       stderr: () => stderr,
+      releaseStandby: () => writeFileSync(releaseFile, ""),
+      /** Whether a process holds the thread's relay subject. */
+      relayHeld: () => hub.holds(deliverSubject(thread)),
+      /** Relays one message stored for the thread, as the listener relays its session consumer. */
+      relay: (seq: number, text: string, reply: string, delivered = 1) =>
+        hub.deliverRelay(thread, {
+          subject: legacyAgentSubject(thread),
+          seq,
+          delivered,
+          payload: JSON.stringify({
+            event_id: `evt-${reply}`,
+            source: "agent",
+            source_session: "ses_peer",
+            topic: legacyAgentSubject(thread),
+            dedupe_key: `delivery-${reply}`,
+            issued_at: 1_760_000_000_000,
+            payload_summary: text,
+          }),
+          reply,
+        }),
+      answers: (reply: string) =>
+        hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload),
+      queued: () =>
+        readdirSync(queuedDirectory)
+          .filter((name) => name.endsWith(".json"))
+          .map((name) => JSON.parse(readFileSync(join(queuedDirectory, name), "utf8")) as unknown),
       endWithLoadedSibling: async () => {
         const sibling = "loaded-sibling"
         await writeSharedCodexRecord(sharedCodexRecordFile(stateDirectory, process.pid, sibling), {
@@ -955,7 +996,10 @@ describe("a shared owner's standby startup failures", () => {
       const stopped = await run.shutdown(inFlight)
       expect(stopped.stopped).toBe(true)
       expect(stopped.attempts).toEqual([0, 250])
-      if (holdStandby) expect(run.stderr()).toContain("shutdown startup deadline")
+      if (holdStandby) {
+        expect(run.stderr()).toContain("shutdown startup deadline")
+        run.releaseStandby()
+      }
       await waitFor(
         async () => run.registrations.length === 2,
         "the real shutdown successor to register the loaded thread",
@@ -993,6 +1037,45 @@ describe("a shared owner's standby startup failures", () => {
       expect(run.registeredInstance()).toBe(successorInstance)
     }, 30_000)
   }
+
+  test("a message for a loaded thread whose late standby has not registered yet reaches that standby once it registers", async () => {
+    useRowGuard(30_000)
+    const run = await ownerFixture("late-standby-message", "throw", true)
+    await waitFor(
+      () =>
+        run.whoami().then(
+          () => true,
+          () => false,
+        ),
+      "the original runtime before shutdown",
+      () => run.stderr(),
+    )
+    const firstInstance = run.registeredInstance()
+    if (firstInstance === undefined) throw new Error("the original thread has no registration")
+    await run.shutdown(false)
+    expect(run.stderr()).toContain("shutdown startup deadline")
+    // What the listener's send reads in this window: the kept registration, so no 404, and a
+    // relay subject no process holds, so it answers `stopped` and keeps the message in the
+    // session's consumer.
+    await waitFor(async () => !run.relayHeld(), "the owner's relay subject released", run.stderr)
+    expect(run.registeredInstance()).toBe(firstInstance)
+    const nonce = "sent-while-the-standby-starts"
+    run.relay(1, nonce, "_INBOX.window")
+    run.releaseStandby()
+    await waitFor(
+      async () => run.registrationInstances.length === 2,
+      "the standby's registration of the thread",
+      run.stderr,
+    )
+    // The listener's relay sends what the session's consumer holds again at a registration.
+    run.relay(1, nonce, "_INBOX.window", 2)
+    await waitFor(
+      async () => run.answers("_INBOX.window").includes("done"),
+      "the standby's answer to the kept message",
+      run.stderr,
+    )
+    expect(run.queued()).toEqual([{ threadId: run.thread, text: expect.stringContaining(nonce) }])
+  }, 30_000)
 
   test("shutdown bounds a live standby that never publishes, reports it, and keeps the loaded thread registered for it", async () => {
     useRowGuard(30_000)

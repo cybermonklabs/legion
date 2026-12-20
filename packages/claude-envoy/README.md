@@ -442,6 +442,9 @@ and does not register.
   If the app server still runs then, the threads stay registered for the standby, which may still be starting, or for another thread's plugin server, either of which registers them anew when it takes over; with neither, the owner deregisters the threads.
   Child failure or no remaining loaded threads also ends this wait, and the owner then deregisters the threads.
   An ended thread deregisters without waiting for a successor that only its loaded siblings need.
+  Until the successor registers, no process holds the thread's relay subject, so the Envoy listener, as it does for any session whose connection closed, answers a message to the thread `stopped`, keeps it in the session's own consumer and relays it again once the successor registers; a send that asks `connected_only` is refused instead, with nothing kept.
+  A standby that never takes over leaves the registration standing until the listener's gone horizon, one hour after the owner's last registration (`ENVOY_SESSION_GONE_HORIZON`), after which its session reaper deletes the registration and the session's consumer within a minute.
+  The listener's stream keeps each message for 72 hours, so an owner that registers the thread again within that time still receives what was sent to it.
   Shared-record scans read one record or end marker at a time. Only the elected owner's
   reconciliation loop collects ended records, after the runtime has finished and every saved
   registration has been removed by a successful, client-instance-guarded DELETE. Failed or
