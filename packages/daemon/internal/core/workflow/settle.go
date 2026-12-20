@@ -42,24 +42,25 @@ func settle(s State, at core.Time) (State, []Effect) {
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
-// does not linger, t's own pull request did not merge to main (it would stand as on main,
-// standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
-// is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
-// has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
-// input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable).
+// does not linger, no task of s verifies (aTaskVerifies), t's own pull request did not merge to main
+// (it would stand as on main, standsOnMain, or as merged at the merge's gate, mergeAttested; a merge
+// into another issue's branch is no merge of its work), t passed, or merges and waits for
+// attestation at the merge's gate, which has not merged it, and t is in one of the pass's cases: its
+// own head's read stands and lacks an input (readLacksInput); or it implements and cannot be read, no
+// run of it at its place standing in the current generation (unreadable).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.Lingers && !aTaskVerifies(s.Tasks) && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
-// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable).
+// its own step runs again): the plan attests, the tree does not linger, no task of s verifies
+// (aTaskVerifies), t's work is not on main (it stands as on main and holds no task), t passed, or
+// merges and waits for attestation at the merge's gate, implements nothing, and cannot be read
+// (unreadable).
 func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.Lingers && !aTaskVerifies(s.Tasks) && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		!implements(t) && unreadable(s, t)
 }
@@ -84,7 +85,8 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // new head. Each task it rejoins (rejoinsUnread) goes back to its first attesting place through
 // rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
 // merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
-// gate.
+// gate. While a task verifies, the pass returns and rejoins nothing (aTaskVerifies): a passed task
+// stays passed, and the issue stays in verifying.
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry

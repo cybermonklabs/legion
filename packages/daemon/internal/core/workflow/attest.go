@@ -183,6 +183,14 @@ func isDone(t Task) bool {
 	return t.State == TaskVerifying || t.State == TaskDone
 }
 
+// aTaskVerifies says whether a task of tasks verifies: the done task that merges, while its issue's
+// close waits. While one does, nothing re-attests or returns an input; the next change does it
+// (LEGION's rule, INFRA-3570). So the settle rejoins no attester (rejoinAttester), and its last
+// pass returns and rejoins no task (returnsLacking, rejoinsUnread).
+func aTaskVerifies(tasks []Task) bool {
+	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
+}
+
 // onMainByOwnPullRequest says whether t's work reached main by its own pull request having merged
 // to main, whoever merged it: merged (PullState), and not into another issue's branch
 // (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105). It is
@@ -1136,12 +1144,13 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
 // reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
-// join, and a person's approval waits for a report given on it.
+// join, and a person's approval waits for a report given on it. While a task verifies
+// (aTaskVerifies), it rejoins nothing.
 func (st *stepping) rejoinAttester(ti int) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)
 	step, ok := stepAt(t, place)
-	if implements(t) || !ok {
+	if implements(t) || !ok || aTaskVerifies(st.s.Tasks) {
 		return
 	}
 	from := standing(t)
