@@ -32,21 +32,19 @@ const auditRunnerPIDQuery = `select pid from pg_stat_activity where datname = cu
 func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T) {
 	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
-	staleDatabase := storetest.Open(t)
-	staleURL := staleDatabase.Pool.Config().ConnString()
-	// A previous runner can remain in pg_stat_activity after it answers. Leave a same-named
-	// connection open so each script must prove it cannot select that unrelated backend.
-	config, err := pgx.ParseConfig(staleURL)
-	if err != nil {
-		t.Fatalf("parse the stale runner's connection: %v", err)
-	}
-	config.RuntimeParams["application_name"] = "envoy-dispatch delivery-audit"
-	stale, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open the stale runner's backend: %v", err)
-	}
-	t.Cleanup(func() { _ = stale.Close(context.Background()) })
-	stalePID := stale.PgConn().PID()
+	// A runner can remain in pg_stat_activity after it answers. The comments subtest plants such a
+	// lingering backend, named as the runner, in its own database at the end of its run (below), and
+	// the whole test keeps it open while trace.sql runs. With each subtest on its own database
+	// (storetest.Open per subtest) the trace lookup never sees it, and the comments database's
+	// background drop ends it; a revert to one shared database puts the plant in trace's database
+	// too, where trace's pre-check finds it and fails every time.
+	var plantedPID uint32
+	var planted *pgx.Conn
+	defer func() {
+		if planted != nil {
+			_ = planted.Close(context.Background())
+		}
+	}()
 	for _, script := range []struct {
 		name, sql, table, psql string
 		variables              map[string]string
@@ -63,7 +61,7 @@ func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T)
 			var unrelatedPID uint32
 			err := database.Pool.QueryRow(ctx, auditRunnerPIDQuery, "envoy-dispatch delivery-audit").Scan(&unrelatedPID)
 			if err == nil {
-				t.Fatalf("the runner lookup sees unrelated backend %d (stale backend %d), want no backend before this runner starts", unrelatedPID, stalePID)
+				t.Fatalf("the runner lookup sees unrelated backend %d (planted comments backend %d), want no backend before this runner starts: a shared database between the subtests is a revert of the per-subtest storetest.Open", unrelatedPID, plantedPID)
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatalf("check for an unrelated runner backend: %v", err)
@@ -123,6 +121,18 @@ func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T)
 			}
 			if !bytes.Equal(got.out, psql) {
 				t.Errorf("the runner wrote %q, psql wrote %q", got.out, psql)
+			}
+			if script.name == "comments.sql" {
+				config, err := pgx.ParseConfig(databaseURL)
+				if err != nil {
+					t.Fatalf("parse the planted runner's connection: %v", err)
+				}
+				config.RuntimeParams["application_name"] = "envoy-dispatch delivery-audit"
+				planted, err = pgx.ConnectConfig(ctx, config)
+				if err != nil {
+					t.Fatalf("plant a lingering runner backend in the comments database: %v", err)
+				}
+				plantedPID = planted.PgConn().PID()
 			}
 		})
 	}

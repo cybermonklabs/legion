@@ -18,24 +18,15 @@ const censusRunnerPIDQuery = `select pid from pg_stat_activity where datname = c
 // command's unbounded statement timeout after the first store snapshot closes.
 func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()
-	staleDatabase := storetest.Open(t)
-	// A previous census connection can still be visible when this one starts.
-	config, err := pgx.ParseConfig(staleDatabase.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("parse the stale census connection: %v", err)
-	}
-	config.RuntimeParams["application_name"] = decisionsCensusApplicationName
-	stale, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open the stale census backend: %v", err)
-	}
-	t.Cleanup(func() { _ = stale.Close(context.Background()) })
 	database := storetest.Open(t)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	// The lookup is scoped to the census's own database (datname = current_database()), so a plant
+	// in another database cannot reach it and would test nothing; the census's own backend, found
+	// below, exercises the lookup.
 	var unrelatedPID uint32
-	err = database.Pool.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&unrelatedPID)
+	err := database.Pool.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&unrelatedPID)
 	if err == nil {
-		t.Fatalf("the census lookup sees unrelated backend %d (stale backend %d), want no backend before this census starts", unrelatedPID, stale.PgConn().PID())
+		t.Fatalf("the census lookup sees unrelated backend %d, want no backend before this census starts", unrelatedPID)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("check for an unrelated census backend: %v", err)
