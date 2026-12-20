@@ -447,10 +447,12 @@ theorem waitStale_member :
 
 end StaleMember
 
-/-- info: 'Workflow.Rows.waitStale_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Rows.EnterExact.waitStale_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitStale_eq
 
-/-- info: 'Workflow.Rows.StaleMember.waitStale_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.Rows.EnterExact.StaleMember.waitStale_member' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms StaleMember.waitStale_member
 
 theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
