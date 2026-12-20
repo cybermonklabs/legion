@@ -60,7 +60,12 @@
 // it: a full stream answers a write with an error and stores nothing. A copy or marker a full
 // stream refuses answers the refusal from its store, so the arm keeps the source unsettled under
 // its copy id and stores it again, in source order, once the stream accepts: nothing is dropped,
-// and the checkpoint stays below the first unsettled source.
+// and the checkpoint stays below the first unsettled source. A fence store a full stream refuses
+// waits rather than stops: it is made again each retry interval until it lands. A refresh waits so
+// with the owner writing under the versions it holds meanwhile, so a refused copy-fence refresh
+// keeps the copies going, and alerts once it has waited a day; a copy fence whose version leaves
+// ENVOY_NOTIFICATIONS by age while it waits stops the owner. A contender whose install waits so
+// activates only once both fences hold its versions.
 //
 // # Recovery
 //
@@ -68,8 +73,9 @@
 // identity and writes its recovery record into the stream's configuration before writers resume
 // (RecoveryRecords, StreamRecords): the previous and new identities, the recovery id and
 // restored_through, the restored stream's last sequence, at and below which every message keeps its
-// sequence. The copy writer reads the chains of these records before ENVOY_MAILBOXES' identity, at
-// its owner's activation and after each writer hold. A position publication id names the identity
+// sequence. The copy writer reads the chains of these records beside ENVOY_MAILBOXES' identity, at
+// its owner's activation and after each writer hold, and takes the identity only where that
+// stream's chain names it too. A position publication id names the identity
 // of the stream that first stored its source, through ENVOY_NOTIFICATIONS' chain, so a rebuilt copy
 // has the copy id it had before; a record read after a writer hold that the activation did not read
 // stops the owner. At its activation an owner recovers (CopyWriter.Recover): it rebuilds from at or
@@ -112,7 +118,8 @@
 //
 // # Stops
 //
-// A state batch the stream does not commit, a fence write the owner cannot make, a retirement
+// A state batch the stream does not commit, a fence write the owner cannot make for a cause other
+// than room, a retirement
 // request refused by its copy fence, a refused activation and a restore read after a writer hold
 // each stop the owner: it makes no further write, acknowledges nothing, ends the context its pulls
 // run under, and answers a StopError from then on. A replica that is to own the partition again
@@ -167,8 +174,9 @@ var (
 	// no longer at the owner's revision, or the batch failed on its way.
 	ErrStateWriteRefused = errors.New("store: a state batch was not committed")
 	// ErrFenceWriteFailed is the stop at a fence write the owner could not make: a version it could
-	// not store, an older one it could not delete before storing, or the owner revision it could not
-	// confirm before the write or record after it.
+	// not store for a cause other than room, an older one it could not delete before storing, the
+	// owner revision it could not confirm before the write or record after it, or a copy fence whose
+	// version left ENVOY_NOTIFICATIONS by age while its refresh waited for room.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
 	// ErrUnavailable is NATS not answering a takeover's or a refresh's fence deletes: more than
 	// MaxLostDeleteAnswers of them came before a store or went unanswered. The fence write it ends

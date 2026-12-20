@@ -125,10 +125,17 @@ func versionOf(f Fence, msg bus.SubjectMessage) (*fenceVersion, error) {
 // version of this fence is deleted, and each is spent from budget before it is sent. The reads end
 // only at an answer at or past below, the version the read before them returned: a "no message"
 // answer before it decides nothing (ErrUndecided), and the install that called it stores nothing,
-// as after a delete no answer comes back for, so a fence never holds a third version.
+// as after a delete no answer comes back for, so a fence never holds a third version. Where a
+// refused delete's read of the versions from the one it deleted on shows that one gone, that read's
+// answer is the next read's (deleteVersion).
 func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below uint64, budget *deleteBudget) error {
+	var read *versionsRead
 	for next := uint64(0); next < below; {
-		msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
+		if read == nil {
+			read = &versionsRead{}
+			read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
+		}
+		msg, err := read.msg, read.err
 		if errors.Is(err, bus.ErrNoMessage) {
 			return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its current version at %d: %w", ErrUndecided, f.Subject, next, below, err)
 		}
@@ -141,12 +148,19 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
 		if err := budget.spend(f, msg.Sequence, errBeforeStore); err != nil {
 			return err
 		}
-		if err := deleteVersion(ctx, h, f, identity, msg, budget); err != nil {
+		if read, err = deleteVersion(ctx, h, f, identity, msg, budget); err != nil {
 			return err
 		}
 		next = msg.Sequence + 1
 	}
 	return nil
+}
+
+// versionsRead is the answer to a read at the stream's leader of a fence's versions from a sequence
+// on (bus.Client.NextBySubject): the first version at or after it, or the read's error.
+type versionsRead struct {
+	msg bus.SubjectMessage
+	err error
 }
 
 // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
@@ -164,7 +178,8 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, re
 	if msg.Sequence != replaced || msg.Sequence >= stored {
 		return nil
 	}
-	return deleteVersion(ctx, h, f, identity, msg, budget)
+	_, err = deleteVersion(ctx, h, f, identity, msg, budget)
+	return err
 }
 
 // deleteVersion deletes msg, which a read at the stream's leader answered on f's subject, by its
@@ -175,30 +190,32 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, re
 // not answer would wait the client's request bound rather than DeleteTimeout, and the budget would
 // no longer bound the takeover. A delete the stream refuses because the message is gone already,
 // another owner's cleanup or a delete whose answer was lost having taken it, is no failure: the
-// read at the leader that follows a refused delete decides.
-func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg bus.SubjectMessage, budget *deleteBudget) error {
+// read at the leader of the versions from msg on that follows a refused delete decides, and where
+// it shows msg gone, deleteVersion answers it, the first version past msg or no message, which is
+// what a read from the sequence after msg answers.
+func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg bus.SubjectMessage, budget *deleteBudget) (*versionsRead, error) {
 	if _, err := versionOf(f, msg); err != nil {
-		return err
+		return nil, err
 	}
 	if err := sameIdentity(ctx, h, f, identity, msg.Sequence); err != nil {
-		return err
+		return nil, err
 	}
 	for {
 		err := deleteBySequence(ctx, h.js, f.Stream, msg.Sequence)
 		if err == nil {
-			return nil
+			return nil, nil
 		}
 		if errors.Is(err, errNoAnswer) && ctx.Err() == nil {
 			if err := budget.spend(f, msg.Sequence, err); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		again, readErr := h.client.NextBySubject(ctx, f.Stream, f.Subject, msg.Sequence)
 		if errors.Is(readErr, bus.ErrNoMessage) || readErr == nil && again.Sequence != msg.Sequence {
-			return nil
+			return &versionsRead{msg: again, err: readErr}, nil
 		}
-		return fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)
+		return nil, fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)
 	}
 }
 

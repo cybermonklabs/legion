@@ -28,12 +28,13 @@ type Config struct {
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
 	// for the constant of the same name or a duration above 0.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
-	// Clock is the clock Run's intervals run on; nil is clock.Real.
+	// Clock is the clock Run's intervals and the retries of store's own waits run on; nil is
+	// clock.Real.
 	Clock clock.Clock
-	// Logger takes what an owner reports and does not stop for: a liveness renewal that failed, a
-	// replaced mailbox-fence version a refresh could not delete, which the fence's next write deletes
-	// before it stores, and an attempt of the owner's cleanup that failed (Owner.CleanUpFence);
-	// nil is slog.Default.
+	// Logger takes what a contender or an owner reports and does not stop for: a liveness renewal
+	// that failed, an attempt to delete a replaced mailbox-fence version that failed
+	// (Owner.CleanUpFence, RefreshFences), and a fence store refused for room, with the alert of a
+	// refresh refused for a day; nil is slog.Default.
 	Logger *slog.Logger
 	// ClockSkew is the replica's reading of its clock against the NATS servers', which each of its
 	// contenders and owners shares: their STREAM.INFO reads are its readings, and the owner's
@@ -70,13 +71,17 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew) (handles, error
 	if err != nil {
 		return handles{}, fmt.Errorf("store: open JetStream: %w", err)
 	}
-	state, err := js.KeyValue(ctx, topology.FanoutStateBucket)
-	if err != nil {
-		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutStateBucket, err)
+	var state, liveness jetstream.KeyValue
+	var stateErr, livenessErr error
+	var opens sync.WaitGroup
+	opens.Go(func() { state, stateErr = js.KeyValue(ctx, topology.FanoutStateBucket) })
+	opens.Go(func() { liveness, livenessErr = js.KeyValue(ctx, topology.FanoutLivenessBucket) })
+	opens.Wait()
+	if stateErr != nil {
+		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutStateBucket, stateErr)
 	}
-	liveness, err := js.KeyValue(ctx, topology.FanoutLivenessBucket)
-	if err != nil {
-		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, err)
+	if livenessErr != nil {
+		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, livenessErr)
 	}
 	return handles{js: js, client: &bus.Client{Conn: conn}, state: state, liveness: liveness, skew: skew}, nil
 }
@@ -357,16 +362,30 @@ func (c *Contender) InstallMailboxFence(ctx context.Context) error {
 	return nil
 }
 
+// install installs this term's version of f (install), and where the stream refuses the store for
+// room (refusedForRoom) reports it and installs again each retryEvery on the contender's clock
+// until a store lands, so the contender activates only once both fences hold its versions.
 func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error) {
 	if c.revision == 0 {
 		return 0, 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
-	seq, replaced, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, &c.deletes)
-	if err != nil {
-		return 0, 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
+	for refused := false; ; refused = true {
+		seq, replaced, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, &c.deletes)
+		if refusedForRoom(err) {
+			if !refused {
+				logger(c.cfg).Warn("a fence install was refused for room; the contender stores it again each retry interval and activates once both fences are installed",
+					"partition", c.cfg.Partition, "term", c.record.Term, "fence", f.Subject, "stream", f.Stream, "error", err)
+			}
+			if err = c.sleep(ctx); err == nil {
+				continue
+			}
+		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
+		}
+		return seq, replaced, nil
 	}
-	return seq, replaced, nil
 }
 
 // Activate is step 3: it joins the raw-state branch started after the owner key's CAS, takes its

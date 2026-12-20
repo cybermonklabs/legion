@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,8 +19,9 @@ import (
 
 // The order a takeover keeps among its requests, read from its replica's trace of its storage
 // connection (SocketTrace): the part of the trace a takeover of one partition sent (TakeoverWindow),
-// and the order its mailbox-fence deletes and its state reads keep
-// (RequireMailboxFenceDeletesAfterTheirReads, RequireStateFromTheWitnessedCheckpoint).
+// the order its mailbox-fence deletes and its state reads keep
+// (RequireMailboxFenceDeletesAfterTheirReads, RequireStateFromTheWitnessedCheckpoint), and the
+// reads it sends together (RequireSentTogether).
 
 // TakeoverWindow is the part of exchanges, a replica's trace of its storage connection, that a
 // takeover of partition sent: from the round of liveness reads whose read of the partition's key
@@ -85,27 +87,31 @@ func clip(data []byte) string {
 const MailboxDelete = "$JS.API.STREAM.MSG.DELETE." + native.MailboxStream
 
 // RequireMailboxFenceDeletesAfterTheirReads fails t unless each delete in window of a version of
-// partition's mailbox fence is written only once two reads written since the fence's previous store
-// or delete, or, for the install's first delete, since its read of the fence's current version,
-// were answered: a read at ENVOY_MAILBOXES' leader whose answer is the message at the delete's
-// sequence on the fence's subject, and a STREAM.INFO of ENVOY_MAILBOXES, which its leader answers
-// with the stream's identity. It answers the deleted sequences, in the order deleted.
+// partition's mailbox fence is written only after two reads, in this order, made since the fence's
+// previous store or delete, or, for the install's first delete, since its read of the fence's
+// current version: a read at ENVOY_MAILBOXES' leader whose answer is the message at the delete's
+// sequence on the fence's subject; then, written once that answer was read, a STREAM.INFO of
+// ENVOY_MAILBOXES, which its leader answers with the stream's identity, answered before the delete
+// is written. A delete sent again after one of the same sequence that drew no answer is sent with
+// no reads of its own (store's deleteVersion). It answers the deleted sequences, in the order first
+// deleted.
 func RequireMailboxFenceDeletesAfterTheirReads(t testing.TB, window []Exchange, partition uint32) []uint64 {
 	t.Helper()
 	subject := native.MailboxFenceSubject(uint64(partition))
 	current := LastRead(subject)
 	var deleted []uint64
+	previous := -1
 	for d, del := range window {
 		if del.Subject != MailboxDelete {
 			continue
 		}
-		var request struct {
-			Seq uint64 `json:"seq"`
+		seq := deletedSeq(t, d, del)
+		resent := previous >= 0 && len(window[previous].Replies) == 0 && deletedSeq(t, previous, window[previous]) == seq
+		previous = d
+		if resent {
+			continue
 		}
-		if err := json.Unmarshal(del.Data, &request); err != nil {
-			t.Fatalf("the delete at %d of the trace is no delete by sequence, %q: %v", d, del.Data, err)
-		}
-		deleted = append(deleted, request.Seq)
+		deleted = append(deleted, seq)
 		since := -1
 		for i := d - 1; i >= 0 && since < 0; i-- {
 			e := window[i]
@@ -117,26 +123,108 @@ func RequireMailboxFenceDeletesAfterTheirReads(t testing.TB, window []Exchange, 
 				}
 			}
 		}
-		read, identity := false, false
-		for _, e := range window[:d] {
+		read, identity := -1, -1
+		for i, e := range window[:d] {
 			last, ok := e.Last()
 			if e.Wrote <= since || !ok || last.Read >= del.Wrote {
 				continue
 			}
 			switch e.Subject {
 			case MessageGet(native.MailboxStream):
-				msg, err := messageOf(last.Data)
-				read = read || err == nil && msg.Subject == subject && msg.Seq == request.Seq
+				if msg, err := messageOf(last.Data); err == nil && msg.Subject == subject && msg.Seq == seq {
+					read = i
+				}
 			case StreamInfo(native.MailboxStream):
-				identity = true
+				identity = i
 			}
 		}
-		if !read || !identity {
-			t.Fatalf("the delete at %d of the trace, of the mailbox-fence version at %d, was written with a read at the leader of that version answered before it %t and a read of the identity of %s answered before it %t, since the fence's last write or read at %d; want both:\n%s",
-				d, request.Seq, read, native.MailboxStream, identity, since, Describe(window))
+		if read < 0 || identity < 0 || window[identity].Wrote <= firstAnswer(window[read]) {
+			t.Fatalf("the delete at %d of the trace, of the mailbox-fence version at %d, was written after a read at the leader of that version (at %d, -1 for none) and a read of the identity of %s (at %d, -1 for none), each answered since the fence's last write or read at %d; want both, the identity read written once the version read was answered:\n%s",
+				d, seq, read, native.MailboxStream, identity, since, Describe(window))
 		}
 	}
 	return deleted
+}
+
+// deletedSeq is the sequence del, the request at d of a trace, deletes.
+func deletedSeq(t testing.TB, d int, del Exchange) uint64 {
+	t.Helper()
+	var request struct {
+		Seq uint64 `json:"seq"`
+	}
+	if err := json.Unmarshal(del.Data, &request); err != nil {
+		t.Fatalf("the delete at %d of the trace is no delete by sequence, %q: %v", d, del.Data, err)
+	}
+	return request.Seq
+}
+
+// Request names a request a trace test looks for: its subject, and a fragment of its payload, ""
+// for any payload.
+type Request struct{ Subject, Data string }
+
+// Since are the requests of exchanges written at or after mark (SocketTrace.Mark).
+func Since(exchanges []Exchange, mark int) []Exchange {
+	i := slices.IndexFunc(exchanges, func(e Exchange) bool { return e.Wrote >= mark })
+	if i < 0 {
+		return nil
+	}
+	return exchanges[i:]
+}
+
+// find is the index in window of the earliest request that req names and taken does not hold, or
+// -1.
+func find(window []Exchange, req Request, taken []int) int {
+	for i, e := range window {
+		if e.Subject == req.Subject && strings.Contains(string(e.Data), req.Data) && !slices.Contains(taken, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+// firstAnswer is the position of e's first answer, or past every position where none came.
+func firstAnswer(e Exchange) int {
+	if len(e.Replies) == 0 {
+		return math.MaxInt
+	}
+	return e.Replies[0].Read
+}
+
+// RequireSentTogether fails t unless window holds a request that each of requests names, a
+// different one for each, the earliest such, and each two of them went out together: each was
+// written before the other's first answer was read. what names the reads.
+func RequireSentTogether(t testing.TB, what string, window []Exchange, requests ...Request) {
+	t.Helper()
+	var at []int
+	for _, req := range requests {
+		i := find(window, req, at)
+		if i < 0 {
+			t.Fatalf("%s: the trace holds no request on %s holding %q beside the %d found before it:\n%s", what, req.Subject, req.Data, len(at), Describe(window))
+		}
+		at = append(at, i)
+	}
+	for x, i := range at {
+		for _, j := range at[x+1:] {
+			a, b := window[i], window[j]
+			if a.Wrote >= firstAnswer(b) || b.Wrote >= firstAnswer(a) {
+				t.Fatalf("%s: the requests at %d (%s) and %d (%s) of the trace went out one after the other's answer, want both sent before either answer:\n%s",
+					what, i, a.Subject, j, b.Subject, Describe(window))
+			}
+		}
+	}
+}
+
+// RequireSentAfterAnswer fails t unless window's earliest request that then names was written
+// once the earliest request that first names was answered. what names the two.
+func RequireSentAfterAnswer(t testing.TB, what string, window []Exchange, first, then Request) {
+	t.Helper()
+	i, j := find(window, first, nil), find(window, then, nil)
+	if i < 0 || j < 0 {
+		t.Fatalf("%s: the trace holds a request on %s at %d and one on %s at %d (-1 for none), want both:\n%s", what, first.Subject, i, then.Subject, j, Describe(window))
+	}
+	if window[j].Wrote <= firstAnswer(window[i]) {
+		t.Fatalf("%s: the request at %d (%s) was written before the answer to the one at %d (%s):\n%s", what, j, then.Subject, i, first.Subject, Describe(window))
+	}
 }
 
 // storedMessage is the message a stream message get answers.

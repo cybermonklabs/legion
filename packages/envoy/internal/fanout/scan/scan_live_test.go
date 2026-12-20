@@ -5,8 +5,10 @@ package scan_test
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,10 +16,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -532,6 +536,73 @@ func TestOnceCapacityReturnsEveryWriteStoresInSourceOrder(t *testing.T) {
 	w.requireCopies(t, "once the stream accepts again", a, ctxN(1), s1, s2, s4, s5)
 	w.requireCopies(t, "once the stream accepts again", a, ctxN(2), s1, s4)
 	w.requireCopies(t, "once the stream accepts again", b, ctxN(1), s2, s3, s5)
+}
+
+// A partition owner whose copy-fence refresh ENVOY_NOTIFICATIONS refuses for room keeps running and
+// copying: the copy-fence version it holds stays valid, and its copies go to ENVOY_MAILBOXES under
+// its mailbox fence, so the refresh waits, made again each retry interval, while the copies go on.
+// Partition 1's owner runs on a fake clock. Its backlog of three direct mails is stored while
+// ENVOY_MAILBOXES is full, so it waits uncopied; ENVOY_NOTIFICATIONS is then filled and the fake
+// clock moved past the refresh interval, so the refresh's store of the copy fence is refused for
+// room. ENVOY_MAILBOXES' filler is then taken away: while the refresh waits, the owner copies the
+// whole backlog, in order, and keeps running, the copy fence's newest version still the one it
+// held. Once ENVOY_NOTIFICATIONS' filler is taken away too, the refresh lands: the copy fence's
+// newest version is the owner's, of its term, past the one it held.
+func TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying(t *testing.T) {
+	const partition = 1
+	w := startWorld(t, 2, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit})
+	sid := w.sessionIn(t, "ses_refused_refresh", partition)
+	w.register(t, sid, ctxN(1))
+	fake := clocktest.New(time.Now())
+	var logs logtest.Recorder
+	cfg := w.config("replica-a")
+	cfg.Clock, cfg.Logger, cfg.FenceRefreshEvery = fake, slog.New(&logs), time.Hour
+	p := w.startPartition(t, 0, cfg, partition)
+	w.awaitMarker(t, sid, ctxN(1))
+	copyFence := func() bus.SubjectMessage {
+		return fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(partition))
+	}
+	held := copyFence().Sequence
+
+	w.fillUp(t, native.MailboxStream)
+	backlog := []uint64{w.directMail(t, sid), w.directMail(t, sid), w.directMail(t, sid)}
+	w.fillUp(t, bus.Stream)
+	fake.Advance(cfg.FenceRefreshEvery)
+	testwait.Until(t, "the owner's refresh to be refused for room, or the owner to stop", func() (bool, bool) {
+		refused := slices.ContainsFunc(logs.Records(), func(r slog.Record) bool { return strings.Contains(r.Message, "refused for room") })
+		return refused, refused || p.Err() != nil
+	})
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped at its refresh refused for room: %v", err)
+	}
+
+	w.purgeFiller(t, native.MailboxStream)
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the backlog's copies while the refresh waits for room", func() bool {
+		fake.Advance(cfg.RetryEvery)
+		return slices.Equal(w.copiedSources(t, sid, ctxN(1)), backlog)
+	})
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped while its refresh waited for room: %v", err)
+	}
+	if now := copyFence().Sequence; now != held {
+		t.Fatalf("the copy fence's newest version is at %d while the refresh waits for room, want the one the owner held, at %d", now, held)
+	}
+
+	w.purgeFiller(t, bus.Stream)
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the refresh to land once ENVOY_NOTIFICATIONS has room", func() bool {
+		fake.Advance(cfg.RetryEvery)
+		return copyFence().Sequence > held
+	})
+	version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](copyFence().Data)
+	if err != nil {
+		t.Fatalf("the copy fence's newest version: %v", err)
+	}
+	if version.Term != p.Term() || version.Holder != cfg.Holder {
+		t.Fatalf("the copy fence's newest version is %+v, want the owner's, term %d of %s", version, p.Term(), cfg.Holder)
+	}
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped once its refresh landed: %v", err)
+	}
 }
 
 // With ENVOY_MAILBOXES full and a Batch of 4, twelve direct mails of a session of the partition

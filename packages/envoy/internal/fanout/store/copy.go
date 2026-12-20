@@ -39,7 +39,7 @@ type WriterConfig struct {
 	// second, the shortest a stream takes, which an adapter test sets short.
 	TTL time.Duration
 	// Records reads the chains of recovery records of fan-out's streams, which the writer reads at
-	// its owner's activation and after each writer hold, before ENVOY_MAILBOXES' identity; nil
+	// its owner's activation and after each writer hold, beside ENVOY_MAILBOXES' identity; nil
 	// reads them from each stream's status through the owner's storage connection
 	// (StreamRecords).
 	Records RecoveryRecords
@@ -56,8 +56,9 @@ type WriterConfig struct {
 // activation, and again before the next write after each possible writer hold: every reconnection
 // of the storage connection, and every permissions violation the server reports on it
 // (readAfterHold). The chains of recovery records of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and
-// envoy_fanout are read first, each time, so the identity is read only after the record of the
-// restore that gave it. A writer that cannot read them stores nothing. A record read after a writer
+// envoy_fanout are read beside it, each time, and the identity is taken only where ENVOY_MAILBOXES'
+// chain names it too, so the writer holds the record of the restore that gave it. A writer that
+// cannot read them stores nothing. A record read after a writer
 // hold that the writer did not read when it was made, a restore since its owner's activation, stops
 // the owner (ErrRestored) before any later copy: the replica that acquires the partition next
 // recovers from the restore at its activation (Recover, Rebuild). A copy's position publication id
@@ -108,10 +109,13 @@ type CopyWriter struct {
 
 	mu sync.Mutex
 	// identity is ENVOY_MAILBOXES' identity as last read, "" where the last read failed; streams
-	// are the chains of recovery records read before it, and reconnects and violation the storage
-	// connection's marks of a writer hold at that read.
+	// are the chains of recovery records read with it, and reconnects and violation the storage
+	// connection's marks of a writer hold at that read. tail is ENVOY_NOTIFICATIONS' information
+	// read with them, which the recovery after that read takes (Recover, RecoverInPlace), nil once
+	// taken.
 	identity   string
 	streams    recoveryStreams
+	tail       *bus.StreamStatus
 	reconnects uint64
 	violation  error
 	// restored is whether the last read after a writer hold found a restore the writer has not
@@ -624,62 +628,91 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	return w.acknowledgedTip(ack.Sequence, published), nil
 }
 
-// readAfterHold reads the chains of recovery records and then ENVOY_MAILBOXES' identity again
-// where the writer holds no identity, or where the storage connection may have been held since the
-// last read: it reconnected, or the server reported a permissions violation on it other than the
-// one it had reported then. It is the one read the writer makes at its owner's activation and after
-// each writer hold, before its next write. A chain that holds a record the writer's last accepted
-// read did not, a restore since then, leaves the writer with no identity and answers
-// ErrRecoverInPlace, so it writes nothing until its owner recovers in place (RecoverInPlace). A
-// read that fails leaves the writer with no identity, so it writes nothing until a read succeeds.
+// readAfterHold reads the chains of recovery records, ENVOY_MAILBOXES' identity and
+// ENVOY_NOTIFICATIONS' information again (readStreams) where the writer holds no identity, or where
+// the storage connection may have been held since the last read: it reconnected, or the server
+// reported a permissions violation on it other than the one it had reported then. It is the one
+// read the writer makes at its owner's activation and after each writer hold, before its next
+// write. A chain that holds a record the writer's last accepted read did not, a restore since then,
+// leaves the writer with no identity and answers ErrRecoverInPlace, so it writes nothing until its
+// owner recovers in place (RecoverInPlace). A read that fails leaves the writer with no identity,
+// so it writes nothing until a read succeeds.
 func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 	reconnects, violation := w.holdMarks()
 	if w.identity != "" && reconnects == w.reconnects && violation == w.violation {
 		return nil
 	}
 	w.identity = ""
-	streams, err := readRecoveryStreams(ctx, w.records)
+	read, err := w.readStreams(ctx)
 	if err != nil {
 		return err
 	}
-	w.owner.ObserveNotifications(streams.notifications)
+	w.owner.ObserveNotifications(read.streams.notifications)
 	if w.streams.read {
-		if stream, link, ok := streams.newSince(w.streams); ok {
+		if stream, link, ok := read.streams.newSince(w.streams); ok {
 			w.restored = true
 			return fmt.Errorf("%w: %s's recovery record %s, of the restore that gave it the identity %s, was read after a writer hold", ErrRecoverInPlace, stream, link.RecoveryID, link.To)
 		}
 	}
-	identity, err := readMailboxIdentity(ctx, w.owner.h)
-	if err != nil {
-		return err
-	}
-	w.identity, w.streams, w.reconnects, w.violation = identity, streams, reconnects, violation
+	w.identity, w.streams, w.tail, w.reconnects, w.violation = read.identity, read.streams, &read.tail, reconnects, violation
 	return nil
 }
 
-// acceptRestore takes the chains of recovery records and ENVOY_MAILBOXES' identity, read now, as
-// the writer's, the restore Restored reported among them, so its next write names the identity
-// they give, and as the identity its owner's fence deletes there are sent under. A restore that
-// gave ENVOY_MAILBOXES another identity took the messages above its restored_through, so the
-// writer forgets every mailbox's tip, and its next write to each comes after a term marker again.
+// acceptRestore takes the chains of recovery records and ENVOY_MAILBOXES' identity, read now
+// (readStreams), as the writer's, the restore Restored reported among them, so its next write names
+// the identity they give, and as the identity its owner's fence deletes there are sent under. A
+// restore that gave ENVOY_MAILBOXES another identity took the messages above its restored_through,
+// so the writer forgets every mailbox's tip, and its next write to each comes after a term marker
+// again.
 func (w *CopyWriter) acceptRestore(ctx context.Context) error {
 	reconnects, violation := w.holdMarks()
 	w.identity = ""
-	streams, err := readRecoveryStreams(ctx, w.records)
+	read, err := w.readStreams(ctx)
 	if err != nil {
 		return err
 	}
-	w.owner.ObserveNotifications(streams.notifications)
-	identity, err := readMailboxIdentity(ctx, w.owner.h)
-	if err != nil {
-		return err
-	}
-	if streams.mailboxes.Identity != w.streams.mailboxes.Identity {
+	w.owner.ObserveNotifications(read.streams.notifications)
+	if read.streams.mailboxes.Identity != w.streams.mailboxes.Identity {
 		clear(w.tips)
 	}
-	w.owner.takeMailboxes(identity)
-	w.identity, w.streams, w.reconnects, w.violation, w.restored = identity, streams, reconnects, violation, false
+	w.owner.takeMailboxes(read.identity)
+	w.identity, w.streams, w.tail, w.reconnects, w.violation, w.restored = read.identity, read.streams, &read.tail, reconnects, violation, false
 	return nil
+}
+
+// streamsRead is one read of the chains of recovery records, ENVOY_MAILBOXES' identity and
+// ENVOY_NOTIFICATIONS' information (readStreams).
+type streamsRead struct {
+	streams  recoveryStreams
+	identity string
+	tail     bus.StreamStatus
+}
+
+// readStreams reads the chains of recovery records (readRecoveryStreams), ENVOY_MAILBOXES' identity
+// (readMailboxIdentity) and ENVOY_NOTIFICATIONS' information at its leader, all sent together, and
+// answers once all have answered. It takes the identity only where the chain of ENVOY_MAILBOXES read
+// beside it names the same one: a restore writes its record with the identity it gives, so that
+// chain holds the record of the restore that gave the identity. Where they differ, a restore came
+// between the reads, and it reads all again, maxAttempts times in all.
+func (w *CopyWriter) readStreams(ctx context.Context) (streamsRead, error) {
+	var differ error
+	for range maxAttempts {
+		var read streamsRead
+		var streamsErr, identityErr, tailErr error
+		var reads sync.WaitGroup
+		reads.Go(func() { read.streams, streamsErr = readRecoveryStreams(ctx, w.records) })
+		reads.Go(func() { read.identity, identityErr = readMailboxIdentity(ctx, w.owner.h) })
+		reads.Go(func() { read.tail, tailErr = w.owner.h.status(ctx, bus.Stream, "") })
+		reads.Wait()
+		if err := errors.Join(streamsErr, identityErr, tailErr); err != nil {
+			return streamsRead{}, err
+		}
+		if read.identity == read.streams.mailboxes.Identity {
+			return read, nil
+		}
+		differ = fmt.Errorf("%s's identity read %q beside its chain of recovery records under %q", native.MailboxStream, read.identity, read.streams.mailboxes.Identity)
+	}
+	return streamsRead{}, fmt.Errorf("%w: a restore came between the reads of the chains of recovery records and of the identity they give, %d times: %w", ErrUndecided, maxAttempts, differ)
 }
 
 // holdMarks are the storage connection's marks of a writer hold: how often it reconnected, and the

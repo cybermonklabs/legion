@@ -567,8 +567,8 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
 
 // Start ends the owner's activation once its rebuild has ended: it opens the partition's durable,
 // which a routed owner has none of, starts its readers of envoy_presence and
-// envoy_session_positions, each through the partition's reader durable reset to the position the
-// recovered checkpoint names (store.Owner.ReadPresence, store.Owner.ReadPositions), and commits its
+// envoy_session_positions together, each through the partition's reader durable reset to the
+// position the recovered checkpoint names (store.Owner.ReadReaders), and commits its
 // first checkpoint, through the rebuild's end, so its later batches accept it. A bucket whose
 // stream carries no identity refuses the activation, naming the bucket. The owner's steps refuse
 // to run before it.
@@ -585,10 +585,9 @@ func (p *Partition) Start(ctx context.Context) error {
 			return fmt.Errorf("scan: open partition %d's durable %s: %w", p.partition, Durable(p.partition), err)
 		}
 	}
-	if p.presence, err = p.owner.ReadPresence(ctx, p.cfg.Partitions, ReaderDurable(native.PresenceBucket, p.partition), p.recorded.presence); err != nil {
-		return err
-	}
-	if p.positions, err = p.owner.ReadPositions(ctx, p.cfg.Partitions, ReaderDurable(native.PositionsBucket, p.partition), p.recorded.positions); err != nil {
+	if p.presence, p.positions, err = p.owner.ReadReaders(ctx, p.cfg.Partitions,
+		ReaderDurable(native.PresenceBucket, p.partition), p.recorded.presence,
+		ReaderDurable(native.PositionsBucket, p.partition), p.recorded.positions); err != nil {
 		return err
 	}
 	p.started = true

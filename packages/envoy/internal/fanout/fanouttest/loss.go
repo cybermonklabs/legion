@@ -4,10 +4,12 @@ package fanouttest
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -79,14 +81,35 @@ func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {
 
 // RenewTogether has proxy, the connection of the owners of slots, hold back each later write of
 // their liveness keys (testnats.Proxy.Withhold), and then writes each of those keys again at once,
-// as the operator of the liveness bucket's account, with the value its owner last wrote. A
-// replica-loss test that crashes the owners next leaves every key to age out together, so a
-// survivor finds each gone at the same liveness read (RequireGoneAtOneRead).
-func RenewTogether(t testing.TB, ops Operators, proxy *testnats.Proxy, slots ...uint32) {
+// as the operator of the liveness bucket's account, with the value its owner last wrote. It times
+// that burst from trace, a surviving replica's trace of its storage connection, whose liveness
+// reads go out in rounds, one each read interval after the last ended: once trace holds three
+// rounds of reads of the first slot's key, the burst comes ageOutAfterRead after the time a later
+// round is to be written, read from the pace of those three, less the bucket's age. A replica-loss
+// test that crashes the owners next leaves every key to age out together, just after that round's
+// read and well before the next round's, so the survivor finds each gone at the same liveness read
+// (RequireGoneAtOneRead) about 10.9 s after the burst.
+func RenewTogether(t testing.TB, ops Operators, proxy *testnats.Proxy, trace *SocketTrace, slots ...uint32) {
 	t.Helper()
 	liveness, err := ops.JetStream("KV_"+topology.FanoutLivenessBucket).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", topology.FanoutLivenessBucket, err)
+	}
+	read := DirectLastGet(LivenessStream, LivenessSubject(store.LivenessKey(slots[0])))
+	rounds := testwait.Until(t, "three rounds of the survivor's liveness reads", func() ([]time.Time, bool) {
+		var at []time.Time
+		for _, e := range trace.Exchanges() {
+			if e.Subject == read {
+				at = append(at, e.WroteAt)
+			}
+		}
+		return at, len(at) >= 3
+	})
+	last := rounds[len(rounds)-1]
+	pace := last.Sub(rounds[len(rounds)-3]) / 2
+	burst := last.Add(ageOutAfterRead - topology.FanoutLivenessFixedSettings().Bucket.TTL)
+	for burst.Before(time.Now().Add(pace)) {
+		burst = burst.Add(pace)
 	}
 	values := make([][]byte, len(slots))
 	for i, slot := range slots {
@@ -97,11 +120,27 @@ func RenewTogether(t testing.TB, ops Operators, proxy *testnats.Proxy, slots ...
 		}
 		values[i] = entry.Value()
 	}
+	testwait.Pause(time.Until(burst))
 	for i, slot := range slots {
 		if _, err := liveness.Put(testnats.Context(t), store.LivenessKey(slot), values[i]); err != nil {
 			t.Fatalf("renew the liveness key %s: %v", store.LivenessKey(slot), err)
 		}
 	}
+}
+
+// ageOutAfterRead is how long after a survivor's liveness read RenewTogether has the renewed keys
+// age out: past the half round trip in which that read reaches the server, and short of the next
+// read by most of the read interval, room for the server's lag in removing an aged-out key.
+const ageOutAfterRead = 150 * time.Millisecond
+
+// DeleteLabels label fan-out's deletes of the messages at seqs, {"seq":<seq>,"no_erase":true}, as
+// partition's requests (DescribeTakeover).
+func DeleteLabels(partition string, seqs ...uint64) []Label {
+	labels := make([]Label, len(seqs))
+	for i, seq := range seqs {
+		labels[i] = Label{Fragment: fmt.Sprintf(`{"seq":%d,"no_erase"`, seq), Partition: partition}
+	}
+	return labels
 }
 
 // RequireGoneAtOneRead fails t unless exchanges, a surviving replica's trace of its storage
@@ -337,13 +376,41 @@ func LastRenewal(t testing.TB, ops Operators, slot uint32) time.Time {
 	return LastOn(t, ops.Leader(LivenessStream), LivenessStream, LivenessSubject(store.LivenessKey(slot))).Time
 }
 
+// Label names the partition of a request whose subject and payload name none: a request whose
+// subject or payload holds Fragment, such as a session subject or a delete's sequence, is
+// Partition's.
+type Label struct{ Fragment, Partition string }
+
+// partitionNamed finds the partition a fan-out request's subject or payload names: a key or fence
+// subject of the slot (owner.<p>, checkpoint.<p>, mailbox.fence.<p>, a liveness key), a state key
+// under the slot's token (nonce.<p>., context.<p>., authority.<p>.), or a durable of the partition
+// (-p<p>).
+var partitionNamed = regexp.MustCompile(`(?:\.owner\.|\.checkpoint\.|mailbox\.fence\.|envoy_fanout_liveness\.|envoy_fanout\.nonce\.|envoy_fanout\.context\.|envoy_fanout\.authority\.|-p)(\d+|router)\b`)
+
+// PartitionOf is the partition e is a request of, as its subject or payload names it or, where
+// neither does, as the first of labels whose fragment either holds says; "" for none: a read of a
+// stream's information, among others, names no partition.
+func PartitionOf(e Exchange, labels ...Label) string {
+	text := e.Subject + " " + string(e.Data)
+	if m := partitionNamed.FindStringSubmatch(text); m != nil {
+		return m[1]
+	}
+	for _, label := range labels {
+		if strings.Contains(text, label.Fragment) {
+			return label.Partition
+		}
+	}
+	return ""
+}
+
 // DescribeTakeover is window, a takeover's requests from the liveness read that found its key gone
-// to its first copy (TakeoverWindow), one line each: its API subject, when it was written and its
-// first answer read, from the first request's write, and whether it was written once the request
-// before it was answered (serial), while that one waited (overlapping), or after one that drew no
-// answer; then the count of requests, of serial ones, and the time from the first write to the
-// first copy's answer.
-func DescribeTakeover(window []Exchange) string {
+// to its first copy (TakeoverWindow), one line each: the partition it is a request of
+// (PartitionOf, - for none), its API subject, when it was written and its first answer read, from
+// the first request's write, and whether it was written once the request before it of the same
+// partition, or the request before it where it names none, was answered (serial), while that one
+// waited (overlapping), or after one that drew no answer; then the count of requests, of serial
+// ones, and the time from the first write to the first copy's answer.
+func DescribeTakeover(window []Exchange, labels ...Label) string {
 	if len(window) == 0 {
 		return "  (no request)\n"
 	}
@@ -351,13 +418,19 @@ func DescribeTakeover(window []Exchange) string {
 	ms := func(d time.Duration) string { return fmt.Sprintf("%8.1f ms", float64(d.Microseconds())/1000) }
 	var out strings.Builder
 	serial := 0
+	last := map[string]int{}
 	for i, e := range window {
+		partition := PartitionOf(e, labels...)
 		kind := "first"
-		if i > 0 {
-			switch before := window[i-1]; {
-			case len(before.Replies) == 0:
+		before, ok := last[partition]
+		if partition == "" {
+			before, ok = i-1, i > 0
+		}
+		if ok {
+			switch b := window[before]; {
+			case len(b.Replies) == 0:
 				kind = "after-unanswered"
-			case e.Wrote > before.Replies[0].Read:
+			case e.Wrote > b.Replies[0].Read:
 				kind = "serial"
 			default:
 				kind = "overlapping"
@@ -366,11 +439,14 @@ func DescribeTakeover(window []Exchange) string {
 				serial++
 			}
 		}
+		if partition != "" {
+			last[partition] = i
+		}
 		answer := "      no answer"
 		if len(e.Replies) > 0 {
 			answer = ms(e.Replies[0].ReadAt.Sub(origin))
 		}
-		fmt.Fprintf(&out, "  %3d %-16s start %s answer %s  %s %s\n", i, kind, ms(e.WroteAt.Sub(origin)), answer, strings.TrimPrefix(e.Subject, "$JS.API."), clip(e.Data))
+		fmt.Fprintf(&out, "  %3d %-6s %-16s start %s answer %s  %s %s\n", i, cmp.Or(partition, "-"), kind, ms(e.WroteAt.Sub(origin)), answer, strings.TrimPrefix(e.Subject, "$JS.API."), clip(e.Data))
 	}
 	total := "no answer"
 	if last, ok := window[len(window)-1].Last(); ok {
