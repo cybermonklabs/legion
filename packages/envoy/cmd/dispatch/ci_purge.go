@@ -27,7 +27,7 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>")
 		fmt.Fprintln(errOut, "Run it under a writer hold: outside one the operator's grant refuses the stream's message reads and its purge.")
 		fmt.Fprintln(errOut, "Do not replace the stream or change dispatch-ci while this command runs: its checks and purge are not atomic.")
-		fmt.Fprintln(errOut, "Possible pending ranges can include messages acknowledged out of order.")
+		fmt.Fprintln(errOut, "The one gap row it writes spans from the first pending CI message to the purge's last sequence, and can include messages acknowledged out of order.")
 		flags.PrintDefaults()
 	}
 	flags.SetOutput(errOut)
@@ -83,7 +83,7 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, gap := range plan.Ranges {
+	if gap := plan.Gap; gap != nil {
 		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
 			values ($1, $2, $3, $4, $5, $5)`,
 			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
@@ -96,10 +96,10 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		fmt.Fprintf(errOut, "ci-purge: commit gaps: %v\n", err)
 		return 1
 	}
-	if len(plan.Ranges) == 0 {
+	if plan.Gap == nil {
 		fmt.Fprintln(out, "ci-purge: no pending CI messages found in the inspected range")
 	} else {
-		fmt.Fprintf(out, "ci-purge: committed %d possible pending ranges; some messages may already be acknowledged out of order\n", len(plan.Ranges))
+		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", plan.Gap.First, plan.Gap.Last)
 	}
 	if err = operator.CheckCIPurgePlan(ctx, plan); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: gap rows retained; %v\n", err)

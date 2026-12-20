@@ -93,40 +93,43 @@ func (o *CIPurgeOperator) failed(err error) error {
 	return err
 }
 
-// CIPurgeRange is a contiguous range of messages that may still be pending, and its oldest time.
-type CIPurgeRange struct {
+// CIPurgeGap is the span a purge may remove unread: from the first CI message above dispatch-ci's
+// acknowledgement floor to the last sequence the purge removes, with that first message's publish
+// time.
+type CIPurgeGap struct {
 	First, Last uint64
 	From        time.Time
 }
 
-// CIPurgePlan bounds the purge to the last sequence read before the consumer was inspected.
+// CIPurgePlan bounds the purge to the last sequence read before the consumer was inspected. At is
+// the server's time at that read; Gap is nil when no CI message above the floor lies below Cutoff.
 type CIPurgePlan struct {
 	Epoch           int64
 	Cutoff          uint64 // exclusive
 	At              time.Time
 	ConsumerCreated time.Time
 	Filters         []string
-	Ranges          []CIPurgeRange
+	Gap             *CIPurgeGap
 }
 
-// InspectCIPurge reads the real durable's filters and conservatively includes every stored matching
-// message above its acknowledgement floor. NATS does not expose out-of-order acknowledgement IDs.
-// A sequence cutoff of zero asks for all messages present at the initial stream reading.
+// InspectCIPurge reads the stream and dispatch-ci, and plans one gap from the first stored message
+// under dispatch-ci's filters above its acknowledgement floor to the purge's last sequence. Every
+// such message counts as possibly unread, since NATS reports no ids of messages acknowledged out of
+// order. It sends one stored-message get per filter, whatever the backlog. A cutoff of zero asks
+// for every message present at the stream's read.
 func (o *CIPurgeOperator) InspectCIPurge(ctx context.Context, cutoff uint64) (CIPurgePlan, error) {
-	readCtx, cancel := o.request(ctx)
-	info, err := o.js.StreamInfo(Stream, nats.Context(readCtx))
-	cancel()
+	stream, err := o.streamInfo(ctx)
 	if err != nil {
-		return CIPurgePlan{}, fmt.Errorf("read stream: %w", o.failed(err))
+		return CIPurgePlan{}, err
 	}
-	if info.State.LastSeq == math.MaxUint64 {
+	if stream.LastSeq == math.MaxUint64 {
 		return CIPurgePlan{}, errors.New("stream sequence cannot be bounded")
 	}
-	bound := info.State.LastSeq + 1
+	bound := stream.LastSeq + 1
 	if cutoff == 0 || cutoff > bound {
 		cutoff = bound
 	}
-	readCtx, cancel = o.request(ctx)
+	readCtx, cancel := o.request(ctx)
 	consumer, err := o.js.ConsumerInfo(Stream, DispatchCIDurable, nats.Context(readCtx))
 	cancel()
 	if err != nil {
@@ -139,44 +142,67 @@ func (o *CIPurgeOperator) InspectCIPurge(ctx context.Context, cutoff uint64) (CI
 	if len(filters) == 0 {
 		return CIPurgePlan{}, errors.New("dispatch-ci has no subject filters")
 	}
-	plan := CIPurgePlan{Epoch: StreamEpoch(info.Created), Cutoff: cutoff, At: time.Now().UTC(), ConsumerCreated: consumer.Created, Filters: filters}
+	plan := CIPurgePlan{Epoch: stream.Epoch, Cutoff: cutoff, At: stream.Now, ConsumerCreated: consumer.Created, Filters: filters}
 	if consumer.NumPending == 0 && consumer.NumAckPending == 0 {
 		return plan, nil
 	}
-	messages := make(map[uint64]time.Time)
+	var first ciPurgeMessage
 	for _, filter := range filters {
-		for seq := consumer.AckFloor.Stream + 1; seq < cutoff; {
-			message, found, err := o.nextCIPurgeMessage(ctx, filter, seq)
-			if err != nil {
-				return CIPurgePlan{}, err
-			}
-			if !found || message.Seq >= cutoff {
-				break
-			}
-			if message.Seq < seq || message.Time.IsZero() {
-				return CIPurgePlan{}, errors.New("invalid stream message response")
-			}
-			messages[message.Seq] = message.Time
-			seq = message.Seq + 1
+		message, found, err := o.nextCIPurgeMessage(ctx, filter, consumer.AckFloor.Stream+1)
+		if err != nil {
+			return CIPurgePlan{}, err
+		}
+		if !found || message.Seq >= cutoff {
+			continue
+		}
+		if message.Seq <= consumer.AckFloor.Stream || message.Time.IsZero() {
+			return CIPurgePlan{}, errors.New("invalid stream message response")
+		}
+		if first.Seq == 0 || message.Seq < first.Seq {
+			first = message
 		}
 	}
-	seqs := make([]uint64, 0, len(messages))
-	for seq := range messages {
-		seqs = append(seqs, seq)
-	}
-	slices.Sort(seqs)
-	for _, seq := range seqs {
-		n := len(plan.Ranges)
-		if n > 0 && plan.Ranges[n-1].Last+1 == seq {
-			plan.Ranges[n-1].Last = seq
-			if messages[seq].Before(plan.Ranges[n-1].From) {
-				plan.Ranges[n-1].From = messages[seq]
-			}
-		} else {
-			plan.Ranges = append(plan.Ranges, CIPurgeRange{First: seq, Last: seq, From: messages[seq]})
-		}
+	if first.Seq != 0 {
+		plan.Gap = &CIPurgeGap{First: first.Seq, Last: cutoff - 1, From: first.Time}
 	}
 	return plan, nil
+}
+
+// ciPurgeStream is what InspectCIPurge reads of the stream: its epoch, last sequence and the
+// server's time.
+type ciPurgeStream struct {
+	Epoch   int64
+	LastSeq uint64
+	Now     time.Time
+}
+
+// streamInfo reads the stream's STREAM.INFO, whose `ts` is the server's time, so the gap's times
+// come from the clock the intake's gap watch reads, not this machine's.
+func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error) {
+	readCtx, cancel := o.request(ctx)
+	defer cancel()
+	reply, err := o.conn.RequestWithContext(readCtx, "$JS.API.STREAM.INFO."+Stream, nil)
+	if err != nil {
+		return ciPurgeStream{}, fmt.Errorf("read stream: %w", o.failed(err))
+	}
+	var response struct {
+		Created time.Time `json:"created"`
+		Now     time.Time `json:"ts"`
+		State   struct {
+			LastSeq uint64 `json:"last_seq"`
+		} `json:"state"`
+		Error *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return ciPurgeStream{}, fmt.Errorf("read stream: %w", err)
+	}
+	if response.Error != nil {
+		return ciPurgeStream{}, fmt.Errorf("read stream: %w", response.Error)
+	}
+	if response.Now.IsZero() {
+		return ciPurgeStream{}, errors.New("read stream: the server's answer carries no time")
+	}
+	return ciPurgeStream{Epoch: StreamEpoch(response.Created), LastSeq: response.State.LastSeq, Now: response.Now.UTC()}, nil
 }
 
 type ciPurgeMessage struct {

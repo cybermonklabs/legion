@@ -19,10 +19,11 @@ prefix, `_INBOX_envoy._operator`. The auth service answers with `natsgrant.Opera
 phase. Only `held` holds the stream's stored-message get and its purge: outside a hold the command
 fails with the server's permissions violation on the get, before it writes a gap row or purges.
 Dispatch's own user holds neither the purge nor the delete of `dispatch-ci`. A hub without the auth
-service admits no such token. The command records possible pending `dispatch-ci` ranges in
-Dispatch's database before purging. It needs `DATABASE_URL` and the hub's NATS URLs. It may record
-a gap for a message acknowledged out of order, since NATS does not report those message
-identities. Do not replace the stream or change the `dispatch-ci` consumer while the command runs:
+service admits no such token. Before purging, the command records one gap row in Dispatch's
+database, from the first `dispatch-ci` message above its acknowledgement floor to the purge's last
+sequence. It needs `DATABASE_URL` and the hub's NATS URLs. That span may hold messages already
+acknowledged out of order, since NATS does not report those message identities. Do not replace
+the stream or change the `dispatch-ci` consumer while the command runs:
 its identity recheck and purge are not atomic. It is the only purge that writes gap rows; the one
 other documented purge of the stream, `legacy-subjects-purge.sh`
 (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its

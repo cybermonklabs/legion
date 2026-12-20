@@ -163,8 +163,8 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if plan.Cutoff != 2 || len(plan.Ranges) != 1 || plan.Ranges[0].First != 1 || plan.Ranges[0].Last != 1 {
-				t.Fatalf("plan = %+v; want cutoff 2 and gap 1..1", plan)
+			if plan.Cutoff != 2 || plan.Gap == nil || plan.Gap.First != 1 || plan.Gap.Last != 1 || plan.At.IsZero() {
+				t.Fatalf("plan = %+v; want cutoff 2, gap 1..1 and the server's time", plan)
 			}
 			if _, err := js.Publish(subject, []byte("after")); err != nil {
 				t.Fatal(err)
@@ -180,7 +180,10 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 	}
 }
 
-func TestCIPurgeRecordsOnlyMatchingRanges(t *testing.T) {
+// One row covers the span from the first pending CI message to the purge's last sequence, other
+// subjects within it included, so the work and the row count do not grow with the backlog.
+// Mutant: a row per contiguous run of CI messages (two rows; fails).
+func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	db := storetest.Open(t)
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
@@ -195,7 +198,7 @@ func TestCIPurgeRecordsOnlyMatchingRanges(t *testing.T) {
 	if _, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "dispatch-ci", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "notifications.github.*.*.ci.check_run.>"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, subject := range []string{"notifications.github.o.r.ci.check_run.completed", "notifications.github.o.r.pr.updated", "notifications.github.o.r.ci.check_run.completed"} {
+	for _, subject := range []string{"notifications.github.o.r.pr.updated", "notifications.github.o.r.ci.check_run.completed", "notifications.github.o.r.pr.updated", "notifications.github.o.r.ci.check_run.completed", "notifications.github.o.r.pr.updated"} {
 		if _, err := js.Publish(subject, []byte("event")); err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +224,7 @@ func TestCIPurgeRecordsOnlyMatchingRanges(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0] != [2]int64{1, 1} || got[1] != [2]int64{3, 3} {
-		t.Fatalf("ranges %v, want [[1 1] [3 3]]", got)
+	if len(got) != 1 || got[0] != [2]int64{2, 5} {
+		t.Fatalf("ranges %v, want [[2 5]]", got)
 	}
 }
