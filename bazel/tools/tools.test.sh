@@ -174,8 +174,10 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    # The command as two words, which tmux runs itself rather than through the default shell: a
+    # host's /bin/sh that does not exec its last command left the pane naming `sh` for good.
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control sleep 30 || fail "tmux could not start a detached session"
+    # The pane names the program once tmux has started it, so for a moment it may name none yet.
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break
