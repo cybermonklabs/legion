@@ -292,8 +292,8 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 	}
 }
 
-// Only a target the verdict shows failing goes into the file. A test that never ran (CI's bazel
-// test stops a leg's other tests at a build failure) or a pass whose evidence is incomplete failed
+// Only a target the verdict shows failing goes into the file. A test that never ran (a run cut or
+// crashed before it) or a pass whose evidence is incomplete failed
 // nothing the file can show, so a member whose change reaches it caused nothing there: kept, it
 // would name that member alone beside the one that broke the build. The file leaves it out and is
 // not complete.
@@ -304,7 +304,7 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 		name, b  string
 		complete bool
 	}{
-		{"b never ran: the build failure of a stopped the leg", `{"label":"//b:b_test","outcome":"INCOMPLETE","complete":false,"reasons":["no result: the command stopped"],"status":""}`, false},
+		{"b never ran: the run was cut before it", `{"label":"//b:b_test","outcome":"INCOMPLETE","complete":false,"reasons":["no result: the command stopped"],"status":""}`, false},
 		{"b passed with incomplete evidence", `{"label":"//b:b_test","outcome":"PASS","complete":false,"reasons":["an attempt has no result"],"status":"PASSED"}`, false},
 		{"b has the status REMOTE_FAILURE, but the verdict does not show it failing", `{"label":"//b:b_test","outcome":"INCOMPLETE","complete":false,"reasons":["no confirmed check verdict"],"status":"REMOTE_FAILURE"}`, false},
 		{"control: b passed", passed, true},
