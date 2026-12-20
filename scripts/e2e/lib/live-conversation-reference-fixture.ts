@@ -1,6 +1,6 @@
-// `main`'s drawing of the same sessions read back from the reports `main`'s view recorded
-// (`MainReference`), for live-conversation-sender-check.test.ts to judge the head's view against: a
-// recorded reference run's reports, and those of a `checkPhase` run on `main`'s view.
+// `main`'s drawing read back from `main`'s view's reports as `main-view.json` holds them
+// (`MainReference`), of sessions other than those the head's view of a test draws: a recording of
+// `main`'s view, and the reports of a `checkPhase` run on `main`'s view of the test's own rows.
 import type { Check, Result } from "./live-conversation-check";
 import {
   type DrawnRow,
@@ -133,12 +133,12 @@ function recordedPages(value: unknown): RecordedPage | undefined {
 }
 
 /**
- * `main`'s own drawing of the same sessions, read from the reports `main`'s view recorded of a
- * phase (`cases`). The head's view takes each recorded case in the order its own cases come, by
- * phase, kind and operation, never by a row's id.
+ * `main`'s drawing, read from the reports `main`'s view recorded of a phase (`cases`) of sessions
+ * other than those the head's view draws. The head's view takes each recorded case in the order
+ * its own cases come, by phase, kind and operation, never by a row's id.
  */
 export class MainReference {
-  /** The reports' frames are another run's, whose ids differ from this run's. */
+  /** The reports' frames are other sessions', whose ids differ from those the head's view draws. */
   readonly sameFrames = false;
   private readonly cases = new Map<string, Fields[]>();
   private readonly taken = new Map<string, number>();

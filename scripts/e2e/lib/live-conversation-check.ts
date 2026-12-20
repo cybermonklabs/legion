@@ -1487,11 +1487,12 @@ const exitCodes: Record<Verdict, number> = {
 };
 
 /** A control of a step (`--control`): its patch, and the verdict and the failure of one case
- *  (`<phase> / <kind>`) a run of the patched web must end with. */
+ *  (`<phase> / <kind>`) a run of the patched web must end with: a control's patch draws otherwise
+ *  than `main`, so no other verdict is a control's. */
 export type Control = {
   name: string;
   patch: string;
-  verdict: Verdict;
+  verdict: "drawn otherwise than main";
   case: string;
   failure: string;
 };
@@ -1508,18 +1509,17 @@ export const OLD_CLIENTS_CONTROLS = join(
 export async function readControl(path: string, name: string): Promise<Control> {
   const table = fields(JSON.parse(await readFile(path, "utf8")));
   const { patch, verdict, case: named, failure } = fields(table[name]);
-  if (
-    typeof patch !== "string" ||
-    typeof verdict !== "string" ||
-    !(verdict in exitCodes) ||
-    typeof named !== "string" ||
-    typeof failure !== "string"
-  ) {
+  if (typeof patch !== "string" || typeof named !== "string" || typeof failure !== "string") {
     throw new Error(
       `--control names one of ${Object.keys(table).join(", ")}, the controls ${path} holds`
     );
   }
-  return { name, patch, verdict: verdict as Verdict, case: named, failure };
+  if (verdict !== "drawn otherwise than main") {
+    throw new Error(
+      `${path} gives ${name} the verdict ${JSON.stringify(verdict)}, where a control's is "drawn otherwise than main"`
+    );
+  }
+  return { name, patch, verdict, case: named, failure };
 }
 
 /**

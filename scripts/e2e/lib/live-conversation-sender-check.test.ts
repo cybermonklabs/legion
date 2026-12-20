@@ -3007,6 +3007,55 @@ test("Beside main's view, each row of the page is drawn from the frame main's ro
   expect(swapped).toEqual(both(other(2, second, first), other(3, first, second)));
 }, 90_000);
 
+test("Beside main's view, a reply of an earlier phase, whose frame the live capture no longer holds, is paired by the frame id its row is drawn under, so a head that moves an untaken reply above it fails", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const dated = claudeEvent("model-facing attachment (date)", date, 1);
+  const said = (id: string): Fields => {
+    const sent = frame(id, `The session's reply ${id}.`);
+    return { ...sent, message: { ...fields(sent.message), role: "assistant" } };
+  };
+  const dateFrame = eventFrame("e:a1", date, "Today's date is 2026-12-20.");
+  const dateRow = eventDrawn("e:a1", date, "Today's date is 2026-12-20.");
+  // An earlier phase drew a:r1 and a:r2, whose frames the capture dropped at that phase's end;
+  // this phase's reply a:q, which no case takes, is the live capture's one reply.
+  const [r1, r2, q] = ["a:r1", "a:r2", "a:q"].map(reply);
+  const drawn = [dateRow, r1, r2, q];
+  const live = [dateFrame, said("a:q")];
+  const replayed = [dateFrame, said("a:r1"), said("a:r2"), said("a:q")];
+  const judged = async (headLive: Row[]) => {
+    const view = snapshotView([
+      { opening: { rows: headLive, frames: live.map((frame) => ({ frame, mode: "frame" })) } },
+      { opening: { rows: drawn, frames: replayed.map((frame) => ({ frame, mode: "replay" })) } },
+    ]);
+    const main = drawnTwice(drawn, live, replayed);
+    main.olderDispatch = true;
+    main.recordsReference = true;
+    view.beside = main;
+    const reports = await checkPhase({
+      baseline: true,
+      cases: [dated],
+      journal: new Journal(file),
+      mode: "frame",
+      phase: "Claude Code native inputs",
+      scope: (taken) => taken,
+      view,
+    });
+    return reports.find(({ kind }) => kind === PAGE_ROWS)?.failures;
+  };
+  const [same, moved] = await Promise.all([judged(drawn), judged([dateRow, r1, q, r2])]);
+  expect(same).toEqual([]);
+  expect(moved).toEqual([
+    expect.stringMatching(
+      /^live: row 3 of the page, a:q ".*", is drawn from another frame than main's, beside main's a:r2 /
+    ),
+    expect.stringMatching(
+      /^live: row 4 of the page, a:r2 ".*", is drawn from another frame than main's, beside main's a:q /
+    ),
+  ]);
+}, 90_000);
+
 test("Against main's drawing, a row the head's web restyles on purpose, an old plugin's Envoy card, keeps its place on the page and is judged by its case's event check alone", async () => {
   const words = "Reply CONVERSATION-PI-ENVOY-ACK. Do not call tools.";
   const source = "Envoy message from conversation-driver";
@@ -3578,6 +3627,18 @@ test("A control run passes, exit 3, only where it is drawn otherwise than main w
   expect(existsSync(join(import.meta.dir, "..", "testdata", goal.patch))).toBe(true);
   await expect(readControl(OLD_CLIENTS_CONTROLS, "no-such-control")).rejects.toThrow(
     "--control names one of old-clients-step1-drops-envoy-notice, old-clients-step1-goal-mode-twice"
+  );
+  // A table that gives a control another verdict, as one that would let an invalid run pass on its
+  // failure line, is refused.
+  const loose = join(temporary(), "controls.json");
+  writeFileSync(
+    loose,
+    JSON.stringify({
+      loose: { ...control, name: undefined, verdict: "invalid proof" },
+    })
+  );
+  await expect(readControl(loose, "loose")).rejects.toThrow(
+    `${loose} gives loose the verdict "invalid proof", where a control's is "drawn otherwise than main"`
   );
   const [phase, kind] = control.case.split(" / ");
   const card = (failures: string[]): Report => ({

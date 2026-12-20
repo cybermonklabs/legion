@@ -333,9 +333,12 @@ export type RecordedPage = { beforeReload: PageRecord; afterReload?: PageRecord 
  * no Send's is paired with `main`'s of the same order, in its style, under its source heading and
  * in its words, and each Send row with `main`'s Send row of the same order, in its words. Words
  * compare as a case's row's do (`otherWords`), a model's whose frames differ not at all. Where
- * both views draw the same sessions' frames (`sameFrames`), each row whose frame both
- * observations hold is drawn from the frame `main`'s row is; elsewhere each pair's frames stand in
- * the order `main`'s do, by each row's own frame time, as a case's rows' frames do
+ * both views draw the same sessions' frames (`sameFrames`), each row that is no Send's is drawn
+ * from the frame `main`'s row is, by the id the page draws it under, which is that frame's id
+ * whether or not the observation holds the frame, so a row of an earlier phase, whose frame the
+ * capture no longer holds, is compared too; a Send row, whose id can be the view's own key, is
+ * compared so where both observations hold its frame. Elsewhere each pair's frames stand in the
+ * order `main`'s do, by each row's own frame time, as a case's rows' frames do
  * (`frameOrderChanges`). Each row drawn otherwise, more or fewer, is named by its id and first
  * words.
  */
@@ -389,8 +392,7 @@ function pagePairProblems(
         : []),
       // A row's frame is the one its id names.
       ...(sameFrames &&
-      head.words.frame !== undefined &&
-      theirs.words.frame !== undefined &&
+      (styled || (head.words.frame !== undefined && theirs.words.frame !== undefined)) &&
       head.id !== theirs.id
         ? ["from another frame than main's"]
         : reordered.has(at)
