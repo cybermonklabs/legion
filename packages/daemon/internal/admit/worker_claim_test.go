@@ -15,12 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -498,7 +498,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 				}
 			}
 			a := newAdmission(t, 1, nil)
-			if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				ctx = a.OpenFact(ctx)
 				issues, _, facts, err := a.reread(ctx, tx)
 				if err != nil {
@@ -682,7 +682,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
 	}
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -766,7 +766,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
 	}
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -818,7 +818,7 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		t.Fatalf("seeded held starts = %+v, want two", got)
 	}
 	a := newAdmission(t, 1, nil)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {
@@ -880,7 +880,7 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 		t.Fatalf("tester starts before the repair = %+v, want only b's %+v", got, want)
 	}
 	a := newAdmission(t, 1, nil)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {

@@ -19,9 +19,9 @@ import (
 
 // taskRecordsAt keeps the round tests' report snapshots, but obtains every run identity from a
 // real insert. Their phase-row entries describe the run to seed, not a second worker resolver. Its
-// transaction stands in for a fact's, so it is on a connection counted in facts (testpg.ForProject,
-// pg.ClassFacts): a start the tests drive settles through the workflow core's runner, which takes
-// the fact lock on it.
+// transaction stands in for a fact's, on a connection counted in facts (testpg.ForProject,
+// pg.ClassFacts), and takes no barrier: no round test applies a workflow core event in it, and the
+// core refuses one in a transaction the runner did not open (treelock.ErrNoHeld).
 func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) taskRecords {
 	t.Helper()
 	rows = slices.Clone(rows)

@@ -19,12 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -359,7 +359,7 @@ func (r *retroRig) expireLinger(t *testing.T) {
 // is written beside these and is no part of what the retro's end reads.
 func (r *retroRig) readmits(t *testing.T, key string) {
 	t.Helper()
-	if err := store.Transact(r.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(t.Context()), testpg.ForProject(r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.engine.store.Issue(ctx, tx, key)
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %v", key, err)
