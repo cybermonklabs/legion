@@ -525,7 +525,9 @@ describe("OpenAI's cyber_policy refusal", () => {
 
     pane.runner.turnSettled(
       pane.finalized({
-        messages: [{ role: "assistant", ...routeOf(NEON), stopReason: "error", errorMessage: text }],
+        messages: [
+          { role: "assistant", ...routeOf(NEON), stopReason: "error", errorMessage: text },
+        ],
       }),
       pane.ctx
     );
