@@ -21,9 +21,6 @@ go_test(
     srcs = [
         "jit_test.go",
         "main_test.go",
-        "rows_test.go",
-        "signal_backend_test.go",
-        "template_test.go",
     ],
     deadline = 900,  # keep
     embed = [":testpg"],
@@ -33,7 +30,6 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

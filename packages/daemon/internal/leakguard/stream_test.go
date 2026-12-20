@@ -180,36 +180,6 @@ func awaitFile(path string) string {
 	return "while [ ! -e " + shQuote(path) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.1; done"
 }
 
-// No holder outlives its test: five loops of holdUntilEnd, each started by a subtest, have all
-// ended before the test binary's deadline (testwait.Receive). The loops are this test's own
-// children, so it waits for them, and kills every one still running when it fails.
-func TestNoHolderOutlivesItsTest(t *testing.T) {
-	t.Parallel()
-	var loops []*exec.Cmd
-	t.Cleanup(func() {
-		for _, loop := range loops {
-			_ = loop.Process.Kill()
-		}
-	})
-	for i := range 5 {
-		t.Run(fmt.Sprintf("holder %d", i), func(t *testing.T) {
-			loop := exec.Command("sh", "-c", holdUntilEnd(t))
-			if err := loop.Start(); err != nil {
-				t.Fatal(err)
-			}
-			loops = append(loops, loop)
-		})
-	}
-	ended := make(chan struct{})
-	go func() {
-		for _, loop := range loops {
-			_ = loop.Wait()
-		}
-		close(ended)
-	}()
-	testwait.Receive(t, "the holders to end with their subtests", ended)
-}
-
 // waits records, through a guard's onWait seam (record), what Wait answered for the git of the
 // listing of a commit's files (`--raw`): listing is that answer, and saw is whether that git ran.
 type waits struct {

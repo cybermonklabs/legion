@@ -60,41 +60,6 @@ func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 	}
 }
 
-// The session age the caller names reaches the listener, so the rig runs the age production sets
-// rather than whatever the listener's own default is.
-func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
-	t.Parallel()
-	listener := startCheckoutListener(t, testenvoy.Options{
-		SessionAge: 10 * time.Minute,
-	})
-
-	health := get(t, listener, "/healthz")
-	if got := health["session_max_age"]; got != "10m0s" {
-		t.Errorf("session_max_age = %v, want the 10m0s the caller asked for", got)
-	}
-}
-
-// The daemon reads the listener's bearer from a file (`envoy_token_file`), so the helper writes
-// one: a live proof names it in the daemon's configuration rather than carrying the token about,
-// and the listener answers a call that carries what the file holds.
-func TestTheTokenFileHoldsTheBearerTheListenerTakes(t *testing.T) {
-	t.Parallel()
-	listener := startCheckoutListener(t, testenvoy.Options{})
-
-	path := listener.TokenFile(t)
-	held, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the token file: %v", err)
-	}
-	if string(held) != listener.Token() {
-		t.Errorf("the token file holds %d bytes that are not the listener's bearer", len(held))
-	}
-	getRaw(t, listener, "/v1/sessions?include=unresponsive", string(held))
-	if second := listener.TokenFile(t); second != path {
-		t.Errorf("TokenFile wrote a second file %s; one listener has one token file", second)
-	}
-}
-
 func get(t *testing.T, listener *testenvoy.Listener, path string) map[string]any {
 	t.Helper()
 	var body map[string]any

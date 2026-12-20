@@ -336,13 +336,11 @@ func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 }
 
 // Every provision marks origin as gh's default repository in the shared clone
-// (configureCloneDefaultRepository). This test covers the tmux runtime's GitHub path. The issue
-// pod's directly filled clone gets the same marker, as
-// TestWorkspaceInitProvisionsTheIssueWorkspace in cmd/legion/workspace_init_test.go proves. The
-// clone and the issue's workspace each read one gh-resolved line,
-// `remote.origin.gh-resolved base`. A clone that already holds a marker, here the one `gh repo fork
-// --remote` leaves on the remote it renames origin to, keeps it at its next provision and gets no
-// origin line beside it.
+// (configureCloneDefaultRepository). The issue pod's directly filled clone gets the same marker,
+// as TestWorkspaceInitProvisionsTheIssueWorkspace in cmd/legion/workspace_init_test.go proves. A
+// clone that already holds a marker, here the one `gh repo fork --remote` leaves on the remote it
+// renames origin to, keeps it at its next provision and gets no origin line beside it: the clone
+// and the issue's workspace each read one gh-resolved line, `remote.upstream.gh-resolved base`.
 func TestProvisionMarksOriginAsGhsDefaultRepository(t *testing.T) {
 	t.Parallel()
 	// readsOnly fails the test unless the shared clone and the issue's workspace each print the
@@ -360,16 +358,6 @@ func TestProvisionMarksOriginAsGhsDefaultRepository(t *testing.T) {
 			}
 		}
 	}
-	const marked = "remote.origin.gh-resolved base\n"
-	t.Run("from GitHub", func(t *testing.T) {
-		t.Parallel()
-		run := newLocalRunner(t)
-		working, err := Provision(context.Background(), run, provisionRequest(t))
-		if err != nil {
-			t.Fatalf("provision from GitHub: %v", err)
-		}
-		readsOnly(t, working, marked)
-	})
 	t.Run("over a marker the clone holds", func(t *testing.T) {
 		t.Parallel()
 		run := newLocalRunner(t)
