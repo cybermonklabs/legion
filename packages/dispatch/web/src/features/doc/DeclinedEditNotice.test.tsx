@@ -13,8 +13,9 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
-import { DeclinedEditNotice, declinedEditWords } from "./DeclinedEditNotice";
+import { DeclinedEditNotice } from "./DeclinedEditNotice";
 import { clearDeclinedEdit, type DeclinedNotice, noteDeclinedEdit } from "./declined-edit";
+import { declinedEditWords } from "./declined-edit-words";
 import type { EditDeclined } from "./editor";
 
 /** The callbacks a document view hands its editor, and the teardown that clears its notice. */

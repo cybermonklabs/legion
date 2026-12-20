@@ -10,7 +10,7 @@
  *  process's room and store read at its own port, and a schema change the store announces to both */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { declinedEditWords } from "../web/src/features/doc/DeclinedEditNotice";
+import { declinedEditWords } from "../web/src/features/doc/declined-edit-words";
 import { baseUrl, createIssue, createProject, editArtifact } from "./api";
 import {
   builtSchemaVersion,

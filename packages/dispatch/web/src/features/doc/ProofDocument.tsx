@@ -1259,6 +1259,24 @@ export function ProofDocument({
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
+          // A refused update and a backstop trip each stop the editor taking edits at once, since
+          // each edit typed from now on would follow the refused or kept one, and keep it read-only
+          // through an access refresh while the pending store settles `outcome`. The connection
+          // then goes, and `settled` decides what follows.
+          const stopUntil = <T,>(outcome: Promise<T>, settled: (value: T) => void): void => {
+            if (!mounted || document !== connection) {
+              return;
+            }
+            refusedConnectionRef.current = connection;
+            construction?.setAccess("read");
+            void outcome.then((value) => {
+              if (!mounted || document !== connection) {
+                return;
+              }
+              teardown();
+              settled(value);
+            });
+          };
           const connection = connect(artifact.id, {
             deleteCount,
             blockSchema: compiledBlockSchema,
@@ -1276,19 +1294,8 @@ export function ProofDocument({
             // none of them. A read that finds the document deleted or gone shows the rows the
             // browser kept of it (`admit`).
             onDeletedSinceOpened: () => readAfterRefusal(sync),
-            onUpdateRefused: (outcome) => {
-              if (!mounted || document !== connection) {
-                return;
-              }
-              refusedConnectionRef.current = connection;
-              // Each edit typed from now on would follow the refused one, so the editor takes
-              // none while the pending store keeps apart what the server refused.
-              construction?.setAccess("read");
-              void outcome.then(({ changed, dropped, kept, keptInTab }) => {
-                if (!mounted || document !== connection) {
-                  return;
-                }
-                teardown();
+            onUpdateRefused: (outcome) =>
+              stopUntil(outcome, ({ changed, dropped, kept, keptInTab }) => {
                 if (dropped > 0) {
                   setRefusedEdits({ dropped, kept, keptInTab });
                 }
@@ -1307,8 +1314,7 @@ export function ProofDocument({
                   "the server keeps refusing this page's edits; reload the page to try again"
                 );
                 updateRefusals += 1;
-              });
-            },
+              }),
             // The outcome settles once the trip's parking is done, after the provider's handling
             // of the room's frame has ended. A trip that parked edits is settled as a refused
             // update that changed the store: a fresh read admits a new connection with no back-off,
@@ -1317,16 +1323,8 @@ export function ProofDocument({
             // carries, which the next load makes again, so the page backs off as from a refusal
             // that changed nothing, and stops. The notice follows the teardown, which clears this
             // view's last one.
-            onBackstopTripped: (outcome) => {
-              if (!mounted || document !== connection) {
-                return;
-              }
-              construction?.setAccess("read");
-              void outcome.then(({ parked }) => {
-                if (!mounted || document !== connection) {
-                  return;
-                }
-                teardown();
+            onBackstopTripped: (outcome) =>
+              stopUntil(outcome, ({ parked }) => {
                 if (parked > 0) {
                   noteDeclinedEdit(declineOwner, { kind: "unsent" });
                   setConnection("connecting");
@@ -1338,8 +1336,7 @@ export function ProofDocument({
                   "this page keeps making a write that would delete content this version of Dispatch cannot create; reload the page to try again"
                 );
                 emptyTrips += 1;
-              });
-            },
+              }),
             onStatus: (status) => {
               if (mounted && currentSync === sync && !failed) {
                 setConnection(status);
