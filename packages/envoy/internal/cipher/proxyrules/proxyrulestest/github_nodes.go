@@ -119,9 +119,10 @@ func (g *GitHubStand) shows(scope githubScope, full string) bool {
 // answerRepositoryByID is GitHub's GET /repositories/{id}: the repository the id names, by its
 // full_name and owner, to a live token that sees it (shows), 404 to one that does not and for an
 // id no repository has, as GitHub shows a token nothing it cannot reach, and 401 to a credential
-// the stand never minted, gave back or let expire.
+// GitHub does not know (readerScope): one the stand never minted nor names as a personal token, gave
+// back or let expire.
 func (g *GitHubStand) answerRepositoryByID(w http.ResponseWriter, seen Request, route githubRoute) {
-	scope, live := g.liveScope(githubCredential(seen))
+	scope, live := g.readerScope(githubCredential(seen))
 	if !live {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
@@ -208,12 +209,12 @@ func graphQLNode(document string, variables any) (string, int64, bool) {
 // request or issue a create made, numbered and linked under the repository, or the comment an
 // addComment made on the pull request or issue the id names (addCommentByGraphQL) - and for any
 // other token GitHub's own answer to a node it does not show that token, 200 with no data and a
-// NOT_FOUND error naming the id. A credential the stand never minted, gave back or let expire is
+// NOT_FOUND error naming the id. A credential GitHub does not know (readerScope) is
 // answered 401, a body that is no GraphQL request 400, and a document calling none of the five
 // fields 200 with an error naming them. Permissions are not read: the route is about which
 // installation a request reaches, which the scope's account decides.
 func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *GitHubCall) {
-	scope, live := g.liveScope(githubCredential(seen))
+	scope, live := g.readerScope(githubCredential(seen))
 	if !live {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
@@ -261,9 +262,10 @@ func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *G
 }
 
 // answerRateLimit is GitHub's GET /rate_limit, a route that names no repository: the core budget
-// to any live token, and 401 to a credential the stand never minted, gave back or let expire.
+// to any token GitHub knows (readerScope), and 401 to a credential the stand never minted nor names
+// as a personal token, gave back or let expire.
 func (g *GitHubStand) answerRateLimit(w http.ResponseWriter, seen Request) {
-	if _, live := g.liveScope(githubCredential(seen)); !live {
+	if _, live := g.readerScope(githubCredential(seen)); !live {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 		return

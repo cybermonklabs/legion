@@ -80,6 +80,15 @@ type GitHubOptions struct {
 	// the stand minted reads by id and on /graphql, whatever installation it is of, as GitHub
 	// shows a public repository to every credential.
 	PublicRepositories []string
+	// PersonalTokens are tokens GitHub knows that no installation of the App minted - the personal
+	// access token a stored GitHub secret holds - by value, each with the full names, OWNER/REPO,
+	// of the repositories it reads. Such a token never expires here and holds contents and metadata
+	// at read on those repositories alone (readerScope): the routes that read a repository by name
+	// or id, POST /graphql and GET /rate_limit take it as GitHub does, and the routes only an
+	// installation token reaches (GET /installation/repositories, DELETE /installation/token)
+	// refuse it 401 as a credential no installation minted. A call made with one is recorded with
+	// no installation and as minted by nobody.
+	PersonalTokens map[string][]string
 }
 
 // GitHubCall is one request the stand answered, as a check reads it back: which host and route,
@@ -198,7 +207,8 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
 // read a caller makes with such a token, which answers only for a token this stand-in minted
-// whose scope holds that repository; GET /repos/{owner}/{repo}/commits, the same read; each of
+// whose scope holds that repository, or a personal token that reads it (PersonalTokens); GET
+// /repos/{owner}/{repo}/commits, the same read; each of
 // those two reads answers with an ETag, and 304 to a request whose If-None-Match names an ETag it
 // gave that request's own token (conditional); DELETE /installation/token, the revoke the minter
 // makes of a token it minted and will not release; and the three routes a check reads what a
@@ -239,19 +249,30 @@ type GitHubStand struct {
 // githubScope is what one minted token reaches and holds: the account it was minted for, the
 // repositories of that account it names, where none is every repository the installation
 // reaches, the permissions the token route answered it holds, each at its level, and the
-// expires_at that route answered.
+// expires_at that route answered. A personal token's scope (readerScope) names the repositories
+// it reads in personal instead, and no account of its own.
 type githubScope struct {
 	owner        string
 	repositories []string
 	permissions  map[string]string
 	expires      time.Time
+	// personal is the full names, OWNER/REPO, a personal token reads (GitHubOptions.PersonalTokens),
+	// and nil for a token the stand minted, whose owner and repositories say what it reaches.
+	personal []string
 }
 
 // reaches reports whether the token reaches repository of owner, or owner's account itself where
 // repository is "", without regard to case, as GitHub compares logins and names. A scope that
 // names no repository reaches every repository of its account, which is the token a scope that
-// named none is minted as.
+// named none is minted as. A personal token's scope reaches each repository it names, and the
+// account of each.
 func (s githubScope) reaches(owner, repository string) bool {
+	if s.personal != nil {
+		return slices.ContainsFunc(s.personal, func(full string) bool {
+			named, name, _ := strings.Cut(full, "/")
+			return strings.EqualFold(named, owner) && (repository == "" || strings.EqualFold(name, repository))
+		})
+	}
 	if !strings.EqualFold(s.owner, owner) {
 		return false
 	}
@@ -423,6 +444,24 @@ func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
 func (g *GitHubStand) liveScope(token string) (githubScope, bool) {
 	scope, minted := g.scopeOf(token)
 	return scope, minted && !g.options.Now().After(scope.expires)
+}
+
+// personalPermissions is what a personal token holds on each repository it reads: a token of
+// contents and metadata at read, the read a stored GitHub token of public repositories is for. A
+// route that needs more refuses it 403, naming what it needs (refused).
+var personalPermissions = map[string]string{"contents": "read", githubname.MetadataPermission: "read"}
+
+// readerScope is what credential reads where GitHub knows it: a personal token's repositories
+// (GitHubOptions.PersonalTokens), with personalPermissions and no expiry, or a minted token's
+// scope while it is live (liveScope); false for every other credential. The routes that read a
+// repository by name or id, POST /graphql and GET /rate_limit take a credential by it; the routes
+// only an installation token reaches take one by liveScope alone.
+func (g *GitHubStand) readerScope(credential string) (githubScope, bool) {
+	if names, personal := g.options.PersonalTokens[credential]; personal {
+		// A copy that is never nil: a token named with no repository is known and reads nothing.
+		return githubScope{permissions: personalPermissions, personal: append([]string{}, names...)}, true
+	}
+	return g.liveScope(credential)
 }
 
 func (g *GitHubStand) forget(token string) bool {
@@ -701,13 +740,14 @@ func (g *GitHubStand) answerCommits(w http.ResponseWriter, seen Request, route g
 }
 
 // refused writes GitHub's refusal of credential at route and reports true, or reports false where
-// the route serves it: 401 to a credential this stand-in never minted, one given back or ended,
-// and one past its expires_at, with the Basic challenge that makes git ask its credential helper
-// on the git route; 404 to a token of another account, or of other repositories, since GitHub
-// shows a token nothing it cannot reach; and 403 to a token that does not hold the route's
-// permission at the level it needs, naming both.
+// the route serves it: 401 to a credential GitHub does not know (readerScope) - one this stand-in
+// never minted nor names as a personal token, one given back or ended, and one past its
+// expires_at - with the Basic challenge that makes git ask its credential helper on the git
+// route; 404 to a token of another account, or of other repositories, since GitHub shows a token
+// nothing it cannot reach; and 403 to a token that does not hold the route's permission at the
+// level it needs, naming both.
 func (g *GitHubStand) refused(w http.ResponseWriter, credential string, route githubRoute) bool {
-	scope, live := g.liveScope(credential)
+	scope, live := g.readerScope(credential)
 	switch {
 	case !live:
 		if route.name == "git" {
