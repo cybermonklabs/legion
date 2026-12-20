@@ -1,0 +1,536 @@
+package agentsession
+
+// Step applies one event to the state and answers the next state and the effects, in the order the
+// driver carries them out.
+func Step(s State, e Event) (State, []Effect) {
+	if s.Lost {
+		return s, nil
+	}
+	switch e := e.(type) {
+	case Opened:
+		s.Parent = e.Parent
+		return s, nil
+	case LeaseLost:
+		s.Lost = true
+		return s, nil
+	case Recovered:
+		return recovered(s, e)
+	case ContextFull:
+		return contextFull(s, e.Method)
+	case ToolStarted:
+		// A fact about a call moves it forward whatever its seq, so a call the log shows started
+		// or finished is never run again; only the seq ignores an event at or below it.
+		return toolStarted(advance(s, e.Seq), e), nil
+	case ToolResult:
+		return toolResult(advance(s, e.Seq), e)
+	}
+	seq := seqOf(e)
+	if seq <= s.Seq {
+		return s, nil
+	}
+	s.Seq = seq
+	switch e := e.(type) {
+	case Input:
+		return input(s, e)
+	case TurnStarted:
+		return turnStarted(s, e)
+	case Reply:
+		return reply(s, e)
+	case ToolPlanned:
+		return toolPlanned(s, e)
+	case CancelRequested:
+		return cancelRequested(s)
+	case CancelApplied:
+		return cancelApplied(s, e)
+	case TurnEnded:
+		return turnEnded(s, e)
+	case Checkpoint:
+		return checkpoint(s, e), nil
+	case SessionEnded:
+		return sessionEnded(s)
+	case ChildEndPublished:
+		if s.Session == SessionPublishing {
+			s.Session = SessionClosed
+		}
+		return s, nil
+	}
+	return s, nil
+}
+
+// Admit is the gateway's answer to an input once the log holds it: the seq of the entry it
+// reached, never one it did not.
+func Admit(e Entry) Ack {
+	return Ack{Seq: e.Seq, Dup: e.Dup}
+}
+
+// Accept is the log's fenced-write rule: a write commits only under the head's epoch, before the
+// lease expires by the database clock.
+func Accept(h Head, w Write, now int64) bool {
+	return w.Epoch == h.Epoch && now < h.ExpiresAt
+}
+
+func seqOf(e Event) int64 {
+	switch e := e.(type) {
+	case Input:
+		return e.Seq
+	case TurnStarted:
+		return e.Seq
+	case Reply:
+		return e.Seq
+	case ToolPlanned:
+		return e.Seq
+	case CancelRequested:
+		return e.Seq
+	case CancelApplied:
+		return e.Seq
+	case TurnEnded:
+		return e.Seq
+	case Checkpoint:
+		return e.Seq
+	case SessionEnded:
+		return e.Seq
+	case ChildEndPublished:
+		return e.Seq
+	}
+	return 0
+}
+
+func advance(s State, seq int64) State {
+	if seq > s.Seq {
+		s.Seq = seq
+	}
+	return s
+}
+
+func input(s State, e Input) (State, []Effect) {
+	if !e.Wake || s.Session != SessionOpen {
+		return s, nil
+	}
+	waiting := appendInt(s.Waiting, e.Seq)
+	if s.Phase != Idle {
+		s.Waiting = waiting
+		return s, nil
+	}
+	return startTurn(s, waiting)
+}
+
+func startTurn(s State, inputs []int64) (State, []Effect) {
+	s.Turn++
+	s.Phase = Starting
+	s.Step = 0
+	s.Calling = false
+	s.Cancel = CancelNone
+	s.Taken = inputs
+	s.Waiting = nil
+	return s, []Effect{StartTurn{Turn: s.Turn, Inputs: inputs}}
+}
+
+func turnStarted(s State, e TurnStarted) (State, []Effect) {
+	if s.Phase != Starting || e.Turn != s.Turn {
+		return s, nil
+	}
+	s.Phase = Running
+	if s.Cancel != CancelNone {
+		return endTurn(s, CodeCancelled)
+	}
+	return callModel(s)
+}
+
+func callModel(s State) (State, []Effect) {
+	s.Step++
+	s.Calling = true
+	s.Taken = concatInts(s.Taken, s.Waiting)
+	s.Waiting = nil
+	return s, []Effect{CallModel{Turn: s.Turn, Step: s.Step}}
+}
+
+func endTurn(s State, code TurnCode) (State, []Effect) {
+	s.Phase = Ending
+	s.Code = code
+	s.Calling = false
+	return s, []Effect{EndTurn{Code: code, Inputs: s.Taken}}
+}
+
+func reply(s State, e Reply) (State, []Effect) {
+	if s.Phase != Running || !s.Calling || e.Turn != s.Turn || e.Step != s.Step {
+		return s, nil
+	}
+	s.Calling = false
+	if e.Fault != FaultNone {
+		return endTurn(s, e.Fault.Code())
+	}
+	calls, plans := s.Calls, []Effect(nil)
+	for _, tc := range e.Calls {
+		if known(calls, tc.ID) {
+			continue
+		}
+		calls = appendCall(calls, Call{ID: tc.ID, Placement: tc.Placement, Turn: s.Turn, Status: Planning, Opened: e.Seq})
+		plans = append(plans, PlanTool{Call: tc.ID, Placement: tc.Placement})
+	}
+	if plans != nil {
+		s.Calls = calls
+		return s, plans
+	}
+	if !e.Final || s.Waiting != nil {
+		return callModel(s)
+	}
+	return endTurn(s, CodeDone)
+}
+
+func toolPlanned(s State, e ToolPlanned) (State, []Effect) {
+	if !hasStatus(s.Calls, e.Call, Planning) {
+		return s, nil
+	}
+	run := s.Cancel == CancelNone && mayRun(s.Calls, e.Call)
+	s.Calls = mapCalls(s.Calls, func(c Call) Call {
+		if c.ID == e.Call && c.Status == Planning {
+			c.Status = Planned
+		}
+		return c
+	})
+	if run {
+		return s, []Effect{RunTool{Call: e.Call}}
+	}
+	return s, nil
+}
+
+func toolStarted(s State, e ToolStarted) State {
+	if !known(s.Calls, e.Call) {
+		s.Calls = appendCall(s.Calls, tombstone(s, e.Call, e.Seq))
+		return s
+	}
+	s.Calls = mapCalls(s.Calls, func(c Call) Call {
+		if c.ID == e.Call && (c.Status == Planning || c.Status == Planned) {
+			c.Status = Started
+		}
+		return c
+	})
+	return s
+}
+
+func toolResult(s State, e ToolResult) (State, []Effect) {
+	if !known(s.Calls, e.Call) {
+		s.Calls = appendCall(s.Calls, tombstone(s, e.Call, e.Seq))
+		return s, nil
+	}
+	if !hasOpen(s.Calls, e.Call) {
+		return s, nil
+	}
+	s.Calls = mapCalls(s.Calls, func(c Call) Call {
+		if c.ID == e.Call && c.Status != Done {
+			c.Status = Done
+			c.Closed = e.Seq
+		}
+		return c
+	})
+	return afterClose(s)
+}
+
+// tombstone remembers a call the state holds no reply of, as done, so no later reply runs it.
+func tombstone(s State, id CallID, seq int64) Call {
+	return Call{ID: id, Turn: s.Turn, Status: Done, Opened: seq, Closed: seq}
+}
+
+// afterClose moves the running turn on once it waits on nothing: its next model call, or its end
+// under a cancel.
+func afterClose(s State) (State, []Effect) {
+	if s.Phase != Running || s.Calling || anyOpen(s.Calls) {
+		return s, nil
+	}
+	if s.Cancel != CancelNone {
+		return endTurn(s, CodeCancelled)
+	}
+	return callModel(s)
+}
+
+func cancelRequested(s State) (State, []Effect) {
+	if (s.Phase != Starting && s.Phase != Running) || s.Cancel != CancelNone {
+		return s, nil
+	}
+	kill := killList(s.Calls)
+	s.Cancel = Cancelling
+	s.Calling = false
+	effects := []Effect{ApplyCancel{Turn: s.Turn, Kill: kill}}
+	for _, id := range kill {
+		effects = append(effects, KillTool{Call: id})
+	}
+	if s.Phase == Running && !anyOpen(s.Calls) {
+		var end []Effect
+		s, end = endTurn(s, CodeCancelled)
+		effects = append(effects, end...)
+	}
+	return s, effects
+}
+
+func cancelApplied(s State, e CancelApplied) (State, []Effect) {
+	if s.Cancel != Cancelling || e.Turn != s.Turn {
+		return s, nil
+	}
+	s.Cancel = Cancelled
+	s.Calls = mapCalls(s.Calls, func(c Call) Call {
+		if c.Status == Planning || c.Status == Planned {
+			c.Status = Done
+			c.Closed = e.Seq
+		}
+		return c
+	})
+	return afterClose(s)
+}
+
+func turnEnded(s State, e TurnEnded) (State, []Effect) {
+	if s.Phase != Ending || e.Turn != s.Turn {
+		return s, nil
+	}
+	s.Phase = Idle
+	s.Taken = nil
+	if s.Parent != "" && s.Session == SessionOpen {
+		s.Session = SessionEnding
+		s.EndCode = e.Code
+		s.Waiting = nil
+		return s, []Effect{EndSession{Code: e.Code}}
+	}
+	if s.Waiting != nil {
+		return startTurn(s, s.Waiting)
+	}
+	return s, nil
+}
+
+func checkpoint(s State, e Checkpoint) State {
+	s.Compacting = false
+	s.Method = ""
+	s.CoversTo = 0
+	if e.CoversTo > s.Floor {
+		s.Floor = e.CoversTo
+	}
+	var kept []Call
+	for _, c := range s.Calls {
+		if c.Status != Done || c.Closed > s.Floor {
+			kept = append(kept, c)
+		}
+	}
+	s.Calls = kept
+	return s
+}
+
+func sessionEnded(s State) (State, []Effect) {
+	if s.Session != SessionEnding {
+		return s, nil
+	}
+	if s.Parent == "" {
+		s.Session = SessionClosed
+		return s, nil
+	}
+	s.Session = SessionPublishing
+	return s, []Effect{PublishChildEnd{Parent: s.Parent}}
+}
+
+func contextFull(s State, method string) (State, []Effect) {
+	if s.Compacting {
+		return s, nil
+	}
+	b := boundary(s)
+	if b <= s.Floor || !validBoundary(s.Calls, b) {
+		return s, nil
+	}
+	s.Compacting = true
+	s.Method = method
+	s.CoversTo = b
+	return s, []Effect{Compact{Method: method, CoversTo: b}}
+}
+
+// splits says whether a checkpoint covering up to b would cover the call's reply and not its
+// result.
+func splits(c Call, b int64) bool {
+	return c.Opened <= b && (c.Status != Done || b < c.Closed)
+}
+
+func validBoundary(calls []Call, b int64) bool {
+	for _, c := range calls {
+		if splits(c, b) {
+			return false
+		}
+	}
+	return true
+}
+
+// boundary is the newest seq that splits no call, found by moving below each call that splits it
+// until none does; one pass per call is enough, since each pass that moves leaves one more call
+// above the boundary for good.
+func boundary(s State) int64 {
+	b := s.Seq
+	for range len(s.Calls) + 1 {
+		next := b
+		for _, c := range s.Calls {
+			if splits(c, next) {
+				next = c.Opened - 1
+			}
+		}
+		if next == b {
+			break
+		}
+		b = next
+	}
+	return b
+}
+
+func recovered(s State, e Recovered) (State, []Effect) {
+	calls := make([]Call, len(s.Calls))
+	copy(calls, s.Calls)
+	var callEffects []Effect
+	for i, c := range calls {
+		found := containsID(e.Live, c.ID) || containsID(e.Exited, c.ID)
+		switch c.Status {
+		case Planning:
+			callEffects = append(callEffects, PlanTool{Call: c.ID, Placement: c.Placement})
+		case Planned, Started:
+			switch {
+			case found:
+				calls[i].Status = Started
+				callEffects = append(callEffects, Attach{Call: c.ID})
+				if s.Cancel != CancelNone {
+					callEffects = append(callEffects, KillTool{Call: c.ID})
+				}
+			case c.Status == Started:
+				calls[i].Status = Marking
+				callEffects = append(callEffects, MarkMayHaveRun{Call: c.ID})
+			case s.Cancel == CancelNone && mayRun(s.Calls, c.ID):
+				callEffects = append(callEffects, RunTool{Call: c.ID})
+			}
+		case Marking:
+			callEffects = append(callEffects, MarkMayHaveRun{Call: c.ID})
+		}
+	}
+	if len(calls) == 0 {
+		calls = nil
+	}
+	s.Calls = calls
+	var effects []Effect
+	if s.Phase == Starting {
+		effects = append(effects, StartTurn{Turn: s.Turn, Inputs: s.Taken})
+	}
+	if s.Cancel == Cancelling {
+		effects = append(effects, ApplyCancel{Turn: s.Turn, Kill: killList(calls)})
+	}
+	effects = append(effects, callEffects...)
+	switch {
+	case s.Phase == Running && s.Calling:
+		effects = append(effects, CallModel{Turn: s.Turn, Step: s.Step})
+	case s.Phase == Ending:
+		effects = append(effects, EndTurn{Code: s.Code, Inputs: s.Taken})
+	}
+	if s.Compacting {
+		if validBoundary(calls, s.CoversTo) {
+			effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})
+		} else {
+			s.Compacting = false
+			s.Method = ""
+			s.CoversTo = 0
+		}
+	}
+	switch s.Session {
+	case SessionEnding:
+		effects = append(effects, EndSession{Code: s.EndCode})
+	case SessionPublishing:
+		effects = append(effects, PublishChildEnd{Parent: s.Parent})
+	}
+	return s, effects
+}
+
+// killList is each call a cancel kills: those that may have a process.
+func killList(calls []Call) []CallID {
+	var kill []CallID
+	for _, c := range calls {
+		if c.Status == Planned || c.Status == Started {
+			kill = append(kill, c.ID)
+		}
+	}
+	return kill
+}
+
+func known(calls []Call, id CallID) bool {
+	for _, c := range calls {
+		if c.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStatus(calls []Call, id CallID, status CallStatus) bool {
+	for _, c := range calls {
+		if c.ID == id && c.Status == status {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOpen(calls []Call, id CallID) bool {
+	for _, c := range calls {
+		if c.ID == id && c.Status != Done {
+			return true
+		}
+	}
+	return false
+}
+
+func anyOpen(calls []Call) bool {
+	for _, c := range calls {
+		if c.Status != Done {
+			return true
+		}
+	}
+	return false
+}
+
+// mayRun says that the state knows the call and holds no sign that it started or finished.
+func mayRun(calls []Call, id CallID) bool {
+	for _, c := range calls {
+		if c.ID == id && c.Status != Planning && c.Status != Planned {
+			return false
+		}
+	}
+	return known(calls, id)
+}
+
+func containsID(ids []CallID, id CallID) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// mapCalls answers f over a copy of calls, so no state shares its calls with the state it came
+// from.
+func mapCalls(calls []Call, f func(Call) Call) []Call {
+	if calls == nil {
+		return nil
+	}
+	out := make([]Call, len(calls))
+	for i, c := range calls {
+		out[i] = f(c)
+	}
+	return out
+}
+
+func appendCall(calls []Call, c Call) []Call {
+	out := make([]Call, len(calls), len(calls)+1)
+	copy(out, calls)
+	return append(out, c)
+}
+
+func appendInt(xs []int64, x int64) []int64 {
+	out := make([]int64, len(xs), len(xs)+1)
+	copy(out, xs)
+	return append(out, x)
+}
+
+func concatInts(a, b []int64) []int64 {
+	if len(a)+len(b) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, len(a)+len(b))
+	return append(append(out, a...), b...)
+}

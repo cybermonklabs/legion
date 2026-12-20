@@ -1,0 +1,861 @@
+package sessionlog
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// openLog is a migrated log on a database of the test's own, with leases of lease.
+func openLog(t *testing.T, lease time.Duration) *PG {
+	t.Helper()
+	l, _ := openLogAt(t, testdb.Database(t, "legion_sessionlog"), lease)
+	return l
+}
+
+// openLogAt is a migrated log on dsn, with leases of lease and its lines in a buffer of the
+// test's, and the buffer.
+func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buffer) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	lines := new(testlog.Buffer)
+	l, err := Open(ctx, dsn, Config{Lease: lease, Log: slog.New(slog.NewTextHandler(lines, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	if n, err := l.Migrate(ctx); err != nil || n > 1 {
+		t.Fatalf("migrate: applied %d, %v; want at most 1, nil", n, err)
+	}
+	if n, err := l.Migrate(ctx); err != nil || n != 0 {
+		t.Fatalf("migrate again: applied %d, %v; want 0, nil", n, err)
+	}
+	return l, lines
+}
+
+func newSession(t *testing.T, l *PG) uuid.UUID {
+	t.Helper()
+	sid, err := l.Create(testwait.Context(t), SessionSpec{Agent: "implementer", AgentDigest: "sha256:test", Tools: []string{"bash"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sid
+}
+
+func mustEvent(t *testing.T, kind event.Kind, author event.Author, body any) event.Event {
+	t.Helper()
+	ev, err := event.New(kind, author, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func input(t *testing.T, delivery string, wake bool, text string) event.Event {
+	t.Helper()
+	return mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{
+		DeliveryID: delivery, Source: event.SourceACP, Wake: wake, Items: []event.Item{event.Text(event.RoleUser, text)},
+	})
+}
+
+func acquire(t *testing.T, l *PG, sid uuid.UUID, owner string) int64 {
+	t.Helper()
+	epoch, err := l.Acquire(testwait.Context(t), sid, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return epoch
+}
+
+// waitPastExpiry waits until the database's clock is past sid's lease expiry: the log judges
+// expiry by that clock, not the test's.
+func waitPastExpiry(t *testing.T, l *PG, sid uuid.UUID) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Eventually(t, "the database clock to pass the lease's expiry", func() bool {
+		var past bool
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select lease_expires_at <= clock_timestamp() from sessions where id = $1`, sid)).Scan(&past)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return past
+	})
+}
+
+// The fenced write's SQL predicate, the one Write, Renew and Release send, agrees with the core's
+// Accept on generated heads, write epochs and clock readings, the boundaries among them: the
+// same epoch one microsecond before, at and after the expiry, a lower and a higher epoch, and a
+// session never leased. Control: drop the expiry from fence and the test fails.
+func TestTheFenceAgreesWithTheCoresAccept(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	seed := uint64(time.Now().UnixNano())
+	t.Logf("seed %d", seed)
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	const n = 20000
+	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC).UnixMicro()
+	var (
+		headEpochs, writeEpochs []int64
+		expires, nows           []*time.Time
+		heads                   []core.Head
+	)
+	for range n {
+		h := core.Head{Epoch: rng.Int64N(6)}
+		var exp *time.Time
+		if rng.IntN(10) > 0 {
+			h.ExpiresAt = base + rng.Int64N(20_000_000) - 10_000_000
+			at := time.UnixMicro(h.ExpiresAt).UTC()
+			exp = &at
+		}
+		w := h.Epoch + rng.Int64N(3) - 1
+		if rng.IntN(4) == 0 {
+			w = rng.Int64N(6)
+		}
+		now := h.ExpiresAt + rng.Int64N(3) - 1
+		if rng.IntN(4) == 0 || exp == nil {
+			now = base + rng.Int64N(20_000_000) - 10_000_000
+		}
+		nowAt := time.UnixMicro(now).UTC()
+		heads = append(heads, h)
+		headEpochs, writeEpochs = append(headEpochs, h.Epoch), append(writeEpochs, w)
+		expires, nows = append(expires, exp), append(nows, &nowAt)
+	}
+	var sqlSays []bool
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		sqlSays = sqlSays[:0]
+		rows, err := tx.Query(ctx, pg.Read(`select coalesce(`+fence("w", "n")+`, false)
+			from unnest($1::bigint[], $2::timestamptz[], $3::bigint[], $4::timestamptz[])
+				with ordinality as t(lease_epoch, lease_expires_at, w, n, i)
+			order by i`, headEpochs, expires, writeEpochs, nows))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var ok bool
+			if err := rows.Scan(&ok); err != nil {
+				return err
+			}
+			sqlSays = append(sqlSays, ok)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sqlSays) != n {
+		t.Fatalf("the predicate judged %d cases, want %d", len(sqlSays), n)
+	}
+	accepted, disagree := 0, 0
+	for i, ok := range sqlSays {
+		want := core.Accept(heads[i], core.Write{Epoch: writeEpochs[i]}, nows[i].UnixMicro())
+		if ok != want {
+			disagree++
+			if disagree <= 5 {
+				t.Errorf("head %+v (expires set: %v), write epoch %d, now %d: SQL accepts %v, Accept %v",
+					heads[i], expires[i] != nil, writeEpochs[i], nows[i].UnixMicro(), ok, want)
+			}
+		}
+		if want {
+			accepted++
+		}
+	}
+	t.Logf("%d cases: %d accepted, %d refused, %d disagreements", n, accepted, n-accepted, disagree)
+	if accepted < n/20 || n-accepted < n/20 {
+		t.Fatalf("the generator covered too few of one side: %d accepted of %d", accepted, n)
+	}
+}
+
+// A driver paused past its lease writes nothing: its writes, its renewal and its release answer
+// ErrFenced, a new driver takes the next epoch, and the old epoch stays fenced. An executor's
+// tool_started fenced by its Run's epoch follows the same rule, and is refused once the call's
+// turn has a cancel applied.
+func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Second)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+
+	first := acquire(t, l, sid, "driver-a")
+	if _, err := l.Acquire(ctx, sid, "driver-b"); !errors.Is(err, ErrHeld) {
+		t.Fatalf("acquire while a lease is live: %v, want ErrHeld", err)
+	}
+	if _, err := l.Write(ctx, sid, first, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
+		t.Fatal(err)
+	}
+	waitPastExpiry(t, l, sid)
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
+		t.Fatalf("write past expiry: %v, want ErrFenced", err)
+	}
+	if err := l.Renew(ctx, sid, first); !errors.Is(err, ErrFenced) {
+		t.Fatalf("renew past expiry: %v, want ErrFenced", err)
+	}
+	if err := l.Release(ctx, sid, first); !errors.Is(err, ErrFenced) {
+		t.Fatalf("release past expiry: %v, want ErrFenced", err)
+	}
+	second := acquire(t, l, sid, "driver-b")
+	if second != first+1 {
+		t.Fatalf("the next lease's epoch is %d, want %d", second, first+1)
+	}
+	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
+		t.Fatalf("write at the old epoch under a live new lease: %v, want ErrFenced", err)
+	}
+	seqs, err := l.Write(ctx, sid, second, reply)
+	if err != nil || !slices.Equal(seqs, []int64{2}) {
+		t.Fatalf("write at the live epoch: %v, %v; want [2]", seqs, err)
+	}
+	if err := l.Renew(ctx, sid, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(ctx, sid, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Write(ctx, sid, second, reply); !errors.Is(err, ErrFenced) {
+		t.Fatalf("write after release: %v, want ErrFenced", err)
+	}
+	third := acquire(t, l, sid, "driver-c")
+
+	planned := func(turn int, call string) event.Event {
+		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+			Turn: turn, CallID: call, Name: "bash", Args: json.RawMessage(`{"command":"true"}`), Placement: event.PlacementExecutor,
+		})
+	}
+	started := func(call string) event.Event {
+		return mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: call, ExecutorID: "x", PID: 1, PGID: 1})
+	}
+	if _, err := l.Write(ctx, sid, third, planned(2, "c1"), planned(3, "c2"),
+		mustEvent(t, event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: 2})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Write(ctx, sid, second, started("c2")); !errors.Is(err, ErrFenced) {
+		t.Fatalf("tool_started at a stale Run epoch: %v, want ErrFenced", err)
+	}
+	if _, err := l.Write(ctx, sid, third, started("c1")); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("tool_started of a cancelled turn's call: %v, want ErrCancelled", err)
+	}
+	if _, err := l.Write(ctx, sid, third, started("c9")); !errors.Is(err, ErrNotPlanned) {
+		t.Fatalf("tool_started of an unplanned call: %v, want ErrNotPlanned", err)
+	}
+	if _, err := l.Write(ctx, sid, third, started("c2")); err != nil {
+		t.Fatalf("tool_started of a live turn's call: %v", err)
+	}
+	if _, err := l.Write(ctx, sid, third, started("c2")); !errors.Is(err, ErrStarted) {
+		t.Fatalf("a second tool_started: %v, want ErrStarted", err)
+	}
+	exact := [][]byte{[]byte("mcp\x00out"), []byte("\xff\xfe")}
+	if err := l.WriteChunks(ctx, sid, second, "c2", 0, exact); !errors.Is(err, ErrFenced) {
+		t.Fatalf("chunks at a stale epoch: %v, want ErrFenced", err)
+	}
+	if out, err := l.Chunks(ctx, sid, "c2", 0, 2); err != nil || len(out) != 0 {
+		t.Fatalf("a fenced chunk write stored %q, %v", out, err)
+	}
+	if err := l.WriteChunks(ctx, sid, third, "c2", 0, exact); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := l.Chunks(ctx, sid, "c2", 0, 2); err != nil || string(out) != "mcp\x00out\xff\xfe" {
+		t.Fatalf("chunks at the live epoch read back %q, %v", out, err)
+	}
+	snap, err := l.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []event.Kind
+	for _, ev := range snap.Tail {
+		kinds = append(kinds, ev.Kind)
+	}
+	want := []event.Kind{event.KindTurnStarted, event.KindModelReply, event.KindToolPlanned, event.KindToolPlanned,
+		event.KindCancelApplied, event.KindToolStarted}
+	if !slices.Equal(kinds, want) || snap.Head.HeadSeq != 6 || snap.Head.Epoch != third {
+		t.Fatalf("the log holds %v at seq %d epoch %d; want %v at seq 6 epoch %d", kinds, snap.Head.HeadSeq, snap.Head.Epoch, want, third)
+	}
+}
+
+// The same delivery sent at once by many gateways is one entry, and every sender gets its seq;
+// concurrent appends take gapless seqs; each commit that adds an event notifies {session, seq},
+// and a repeat commits no notification. A repeated chunk appends nothing, and a second result for
+// a call, the executor's or the driver's, appends nothing and answers the first result's seq.
+func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+
+	listener, err := pgx.ConnectConfig(ctx, l.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close(context.Background())
+	if _, err := listener.Exec(ctx, "listen "+Channel); err != nil {
+		t.Fatal(err)
+	}
+
+	const senders = 8
+	type answer struct {
+		seq int64
+		dup bool
+		err error
+	}
+	answers := make([]answer, senders)
+	var wg sync.WaitGroup
+	for i := range senders {
+		wg.Go(func() {
+			seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello"), AppendOpts{})
+			answers[i] = answer{seq, dup, err}
+		})
+	}
+	wg.Wait()
+	firsts := 0
+	for _, a := range answers {
+		if a.err != nil || a.seq != 1 {
+			t.Fatalf("a concurrent send of one delivery answered %+v, want seq 1", a)
+		}
+		if !a.dup {
+			firsts++
+		}
+	}
+	if firsts != 1 {
+		t.Fatalf("%d sends were not repeats, want 1", firsts)
+	}
+	if seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello again"), AppendOpts{}); err != nil || seq != 1 || !dup {
+		t.Fatalf("a later repeat answered %d, %v, %v; want 1, true", seq, dup, err)
+	}
+
+	var mu sync.Mutex
+	var seqs []int64
+	for g := range senders {
+		wg.Go(func() {
+			for i := range 10 {
+				seq, dup, err := l.AppendInput(ctx, sid, input(t, uuid.NewString(), g%2 == 0, "x"), AppendOpts{})
+				if err != nil || dup {
+					t.Errorf("append %d of sender %d: %d, %v, %v", i, g, seq, dup, err)
+					return
+				}
+				mu.Lock()
+				seqs = append(seqs, seq)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	slices.Sort(seqs)
+	for i, seq := range seqs {
+		if seq != int64(i+2) {
+			t.Fatalf("concurrent appends took %v, want 2 to 81 once each", seqs)
+		}
+	}
+
+	var notified []int64
+	for len(notified) == 0 || notified[len(notified)-1] != 81 {
+		waiting, cancel := context.WithTimeout(ctx, 10*time.Second)
+		n, err := listener.WaitForNotification(waiting)
+		cancel()
+		if err != nil {
+			t.Fatalf("after %d notifications %v: %v", len(notified), notified, err)
+		}
+		var note Notice
+		if err := json.Unmarshal([]byte(n.Payload), &note); err != nil || note.Session != sid {
+			t.Fatalf("notification %q: %v", n.Payload, err)
+		}
+		notified = append(notified, note.Seq)
+	}
+	if want := 81; len(notified) != want || !slices.IsSorted(notified) {
+		t.Fatalf("the commits notified %v, want seqs 1 to 81 once each, in order", notified)
+	}
+
+	epoch := acquire(t, l, sid, "driver")
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor})); err != nil {
+		t.Fatal(err)
+	}
+	result := mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("done", false), OutputRef: &event.OutputRef{From: 0, To: 1},
+	})
+	result.Epoch = epoch
+	chunk := mustEvent(t, event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: "call-1", N: 0})
+	chunk.Raw = []byte("done\n")
+	got, err := l.AppendResult(ctx, sid, chunk, result)
+	if err != nil || !slices.Equal(got, []int64{0, 83}) {
+		t.Fatalf("append a chunk and a result: %v, %v; want [0 83]", got, err)
+	}
+	chunk.Raw = []byte("other\n")
+	got, err = l.AppendResult(ctx, sid, chunk, result)
+	if err != nil || !slices.Equal(got, []int64{0, 83}) {
+		t.Fatalf("append them again: %v, %v; want [0 83]", got, err)
+	}
+	if out, err := l.Chunks(ctx, sid, "call-1", 0, 1); err != nil || string(out) != "done\n" {
+		t.Fatalf("chunks after a repeat: %q, %v", out, err)
+	}
+	mayHaveRun := mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: "call-1", Status: event.StatusMayHaveRun})
+	if got, err := l.Write(ctx, sid, epoch, mayHaveRun); err != nil || !slices.Equal(got, []int64{83}) {
+		t.Fatalf("a driver's second result: %v, %v; want [83]", got, err)
+	}
+	snap, err := l.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Head.HeadSeq != 83 || len(snap.Head.PendingInputs) != 41 || len(snap.Head.OpenCalls) != 0 {
+		t.Fatalf("head at seq %d with %d pending inputs and open calls %v; want 83, 41 (the wake inputs), none",
+			snap.Head.HeadSeq, len(snap.Head.PendingInputs), snap.Head.OpenCalls)
+	}
+	kept, err := event.Decode[event.ToolResult](snap.Tail[len(snap.Tail)-1].Body)
+	if err != nil || kept.Status != event.StatusOK {
+		t.Fatalf("the call's one result is %+v, %v; want the executor's ok", kept, err)
+	}
+}
+
+// Creates of one parent's child under one key, at once from many drivers, make one child and
+// answer its id to each; another key makes another child, and a key with no parent is refused.
+func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	child := SessionSpec{Parent: &parent, Key: "task-call-1", Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1}
+
+	const drivers = 8
+	ids := make([]uuid.UUID, drivers)
+	var wg sync.WaitGroup
+	for i := range drivers {
+		wg.Go(func() {
+			id, err := l.Create(ctx, child)
+			if err != nil {
+				t.Errorf("create %d: %v", i, err)
+			}
+			ids[i] = id
+		})
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id != ids[0] || id == uuid.Nil {
+			t.Fatalf("concurrent creates under one key answered %v, want one id", ids)
+		}
+	}
+	other := child
+	other.Key = "task-call-2"
+	second, err := l.Create(ctx, other)
+	if err != nil || second == ids[0] {
+		t.Fatalf("a create under another key: %s, %v; want a new child", second, err)
+	}
+	var children int
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where parent_id = $1`, parent)).Scan(&children)
+	})
+	if err != nil || children != 2 {
+		t.Fatalf("the parent has %d children, %v; want 2", children, err)
+	}
+	snap, err := l.Load(ctx, ids[0])
+	if err != nil || snap.Head.Spec.Key != "task-call-1" || snap.Head.Spec.Root != parent {
+		t.Fatalf("the child's head: key %q, root %s, %v", snap.Head.Spec.Key, snap.Head.Spec.Root, err)
+	}
+	rootSpec := SessionSpec{Key: "session-new-1", Agent: "a", AgentDigest: "d"}
+	rootA, errA := l.Create(ctx, rootSpec)
+	rootB, errB := l.Create(ctx, rootSpec)
+	if errA != nil || errB != nil || rootA != rootB {
+		t.Fatalf("two root creates under one key: %s, %v and %s, %v; want one session", rootA, errA, rootB, errB)
+	}
+}
+
+// A resume after a long history reads the newest checkpoint, the events after the seq it covers,
+// and the unfinished input and call before it: not the history. The log holds 200 MiB of events;
+// Load must read under a fiftieth of it. Control: a Load that ignores the checkpoint reads it all.
+func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Hour)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	head := &event.WindowHead{
+		SystemPrompt: "role prompt",
+		Tools:        []event.ToolSpec{{Name: "bash", Description: "run a command", Schema: json.RawMessage(`{"type":"object"}`)}},
+		Digest:       "sha256:head",
+	}
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver,
+		event.Checkpoint{Method: event.MethodOpen, WindowHead: head})); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "early", true, "an input no turn took"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "open-call", Name: "bash", Placement: event.PlacementExecutor})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "quiet-early", false, "a quiet input, in the window"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		history   = 200 << 20
+		eventSize = 100 << 10
+		batch     = 32
+	)
+	rng := rand.New(rand.NewPCG(1, 2))
+	letters := []byte("abcdefghijklmnopqrstuvwxyz ")
+	textPool := make([]byte, 1<<20)
+	rawPool := make([]byte, 1<<20)
+	for i := range textPool {
+		textPool[i] = letters[rng.IntN(len(letters))]
+		rawPool[i] = byte(rng.Uint32())
+	}
+	slice := func(pool []byte) []byte {
+		at := rng.IntN(len(pool) - eventSize/2)
+		return pool[at : at+eventSize/2]
+	}
+	reply := func() event.Event {
+		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+			Turn: 1, Step: 1, Model: "m",
+			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: string(slice(textPool))}}}},
+		})
+		ev.Raw = slice(rawPool)
+		return ev
+	}
+	start := time.Now()
+	for written := 0; written < history; written += batch * eventSize {
+		evs := make([]event.Event, batch)
+		for i := range evs {
+			evs[i] = reply()
+		}
+		if _, err := l.Write(ctx, sid, epoch, evs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tailBefore := []event.Event{reply(), reply(), reply()}
+	seqs, err := l.Write(ctx, sid, epoch, tailBefore...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := seqs[0] - 1
+	cp := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSoft, CoversToSeq: covers, CoreState: []byte{1, 2, 3}, WindowHead: head,
+		WindowItems: []event.Item{event.Text(event.RoleDeveloper, "summary")},
+		Provider:    &event.ProviderRef{Provider: "openai", API: "openai-responses", ModelID: "m", ServedModel: "m-2026"},
+	})
+	cpSeqs, err := l.Write(ctx, sid, epoch, cp, reply(), reply())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote the history in %s", time.Since(start))
+
+	var total int64
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select sum(octet_length(body::text) + coalesce(octet_length(raw), 0))
+			from events where session_id = $1`, sid)).Scan(&total)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start = time.Now()
+	snap, err := l.Load(ctx, sid)
+	took := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the log holds %d bytes of events to seq %d; Load read %d bytes (%.3f%%) in %s",
+		total, snap.Head.HeadSeq, snap.BytesRead, 100*float64(snap.BytesRead)/float64(total), took)
+	if total < history {
+		t.Fatalf("the history is %d bytes, want at least %d", total, history)
+	}
+	if snap.BytesRead*50 > total {
+		t.Fatalf("Load read %d of %d bytes, more than a fiftieth", snap.BytesRead, total)
+	}
+	if snap.Checkpoint == nil || snap.Checkpoint.Seq != cpSeqs[0] {
+		t.Fatalf("checkpoint %+v, want seq %d", snap.Checkpoint, cpSeqs[0])
+	}
+	newest, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
+	if err != nil || newest.Method != event.MethodSoft || newest.WindowHead == nil ||
+		newest.WindowHead.Tools[0].Name != "bash" || newest.Provider == nil || newest.Provider.ServedModel != "m-2026" {
+		t.Fatalf("the newest checkpoint read back %+v, %v", newest, err)
+	}
+	var tail []int64
+	for _, ev := range snap.Tail {
+		tail = append(tail, ev.Seq)
+	}
+	wantTail := []int64{covers + 1, covers + 2, covers + 3, cpSeqs[0], cpSeqs[1], cpSeqs[2]}
+	if !slices.Equal(tail, wantTail) {
+		t.Fatalf("tail %v, want %v", tail, wantTail)
+	}
+	if len(snap.Inputs) != 1 || snap.Inputs[0].Seq != 2 || len(snap.Calls) != 1 || snap.Calls[0].Seq != 3 {
+		t.Fatalf("unfinished inputs %v and calls %v, want seq 2 and seq 3", seqsOf(snap.Inputs), seqsOf(snap.Calls))
+	}
+	if !bytes.Equal(snap.Tail[0].Raw, tailBefore[0].Raw) {
+		t.Fatal("the tail's raw output is not the bytes written")
+	}
+}
+
+func seqsOf(evs []event.Event) []int64 {
+	var out []int64
+	for _, ev := range evs {
+		out = append(out, ev.Seq)
+	}
+	return out
+}
+
+// A tool's output keeps its exact bytes, NUL and invalid UTF-8 among them, in chunks and in a
+// reply's raw output; in a jsonb body the same bytes read back as U+FFFD, and the body the log
+// returns is the body the writer holds. Control: an Encode without the text rule leaves \u0000 in
+// the writer's body, which then differs from the stored one.
+func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+
+	every := make([]byte, 256)
+	for i := range every {
+		every[i] = byte(i)
+	}
+	odd := []byte("a\x00b\xffc\xc3(d\xed\xa0\x80e")
+	planned := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+		Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor,
+		Args: json.RawMessage("{\"nul\":\"\\u0000\",\"lone\":\"\\ud800\",\"byte\":\"\xff\",\"ok\":\"\\ud83d\\ude00\"}"),
+	})
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+	reply.Raw = odd
+	if _, err := l.Write(ctx, sid, epoch, planned, reply); err != nil {
+		t.Fatal(err)
+	}
+	var chunks []event.Event
+	for n, b := range [][]byte{every, odd} {
+		c := mustEvent(t, event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: "call-1", N: n})
+		c.Raw = b
+		chunks = append(chunks, c)
+	}
+	if _, err := l.AppendResult(ctx, sid, chunks...); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := l.Chunks(ctx, sid, "call-1", 0, 2); err != nil || !bytes.Equal(out, append(slices.Clone(every), odd...)) {
+		t.Fatalf("chunks read back %q, %v", out, err)
+	}
+	if out, err := l.Chunks(ctx, sid, "call-1", 1, 2); err != nil || !bytes.Equal(out, odd) {
+		t.Fatalf("chunk 1 read back %q, %v", out, err)
+	}
+
+	in := input(t, "odd", true, string(odd))
+	seq, _, err := l.AppendInput(ctx, sid, in, AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := l.Range(ctx, sid, 1, seq)
+	if err != nil || len(evs) != 3 {
+		t.Fatalf("range: %d events, %v", len(evs), err)
+	}
+	if !bytes.Equal(evs[1].Raw, odd) {
+		t.Fatalf("the reply's raw output read back %q, want %q", evs[1].Raw, odd)
+	}
+	stored, err := event.Decode[event.Input](evs[2].Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stored.Items[0].Content[0].Text, event.ValidText(odd); got != want || want != "a\uFFFDb\uFFFDc\uFFFD(d\uFFFDe" {
+		t.Fatalf("the input's text read back %q, want %q", got, want)
+	}
+	for _, pair := range [][2]json.RawMessage{{in.Body, evs[2].Body}, {planned.Body, evs[0].Body}} {
+		var held, read any
+		if err := json.Unmarshal(pair[0], &held); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(pair[1], &read); err != nil {
+			t.Fatal(err)
+		}
+		heldJSON, _ := json.Marshal(held)
+		readJSON, _ := json.Marshal(read)
+		if !bytes.Equal(heldJSON, readJSON) {
+			t.Fatalf("the writer holds %s, the log returns %s", pair[0], pair[1])
+		}
+	}
+	args, err := event.Decode[event.ToolPlanned](evs[0].Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]string
+	if err := json.Unmarshal(args.Args, &fields); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"nul": "\uFFFD", "lone": "\uFFFD", "byte": "\uFFFD", "ok": "\U0001F600"}
+	for k, v := range want {
+		if fields[k] != v {
+			t.Fatalf("args read back %q, want %q", fields, want)
+		}
+	}
+}
+
+// Wake yields the session of each commit, yields uuid.Nil once after its connection is cut and
+// redialled (not before), listens again after the redial, and yields a session whose lease ran out
+// with work unfinished, though no commit announces it, and not while its lease is live. The first
+// two sessions get quiet inputs, which leave no unfinished work, so only a notification can yield
+// them.
+func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
+	t.Parallel()
+	const lease = 3 * time.Second
+	l := openLog(t, lease)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	woken, err := l.Wake(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(what string, want func(uuid.UUID) bool) {
+		t.Helper()
+		for {
+			var id uuid.UUID
+			select {
+			case got, open := <-woken:
+				if !open {
+					t.Fatalf("Wake's channel closed while waiting for %s", what)
+				}
+				id = got
+			case <-ctx.Done():
+				t.Fatalf("gave up waiting for %s: %v", what, ctx.Err())
+			}
+			if id == uuid.Nil && !want(id) {
+				t.Fatalf("Wake yielded uuid.Nil while waiting for %s", what)
+			}
+			if want(id) {
+				return
+			}
+		}
+	}
+
+	first := newSession(t, l)
+	if _, _, err := l.AppendInput(ctx, first, input(t, "d1", false, "hi"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	next("the first session's commit", func(id uuid.UUID) bool { return id == first })
+
+	cutWake := func() {
+		t.Helper()
+		var cut int
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
+				where datname = current_database() and application_name = $1`, listenApplication)).Scan(&cut)
+		})
+		if err != nil || cut != 1 {
+			t.Fatalf("cut Wake's connection: %d backends, %v; want 1", cut, err)
+		}
+	}
+	cutWake()
+	next("uuid.Nil after the redial", func(id uuid.UUID) bool { return id == uuid.Nil })
+
+	second := newSession(t, l)
+	if _, _, err := l.AppendInput(ctx, second, input(t, "d2", false, "hi"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	next("the second session's commit, after the redial", func(id uuid.UUID) bool { return id == second })
+
+	third := newSession(t, l)
+	epoch := acquire(t, l, third, "driver")
+	if _, _, err := l.AppendInput(ctx, third, input(t, "d3", true, "hi"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	next("the third session's commit", func(id uuid.UUID) bool { return id == third })
+	cutWake()
+	next("uuid.Nil after the second redial, whose sweep runs inside the third session's lease",
+		func(id uuid.UUID) bool { return id == uuid.Nil })
+	var expires time.Time
+	readClock := func() (now time.Time) {
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select clock_timestamp(), lease_expires_at from sessions where id = $1`, third)).Scan(&now, &expires)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	// Another session commits every 300 ms while the lease runs out, so a sweep whose wait each
+	// notification restarted would never run.
+	stop := make(chan struct{})
+	var chatter sync.WaitGroup
+	chatter.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+			if _, _, err := l.AppendInput(ctx, first, input(t, fmt.Sprint("chatter-", i), false, "x"), AppendOpts{}); err != nil {
+				t.Errorf("chatter: %v", err)
+				return
+			}
+		}
+	})
+	next("the third session again, once its lease ran out", func(id uuid.UUID) bool {
+		if id != third {
+			return false
+		}
+		if now := readClock(); now.Before(expires) {
+			t.Fatalf("Wake yielded the third session at %s, inside its lease to %s (epoch %d), with no commit", now, expires, epoch)
+		}
+		return true
+	})
+	close(stop)
+	chatter.Wait()
+
+	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childEpoch := acquire(t, l, child, "driver")
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
+		event.SessionEnded{Code: event.CodeDone})); err != nil {
+		t.Fatal(err)
+	}
+	next("the child's end", func(id uuid.UUID) bool { return id == child })
+	if err := l.Release(ctx, child, childEpoch); err != nil {
+		t.Fatal(err)
+	}
+	next("the ended child again, from a sweep, while its end is unpublished", func(id uuid.UUID) bool { return id == child })
+	childEpoch = acquire(t, l, child, "driver")
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: first, DeliveryID: event.ChildEndDeliveryID(child)})); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Load(ctx, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unfinished bool
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
+		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
+			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	}
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil || unfinished {
+		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
+	}
+}

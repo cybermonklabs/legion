@@ -1,0 +1,186 @@
+// Package sessionlog is the harness log: a Postgres database of the harness's own, where each
+// session is an ordered sequence of events. Postgres keeps the order, refuses a fenced write whose
+// lease epoch is not the live one, and wakes listeners with NOTIFY agentsession on every commit
+// that adds an event.
+package sessionlog
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+)
+
+// Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
+// transaction each, under the session row's lock, which assigns the session's next seqs.
+type Log interface {
+	// Create records a new session with no events and no lease, and returns its id.
+	Create(ctx context.Context, s SessionSpec) (uuid.UUID, error)
+	// Children are the children of parent that its close reaches: those not started detached, in
+	// the order they were created.
+	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
+	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
+	// request), unfenced. One whose delivery id the session already holds appends nothing: it
+	// answers dup and the first one's seq, before any check of opts.
+	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
+	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
+	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
+	// chunk and a second result for one call append nothing, the latter answering the first
+	// result's seq.
+	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
+	// Write appends evs only while epoch is the session's lease epoch and the lease has not expired
+	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
+	// that already has one appends nothing and answers the first result's seq.
+	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
+	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
+	// by epoch as Write is; a chunk already stored under (call, n) stays.
+	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
+	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
+	// live.
+	Acquire(ctx context.Context, sid uuid.UUID, owner string) (epoch int64, err error)
+	// Renew extends a live lease of epoch; ErrFenced once it expired or was taken.
+	Renew(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// Release ends a lease of epoch, so another driver can take it at once; ErrFenced once it
+	// expired or was taken.
+	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
+	// unfinished inputs and calls at or before that seq. It never reads all events.
+	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
+	// Range reads the events with from <= seq <= to, in order.
+	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
+	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
+	// Wake yields each session whose log gained an event, as NOTIFY reports it, and each session
+	// with unfinished work and no live lease, until ctx ends. It redials the listening connection
+	// when it drops, and sweeps for unfinished work after each dial, since a notification sent while
+	// no connection listened is lost. After each redial, not the first dial, it yields uuid.Nil
+	// once: notifications may have been lost, so a reader that streams sessions reads each again
+	// from the last seq it saw.
+	Wake(ctx context.Context) (<-chan uuid.UUID, error)
+	// Follow yields a Notice for every commit that adds events, until ctx ends. Like Wake it
+	// redials, and after each redial it yields one Notice whose Session is uuid.Nil.
+	Follow(ctx context.Context) (<-chan Notice, error)
+	// PutAgentDefinition stores an agent definition's body under its digest ("sha256:<hex>") and
+	// answers the digest; a body stored before keeps its row.
+	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
+	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// RegisterExecutor records where an executor serves and the bearer token it accepts, which a
+	// driver sends; it replaces an earlier record of its id.
+	RegisterExecutor(ctx context.Context, e Executor) error
+	// ResolveExecutor reads executor id's record; ErrNoExecutor for none.
+	ResolveExecutor(ctx context.Context, id string) (Executor, error)
+}
+
+// AppendOpts are AppendInput's conditions, judged under the session row's lock. IfIdle refuses the
+// input with ErrBusy while a turn is open or a wake input waits for a turn; IfBusy refuses it with
+// ErrIdle otherwise. WakeWhenAllOf makes an input wake the session only when every listed delivery
+// id, its own counting as present, is already in the session; otherwise it is kept quiet.
+type AppendOpts struct {
+	IfIdle        bool
+	IfBusy        bool
+	WakeWhenAllOf []string
+}
+
+// SessionSpec is what a session is created with. Root is the session itself for a root session
+// (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
+// not cancelled when their parent closes. Key names a session uniquely among its parent's children,
+// or among roots: Create with a key already taken there creates nothing and answers that session,
+// so a caller that sets it to a delivery or call id makes one session however often it retries.
+type SessionSpec struct {
+	Parent      *uuid.UUID
+	Root        uuid.UUID
+	Key         string
+	Detached    bool
+	Agent       string
+	AgentDigest string
+	Workspace   *event.WorkspaceRef
+	Depth       int
+	Tools       []string
+	Env         map[string]string
+}
+
+// Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
+// driver's role may read the token.
+type Executor struct {
+	ID    string
+	URL   string
+	Token string
+}
+
+// State is a session's state on its head row.
+type State string
+
+const (
+	StateOpen  State = "open"
+	StateEnded State = "ended"
+)
+
+// Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
+// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the planned
+// calls with no result, CompactPending a compaction request that no checkpoint or
+// compaction_failed has answered, and ClosePending a close request.
+type Head struct {
+	ID                uuid.UUID
+	Spec              SessionSpec
+	LeaseOwner        string
+	Epoch             int64
+	ExpiresAt         time.Time
+	HeadSeq           int64
+	CheckpointSeq     int64
+	State             State
+	OpenTurn          int
+	PendingInputs     []int64
+	OpenCalls         []string
+	ChildEndPublished bool
+	CompactPending    bool
+	ClosePending      bool
+	CreatedAt         time.Time
+}
+
+// Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
+// for none, and Tail every event after the seq it covers (after seq 0 without one), the checkpoint
+// itself included. Inputs and Calls are the unfinished inputs and the unfinished calls' planned
+// and started events at or before that seq, which the tail does not hold. BytesRead is the size of
+// the bodies and raw bytes the load read.
+type Snapshot struct {
+	Head       Head
+	Checkpoint *event.Event
+	Tail       []event.Event
+	Inputs     []event.Event
+	Calls      []event.Event
+	BytesRead  int64
+}
+
+var (
+	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
+	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
+	// ErrHeld is an Acquire while another owner's lease is live.
+	ErrHeld = errors.New("sessionlog: another lease on the session is live")
+	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.
+	ErrBusy = errors.New("sessionlog: the session is busy")
+	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
+	ErrIdle = errors.New("sessionlog: the session is idle")
+	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
+	// binary embeds: run Migrate (legion harness migrate) first.
+	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
+	// ErrNoSession is a call that names a session the log does not hold.
+	ErrNoSession = errors.New("sessionlog: no such session")
+	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
+	ErrNoDefinition = errors.New("sessionlog: no such agent definition")
+	// ErrNoExecutor is a ResolveExecutor of an id the log does not hold.
+	ErrNoExecutor = errors.New("sessionlog: no such executor")
+	// ErrResultExists is a tool_started for a call that already has a result.
+	ErrResultExists = errors.New("sessionlog: the call already has a result")
+	// ErrNotPlanned is a start or a result for a call the session never planned.
+	ErrNotPlanned = errors.New("sessionlog: the call was never planned")
+	// ErrStarted is a second tool_started for one call.
+	ErrStarted = errors.New("sessionlog: the call was already started")
+	// ErrCancelled is a tool_started for a call whose turn already has a cancel_applied.
+	ErrCancelled = errors.New("sessionlog: the call's turn was cancelled")
+	// ErrWriter is an event its call does not take: a kind of another writer, or a malformed body.
+	ErrWriter = errors.New("sessionlog: the call does not take this event")
+)
