@@ -892,9 +892,9 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
 	}
 	// The grant is recorded as an operator's grant is: one project.access_changed of
-	// change owner on STRAY, by the fallback's system actor, carrying the delivery-rank revision
-	// STRAY holds, and the server's record of it, naming no previous owner and the operator as the
-	// owner it left.
+	// change owner on STRAY, by the fallback's system actor, carrying STRAY's visibility and the
+	// delivery-rank revision STRAY holds, and the server's record of it, naming no previous owner
+	// and the operator as the owner it left.
 	var appended, records int
 	var revision int64
 	var actor, payload, recordOwner string
@@ -908,7 +908,7 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	`).Scan(&appended, &actor, &payload, &records, &recordOwner, &revision); err != nil {
 		t.Fatalf("read STRAY's access events: %v", err)
 	}
-	if want := fmt.Sprintf(`{"change": "owner", "project": "STRAY", "rank_revision": %d}`, revision); appended != 1 || records != 1 ||
+	if want := fmt.Sprintf(`{"change": "owner", "project": "STRAY", "visibility": "public", "rank_revision": %d}`, revision); appended != 1 || records != 1 ||
 		actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" || payload != want || recordOwner != "|operator@example.com" {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
 			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
