@@ -32,9 +32,8 @@ type Holds interface {
 // ErrHoldLost is a hold finding that its row is no longer its own. SetToken answers it where the row
 // names another holder or records a write this hold did not make: the hold was taken over after it
 // lapsed, or released, or a take of the same holder that TryHold gave up on reached the database
-// after a later take. A caller that checks the row itself (the keyword fill's batch) wraps it where
-// the row no longer names this holder live: another holder holds it, or this holder's row has
-// lapsed or is gone.
+// after a later take. A caller that checks the row itself wraps it too (textversions'
+// checkHoldAndLog).
 var ErrHoldLost = errors.New("this hold no longer owns its row")
 
 // HoldOptions are one hold's parameters.
