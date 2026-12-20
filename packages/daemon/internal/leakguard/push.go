@@ -308,26 +308,37 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 // relistPush lists read's commits again where the clone now holds more of the destination's tips
 // than when they were listed (Guard.readPush): the shared check fetches a tip of the destination
 // the clone lacks, such as its default branch's, before it reads the push, and a push listed
-// before that fetch would hold commits the destination already has. The commits each update keeps
-// are those a listing with the new exclusions finds, in its order, that the first listing found
-// too, so that a commit the fork parent holds stays out; the parent's scratch is gone by now.
-// Where the clone holds no more tips, nothing is listed again.
+// before that fetch would hold commits the destination already has. Each update keeps the commits
+// of its first listing that the new exclusions do not reach. The walk also excludes the first
+// listing's frontier, the parents of its commits that it did not list, which the destination, the
+// fork parent or the remote ref holds: it walks no commit the first listing did not, so it keeps
+// out what the parent's exclusions kept out, the parent's scratch being gone by now, and it meets
+// no shallow commit the first listing did not meet. Where the clone holds no more tips, nothing is
+// listed again.
 func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead) error {
 	not, objects, _, err := g.commitTips(ctx, req.Dir, read.tips, fetchesNothing)
 	if err != nil || not == read.not {
 		return err
 	}
 	for i, update := range req.Updates {
-		if update.deletion() {
+		if update.deletion() || len(read.updates[i]) == 0 {
 			continue
-		}
-		listed, err := g.commits(ctx, req, not, update, parentHistory{})
-		if err != nil {
-			return err
 		}
 		first := make(map[string]bool, len(read.updates[i]))
 		for _, commit := range read.updates[i] {
 			first[commit.id] = true
+		}
+		var frontier strings.Builder
+		for _, commit := range read.updates[i] {
+			for _, parent := range commit.parents {
+				if !first[parent] {
+					frontier.WriteString("^" + parent + "\n")
+				}
+			}
+		}
+		listed, err := g.commits(ctx, req, not+frontier.String(), update, parentHistory{})
+		if err != nil {
+			return err
 		}
 		read.updates[i] = slices.DeleteFunc(listed, func(commit pushCommit) bool { return !first[commit.id] })
 	}
