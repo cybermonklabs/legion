@@ -202,15 +202,16 @@ def UnreportedRejoins (settle : Stepping → Stepping) : Prop :=
     implements (Z.s.tasks.getD j default) = false → WaitsSettled Z.s (Z.s.tasks.getD j default) →
     WorkUnreported Z.s (Z.s.tasks.getD j default) →
     (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true →
+    aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = false →
     (settle Z).s.tasks.getD j default = Rejoined (Z.s.tasks.getD j default)
 
 theorem unreported_rejoins : UnreportedRejoins settleAttestations := by
-  intro Z j hN ha hl hj hi hw hu hok
+  intro Z j hN ha hl hj hi hw hu hok hv
   obtain ⟨m, -, hr⟩ := settle_rule Z hN ha hl
   have h := hr j hj
   unfold AttestRule at h
   dsimp only at h
-  exact (h.2.1 (Or.inr ⟨hi, hw, Or.inr (Or.inl hu)⟩) hok).1
+  exact ((h.2.1 (Or.inr ⟨hi, hw, Or.inr (Or.inl hu)⟩) hok).1 hv).1
 
 /-! ## The statement -/
 

@@ -391,6 +391,12 @@ theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (
   kept_unfold [Workflow.waitVerifying]
   repeat' kept_step
 
+
+theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (releaseVerifying st) := by
+  rcases releaseVerifying_cases st with e | ⟨-, e⟩ <;> rw [e]
+  · exact h
+  · exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
+
 theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
   kept_unfold [Workflow.rejoinAttester]
   repeat' kept_step

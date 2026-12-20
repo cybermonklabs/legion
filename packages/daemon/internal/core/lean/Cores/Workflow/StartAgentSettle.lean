@@ -406,6 +406,8 @@ theorem settle_keeps_of
   exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
     (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))
 
+end StartAgentSettle
+
 open StartAgentSettle
 
 /-- The settle of the attestations keeps the per-agent invariant: it makes passed tasks done, asks attesters to rejoin

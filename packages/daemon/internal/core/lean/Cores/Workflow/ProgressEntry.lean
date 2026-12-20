@@ -1412,7 +1412,8 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
   refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl
     (fun _ => ⟨(hcore.noHolds.2.2.2.2.1 _ hTm).1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.1,
       (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩)
-    (fun hp => Ledger.always hcore.ledger _ hTm hp) (fun _ o hm he => ?_) (fun x hx _ => hx) ?_
+    (fun hp => Ledger.always hcore.ledger (st.s.tasks.getD i default) hTm hp) (fun _ o hm he => ?_)
+    (fun x hx _ => hx) ?_
   · exfalso
     obtain ⟨t, htm, htid, hti⟩ := hcore.occupants.2 o hm
     have ht : t = st.s.tasks.getD i default :=
