@@ -214,7 +214,7 @@ func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 	}
 	posted(NewCloseComment("LEGION-1", "Sjawhar/Legion", 4, "Merged in #2."))
 	posted(NewCloseComment("LEGION-1", from, 5, "Merged in #2."))
-	posted(NewCloseComment("LEGION-2", from, 4, "Merged in #2."))
+	posted(NewCloseComment("LEGION-2", from, 6, "Merged in #2."))
 	inTx(t, st, func(tx pgx.Tx) {
 		state, _, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("LEGION-1", to, 5, "Merged in #2."), t0)
 		must(t, err)
@@ -246,7 +246,7 @@ func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 		}{
 			{NewCloseComment("LEGION-1", to, 4, "Merged in #2."), CloseCommentPosted},
 			{NewCloseComment("LEGION-1", to, 5, "Merged in #2."), CloseCommentUnresolved},
-			{NewCloseComment("LEGION-2", from, 4, "Merged in #2."), CloseCommentPosted},
+			{NewCloseComment("LEGION-2", from, 6, "Merged in #2."), CloseCommentPosted},
 		} {
 			state, _, err := records.AdmitCloseComment(ctx, tx, tc.comment, t0.Add(time.Hour))
 			must(t, err)
@@ -259,7 +259,7 @@ func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
 		must(t, err)
 		rows, err = pgx.CollectRows(got, pgx.RowTo[string])
 		must(t, err)
-		if want := []string{"LEGION-1 " + to + " #4", "LEGION-1 " + to + " #5", "LEGION-2 " + from + " #4"}; !slices.Equal(rows, want) {
+		if want := []string{"LEGION-1 " + to + " #4", "LEGION-1 " + to + " #5", "LEGION-2 " + from + " #6"}; !slices.Equal(rows, want) {
 			t.Errorf("the close comments after the rename = %q, want %q", rows, want)
 		}
 	})
