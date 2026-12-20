@@ -120,7 +120,7 @@ var (
 	templateHostPattern = regexp.MustCompile(`\b[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|io|dev|app|cloud|internal|goog)\b`)
 	// publicTemplateHosts are the hosts and key domains of Google Cloud, Kubernetes and Kueue that
 	// the template may name.
-	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io", "kubernetes.io", "kueue.x-k8s.io"}
+	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io", "kubernetes.io", "topology.kubernetes.io", "kueue.x-k8s.io"}
 )
 
 // JobRenderOptions are the render's inputs. Every private value is one of them, never a default.

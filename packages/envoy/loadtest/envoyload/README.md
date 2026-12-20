@@ -62,12 +62,15 @@ The build farm's heavy-work procedure, which the deployment repository documents
   The driver's Job holds `driver` and one container `fanoutproto-<i>` for each replica of the measured `native_inputs.replicas`, which starts `loadgen envoy-replica` once `/work/bin/ready` exists; the supervisor starts the replica's program only on the driver's request.
   Each NATS server runs in a Job of its own, `envoy-harness-<run id>-nats-<n>-<suffix>`, whose name the API server makes from that `generateName`, as the build farm's `build-jobs` policy requires of every build Job; its one container builds loadgen from the harness commit as the driver does, fetches the NATS image's `nats-server` and checks its version, and runs `loadgen envoy-node -control-addr :7400`: the supervisor serves its commands over HTTP, and a `files` command writes the config and auth files the driver sends.
   The manager serves `batch/v1` Jobs alone, so Kueue admits each of the four by itself; each pod template pins its Job to the run's worker with the annotation `<label domain>/cluster: <worker>` (`-worker`, never a label), each Job carries Kueue's `kueue.x-k8s.io/wait-for-pods-ready` at 1800 seconds, and none carries a queue label.
+  The Jobs stand where production's do: the render reads, with the issue pod's own `kubectl`, the zone (`topology.kubernetes.io/zone` of its node) of each pod of the clustered hub's NATS StatefulSet and of each listener pod in namespace `envoy` (`ReadProductionSpread`), and each NATS Job's node affinity names the zone of production's server of its index, and the driver's Job's the zones of the listener pods, the nearest stand-in for fan-out's own.
   No pod can make a Service, so each NATS pod writes its IP, from the downward API's `status.podIP`, with its control port and its `nats-server`'s SHA-256 and version, to `cluster/<server>/<pod uid>/address.json` under the run's folder in the bucket (`ClusterPrefix`), where `ReadAttemptState` reads no attempt.
   The driver starts no phase until every NATS pod has written its address, waiting `NativeNATSWaitBound`, 30 minutes from its attempt's start; past it the run fails, naming each NATS Job whose pod wrote none, as not admitted or not Ready.
   It refuses a pod whose `nats-server` is not the build it fetched for the record; then each server listens on its pod's IP, its routes name the other pods' addresses, and the driver's clients, monitor reads and node commands go to those addresses.
   `ReadClientSendQueueBytes` reads the driver pod's own sockets, which hold the drives' connections; a NATS server's `/proc/net/tcp` is read, as before, by its own supervisor (`read-cgroup`).
   At its end the driver stops each NATS pod's supervisor, which stops its server and uploads its log to `cluster/<server>/<pod uid>/server.log` before it answers, since Kueue deletes the worker's pods seconds after a Job ends; a NATS pod lives as long as the driver Job's two attempts, so a second attempt finds the servers and restarts them with its own files.
-  `loadgen envoy-job launch -manifest <file>` submits the four Jobs together, reads each Job's admission from its Workload on the manager and its first pod's Ready time on the worker until every pod is Ready or the bound has passed, and writes them to `cluster/admission.json`; the driver puts that record into the run's `cluster.native_jobs` at its end ("R3: counts, times and reads").
+  `loadgen envoy-job launch -manifest <file>` reads production's spread again, with the version each hub server's `nats` container's image tag names, and refuses, submitting nothing, a run whose NATS version or whose Jobs' zones are not production's; it writes that reading to `cluster/production.json`, and only then submits the four Jobs together, reads each Job's admission from its Workload on the manager and its first pod's Ready time, node and node's zone on the worker until every pod is Ready or the bound has passed, and writes them to `cluster/admission.json`.
+  The driver refuses to start a run whose `cluster/production.json` is missing or names another version than the run's, and puts both readings into the run's `cluster.native_jobs` (`production`, `admission`) at its end ("R3: counts, times and reads").
+  A run rendered with `-gate-only` stops after the gate: once every NATS pod wrote its address and its server serves, the driver reaches each pod's client, cluster and control address itself, and has each replica's supervisor reach them directly and the client port through the replica's delay proxy; it records each reach in `cluster.native_jobs.reach` and ends before the broker, any program and any phase.
 
 - **The image.**
   Every container runs the Legion worker image by its index digest, which carries Go, Bun, `nats-server`, PostgreSQL with pgvector and pg_textsearch, `jq` and `yq`; Dispatch's search migration needs pg_textsearch, which the harness's Postgres preloads.
@@ -98,7 +101,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
   The driver's pod requests 8 CPU and 22 GiB with two replicas (the driver's 4 and `6Gi`, two replicas' 4 and `16Gi`), and each NATS pod 5 CPU and 32 GiB: 23 CPU and 118 GiB on four nodes of the worker, which the manager's server dry run and the launcher's admission record show the build class admits or not.
 
 - **A native run's NATS image and delay.**
-  A native run's servers run `testnats.HubImage` by default, the clustered hub's next image, `nats:2.15.4-alpine`, on which the fence proof runs too (`-nats-image` and `-nats-version` override it); the record names production's served version, 2.15.3, beside it (`cluster.production_nats_server_version`).
+  A native run's servers run `testnats.HubImage` by default, the clustered hub's next image, `nats:2.15.4-alpine`, on which the fence proof runs too (`-nats-image` and `-nats-version` override it); the launcher and the driver refuse a run whose version is not the one each of production's hub servers runs, read at the run, and the record holds that reading beside the version the run ran (`cluster.native_jobs.production`).
   Each replica's supervisor puts a delay proxy between fan-out and each NATS server, on a loopback port of the driver's pod, which adds the deciding run's 45 ms round trip, half to each direction of each chunk as it is read, the chunks written on in the order they were read (`DelayProxy`); the record holds that round trip (`cluster.native_jobs.fanout_nats_round_trip_ms`).
 
 - **Dispatch and its Postgres.**
@@ -214,14 +217,16 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
 
    ```sh
      -profiles <measured profiles file> -benchmark-commit <commit> -worker <cluster> \
-     [-nats-image '<registry>/nats@sha256:<digest>' -nats-version <version>]
+     [-nats-image '<registry>/nats@sha256:<digest>' -nats-version <version>] [-gate-only]
    ```
 
    `-profiles` is the measured profiles file, which the render stages whole into the run file with its name and SHA-256 (`measured_profiles`), so the record keeps the inputs the run read.
    `-benchmark-commit` is the commit whose `cmd/fanoutproto` the run builds; the run file writes `commit: benchmark` for it, and the render refuses any other commit there.
    `-worker` is the cluster the four Jobs are pinned to, a run input since the build farm's buckets and machines differ by worker.
    `-nats-image` is the NATS image, by its digest, whose `usr/local/bin/nats-server` each NATS pod runs, `testnats.HubImage` where unset; `-nats-version` is the version it runs, `2.15.4` where unset, and the cluster does not start when that binary reports another.
-   A committed run file that writes the profiles, the image or the version itself is refused.
+   `-gate-only` stages `native.gate_only`, which stops the run after the gate ("Where a run runs").
+   The render reads production's zones itself, with the issue pod's own `kubectl`, and fails where it cannot read them.
+   A committed run file that writes the profiles, the image, the version or `gate_only` itself is refused.
 
    Before the manager dry run, follow the heavy-work procedure: read the live kind measurements and justify the run's resource requests and limits.
    Put any per-run resource changes in the rendered file, not in `job.yaml.tmpl`.
@@ -242,8 +247,8 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    go run ./loadtest envoy-job launch -manifest "$TMPDIR/<run>.yaml"
    ```
 
-   It runs the issue pod's plain `kubectl`, with no `KUBECONFIG` of its own, which sends each Job's create and its Workload's reads to the manager and the reads of an admitted Job's pods to the worker that runs them.
-   It writes `cluster/admission.json` under the run's folder with the identity of the metadata server, prints each Job's times, and fails, naming each Job that was not admitted or not Ready within 30 minutes of the submission.
+   It runs the issue pod's plain `kubectl`, with no `KUBECONFIG` of its own, which reads production's pods and nodes in the cluster the pod runs in, and sends each Job's create and its Workload's reads to the manager and the reads of an admitted Job's pods to the worker that runs them.
+   It writes `cluster/production.json` and `cluster/admission.json` under the run's folder with the identity of the metadata server, prints each Job's times, node and zone, and fails, naming each Job that was not admitted or not Ready within 30 minutes of the submission.
 
 3. Find the worker cluster that admitted the Job, as the heavy-work procedure's `job-where` step does.
    While the pod runs, watch its pods and follow the `driver` container's log there, and read the node's machine type.
