@@ -211,7 +211,7 @@
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_tools, beside the tree mode of
-# .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
+# .github/scripts/check-ci-images.sh.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
