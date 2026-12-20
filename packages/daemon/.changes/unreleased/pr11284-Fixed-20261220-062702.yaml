@@ -22,4 +22,4 @@ body: |-
   below the entry's contract is served the held issue with no `holdReason`.
 time: 2026-12-20T06:27:02Z
 custom:
-  Issue: INFRA-6532
+  Issue: pr11284

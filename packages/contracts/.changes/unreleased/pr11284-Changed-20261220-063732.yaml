@@ -7,4 +7,4 @@ body: |-
   refusal tells the worker.
 time: 2026-12-20T06:37:32Z
 custom:
-    Issue: INFRA-6532
+    Issue: pr11284
