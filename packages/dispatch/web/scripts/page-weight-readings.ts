@@ -678,19 +678,6 @@ export function compareReadings(
   const targets = ids.map((id): PageWeightTargetComparison => {
     const before = baseOf.get(id);
     const after = headOf.get(id);
-    const why = unreadable(before, "base") ?? unreadable(after, "head");
-    const findings: string[] = [];
-    for (const expectation of expectations.filter((each) => each.targets.includes(id))) {
-      if (why !== null || before === undefined || after === undefined) {
-        findings.push(`UNKNOWN ${id}: ${why}`);
-        code = 2;
-        break;
-      }
-      for (const failure of failuresOf(expectation, before, after)) {
-        findings.push(`FAIL ${id}: ${failure}`);
-        if (code === 0) code = 1;
-      }
-    }
     const filesBefore = filesOf(before);
     const filesAfter = filesOf(after);
     const files = {
@@ -701,6 +688,29 @@ export function compareReadings(
         return base !== undefined && base.count !== head.count ? [{ base, head }] : [];
       }),
     };
+    // A run that fetched a file more times than the other reloaded: its bytes say nothing of the
+    // change until both sides are browsed again to a pair that fetched each file alike.
+    const why =
+      unreadable(before, "base") ??
+      unreadable(after, "head") ??
+      (files.recounted.length > 0
+        ? `one run fetched ${files.recounted.length} files a different number of times (a reload): browse it again on both sides`
+        : null);
+    const findings: string[] = [];
+    if (
+      why !== null &&
+      (files.recounted.length > 0 || expectations.some((each) => each.targets.includes(id)))
+    ) {
+      findings.push(`UNKNOWN ${id}: ${why}`);
+      code = 2;
+    }
+    for (const expectation of expectations.filter((each) => each.targets.includes(id))) {
+      if (why !== null || before === undefined || after === undefined) break;
+      for (const failure of failuresOf(expectation, before, after)) {
+        findings.push(`FAIL ${id}: ${failure}`);
+        if (code === 0) code = 1;
+      }
+    }
     const reads = {
       added: onlyIn(readsOf(after), readsOf(before)),
       dropped: onlyIn(readsOf(before), readsOf(after)),

@@ -1000,9 +1000,9 @@ A target's path names its data by placeholder (`{issue}`, `{project}`, `{login}`
 It writes `readings.json`, `js.tsv` and `json.tsv` to `--out`, which must be under `$TMPDIR`, since the readings hold production's read paths; it exits 2 on a missing `--login` or an `--out` elsewhere.
 `static <outDir>` prints the build's entry, each route's own files and the rest, and `chains <outDir> <module>` the import chain that puts a module in the entry (build with `--config web/scripts/page-weight.vite.config.ts`).
 
-`compare` prints one line for each target, `page-weight target=<id> js=<base>-><head> (<change>) json=<base>-><head> (<change>) verdict=<PASS|FAIL|UNKNOWN>`, and under it the files and reads only one run has, and each file one run fetched more times than the other, as a reload does.
+`compare` prints one line for each target, `page-weight target=<id> js=<base>-><head> (<change>) json=<base>-><head> (<change>) verdict=<PASS|FAIL|UNKNOWN>`, and under it the files and reads only one run has, and each file one run fetched more times than the other, as a reload does: such a target is `UNKNOWN` until both sides are browsed again to a pair that fetched each file alike.
 `--expect` names a JSON array of expectations, each an object with `targets` and one or more checks, every one of which must hold: `js_delta` and `json_delta` (`{"min":n,"max":n}`, either bound optional), `absent_files` (a regular expression over each fetched file's name with its hash), `absent_modules`, `absent_reads` (over each read's path with its query) and `read_bytes_max` (`{"path":"<regex>","max":n}`).
-It exits 0 when every expectation holds; 1 when one fails, naming it; 2 when an expectation names a target that is missing from a run, fetched no JavaScript or received no 2xx `/api/` answer, or the file holds a key that names no check or an expectation with none.
+It exits 0 when every expectation holds; 1 when one fails, naming it; 2 when an expectation names a target that is missing from a run, fetched no JavaScript or received no 2xx `/api/` answer, when a target reloaded in one run, or when the file holds a key that names no check or an expectation with none.
 
 `e2e/acceptance/page-weight-rum.sh` reads production RUM for the pages on which people's browsers fetched a named JavaScript file:
 

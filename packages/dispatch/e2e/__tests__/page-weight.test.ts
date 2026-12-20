@@ -144,8 +144,9 @@ test("compare names a file that one run fetched and the other did not", () => {
 });
 
 // A load that reloads fetches the same files twice: no file is only in one run, so the count
-// must show it, or a reloaded load would read as a matched pair.
-test("compare names a file that one run fetched more times than the other", () => {
+// must show it, and the pair cannot be judged until both sides are browsed again to a clean pair,
+// so the target is UNKNOWN whatever its expectations, and with none too.
+test("a target one run fetched a file more times than the other is UNKNOWN and exits 2", () => {
   const reloaded = [
     settingsReading([
       js("assets/index-AbCdEfGh.js", 100),
@@ -155,14 +156,20 @@ test("compare names a file that one run fetched more times than the other", () =
       read("/api/v1/settings?a=1", 30),
     ]),
   ];
-  expect(compared([{ js_delta: { min: 0 }, targets: ["settings"] }], BASE, reloaded).lines).toEqual(
-    [
-      "page-weight target=settings js=107->214 (+107) json=30->30 (0) verdict=PASS",
+  const reason =
+    "  UNKNOWN settings: one run fetched 2 files a different number of times (a reload): browse it again on both sides";
+  expect(compared([{ js_delta: { min: 0 }, targets: ["settings"] }], BASE, reloaded)).toEqual({
+    code: 2,
+    lines: [
+      "page-weight target=settings js=107->214 (+107) json=30->30 (0) verdict=UNKNOWN",
       "  file fetched 1x in base, 2x in head: index 200",
       "  file fetched 1x in base, 2x in head: Margin 14",
-    ]
-  );
+      reason,
+    ],
+  });
+  expect(compared([], BASE, reloaded).code).toBe(2);
 });
+
 test("a js_delta expectation outside its range fails and exits 1", () => {
   const { code, lines } = compared([{ js_delta: { min: -5 }, targets: ["settings"] }]);
   expect(code).toBe(1);
