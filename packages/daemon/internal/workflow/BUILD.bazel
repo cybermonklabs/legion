@@ -437,6 +437,7 @@ go_test(
         "released_for_wait_cleared_test.go",
         "removed_task_copy_test.go",
         "removed_task_pull_request_test.go",
+        "removed_task_ready_test.go",
         "reparent_test.go",
         "replacement_task_relaunch_test.go",
         "repository_test.go",
