@@ -497,8 +497,13 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		select c.key
 		from issues c
 		where ` + v2ReaderWalks + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-		  and (c.priority = any($7::smallint[])
-		       or ($8::boolean and c.priority is null and c.key not in (select key from priority_inherited_walk)))
+		  and c.priority = any($7::smallint[])
+		union all
+		select c.key
+		from issues c
+		where ` + v2ReaderWalks + ` and $8::boolean and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+		  and c.priority is null
+		  and not exists (select 1 from priority_inherited_walk w where w.key = c.key)
 	)`
 
 // priorityResolvedAskedV2 is the test of a row of issue_resolved aliased r that priority= reads

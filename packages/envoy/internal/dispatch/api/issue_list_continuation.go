@@ -511,7 +511,11 @@ func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
 		}
 	}
 	if terms.Priority {
-		with += issuePriorityFilterTermsV2WithAccess + `, `
+		with += issuePriorityFilterTermsV2WithAccess + `, priority_unset as materialized (
+		select c.key from issues c
+		where $8::boolean and c.priority is null and ` + seen("c") + `
+		  and not exists (select 1 from priority_inherited p where p.key = c.key)
+	), `
 	}
 	return with
 }
@@ -528,7 +532,10 @@ func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
 func issueContinuedPlainFilters(oneProject bool, terms v2IssueFilterTerms) string {
 	filters := `where ` + issueFilteredRowFilterOver(oneProject, true)
 	if terms.Priority {
-		filters += "\n\t\t  and " + issueListPriorityFilter
+		filters += "\n\t\t  and " + `((cardinality($7::smallint[]) = 0 and not $8::boolean)
+		       or i.priority = any($7::smallint[])
+		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
+		       or ($8::boolean and i.priority is null and i.key in (select key from priority_unset)))`
 	} else {
 		filters += issuePriorityTypeGuard
 	}
