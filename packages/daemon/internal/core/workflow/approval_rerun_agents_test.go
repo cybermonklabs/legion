@@ -107,3 +107,33 @@ func TestCrossedRerunsDoNotHoldEachOthersAgents(t *testing.T) {
 			vStarted, uStarted, crossHeld(s, "u"), crossHeld(s, "v"), s.RunningAgents)
 	}
 }
+
+// A settle keeps the open run of the stale step that runs again in place while its task stands at
+// its merge (CHECK's S3OnMain finding of 2026-12-20 11:25Z). runOver read the task's standing place,
+// its merge, so the next settle ended the rerun's run at place 4, wrote its end_step and withdrew its
+// owe as its run's end, and the rerun could no longer pass. The task stands at its merge with the
+// reviewer's rerun at 4 of entry 2 delivered and open; any fact's settle runs. Its control: the same
+// run at place 3, where no rerun stands, is over and ended.
+func TestASettleKeepsTheRerunsOpenRun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		place int64
+		role  string
+		claim string
+		kept  bool
+	}{
+		{"the reviewer's rerun at 4, the task's first rerun place", 4, Reviewer, cReviewer, true},
+		{"control: a run at 3, no rerun place, is over", 3, Tester, cTester, false},
+	} {
+		s := abRerunOwed()
+		s.OpenRuns = []OpenRun{{Generation: s.Generation, Task: "a", Place: c.place, Role: c.role, Claim: c.claim, Entry: 2}}
+		s, effects := rrStep(t, s, NewSettle(400))
+		ended := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep && f.Step.Place == c.place })
+		mooted := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectMoot })
+		if kept := !ended && len(s.OpenRuns) == 1; kept != c.kept || c.kept && mooted {
+			t.Errorf("%s: the settle ended the run %v, withdrew a start %v, and left the open runs %+v; want kept %v: %v",
+				c.name, ended, mooted, s.OpenRuns, c.kept, effectKinds(effects))
+		}
+	}
+}
