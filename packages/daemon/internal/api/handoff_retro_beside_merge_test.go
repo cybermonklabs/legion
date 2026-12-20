@@ -240,3 +240,58 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		}
 	})
 }
+
+func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, facts := newEntryHarness(t)
+	implementer, run := newRetroBesideMergeClaim(t, h)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		start := func(generation uint64) (record.Run, error) {
+			return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
+						Generation: ref.Generation(), StartedAt: &retroStepStartedAt}
+				}})
+		}
+		old, err := start(run)
+		if err != nil {
+			return err
+		}
+		if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
+			return err
+		}
+		if _, _, err := records.EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+			record.RetroOutcomeStopped, record.RetroEndReturn); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			return err
+		}
+		if err := records.CarryPlan(ctx, tx, key, run, run+1, true); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, run+1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		_, err = start(run + 1)
+		return err
+	}); err != nil {
+		t.Fatalf("end the old retro and start the next generation at the same place: %v", err)
+	}
+	refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
+	if lines := h.serverLog.lines("api: a report of a retro that is not open is refused", "issue="+key, "task=a",
+		fmt.Sprintf("run=%d", run), "ended_by=return"); len(lines) != 1 {
+		t.Fatalf("the log lines of the refused old report = %q, want one naming %s, task a and run %d:\n%s", lines, key, run, h.serverLog.String())
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none after the refusal", got)
+	}
+}

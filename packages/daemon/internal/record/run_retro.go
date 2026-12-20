@@ -140,20 +140,16 @@ func (r RunRetro) EndedHow() string {
 	return "by its report"
 }
 
-// RetroTaskOf is the task the newest run of a retro of issue's run run names, as records holds it
-// in tx (Store.Runs), "" where no latest run of a place is a retro run of that generation: the task
-// the log line of a refused late report of that retro names (workflow's retroReported, and the
-// completion route's own RETRO_NOT_OPEN, internal/api's retroReport).
-func RetroTaskOf(ctx context.Context, records Store, tx pgx.Tx, issue string, run uint64) (string, error) {
-	runs, err := records.Runs(ctx, tx, []string{issue})
-	if err != nil {
-		return "", err
+// RetroTaskOf is the task of the newest retro run of issue's run run, "" where that run has none.
+func RetroTaskOf(ctx context.Context, tx pgx.Tx, issue string, run uint64) (string, error) {
+	var task string
+	err := tx.QueryRow(ctx, `select task from step_starts where issue = $1 and generation = $2 and kind = $3
+		order by starts desc limit 1`, issue, int64(run), PlaceRetro).Scan(&task)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
 	}
-	task, starts := "", int64(-1)
-	for _, latest := range runs {
-		if latest.Ref.Kind() == PlaceRetro && latest.Ref.Generation() == run && latest.Ref.Starts() > starts {
-			task, starts = latest.Ref.Task().String(), latest.Ref.Starts()
-		}
+	if err != nil {
+		return "", fmt.Errorf("read the task of the retro of %s run %d: %w", issue, run, err)
 	}
 	return task, nil
 }

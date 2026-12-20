@@ -676,7 +676,7 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 		return intake.Result{}, err
 	}
 	if run == nil || !run.Open() {
-		task, err := record.RetroTaskOf(ctx, e.store, tx, fact.Issue, fact.Generation)
+		task, err := record.RetroTaskOf(ctx, tx, fact.Issue, fact.Generation)
 		if err != nil {
 			return intake.Result{}, err
 		}

@@ -1482,7 +1482,7 @@ func (s *server) logRetroNotOpen(r *http.Request, grant credential.Grant, retro 
 	}
 	task, err := store.ReadOnly(r.Context(), s.pool, "read the task of the retro of "+grant.Issue,
 		func(ctx context.Context, tx pgx.Tx) (string, error) {
-			return record.RetroTaskOf(ctx, s.records, tx, grant.Issue, run)
+			return record.RetroTaskOf(ctx, tx, grant.Issue, run)
 		})
 	readErr := ""
 	if err != nil {
