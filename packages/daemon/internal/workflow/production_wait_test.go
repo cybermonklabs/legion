@@ -99,7 +99,7 @@ func (r *waitRig) lastLook(issue string) {
 
 // The first read after the entry opens the check of the issue's generation and recorded merge,
 // and starts its look 1. The look's task names each check of the read that runs after the merge and
-// names no ci_check, with the commit its result is recorded at. A proved descendant supplies only
+// that CI does not prove, with the commit its result is recorded at. A proved descendant supplies only
 // the production target and after_merge result basis, even when only a CI check names it.
 // The start's fence is the one the outbox's checkLookHolds reads, which lets it run for an issue
 // in verifying (TestAProductionCheckFollowsAPlan in internal/daemon runs that row).

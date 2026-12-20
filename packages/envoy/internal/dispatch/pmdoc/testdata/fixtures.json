@@ -18579,6 +18579,9 @@
             "program": null,
             "ci_repo": null,
             "branches": null,
+            "ci_target": null,
+            "ci_test": null,
+            "ci_config": null,
             "blockId": "c-frames"
           },
           "content": [
@@ -93688,6 +93691,9 @@
             "program": null,
             "ci_repo": null,
             "branches": null,
+            "ci_target": null,
+            "ci_test": null,
+            "ci_config": null,
             "blockId": "k1"
           },
           "content": [
@@ -93716,6 +93722,9 @@
             "program": null,
             "ci_repo": null,
             "branches": null,
+            "ci_target": null,
+            "ci_test": null,
+            "ci_config": null,
             "blockId": "k2"
           },
           "content": [
@@ -110195,6 +110204,9 @@
                     "program": null,
                     "ci_repo": null,
                     "branches": null,
+                    "ci_target": null,
+                    "ci_test": null,
+                    "ci_config": null,
                     "blockId": "k1"
                   },
                   "content": [

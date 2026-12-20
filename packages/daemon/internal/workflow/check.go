@@ -424,9 +424,9 @@ func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread 
 }
 
 // lookRunsCheck says whether block is a check a production look runs: its when is after_merge or
-// default_branch and it names no ci_check.
+// default_branch and CI does not prove it (dispatch.CheckBlock.CIOwned).
 func lookRunsCheck(block *dispatch.CheckBlock) bool {
-	return (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && block.CICheck == ""
+	return (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && !block.CIOwned()
 }
 
 // giveLookID gives check's current look a look id of its own (record.ProductionCheck.LookID:
@@ -526,7 +526,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	case unread != "":
 		fmt.Fprintf(&text, "\nThe newest read of the Verification document is not usable, so this task lists no check. The cause: %s.", unread)
 		fmt.Fprintf(&text, " The daemon asked for a fresh read of the checks. Read the checks yourself with `dispatch results --issue %s`.", issue.Key)
-		text.WriteString(" Run each after_merge or default_branch check it lists that names no ci_check in production, and record each result with dispatch result.")
+		text.WriteString(" Run each after_merge or default_branch check it lists that names neither ci_check nor ci_target in production, and record each result with dispatch result.")
 		fmt.Fprintf(&text, " Record a production or graph check's result at %s.", resultCommit(dispatch.CheckBlock{Subject: dispatch.CheckSubjectProduction}, merge))
 		fmt.Fprintf(&text, " Record any other check's result at %s.", resultCommit(dispatch.CheckBlock{}, merge))
 	case len(checks) == 0:

@@ -127,8 +127,9 @@ const PLAN_ROLE_BLOCK =
 
 /**
  * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". This build creates plan_role from
- * its own block schema version, blocks.json's creatable_since (`shippedStagedCreatableSince`). The
- * store first creates it only from the version after (`stageType`), so the document's write is
+ * blocks.json's creatable_since (`shippedStagedCreatableSince`), which may be below its own block
+ * schema version. The store first creates it only from the version after this build's
+ * (`stageType`), so the document's write is
  * refused, 400 INVALID_MARKDOWN. The store then creates it as it ships (`shipStagedType`), and
  * once the server serves that schema the write is taken.
  */

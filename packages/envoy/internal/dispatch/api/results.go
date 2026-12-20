@@ -1048,19 +1048,20 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
-// docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
-// from the rows the read loaded. Only such a check is CI's to the results routes; any other is
-// an ordinary check, whatever its ci_check says.
+// CI proves: it carries ci_check or ci_target and keeps the rules of such a check, the attribute
+// rules of docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult
+// answers from the rows the read loaded. Only such a check is CI's to the results routes; any
+// other is an ordinary check, whatever its selectors say.
 func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
 
 // refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
-// CHECK_PROVED_BY_CI, naming the block and the check run that answers for it. Whether a result
-// is recorded against the block is read through q, the pool before the transaction opens and the
-// transaction itself under the locks, and only for a check that would otherwise be CI's.
+// CHECK_PROVED_BY_CI, naming the block and the check run or the Bazel target that answers for it.
+// Whether a result is recorded against the block is read through q, the pool before the
+// transaction opens and the transaction itself under the locks, and only for a check that would
+// otherwise be CI's.
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
 	if !docs.CarriesCICheck(check.Attributes) {
 		return nil
@@ -1068,6 +1069,11 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
 	if err != nil || rule != "" {
 		return err
+	}
+	if check.Attributes.CITarget != "" {
+		return errorf(apicode.CheckProvedByCI,
+			"check %s is proved by Bazel target %q: dispatch results reads its target reports, and no role records a result",
+			check.BlockID, check.Attributes.CITarget)
 	}
 	return errorf(apicode.CheckProvedByCI,
 		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",
