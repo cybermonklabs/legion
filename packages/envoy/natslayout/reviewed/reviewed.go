@@ -132,10 +132,16 @@ type ResidualException struct{ Identity, Phase, Route, EndsAt string }
 // SupportedOperation is one operation a client of Kind uses today, on Subject, a concrete subject
 // or the pattern it supports. Crosses is whether it reaches the store account from Kind's account;
 // a row that does not names a lane that stays in that account or a protected family that must not
-// cross from it.
+// cross from it. Steps are the steps the row holds at, nil for every step.
 type SupportedOperation struct {
 	Kind, Operation, Subject string
 	Crosses                  bool
+	Steps                    []string
+}
+
+// AppliesTo reports whether the operation is supported at step.
+func (o SupportedOperation) AppliesTo(step string) bool {
+	return o.Steps == nil || slices.Contains(o.Steps, step)
 }
 
 // Grant is a fixture grant, in the shape every grant of natsgrant takes.
@@ -175,7 +181,13 @@ func RouteExclusions() []string { return slices.Clone(loaded().routeExclusions) 
 func ResidualExceptions() []ResidualException { return slices.Clone(loaded().residual) }
 
 // SupportedOperations are the operations today's clients use.
-func SupportedOperations() []SupportedOperation { return slices.Clone(loaded().operations) }
+func SupportedOperations() []SupportedOperation {
+	operations := slices.Clone(loaded().operations)
+	for index, operation := range operations {
+		operations[index].Steps = slices.Clone(operation.Steps)
+	}
+	return operations
+}
 
 // WriterGrants are the fixture grants of the family writers and readiness readers that no builder
 // of this module holds yet, by identity.
@@ -425,10 +437,11 @@ func decodeResidualExceptions(raw []byte, into *reviewedData) error {
 }
 
 type operationRow struct {
-	Kind      string `json:"kind"`
-	Operation string `json:"operation"`
-	Subject   string `json:"subject"`
-	Crosses   bool   `json:"crosses"`
+	Kind      string   `json:"kind"`
+	Operation string   `json:"operation"`
+	Subject   string   `json:"subject"`
+	Crosses   bool     `json:"crosses"`
+	Steps     []string `json:"steps,omitempty"`
 }
 
 func decodeSupportedOperations(raw []byte, into *reviewedData) error {
@@ -449,6 +462,13 @@ func decodeSupportedOperations(raw []byte, into *reviewedData) error {
 			return o.Kind == operation.Kind && o.Operation == operation.Operation && o.Subject == operation.Subject
 		}):
 			return fmt.Errorf("the %s of %s on %s is listed twice", row.Operation, row.Kind, row.Subject)
+		case row.Steps != nil && len(row.Steps) == 0:
+			return fmt.Errorf("the %s of %s on %s names no step", row.Operation, row.Kind, row.Subject)
+		}
+		for index, step := range row.Steps {
+			if !slices.Contains(steps, step) || slices.Contains(row.Steps[:index], step) {
+				return fmt.Errorf("the %s of %s on %s names the step %q, which is no reviewed step or is named twice", row.Operation, row.Kind, row.Subject, step)
+			}
 		}
 		into.operations = append(into.operations, operation)
 	}
@@ -582,7 +602,8 @@ func decodeStrict(raw []byte, v any) error {
 }
 
 // requireFields refuses an object of raw that lacks a field its type t names, at any depth, and a
-// null where t is a struct or a list. Embedded structs' fields are the object's own.
+// null where t is a struct or a list. A field tagged omitempty may be absent. Embedded structs'
+// fields are the object's own.
 func requireFields(raw json.RawMessage, t reflect.Type) error {
 	switch t.Kind() {
 	case reflect.Struct:
@@ -620,8 +641,11 @@ func requireStructFields(object map[string]json.RawMessage, t reflect.Type) erro
 			}
 			continue
 		}
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
 		value, ok := object[name]
+		if !ok && options == "omitempty" {
+			continue
+		}
 		if !ok {
 			return fmt.Errorf("the field %q is missing", name)
 		}

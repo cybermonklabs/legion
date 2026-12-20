@@ -49,6 +49,49 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 			}
 		})
 	}
+	t.Run("supported-operation-steps", func(t *testing.T) {
+		var data reviewedData
+		raw := []byte(`[
+			{"kind": "topology", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.S.c", "crosses": true, "steps": ["first-hold"]},
+			{"kind": "jsread", "operation": "request", "subject": "$JS.API.INFO", "crosses": true}
+		]`)
+		if err := decodeSupportedOperations(raw, &data); err != nil {
+			t.Fatalf("rows with and without steps do not decode: %v", err)
+		}
+		stepped, everywhere := data.operations[0], data.operations[1]
+		if !stepped.AppliesTo("first-hold") || stepped.AppliesTo("containment") {
+			t.Errorf("a row whose steps are [first-hold] applies at first-hold %v and at containment %v", stepped.AppliesTo("first-hold"), stepped.AppliesTo("containment"))
+		}
+		if !everywhere.AppliesTo("first-hold") || !everywhere.AppliesTo("containment") {
+			t.Error("a row with no steps does not apply at every step")
+		}
+		for name, steps := range map[string]string{
+			"an unknown step":   `["no-such-step"]`,
+			"no step":           `[]`,
+			"a step twice":      `["first-hold", "first-hold"]`,
+			"null":              `null`,
+			"a step not a list": `"first-hold"`,
+		} {
+			row := `[{"kind": "topology", "operation": "request", "subject": "$JS.API.INFO", "crosses": true, "steps": ` + steps + `}]`
+			if err := decodeSupportedOperations([]byte(row), &reviewedData{}); err == nil {
+				t.Errorf("a row whose steps are %s decoded", name)
+			}
+		}
+		found := false
+		for _, operation := range SupportedOperations() {
+			if operation.Kind != natsgrant.KindTopology || operation.Subject != "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci" {
+				continue
+			}
+			found = true
+			if !operation.AppliesTo("first-hold") || operation.AppliesTo("containment") {
+				t.Errorf("topology's CI durable create applies at first-hold %v and at containment %v; want the first hold alone",
+					operation.AppliesTo("first-hold"), operation.AppliesTo("containment"))
+			}
+		}
+		if !found {
+			t.Error("no supported operation is topology's CI durable create")
+		}
+	})
 }
 
 type mutant struct {

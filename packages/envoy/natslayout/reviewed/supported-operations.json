@@ -133,7 +133,7 @@
   {"kind": "ossv-find-consumers", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder", "crosses": true},
 
   {"kind": "topology", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "crosses": true},
-  {"kind": "topology", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "crosses": true},
+  {"kind": "topology", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "crosses": true, "steps": ["first-hold"]},
 
   {"kind": "consumer-age", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", "crosses": true},
   {"kind": "consumer-age", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "crosses": true},
