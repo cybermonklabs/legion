@@ -32,6 +32,7 @@ import {
   isGapContextHeader,
   isGapLossHeader,
   JETSTREAM_HEADER_MAX_BYTES,
+  MAILBOX_PREDECESSOR_HEADER,
   mailboxMaxMsgSize,
   NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
   PROJECT_KEY_MAX_BYTES,
@@ -413,6 +414,28 @@ describe("decodeFrame", () => {
         expect(result.value.item).not.toHaveProperty("copy");
         expect(result.value.item.gap).not.toHaveProperty("publication_digest");
       }
+    });
+  }
+});
+
+describe("Envoy-Mailbox-Predecessor", () => {
+  for (const name of [
+    "a republished frame of a session copy, carrying the stored copy's Nats-TTL: 72h",
+    "a republished registration marker",
+    "a republished stream_replaced gap marker",
+  ]) {
+    test(`${name} that carries it decodes as the same frame`, () => {
+      const vector = frames.decodes.find((candidate) => candidate.name === name);
+      if (vector?.frame === undefined) throw new Error(`no decode vector named ${name}`);
+      const sequence = vector.headers.find(([header]) => header === "Nats-Sequence")?.[1];
+      if (sequence === undefined) throw new Error(`${name} carries no Nats-Sequence`);
+      const result = decodeFrame([
+        ...vector.headers,
+        [MAILBOX_PREDECESSOR_HEADER, String(BigInt(sequence) - 1n)],
+      ]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(asVector(result.value)).toEqual(vector.frame);
     });
   }
 });

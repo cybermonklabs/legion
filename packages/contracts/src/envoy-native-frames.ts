@@ -77,6 +77,10 @@ export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 /** The identity of the mailbox stream: on a copy, the stream it was written under; on a service
  *  frame, the stream the service read the copy from. */
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
+/** A session copy's, marker's or gap marker's predecessor on its mailbox subject: the sequence of
+ *  the message stored before it there, absent where the subject held none. Fan-out writes it with no
+ *  condition, since a publish carries one subject condition and the mailbox fence keeps it. */
+export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
 /** A role copy's stored predecessor: a sequence of the current stream history below the copy, or
