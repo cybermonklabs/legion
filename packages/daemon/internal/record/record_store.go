@@ -146,6 +146,26 @@ type Store interface {
 	// Dispatch still resolves to the pair's old name after the pass is on the same repository,
 	// which the correction reads as no change (workflow's sameRepository).
 	CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string, at time.Time) (bool, error)
+	// MarkPullRequestEndedWhileLeft marks the row of repo's pull request number as ended where the
+	// workflow wrote its close or merge on the row alone while the row's issue worked on another
+	// repository, which told nobody and moved nothing (workflow's writeLeftRow). Only the reopens
+	// below clear the mark, and no other write reads or changes it.
+	MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// ReopenPullRequestsEndedWhileLeft sets open again each row of issue's pull requests in repo
+	// that the issue does not link and that carries the mark, taking back a merge with it and
+	// clearing the mark, and answers their numbers (reopened), with every open row of issue's pull
+	// requests in repo that the issue does not link (open): a correction that brings the issue to
+	// repo makes those pull requests its own again, and the end the workflow wrote on them alone, or
+	// the head they moved to while left, applies once a read of each finds it (workflow's
+	// ApplyRepositoryChange).
+	ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error)
+	// ReopenPullRequestEndedWhileLeft sets open again the row of repo's pull request number where it
+	// carries the mark, taking back a merge with it and clearing the mark, and answers whether it
+	// did: an issue that links the pull request makes it its own again (workflow's linkAdded), and
+	// GitHub's reopen at reopenedAt undoes a close written so (workflow's reopenLeftRow, which
+	// reopens only a closed row), which reopens only a row whose clock is no later than reopenedAt
+	// and moves its clock there.
+	ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error)
 	// NoteIssueRepositoryChange records change, the repository Dispatch names for the issue that
 	// the daemon has not applied and why it has not, as Issue.RepoChange; it writes that and
 	// nothing else, and nil clears it. So what the record holds here is always a change still to

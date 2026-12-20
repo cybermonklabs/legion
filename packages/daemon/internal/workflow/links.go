@@ -203,8 +203,11 @@ func (e *Engine) linkRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // go (linkRemoved). A pull request the record still holds for another issue stays with that issue,
 // and the link is refused (refuseLink, record.LinkRefusedOtherIssue, dispatch://INFRA-5910
 // decision 8): a pull request belongs to one issue, and the issue column of its row never moves. A
-// pull request the record holds for issue already, a task's, is in its set now as linked too. One
-// the record holds no row of is a link whose read is owed.
+// pull request the record holds for issue already, a task's, is in its set now as linked too; one
+// the issue left behind on another repository whose close or merge was written on its row alone
+// (writeLeftRow) stands open again and is read, as a return to its repository makes it
+// (reopenEndsWhileLeft), so the end applies in full now that it is the issue's. One the record
+// holds no row of is a link whose read is owed.
 func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink, queueRead bool) error {
 	pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
 	if err != nil {
@@ -216,10 +219,17 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		return nil
 	}
-	if pr.Issue == issue.Key {
-		return nil
+	if pr.Issue != issue.Key {
+		return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, pr.Issue)
 	}
-	return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, pr.Issue)
+	reopened, err := e.store.ReopenPullRequestEndedWhileLeft(ctx, tx, pr.Repo, pr.Number, nil)
+	if err != nil || !reopened {
+		return err
+	}
+	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
+	e.logOnCommit(ctx, "workflow: an issue links a pull request it left on another repository, which ended while it was left; it stands open again and is read, so its end applies in full",
+		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number))
+	return nil
 }
 
 // refuseLinkOfAnotherIssue refuses the link another issue holds to pr, a pull request the record
