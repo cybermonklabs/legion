@@ -48,6 +48,32 @@ export function tagHolders(built: Node, identifier: string | undefined): void {
   }
 }
 
+/** Control: the first tagged holder of `root` whose own text can be cut gets the first half of
+ *  its words now and the rest only after it has stood on the page for a frame, so its first
+ *  paint is partial. */
+function holdBackHalf(root: Element): void {
+  for (const holder of root.querySelectorAll("[elementtiming]")) {
+    const words = [...holder.childNodes].find(
+      (node): node is Text => node instanceof Text && node.length > 1
+    );
+    if (words === undefined) continue;
+    const rest = words.splitText(Math.floor(words.length / 2));
+    rest.remove();
+    let framesOnPage = 0;
+    const later = (): void => {
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          if (holder.isConnected) framesOnPage += 1;
+          if (framesOnPage < 2) later();
+          else holder.appendChild(rest);
+        }, 0)
+      );
+    };
+    later();
+    return;
+  }
+}
+
 /** The body whole, into `element`, which is not yet on the page. A task form's comment draws as
  *  nothing: the tree serialized is the one `drawnTree` answers, which is `parsed` itself where
  *  nothing of it is hidden. */
@@ -55,6 +81,7 @@ const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, id
   element.replaceChildren(serializer.serializeFragment(drawnTree(parsed, taskComments).content));
   finishBlock(element);
   for (const block of element.children) tagHolders(block, identifier);
+  holdBackHalf(element);
 };
 
 /**
@@ -125,6 +152,7 @@ function* buildBlockInSlices(
     yield* appendNode(element, drawn.child(block), engine, identifier);
   }
   finishBlock(element);
+  holdBackHalf(element);
   return element;
 }
 
