@@ -764,6 +764,15 @@ What each part is for:
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
+- **`projects.<KEY>.review_on_github`** (optional) is the review the project's reviewer submits on
+  GitHub: `approve`, the default, or `comment`. With `approve`, the reviewer's own `APPROVE` or
+  `REQUEST_CHANGES` decides its review round, and the merger asks the reviewer to approve a base
+  merge where a repository rule requires a fresh approval. With `comment`, the reviewer submits a
+  `COMMENT` review, which decides nothing, and sends its verdict, `approve` or `changes`, when it
+  completes; the merger asks it for no approval, and no review of the review App decides a round.
+  A review from an account with write access to the repository decides as it does under
+  `approve`. This release refuses `comment`, naming the key, because its reviewer cannot yet send
+  its verdict when it completes, so no review would decide a round.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
