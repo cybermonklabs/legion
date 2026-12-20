@@ -600,7 +600,7 @@ func decideBoundTo1Byte(t *testing.T, database *store.Store, logs *logtest.Buffe
 	t.Helper()
 	tx, _ := textversionstest.BeginTransaction(t, database)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, batch, 1)
+	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, batch, 1, batchEntries)
 	return decidedEvents, err
 }
 
@@ -849,7 +849,7 @@ func decideAndWrite(t *testing.T, database *store.Store, logs *logtest.Buffer, b
 	ctx := t.Context()
 	var got decided
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		decidedVersions, _, err := decideVersions(ctx, tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, batch, batchBytes)
+		decidedVersions, _, err := decideVersions(ctx, tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, batch, batchBytes, batchEntries)
 		if err != nil {
 			t.Fatalf("decide the versions: %v", err)
 		}
