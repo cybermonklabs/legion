@@ -28,6 +28,7 @@ import {
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { stubbed } from "./stub/stub-test";
 
@@ -95,13 +96,13 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async 
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 });
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
+test("below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
   page,
   scene,
 }) => {
-  // One pixel below the column's width the Inbox lists the short rows it lists beside the
-  // column, with no card in them and no pane beside them.
-  await page.setViewportSize({ height: 900, width: 1279 });
+  // Two pixels below the split width the Inbox lists the short rows of its phone layout, with
+  // no card in them and no pane beside them.
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto(INBOX);
   await expect(inboxList(page)).toBeVisible();
   await expect(inboxPane(page)).toHaveCount(0);
