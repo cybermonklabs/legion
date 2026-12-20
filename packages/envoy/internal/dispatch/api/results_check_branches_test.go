@@ -119,6 +119,7 @@ func TestACheckThatNamesNoBranchComparesWithThePullRequestsOnUnnamedBranches(t *
 }
 
 func TestACheckThatNamesNoBranchWhosePullRequestsAreAllOnNamedBranchesComparesWithNothing(t *testing.T) {
+	t.Parallel()
 	text := ciCheckBlock("part", `branches="`+partRef+`"`) + "\n" + ciCheckBlock("whole", "")
 	withHead := newHeadRuleRig(t)
 	if w := uploadVerification(t, withHead.handler, withHead.issue, text); w.Code != http.StatusCreated {
