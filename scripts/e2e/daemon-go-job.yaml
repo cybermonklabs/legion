@@ -105,15 +105,14 @@ spec:
               gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
               echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
               tar -xf /scratch/tools.tar -C /scratch/tools
-              git clone --no-checkout https://github.com/cybermonklabs/legion /scratch/src
-              cd /scratch/src
+              bundle=()
               if [ "$BUNDLE_GENERATION" != none ]; then
                 gcloud storage cp "$INPUT/legion.bundle#$BUNDLE_GENERATION" /scratch/legion.bundle
                 echo "$BUNDLE_SHA256  /scratch/legion.bundle" | sha256sum --check
-                git bundle verify /scratch/legion.bundle
-                git fetch /scratch/legion.bundle $(git bundle list-heads /scratch/legion.bundle | awk '{print "+" $2 ":refs/bundle/" NR}')
+                bundle=(/scratch/legion.bundle)
               fi
-              git checkout --detach "$REF"
+              bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "${bundle[@]}"
+              cd /scratch/src
               if [ "$PATCH_GENERATION" != none ]; then
                 gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
                 echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check

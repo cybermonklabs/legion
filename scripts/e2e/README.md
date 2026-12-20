@@ -379,6 +379,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
+
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
 ## [lib/rig.sh](docs/lib/rig.md)
