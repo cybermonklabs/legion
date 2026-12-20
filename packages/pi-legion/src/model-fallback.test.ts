@@ -521,6 +521,37 @@ describe("OpenAI's cyber_policy refusal", () => {
   });
 });
 
+/** The reply of a call the host's cooldown guard held, its cause naming the refusal the route
+ * cools for (`modelCooldownHoldMessage`,
+ * `packages/coding-agent/src/session/model-cooldown-guard.ts:5-10` at the pinned tag): no request
+ * went out, and the host marks the reply (`heldByModelCallGuard`, `packages/ai/src/types.ts:1613`
+ * there). */
+const heldReply = (route: string, cause: string) => ({
+  role: "assistant",
+  ...routeOf(route),
+  stopReason: "error",
+  errorMessage: `The route is cooling; no request goes to ${route} until 2026-12-19T17:00:00.000Z (${cause}).`,
+  heldByModelCallGuard: true as const,
+});
+
+describe("a reply a model-call guard of the host held", () => {
+  test("records nothing, whatever refusal its reason names; a refusal after it is recorded", () => {
+    const pane = fixture(SOL);
+
+    for (const cause of [CYBER_POLICY_REFUSAL, "Provider finish_reason: content_filter"]) {
+      pane.runner.runStarted();
+      pane.runner.turnSettled(pane.finalized({ messages: [heldReply(SOL, cause)] }), pane.ctx);
+    }
+    expect(pane.recorded).toEqual([]);
+    expect(pane.calls).toEqual([]);
+
+    // The control: the same route's refusal from the provider itself is recorded.
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
+    expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } }]);
+  });
+});
+
 // One rule for every fallback, in every direction
 // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the router keeps every
 // cooldown, chooses every route and makes every return, and the runner does none of it (R4 of
