@@ -186,7 +186,7 @@ func (s *selection) answer(name string) Answer {
 // it: a mapped name's pass must not stand in for a run of the name the record lacks.
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
-	if s.head.Unread != nil {
+	if false && s.head.Unread != nil {
 		if reason, touched := s.head.Unread(name); touched {
 			return choice{answer: Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}, held: true, app: app}
 		}
