@@ -293,7 +293,7 @@ export function usePaneSelection({
   // than when it is wanted, because by then the row has gone. While the selected row's snooze
   // write is out the read is held, so where they are sent is read off the list as it stood when
   // they deferred; the list keeps that row where it stood until the write lands, and moves it
-  // into `Later` in the commit it lets go of it. The commit that drops the row holds it for the
+  // into `Snoozed` in the commit it lets go of it. The commit that drops the row holds it for the
   // same reason: the row is gone from that commit's list, and where it was heading is exactly
   // what the settling effect is about to read this for.
   const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
@@ -669,7 +669,7 @@ export function usePaneSelection({
     const visible = presented.current;
     // Read here, where the rows stand as the reader sees them, and held while a snooze of the
     // selected row is out, so the answer is the one taken as the reader deferred: the list keeps
-    // that row where it stood until the write lands, and moves it into `Later` in the commit it
+    // that row where it stood until the write lands, and moves it into `Snoozed` in the commit it
     // lets go of it. Held too on a commit whose list no longer holds the selected row at all: that
     // is the commit the settling effect reads this on, and the answer it wants is the one taken
     // while the row was still there.
