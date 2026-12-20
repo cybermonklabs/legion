@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  An idle Codex session takes an Envoy message as a new turn after its rollout has been moved away
+  from its path while the session runs. Codex keeps appending to the rollout it opened, but the
+  plugin read the rollout only through its path, so from then on it refused every message with
+  "the Codex transcript is still being read" and the message was sent again without end, while
+  the session stayed live. The plugin now keeps the rollout it last opened and reads on from it
+  while nothing is at the path, so the turn state, the takes, the live view and "Load earlier
+  turns" follow the session; before, a page of earlier turns got no answer once the rollout had
+  moved. When another file takes the path's place, the plugin first reads the file it held to its
+  end, then reads the new file on from after the last line it read, or whole where the new file
+  does not hold that line: a copy put back there that holds that line is not read twice, a copy
+  taken before that line was written is read whole again, and a file Codex makes there after a
+  failed write is read whole. A copy put back at the path while Codex still appends to the moved
+  file is a case left: the plugin moves to the copy and misses the later lines Codex writes to
+  the moved file, which only a person restoring a copy by hand brings about.
+time: 2026-12-19T03:35:00Z
+custom:
+    Issue: LINUX-2709
