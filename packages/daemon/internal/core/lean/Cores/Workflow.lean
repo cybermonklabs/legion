@@ -229,6 +229,8 @@ import Cores.Workflow.Witnesses.ReportRefusals
 import Cores.Workflow.ProgressReportOpen
 import Cores.Workflow.Faults.ReportRefusedM3
 import Cores.Workflow.RunsCurrentFindings
+import Cores.Workflow.Witnesses.AgentInputCycle
+import Cores.Workflow.Witnesses.CycleExcluded
 import Cores.Workflow.Witnesses.RefusedStartOwe
 
 /-!

@@ -676,6 +676,8 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.VersionRules",
+        "Cores.Workflow.Witnesses.AgentInputCycle",
+        "Cores.Workflow.Witnesses.CycleExcluded",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
@@ -1959,6 +1961,13 @@ MODULES = {
     ],
     "Cores.Workflow.VersionRules": [
         "Cores.Workflow.RejoinMono",
+    ],
+    "Cores.Workflow.Witnesses.AgentInputCycle": [
+        "Cores.Workflow.Witnesses.ReportRefusals",
+    ],
+    "Cores.Workflow.Witnesses.CycleExcluded": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.Witnesses.AgentInputCycle",
     ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
