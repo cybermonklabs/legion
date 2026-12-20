@@ -92,8 +92,8 @@ def VerifyingReleased (st R : Stepping) : Prop := R = releaseVerifying st
 /-- One pass of doc.go's pass after the release from `st`: the settle's pass of the attestations, as `settle_moves`
 states it, keeping the event's time, the open runs and the settings the later passes read. Each task does what its rule
 says (`AttestRule`): made done where its attestation is complete, sent back to its first attesting place or, while a
-task verifies, held waiting for that verifying (`verifyingHeld`), or moved on; and the pass is the chain of its tasks'
-steps from the tasks the rounds leave (`SettleAttest.SettleStep`). -/
+task verifies, held waiting for that verifying (`verifyingHeld`), moved on, or entered again at its review. The pass
+is the chain of its tasks' steps from the tasks the rounds leave (`SettleAttest.SettleStep`). -/
 def AttestationsSettled (st A : Stepping) : Prop :=
   SettleKeeps.Kept st A ∧
   ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
@@ -104,7 +104,9 @@ def AttestationsSettled (st A : Stepping) : Prop :=
          (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                    ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                      f.owe.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
           A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
     (st.s.attests = true → st.s.lingers = false →
@@ -574,12 +576,12 @@ states, keeping the event's time, `OpenRuns` and the settings, repeated until a 
 run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
-task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
-(LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
-task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states). Each pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last
-one's.
+is made again where Lingers is false (`JoinedAgain`). The last pass (`returnLacking`, stated by
+`LackingRules.returnLacking_spec`) returns tasks whose read lacks an input, whose read is due but cannot be asked, or
+whose pull request moved after their pass, as the rule specifies. An implementation return goes to the last
+implementation step, through a join wait if the inputs are not ready. A task that only attests can rejoin. While a
+task verifies, the pass holds the return or rejoin instead. Each pass works on the stepping the pass before it left;
+the `Settle`'s state and effects are the last pass's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
@@ -685,11 +687,12 @@ theorem readStands_of_noInputs {s : State} {t : Task} (h : implementationInputs 
 
 /-- The return pass takes a task whose own current head's read stands for the inputs it needs now (`readStands`,
 main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1), whose join is current and that reads no implementation
-input neither back nor to a rejoin: its read lacks nothing, and it can be read. Restated at LEGION's decisions of
-2026-12-17 06:33Z and 08:05Z, which return or rejoin a task no read of whose head stands where its read is due and
-cannot be asked. -/
+input and whose pull request did not move after its pass neither back nor to a rejoin: its read lacks nothing, it can
+be read, and its pull request still stands at its joined head.
+The stale-pass rerun also returns or rejoins a task whose own pull request moved after its pass. -/
 theorem returnsLacking_read {s : State} {t : Task} (hc : readStands s t = true)
-    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = []) :
+    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = [])
+    (hm : pullMovedAfterPass t = false) :
     returnsLacking s t = false ∧ rejoinsUnread s t = false := by
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
@@ -698,7 +701,7 @@ theorem returnsLacking_read {s : State} {t : Task} (hc : readStands s t = true)
     unfold unreadable
     simp [hc]
   unfold returnsLacking rejoinsUnread
-  simp [hl, hu]
+  simp [hl, hu, hm]
 
 /-- The return pass changes nothing where it returns and rejoins no task. -/
 theorem returnLacking_none {st : Stepping}
@@ -715,15 +718,16 @@ theorem returnLacking_none {st : Stepping}
 
 /-- The return pass changes nothing where each task's own current head's read stands for the inputs it needs now (it
 covered the joined head and compared the inputs the task's join takes now, main's `ReadStands` at 22fa0ba1), its join
-is current and it reads no implementation input, or it neither passed nor waits for attestation. -/
+is current, it reads no implementation input, and its pull request did not move after its pass, or it neither passed nor
+waits for attestation. -/
 theorem returnLacking_read {st : Stepping}
     (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ t.readComparedKnown = true ∧
       t.readCompared = (joinInputs st.s.tasks t).1 ∧ joinedCurrent st.s.tasks t = true ∧
-      implementationInputs st.s.tasks t = []) ∨
+      implementationInputs st.s.tasks t = [] ∧ pullMovedAfterPass t = false) ∨
       t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ t.wait ≠ WaitAttestation)) :
     returnLacking st = st := by
   refine returnLacking_none fun t ht => ?_
-  rcases h t ht with ⟨hc, hk, he, hj, hi⟩ | ⟨hp, hw⟩
+  rcases h t ht with ⟨hc, hk, he, hj, hi, hm⟩ | ⟨hp, hw⟩
   · have hready : (joinInputs st.s.tasks t).2 = true := by
       have hj' := hj
       unfold joinedCurrent at hj'
@@ -732,7 +736,7 @@ theorem returnLacking_read {st : Stepping}
       cases r
       · simp at hj'
       · rfl
-    exact returnsLacking_read (readStands_of_noInputs hi hc hk hready he) hj hi
+    exact returnsLacking_read (readStands_of_noInputs hi hc hk hready he) hj hi hm
   · have h1 : (t.state == TaskPassed) = false := by simpa using hp
     have h2 : (t.state == TaskRunning && t.wait == WaitAttestation) = false := by
       rcases hw with hw | hw

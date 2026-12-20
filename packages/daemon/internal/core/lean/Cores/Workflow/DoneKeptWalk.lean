@@ -568,6 +568,11 @@ theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsPast a x)
   ok_unfold [Workflow.rejoinAttester]
   repeat' kp_step
 
+theorem KeepsPast.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsPast a x) :
+    KeepsPast a (returnToJoin x ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' kp_step
+
 theorem KeepsPast.joinCarried {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
   repeat' kp_step
@@ -754,7 +759,9 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
       split
       · split
         · exact KeepsPast.waitVerifying hp
-        · exact KeepsPast.returnMoved hp
+        · split
+          · exact KeepsPast.returnMoved hp
+          · exact KeepsPast.returnToJoin hp
       · split
         · exact KeepsPast.rejoinAttester hp
         · exact hp
@@ -851,6 +858,22 @@ theorem KeepsPast.releaseHeldRetro {a x : Stepping} (h : KeepsPast a x) : KeepsP
 theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true)) : s.attests = true := by
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h
   simpa using h.1
+/-- Re-entering a review keeps the task history; restoring an approval writes rows only. -/
+theorem KeepsPast.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
+    KeepsPast a (reenterReview x ti) := by
+  unfold Workflow.reenterReview
+  dsimp only
+  split
+  next hg =>
+    have hti : ti < x.s.tasks.length := by
+      have hb := SettleFrame.taskIndex_bound (l := x.s.tasks) (id := (x.s.tasks.getD ti default).id)
+        (by rw [hg.1])
+      rwa [hg.1] at hb
+    refine KeepsPast.mk (KeepsPast.enter ?_ ?_) rfl rfl
+    · exact KeepsPast.put h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
+    · exact EnterPast.congr (KeepsPast.fresh_at h hti) rfl rfl rfl
+  · exact h
+
 
 theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by
   ok_unfold [Workflow.settlePass]

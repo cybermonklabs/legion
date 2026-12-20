@@ -790,9 +790,19 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts 
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
 
+theorem KeepsStarts.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (returnToJoin x ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' keeps_step
+
 theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) := by
   ok_unfold [Workflow.moveOn]
+  repeat' keeps_step
+
+theorem KeepsStarts.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (reenterReview x ti) := by
+  ok_unfold [Workflow.reenterReview]
   repeat' keeps_step
 
 theorem KeepsStarts.settlePass {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settlePass x) := by
@@ -911,7 +921,9 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
     split
     · split
       · exact KeepsStarts.waitVerifying hp
-      · exact KeepsStarts.returnMoved hp
+      · split
+        · exact KeepsStarts.returnMoved hp
+        · exact KeepsStarts.returnToJoin hp
     · split
       · exact KeepsStarts.rejoinAttester hp
       · exact hp

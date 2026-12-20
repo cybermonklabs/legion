@@ -43,9 +43,11 @@ theorem transitiveCase_contract : Contract transitiveCase.s := by
   unfold Contract ImplementsAtSteps
   decide +kernel
 
-/-- The control: `t`'s join is not ready; the copy's pass leaves `t`; the plant returns it. -/
+/-- The control: `t`'s join is not ready and its pull request did not move; the copy's pass leaves `t`; the plant
+returns it. -/
 theorem control :
     (readInputs transitiveCase.s (transitiveCase.s.tasks.getD 2 default)).2 = false ∧
+    pullMovedAfterPass (transitiveCase.s.tasks.getD 2 default) = false ∧
     (returnLacking transitiveCase).s.tasks.getD 2 default = tImpl ∧
     ((directNeedsPass transitiveCase).s.tasks.getD 2 default).state = TaskRunning ∧
     (transitiveCase.s.tasks.getD 2 default).state = TaskPassed := by
@@ -54,8 +56,8 @@ theorem control :
 /-- `unread_waits_for_join` refuses the plant. -/
 theorem refutes : ¬ WaitsWhileJoinUnready directNeedsPass := by
   intro h
-  obtain ⟨hr, -, hp, ht⟩ := control
-  have := h transitiveCase transitiveCase_contract 2 (by decide) hr
+  obtain ⟨hr, hm, -, hp, ht⟩ := control
+  have := h transitiveCase transitiveCase_contract 2 (by decide) hr hm
   rw [this, ht] at hp
   exact absurd hp (by decide)
 

@@ -422,6 +422,10 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
+theorem Kept.reenterReview {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (reenterReview st ti) := by
+  kept_unfold [Workflow.reenterReview]
+  repeat' kept_step
+
 theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
   kept_unfold [Workflow.settlePass]
   repeat' kept_step

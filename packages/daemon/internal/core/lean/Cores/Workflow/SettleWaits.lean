@@ -285,6 +285,25 @@ theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
   · exact Or.inr (Or.inr ⟨hp, hv, hw, he⟩)
   · exact Or.inr (Or.inl ⟨hw hj, he⟩)
 
+/-- A review entered again leaves the task at its index waiting for nothing or for its agent, not for its
+attestation. -/
+theorem reenter_wait (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing) :
+    ((reenterReview x n).s.tasks.getD n default).wait ≠ WaitAttestation := by
+  rw [reenterReview_eq x n hn hN hp]
+  dsimp only
+  generalize hT : x.s.tasks.getD n default = T
+  have hN2 : ((putTask x.s.tasks n { T with wait := "" }).map (·.id)).Nodup := by
+    rw [putTask, map_id_set (by rw [hT])]; exact hN
+  have hl2 : n < (putTask x.s.tasks n { T with wait := "" }).length := by simpa [putTask] using hn
+  have hti : (taskIndex (putTask x.s.tasks n { T with wait := "" }) ({ T with wait := "" } : Task).id).1 = n := by
+    have := taskIndex_nodup hN2 hl2
+    simp only [putTask, getD_set_self hn] at this ⊢
+    rw [this]
+  have hE := enter_wait { x with s.tasks := putTask x.s.tasks n { T with wait := "" } } { T with wait := "" } false
+    default "" default n hti hl2 (putTask_getD hn)
+  rcases hE with hE | hE <;> rw [hE] <;> simp [WaitAttestation, WaitAgent]
+
 /-- One pass of the settle leaves each task it holds running and waiting for its attestation as it found it. -/
 theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePass st) := by
   unfold settlePass
@@ -334,6 +353,10 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     all_goals first
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
       | with_reducible exact hrej
+      | (rename_i hg
+         with_reducible exact ⟨reenter_step hx.1 hS hxl hxN hr hw (review_of_guard hg),
+          hx.2.frame (reenter_frame x n hxl hxN (by rw [hxn]; exact review_of_guard hg)).1
+            (fun _ hwa => absurd hwa (reenter_wait x n hxl hxN (by rw [hxn]; exact review_of_guard hg)))⟩)
       | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
           hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)⟩
 

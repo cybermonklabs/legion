@@ -27,9 +27,9 @@ release of tasks held for their children, the carried joins, the settle's last p
 engine's acts before the `AgentAvailable` (`mid`: the end of the settle's apply and the hand-offs it queued), the
 release of the agents, then the engine's acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`).
 From an input that keeps the invariant the run end and the release keep every task (`release_none`), and the carried
-joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task, and
-writes the rows of the tasks it returns alone (`returnLacking_tasks`); each act of the engine inside the close keeps
-each task or moves a running one to a state
+joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass holds, returns, rejoins or keeps each task.
+It writes rows only for a return into a ready join or a rejoin into a step (`returnLacking_tasks`). Each engine act
+inside the close keeps each task or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
 (`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
 task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes the rows
@@ -478,7 +478,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
           (firstAttesting ((settleInput s «at»).s.tasks.getD j default))).2 = false) → ∀ p r,
         rowOf (returnLacking (settleInput s «at»)).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r =
           rowOf (settleInput s «at»).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r :=
-    fun j hj hr hu p r => (hall6 j hj).2.2.2 hr hu p r
+    fun j hj hr hu p r => (hall6 j hj).2.2.2.1 hr hu p r
   obtain ⟨hev6, hat6, hli6, -, -, -, -, hrun6⟩ := returnLacking_keeps (settleInput s «at»)
   have hoo6 : (returnLacking (settleInput s «at»)).s.outOfWorkflow = (settleInput s «at»).s.outOfWorkflow :=
     (Fields.returnLacking (Fields.refl _)).2.2.2.2.2.2.2.2.1
@@ -512,7 +512,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
     intro j
     by_cases hj : j < A5.s.tasks.length
     · cases hv : aTaskVerifies A5.s.tasks
-      · obtain ⟨hR, hJ, hK, -⟩ := hall6 j hj
+      · obtain ⟨hR, hJ, hK, -, hW⟩ := hall6 j hj
         cases hrl : returnsLacking A5.s (A5.s.tasks.getD j default)
         · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
           · rw [hK hrl hru]
@@ -525,7 +525,11 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
               have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
               exact ⟨Or.inr (Or.inl ⟨hm.1, state_of_rejoinsUnread hru, hm.2⟩),
                 fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
-        · have hm := lastPassMoved_of_returned (hR hrl hv)
+        · have hm : SameView (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
+              (A6.tasks.getD j default).state = TaskRunning ∧ (A6.tasks.getD j default).wait ≠ WaitAttestation := by
+            cases hy : (readInputs A5.s (A5.s.tasks.getD j default)).2
+            · exact lastPassMoved_of_joinReturned (hW hrl hv hy).1
+            · exact lastPassMoved_of_returned (hR hrl hv hy)
           exact ⟨Or.inr (Or.inl ⟨hm.1, state_of_returnsLacking hrl, hm.2⟩),
             fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
       · obtain ⟨hK, hRet, hRej⟩ := hver hv j hj
@@ -773,16 +777,6 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- `Workflow.Progress.Stalls.finishedAttester_stalls`, `Workflow.Witnesses.ReachFinishedOnMain.route_stalls` (on
     -- main) and `route_off_main_stalls` (off main)
     sorry
-  by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
-  · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
-    -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
-    -- `Workflow.Progress.Stalls.pullMoved_stalls`
-    sorry
-  by_cases h6 : ApprovalNotAtHead (closeFact step s «at» mid post)
-  · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
-    -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
-    -- `Workflow.Progress.Stalls.approvalNotAtHead_stalls`
-    sorry
   by_cases h7 : TesterMissingAttestationHead (closeFact step s «at» mid post)
   · -- SHARED stall: Attestation-head scope. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`).
     -- Reached by: `Workflow.Progress.Stalls.attestHeadScope_stalls`
@@ -812,7 +806,7 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK
-    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
+    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/

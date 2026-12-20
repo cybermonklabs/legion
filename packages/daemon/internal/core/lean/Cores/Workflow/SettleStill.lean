@@ -4,17 +4,16 @@ import Cores.Workflow.SettleFinished
 # A pass that moves no task leaves a state the next pass keeps
 
 The settle of the attestations repeats its pass until a pass changes nothing. This module proves the step the bound
-(`SettleFixpoint.settle_bound`) needs: where the pass from `x` moves no task on (`NoMove`:
-each task the rule moves on is held at the merge's gate), the pass from its output changes nothing
-(`pass_after_still`).
+(`SettleFixpoint.settle_bound`) needs: where the pass from `x` moves no task on (`NoMove`: each task the rule moves on
+is held at the merge's gate, and no task enters its review again, R13's stale-pass rerun of LEGION 2026-12-18 08:34Z),
+the pass from its output changes nothing (`pass_after_still`).
 
-The finish leaves its state *finished* (`SettleFinished.lean`: `Finished`, `rounds_finished`), and a rejoin, or while a
-task verifies the hold of a task waiting for that verifying (`waitVerifying`), keeps it so. A pass that moves no task
-keeps its state finished: a hold's gate read on a finished state is its ancestry read alone. So the next pass's finish
-changes nothing; its rule rejoins nothing (a task the rule rejoins on the output was rejoined by the pass, and a
-rejoined task waits for its join) and holds nothing anew (a task it holds was held by the pass, and waits for the
-verifying already); and each task it moves on is one the pass held at the gate, whose gate stays shut (a rejoin or a
-hold opens no gate) and whose ancestry read is asked already.
+The finish leaves its state *finished* (`SettleFinished.lean`: `Finished`, `rounds_finished`). A rejoin or a hold
+while a task verifies (`waitVerifying`) keeps it so; a gate held on a finished state adds only its ancestry read.
+The next pass's finish changes nothing. Its rule rejoins nothing or holds anything anew: those tasks already wait
+for their join or the verifying. It enters no review again because such a task would also have reentered on the
+input, which `NoMove` excludes. Each task it could move on still waits at the same shut gate, with its ancestry read
+already asked.
 -/
 
 namespace Workflow
@@ -27,10 +26,12 @@ set_option linter.unusedSimpArgs false
 
 /-! ## A pass that moves no task on -/
 
-/-- The pass from `x` moves no task on: each task the rule moves on is held at the merge's gate. -/
+/-- The pass from `x` moves no task on: each task the rule moves on is held at the merge's gate, and no task enters
+its review again. -/
 def NoMove (x : Stepping) : Prop :=
-  ∀ k, k < x.s.tasks.length → SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
-    GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k
+  (∀ k, k < x.s.tasks.length → SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
+    GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k) ∧
+  ∀ k, k < x.s.tasks.length → ¬ ReentersReview x.s (x.s.tasks.getD k default)
 
 /-- Task `j` of `x` rejoins by the rule, its first attesting place on its line, while no task of `x` verifies (a pass
 that moves no task makes none verify, so the guard of `rejoinAttester` reads `x` alike at each task). -/
@@ -311,7 +312,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
       exact ⟨⟨hlen, same c' rfl (fun h => hok h.2.1) (fun h => hok h.2.1), hF, hK, hRK.succ⟩,
         fun h => absurd h hnm⟩
   · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
-    · obtain ⟨hg, hno⟩ := hm k hk hmv
+    · obtain ⟨hg, hno⟩ := hm.1 k hk hmv
       have hheld := ((hs.2.1 hmv).2 hg (by rw [hc]; exact hno)).2.2.2
       have hT : c.s.tasks.getD k default = x.s.tasks.getD k default := by rw [hck, moves_finish hmv]
       have hgr : c' = waitAttestation (gateRead c k) k := hheld
@@ -340,7 +341,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         subst hq
         exact ⟨⟨hlen, same c' rfl (fun h => hr h.1) (fun h => hr h.1), hF, hK, hRK.succ⟩,
           fun _ => ⟨fun h => absurd h (by simp), fun _ => rfl⟩⟩
-    · have hc' : c' = c := hs.2.2 hr hmv
+    · have hc' : c' = c := hs.2.2.2 hr hmv (hm.2 k hk)
       subst hc'
       exact ⟨⟨hlen, same c' rfl (fun h => hr h.1) (fun h => hr h.1), hF, hK, hRK.succ⟩, fun h => absurd h hmv⟩
 
@@ -472,6 +473,27 @@ theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
     rw [hrow] at this
     exact this
 
+theorem reenters_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
+    (hid : ∀ j, j < x.s.tasks.length → RuleRejoins x j → (x.s.tasks.getD j default).id ≠ t.id)
+    (h : ReentersReview y.s t) : ReentersReview x.s t := by
+  have hr := h.1.2.2.1
+  have hrow := stepRow_back hy t hid
+  refine ⟨settled_back hy hid h.1, fun ⟨h1, h3⟩ => h.2.1 ⟨h1, ?_⟩, fun hl => h.2.2 fun h1 h2 => ?_⟩
+  · rcases h3 with h3 | h3 | h3
+    · left
+      unfold WorkRejected at h3 ⊢
+      rw [hrow]
+      exact h3
+    · right; left
+      unfold WorkUnreported at h3 ⊢
+      rw [hrow]
+      exact h3
+    · right; right
+      rw [joinedCurrent_back hy t hr]
+      exact h3
+  · rw [hrow]
+    exact hl h1 h2
+
 theorem no_rule_rejoined {s : State} {t : Task} (h : RejoinsIdle s (Rejoined t) ∨ RejoinsWaiting s (Rejoined t)) :
     False := by
   rcases h with h | h
@@ -521,9 +543,9 @@ theorem claim_rej_implements {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy
 
 /-- **A pass that moves no task on leaves a state the next pass keeps.** Its finish changes nothing (the state is
 finished: `Finished`); its rule rejoins nothing (a task it would rejoin on the output, the pass rejoined, and a rejoined
-task waits for its join), and holds nothing anew (a task it would hold, the pass held, and a held task waits for the
-verifying already); and each task it moves on is one the pass held at the gate, whose gate stays shut, since a rejoin or
-a hold opens no gate (`gateOpen_rej`), and whose ancestry read the hold asked. -/
+task waits for its join), holds nothing anew (a task it would hold already waits for the verifying), and enters no
+review again (such a task already qualified on the input, which `NoMove` excludes). Each task it could move on still
+waits at the same shut gate (`gateOpen_rej`), with its ancestry read already asked. -/
 theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
     (hl : x.s.lingers = false) (hm : NoMove x) : settlePass (settlePass x) = settlePass x := by
   have hL := settle_loop x hN ha hl
@@ -546,7 +568,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
   have hck : Claim x k (settleAt x k) := hall k (Nat.le_of_lt hk)
   have hyk : y.s.tasks.getD k default = after x k := by rw [hytasks k hk, if_pos hk]
   have hTF := (whole_finishAttested x).2 k
-  refine ⟨fun hr => ⟨fun hok => ?_, fun _ => rfl⟩, fun hmv => ?_, fun _ _ => rfl⟩
+  refine ⟨fun hr => ⟨fun hok => ?_, fun _ => rfl⟩, fun hmv => ?_, fun hre => ?_, fun _ _ _ => rfl⟩
   · show y = rejoinedFrom y k
     cases hyv : aTaskVerifies y.s.tasks
     · exfalso
@@ -633,7 +655,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
         exact absurd (show TaskDone = TaskRunning from hmv.1.1) (by decide)
     rw [hU] at hmv
     have hmx := moves_back hQy (not_rejoined_id hN hk hnr) hmv
-    obtain ⟨hg, hno⟩ := hm k hk hmx
+    obtain ⟨hg, hno⟩ := hm.1 k hk hmx
     have hck_k : (settleAt x k).s.tasks.getD k default = x.s.tasks.getD k default := by
       rw [hck.2.1 k hk, if_neg (Nat.lt_irrefl k), moves_finish hmx]
     have hshut : ¬ GateOpensAt y k := by
@@ -669,6 +691,33 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
       ⟨⟨y, AttestFrame.refl y, hy0.symm⟩, hmx.1.2.1, by rw [hmx.1.1]; decide, ?_⟩⟩
     show y = waitAttestation (gateRead y k) k
     rw [hgate, hy0]
+  · exfalso
+    have hnr : ¬ RuleRejoins x k := by
+      intro hrr
+      rw [hyk] at hre
+      unfold after at hre
+      rw [if_pos hrr] at hre
+      exact absurd (show WaitJoin = WaitAttestation from hre.1.2.1) (by decide)
+    have hnh : ¬ RuleHeld x k := by
+      intro hh
+      rw [hyk] at hre
+      unfold after at hre
+      rw [if_neg hnr, if_pos hh, rule_finish hk hh.1] at hre
+      rcases verifyingHeld_cases (x.s.tasks.getD k default) with he | he
+      · rw [he] at hre
+        exact (reenters_not (reenters_back hQy (not_rejoined_id hN hk hnr) hre)).1 hh.1
+      · rw [he] at hre
+        exact absurd (show WaitVerifying = WaitAttestation from hre.1.2.1) (by decide)
+    have hU : y.s.tasks.getD k default = x.s.tasks.getD k default := by
+      rw [hyk] at hre ⊢
+      unfold after at hre ⊢
+      rw [if_neg hnr, if_neg hnh] at hre ⊢
+      rcases hTF with h | ⟨-, h⟩
+      · exact h
+      · rw [h] at hre
+        exact absurd (show TaskDone = TaskRunning from hre.1.1) (by decide)
+    rw [hU] at hre
+    exact hm.2 k hk (reenters_back hQy (not_rejoined_id hN hk hnr) hre)
 
 end SettleStill
 

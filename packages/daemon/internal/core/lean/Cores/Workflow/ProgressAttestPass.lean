@@ -9,16 +9,16 @@ import Cores.Workflow.ProgressEntryAttest
 than the tasks (`settleRounds`). The pass runs `finishAttested`, then passes over the tasks it left: it rejoins an
 attester (`rejoinAttester`: a stale join of an attester that implements nothing and has started, on main or not; or,
 waiting for its attestation with its work standing, a rejection, an unreported reviewer's row or a join no longer
-current of an attester that implements nothing), or moves on a task that waits for its attestation (`moveOn`), or
-leaves the task. Each move is of the task at the pass's index, which the pass finds by its id
-(`SettleFrame.settled_pass`), and a task the pass moves on runs, waits for its attestation and stands at a step, as
-the pass's guard read it on the list `finishAttested` left: no earlier move of the pass changed it but to make it done,
-which a running task is not made.
+current of an attester that implements nothing), re-enters a review whose approval does not decide the current pull
+request head, moves on a task that waits for its attestation (`moveOn`), or leaves the task. Each move is of the task at
+the pass's index,
+which the pass finds by its id (`SettleFrame.settled_pass`), and a task the pass moves on runs, waits for its
+attestation and stands at a step, as the pass's guard read it on the list `finishAttested` left: no earlier move of the
+pass changed it but to make it done, which a running task is not made.
 
-`pass_keeps_of` proves this of one pass for any property of a stepping that `finishAttested`, `rejoinAttester` at an
-index of the list and `moveOn` of a running task at a step keep; `settle_keeps_of` lifts it over the passes (a pass
-keeps the ids, so distinct ids stay distinct); `settleAttestations_keeps` instantiates it with the invariant within a
-fact (`ProgressEntry.Keeps`).
+`pass_keeps_of` proves this of one pass for any property kept by the finish, rejoin, review re-entry and move-on;
+`settle_keeps_of` lifts it over the passes (a pass keeps the ids, so distinct ids stay distinct);
+`settleAttestations_keeps` instantiates it with the invariant within a fact (`ProgressEntry.Keeps`).
 -/
 
 namespace Workflow.ProgressReport
@@ -36,6 +36,12 @@ theorem move_guard {st w : String} {c ok : Bool}
 theorem pass_keeps_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti, K st → ti < st.s.tasks.length → K (rejoinAttester st ti))
+    (hRe : ∀ st ti, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
+      (st.s.tasks.getD ti default).state = TaskRunning →
+      (st.s.tasks.getD ti default).wait = WaitAttestation →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Reviewing →
+      K (reenterReview st ti))
     (hMove : ∀ st ti c n w, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →
@@ -81,11 +87,16 @@ theorem pass_keeps_of (K : Stepping → Prop)
       | with_reducible exact ⟨rejoin_step hx (fun _ _ _ _ => hS n), hRej x n hK hxl⟩
       | exact ⟨move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
           hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw) (by rw [hT]; exact hok)⟩
+      | (rename_i hg
+         exact ⟨reenter_step hx hS hxl hxN hr hw (review_of_guard hg),
+          hRe x n hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw) (by rw [hT]; exact hok)
+            (by rw [hT]; exact review_of_guard hg)⟩)
 
-/-- One pass of the settle (`settlePass`) keeps every property of a stepping that `finishAttested`, `rejoinAttester`
-and `moveOn` keep at any index: the grown effects, or a wrapped counter (`ProgressEntry.Bad`). -/
+/-- One pass keeps every property that the finish, rejoin, review re-entry and move-on keep at any index: the grown
+effects, or a wrapped counter (`ProgressEntry.Bad`). -/
 theorem pass_preserves (K : Stepping → Prop) (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti, K st → K (rejoinAttester st ti))
+    (hRe : ∀ st ti, K st → K (reenterReview st ti))
     (hMove : ∀ st ti c n w, K st → K (moveOn st ti c n w))
     (st : Stepping) (h : K st) : K (settlePass st) := by
   unfold settlePass
@@ -99,6 +110,7 @@ theorem pass_preserves (K : Stepping → Prop) (hFin : ∀ st, K st → K (finis
     all_goals first
       | exact hb
       | exact hRej _ _ hb
+      | exact hRe _ _ hb
       | exact hMove _ _ _ _ _ hb
 
 /-- **The settle of the attestations keeps every property of a stepping that its moves keep**: each pass keeps it and
@@ -106,6 +118,12 @@ the task ids (`SettleFrame.settled_pass`). -/
 theorem settle_keeps_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti, K st → ti < st.s.tasks.length → K (rejoinAttester st ti))
+    (hRe : ∀ st ti, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
+      (st.s.tasks.getD ti default).state = TaskRunning →
+      (st.s.tasks.getD ti default).wait = WaitAttestation →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Reviewing →
+      K (reenterReview st ti))
     (hMove : ∀ st ti c n w, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →
@@ -113,16 +131,16 @@ theorem settle_keeps_of (K : Stepping → Prop)
       K (moveOn st ti c n w))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settleAttestations st) :=
   (SettleRepeat.settle_inv (fun x => (x.s.tasks.map (·.id)).Nodup ∧ K x)
-    (fun x hx => ⟨by rw [(settled_pass x hx.1).2.2.1]; exact hx.1, pass_keeps_of K hFin hRej hMove x hx.1 hx.2⟩)
+    (fun x hx => ⟨by rw [(settled_pass x hx.1).2.2.1]; exact hx.1, pass_keeps_of K hFin hRej hRe hMove x hx.1 hx.2⟩)
     st ⟨hN, h⟩).2
 
-/-- The settle of the attestations keeps every property of a stepping that `finishAttested`, `rejoinAttester` and
-`moveOn` keep at any index. -/
+/-- The settle keeps every property that the finish, rejoin, review re-entry and move-on keep at any index. -/
 theorem settle_preserves (K : Stepping → Prop) (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti, K st → K (rejoinAttester st ti))
+    (hRe : ∀ st ti, K st → K (reenterReview st ti))
     (hMove : ∀ st ti c n w, K st → K (moveOn st ti c n w))
     (st : Stepping) (h : K st) : K (settleAttestations st) :=
-  SettleRepeat.settle_inv K (pass_preserves K hFin hRej hMove) st h
+  SettleRepeat.settle_inv K (pass_preserves K hFin hRej hRe hMove) st h
 
 /-- The distinct task ids of a state that keeps the invariant (`Rows.Contract`). -/
 theorem invAt_nodup {P : List (String × Int64)} {s : State} (h : Progress.InvAt P s) :
@@ -130,14 +148,21 @@ theorem invAt_nodup {P : List (String × Int64)} {s : State} (h : Progress.InvAt
   obtain ⟨⟨⟨hN, -⟩, -⟩, -⟩ := h
   exact hN
 
-/-- **The settle of the attestations keeps the invariant within a fact**, from what `finishAttested`,
-`rejoinAttester` and `moveOn` keep of it and of the effects (`ProgressEntry.Keeps`, `ProgressEntry.Grows`). -/
+/-- **The settle of the attestations keeps the invariant within a fact**, from what its finish, rejoin, review re-entry
+and move-on keep of it and of the effects (`ProgressEntry.Keeps`, `ProgressEntry.Grows`). -/
 theorem settleAttestations_keeps_of {P : List (String × Int64)}
     (hFin : ∀ st, ProgressEntry.Keeps P st → ProgressEntry.Keeps P (finishAttested st))
     (hFinG : ∀ st, ProgressEntry.Grows st (finishAttested st))
     (hRej : ∀ st ti, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
       ProgressEntry.Keeps P (rejoinAttester st ti))
     (hRejG : ∀ st ti, ProgressEntry.Grows st (rejoinAttester st ti))
+    (hRe : ∀ st ti, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
+      (st.s.tasks.map (·.id)).Nodup → (st.s.tasks.getD ti default).state = TaskRunning →
+      (st.s.tasks.getD ti default).wait = WaitAttestation →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Reviewing →
+      ProgressEntry.Keeps P (reenterReview st ti))
+    (hReG : ∀ st ti, ProgressEntry.Grows st (reenterReview st ti))
     (hMove : ∀ st ti c n w, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
       (st.s.tasks.map (·.id)).Nodup → (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →
@@ -147,29 +172,34 @@ theorem settleAttestations_keeps_of {P : List (String × Int64)}
     (st : Stepping) (h : ProgressEntry.Keeps P st) : ProgressEntry.Keeps P (settleAttestations st) := by
   rcases h with hb | hi
   · exact Or.inl (settle_preserves ProgressEntry.Bad (fun x hx => hx.grows (hFinG x))
-      (fun x ti hx => hx.grows (hRejG x ti)) (fun x ti c n w hx => hx.grows (hMoveG x ti c n w)) st hb)
-  · exact settle_keeps_of (ProgressEntry.Keeps P) hFin hRej hMove st (invAt_nodup hi) (Or.inr hi)
+      (fun x ti hx => hx.grows (hRejG x ti)) (fun x ti hx => hx.grows (hReG x ti))
+      (fun x ti c n w hx => hx.grows (hMoveG x ti c n w)) st hb)
+  · exact settle_keeps_of (ProgressEntry.Keeps P) hFin hRej hRe hMove st (invAt_nodup hi) (Or.inr hi)
 
 /-- The settle of the attestations only adds effects, keeping their ids, from what its moves do. -/
 theorem settleAttestations_grows_of (hFinG : ∀ st, ProgressEntry.Grows st (finishAttested st))
     (hRejG : ∀ st ti, ProgressEntry.Grows st (rejoinAttester st ti))
+    (hReG : ∀ st ti, ProgressEntry.Grows st (reenterReview st ti))
     (hMoveG : ∀ st ti c n w, ProgressEntry.Grows st (moveOn st ti c n w)) (st : Stepping) :
     ProgressEntry.Grows st (settleAttestations st) :=
   settle_preserves (ProgressEntry.Grows st) (fun x hx => hx.trans (hFinG x)) (fun x ti hx => hx.trans (hRejG x ti))
-    (fun x ti c n w hx => hx.trans (hMoveG x ti c n w)) st (ProgressEntry.Grows.refl st)
+    (fun x ti hx => hx.trans (hReG x ti)) (fun x ti c n w hx => hx.trans (hMoveG x ti c n w)) st
+    (ProgressEntry.Grows.refl st)
 
 /-- **The settle of the attestations keeps the invariant within a fact.** -/
 theorem settleAttestations_keeps {P : List (String × Int64)} (st : Stepping) (h : ProgressEntry.Keeps P st) :
     ProgressEntry.Keeps P (settleAttestations st) :=
   settleAttestations_keeps_of (fun _ h => ProgressEntry.finishAttested_keeps h) ProgressEntry.grows_finishAttested
     (fun _ ti h _ => ProgressEntry.rejoinAttester_keeps h ti) ProgressEntry.grows_rejoinAttester
+    (fun _ _ h hi _ hr _ hok hph => ProgressEntry.reenterReview_keeps h hi hr hok hph (fun _ hx _ => hx))
+    ProgressEntry.grows_reenterReview
     (fun _ _ c n w h hi _ hr _ hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
     ProgressEntry.grows_moveOn st h
 
 /-- The settle of the attestations only adds effects, keeping their ids. -/
 theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settleAttestations st) :=
   settleAttestations_grows_of ProgressEntry.grows_finishAttested ProgressEntry.grows_rejoinAttester
-    ProgressEntry.grows_moveOn st
+    ProgressEntry.grows_reenterReview ProgressEntry.grows_moveOn st
 
 
 /-- info: 'Workflow.ProgressReport.pass_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/

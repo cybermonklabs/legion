@@ -882,6 +882,11 @@ theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
   ok_unfold [Workflow.rejoinAttester]
   repeat' kmn_step
 
+theorem KeepsMain.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsMain a x) :
+    KeepsMain a (returnToJoin x ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' kmn_step
+
 theorem KeepsMain.joinCarried {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
   repeat' kmn_step
@@ -1299,7 +1304,9 @@ theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain
       split
       · split
         · exact KeepsMain.waitVerifying hp
-        · exact KeepsMain.returnMoved hp
+        · split
+          · exact KeepsMain.returnMoved hp
+          · exact KeepsMain.returnToJoin hp
       · split
         · exact KeepsMain.rejoinAttester hp
         · exact hp

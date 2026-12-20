@@ -16,8 +16,8 @@ it withdraws is the owe of a run of its task, role and entry, so of a run at the
 A `Settle` (`settle`, `Step.lean:960-963`) runs the settle of the attestations (`ProgressReport`), the run end, the
 release of a retro held for children (`releaseHeldRetro`, which moves no task where none is held, `NoHolds`), the join
 of the carried joins (`joinCarried`, which writes only a task's `joinUnqueued` and emits,
-`SettleKeeps.joinedAgain_joinCarried`) and the last pass (`returnLacking`, a return or a rejoin of each task it reads);
-`eventKeeps_settle_of` reduces it to what those moves keep.
+`SettleKeeps.joinedAgain_joinCarried`) and the last pass (`returnLacking`, a return, a return through a join wait or a
+rejoin of each task it reads); `eventKeeps_settle_of` reduces it to what those moves keep.
 -/
 
 namespace Workflow.ProgressSettle
@@ -355,6 +355,67 @@ theorem rejoinAttester_past (st : Stepping) (ti : Nat) (h : st.s.tasks.length �
   simp [h1]
   rfl
 
+theorem grows_returnToJoin (st : Stepping) (ti : Nat) (place : Int64) :
+    ProgressEntry.Grows st (returnToJoin st ti place) := by
+  unfold returnToJoin
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ProgressEntry.Grows.refl _
+  · exact (ProgressEntry.grows_mootOwed _ _ _).trans
+      ((ProgressEntry.grows_putTask _ _ _).trans (ProgressEntry.grows_emit _ _))
+
+/-- The return through a join wait (`returnToJoin`, LEGION 2026-12-20 01:54:16Z) of a task of the list keeps the
+invariant: the task waits for its join at a step of its line, its owed starts withdrawn. It is
+`ProgressEntry.rejoinAttester_keeps` without the clear of the rejoined round. -/
+theorem returnToJoin_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
+    (hti : ti < st.s.tasks.length) (place : Int64) : ProgressEntry.Keeps P (returnToJoin st ti place) := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (grows_returnToJoin st ti place))
+  have hc := (ProgressEntry.invAt_iff.mp hI).1
+  unfold returnToJoin
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inr hI
+  rename_i hok
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hok
+  generalize hT : st.s.tasks.getD ti default = T at hok ⊢
+  have hTm : T ∈ st.s.tasks := hT ▸ ProgressEntry.getD_mem hti
+  -- the task is exempt while its owed starts go
+  have h1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
+      (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded) := by
+    refine ProgressEntry.mootOwed_keeps
+      (ProgressEntry.Keeps.mono (Or.inr hI) fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_
+    intro o _ _ t ht hid _ _
+    left
+    rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (by simp_all)]
+    exact List.mem_cons_self
+  have hmt : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks = st.s.tasks :=
+    SettleFrame.mootOwed_tasks _ _ _
+  refine ProgressEntry.emit_keeps (ProgressEntry.putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_) _
+  · rw [hmt, hT]
+  · rw [hmt, hT]
+  · rw [hmt, hT]
+  · intro _
+    obtain ⟨-, -, -, -, n5, -⟩ := hc.noHolds
+    exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide, (n5 T hTm).2.2.2⟩
+  · intro h; exact absurd h (by dsimp only; decide)
+  · intro _ _ _ _
+    exact Or.inr ⟨rfl, rfl⟩
+  · intro x hx hne
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd rfl hne
+    · exact hx
+  · right
+    intro _
+    refine ⟨Or.inl rfl, Or.inr (Or.inl ⟨rfl, Or.inr (Or.inl rfl)⟩), fun _ => Or.inl hok, fun h => ?_, fun h => ?_,
+      fun h => ?_, fun h => ?_, fun h => ?_, fun _ h => ?_⟩
+    · rcases h with h | h | h <;> exact absurd h (by dsimp only; decide)
+    · exact absurd h (by dsimp only; decide)
+    · rcases h with h | ⟨-, h⟩ <;> exact absurd h (by dsimp only; decide)
+    · exact absurd h.2 (by dsimp only; decide)
+    · exact absurd h.2 (by dsimp only; decide)
+    · exact absurd h (by dsimp only; decide)
+
 /-- The place a return sends a task to is a step of its line. -/
 theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h : InvAt P st.s) {k : Nat}
     (hk : k < st.s.tasks.length) (h0 : lastImplementation (st.s.tasks.getD k default) ≠ 0) :
@@ -362,8 +423,8 @@ theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h 
   ((Rows.lastImplementation_spec _ (h.1.1.2.2 _ (getD_mem hk))).1 h0).1
 
 /-- **The settle's last pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and a
-rejoin (`rejoinAttester`) keep; while a task verifies it holds a task it would return (`waitVerifying`), which keeps the
-invariant (`ProgressEntry.waitVerifying_keeps`). -/
+rejoin (`rejoinAttester`) keep. A held return (`waitVerifying`) and a return through a join wait (`returnToJoin`)
+also keep the invariant. -/
 theorem returnLacking_keeps_of
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →
       (taskIndex st.s.tasks id).1 < st.s.tasks.length →
@@ -395,7 +456,9 @@ theorem returnLacking_keeps_of
             simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hl)]
           rw [hd]
           decide
-      exact hRM P b t.id _ hb hlt h0
+      split
+      · exact hRM P b t.id _ hb hlt h0
+      · exact returnToJoin_keeps hb hlt _
     · split
       · by_cases hl : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length
         · exact hRJ P b _ hb hl

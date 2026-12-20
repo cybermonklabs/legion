@@ -59,6 +59,14 @@ theorem lastPassMoved_of_rejoined (x : Task) : SameView x (SettleAttest.Rejoined
     (SettleAttest.Rejoined x).state = TaskRunning ∧ (SettleAttest.Rejoined x).wait ≠ WaitAttestation :=
   ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, waitJoin_ne_attestation⟩
 
+/-- A task the last pass returns through a join wait (`JoinReturnedBy`, LEGION 2026-12-20 01:54:16Z) keeps its view,
+runs, and waits for its join. -/
+theorem lastPassMoved_of_joinReturned {x y : Task} (h : JoinReturnedBy x y) : SameView x y ∧ y.state = TaskRunning ∧
+    y.wait ≠ WaitAttestation := by
+  unfold JoinReturnedBy at h
+  subst h
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, waitJoin_ne_attestation⟩
+
 /-! ## A wait for a verifying, through the settle's passes -/
 
 /-- A task verifies (`aTaskVerifies`) where a task at an index of the list verifies (`verifying_at`, `verifies_at`). -/
@@ -176,7 +184,8 @@ theorem settleInput_holds (s : State) («at» : Core.Time) (hs : Inv s) (hid : I
 
 /-- **The settle's last pass where no task verifies** holds no task: it returns, rejoins or keeps each task
 (`returnLacking_tasks`), so each task is moved as `CloseMoved` says, and none waits for a verifying: a kept one waited
-for none (`settleInput_holds`), a returned one waits for nothing or its agent, a rejoined one for its join. -/
+for none (`settleInput_holds`), a returned one waits for nothing, its agent or its join, and a rejoined one waits for
+its join. -/
 theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2)
     (hv : aTaskVerifies (settleInput s «at»).s.tasks = false) (j : Nat) :
     CloseMoved ((settleInput s «at»).s.tasks.getD j default)
@@ -187,7 +196,7 @@ theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid :
   have hA5 := settleInput_holds s «at» hs hid
   generalize settleInput s «at» = A5 at hc5 hlen6 hall6 hA5 hv ⊢
   by_cases hj : j < A5.s.tasks.length
-  · obtain ⟨hR, hJ, hK, -⟩ := hall6 j hj
+  · obtain ⟨hR, hJ, hK, -, hW⟩ := hall6 j hj
     have hX : (A5.s.tasks.getD j default).wait ≠ WaitVerifying := fun h => by
       rw [hA5 j h] at hv; exact absurd hv (by decide)
     cases hrl : returnsLacking A5.s (A5.s.tasks.getD j default)
@@ -202,13 +211,20 @@ theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid :
           have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
           exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, Or.inl hm.2⟩,
             fun h => absurd (show WaitJoin = WaitVerifying from h) (by decide)⟩
-    · have hm := lastPassMoved_of_returned (hR hrl hv)
-      obtain ⟨w, hw', he⟩ := hR hrl hv
-      refine ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, Or.inl hm.2⟩, ?_⟩
-      rw [he]
-      rcases hw' with rfl | rfl
-      · exact fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)
-      · exact fun h => absurd (show WaitAgent = WaitVerifying from h) (by decide)
+    · cases hy : (readInputs A5.s (A5.s.tasks.getD j default)).2
+      · have he := (hW hrl hv hy).1
+        have hm := lastPassMoved_of_joinReturned he
+        refine ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, Or.inl hm.2⟩, ?_⟩
+        unfold JoinReturnedBy at he
+        rw [he]
+        exact fun h => absurd (show WaitJoin = WaitVerifying from h) (by decide)
+      · have hm := lastPassMoved_of_returned (hR hrl hv hy)
+        obtain ⟨w, hw', he⟩ := hR hrl hv hy
+        refine ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, Or.inl hm.2⟩, ?_⟩
+        rw [he]
+        rcases hw' with rfl | rfl
+        · exact fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)
+        · exact fun h => absurd (show WaitAgent = WaitVerifying from h) (by decide)
   · have hj6 : ¬ j < (returnLacking A5).s.tasks.length := by rw [hlen6]; exact hj
     have e5 : A5.s.tasks.getD j default = default := by
       simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]

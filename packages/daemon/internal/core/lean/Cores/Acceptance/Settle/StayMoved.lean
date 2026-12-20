@@ -7,13 +7,14 @@ doc.go:652: only "each task whose join is ready (each input it joins passed at a
 doc.go:659-660: a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
 `AttestRule` stated nothing about a task its clauses did not name, and the frame let a task that waited for attestation
 become anything once an `end_step` named it, so `notReadyOut` and `reviewOut` met `settle_moves` and `settle_passes`.
-The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins nor moves
-on by the rule is left (`chain_left`).
+The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins, moves
+on nor enters its review again by the rule is left (`chain_left`), and a task that enters its review again is entered
+there (`ReenteredStep`: R13's stale-pass rerun, LEGION 2026-12-18 08:34Z).
 
 `notReadyCase`: `x` waits for attestation and needs `z`, which still runs, so `x`'s join is not ready and the copy
 leaves it waiting. `reviewCase`: `r` waits for attestation at reviewing on a completed review approving head `old`,
-its pull request at `p`; the copy leaves it waiting. `notReady_facts` and `review_facts` are the controls; the two
-theorems below state that moving either task fails the pass.
+its pull request at `p`; the copy enters its review again, its wait ended. `notReady_facts` and `review_facts` are the
+controls; the two theorems below state that moving either task to passed, its step ended, fails the pass.
 -/
 
 namespace Workflow.Acceptance.Settle.StayMoved
@@ -63,8 +64,9 @@ def reviewOut : Stepping :=
 theorem review_facts :
     WaitsSettled reviewCase.s (reviewCase.s.tasks.getD 0 default) ∧
     ¬ ReviewLets reviewCase.s (reviewCase.s.tasks.getD 0 default) ∧
-    (settleAttestations reviewCase).s.tasks = reviewCase.s.tasks ∧
-    (settleAttestations reviewCase).effects = [] := by
+    ReentersReview reviewCase.s (reviewCase.s.tasks.getD 0 default) ∧
+    ((settleAttestations reviewCase).s.tasks.getD 0 default).state = TaskRunning ∧
+    ((settleAttestations reviewCase).s.tasks.getD 0 default).wait = "" := by
   decide +kernel
 
 /-- `notReadyOut` moves `x`, which neither rejoins nor moves on by the rule, so the chain refuses it. -/
@@ -74,7 +76,8 @@ theorem notReadyOut_is_not_a_settle :
   have hL2 : ∀ k, k < 2 →
       ¬ (RejoinsIdle notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
         RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
+      ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
+      ¬ ReentersReview notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
       SettleChain notReadyCase A) → False := by
@@ -89,20 +92,36 @@ theorem notReadyOut_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
 
-/-- `reviewOut` moves `r`, which the rule leaves waiting at reviewing, so the chain refuses it. -/
+/-- `reviewOut` moves `r` to passed, its step ended, where the rule enters its review again, so the chain refuses it:
+the entry at a review leaves the task running or waiting for its children. -/
 theorem reviewOut_is_not_a_settle :
     ¬ AttestationsSettled reviewCase reviewOut ∧ ¬ SettleMovesFor (patched reviewCase reviewOut) := by
   have hlen : (finishedTasks reviewCase.s).length = 1 := by decide +kernel
-  have hL1 : ∀ k, k < 1 →
-      ¬ (RejoinsIdle reviewCase.s (reviewCase.s.tasks.getD k default) ∨
-        RejoinsWaiting reviewCase.s (reviewCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
-  have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
+  have hR : ReentersReview reviewCase.s (reviewCase.s.tasks.getD 0 default) := by decide +kernel
+  have hp : (stepAt (reviewCase.s.tasks.getD 0 default) (reviewCase.s.tasks.getD 0 default).«at»).1.phase =
+      Reviewing := by decide +kernel
+  have hacc : (stepAt (reviewCase.s.tasks.getD 0 default) (reviewCase.s.tasks.getD 0 default).«at»).1.phase ≠
+      Accepting := by rw [hp]; decide
+  have hmer : (stepAt (reviewCase.s.tasks.getD 0 default) (reviewCase.s.tasks.getD 0 default).«at»).1.phase ≠
+      Merging := by rw [hp]; decide
   have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →
       SettleChain reviewCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
+    obtain ⟨X, -, -, h0, hend, hs, -⟩ := hc rfl rfl
+    rw [hlen] at hend hs
+    have hs0 := hs 0 (by decide)
+    unfold SettleStep at hs0
+    dsimp only at hs0
+    obtain ⟨-, entered, hE, hstate⟩ := hs0.2.2.1 hR
+    have hl0 : 0 < (X 0).s.tasks.length := by rw [h0]; decide +kernel
+    obtain ⟨-, -, hst⟩ := entry_review hE hl0 (noHold_review hp) hacc hmer
+    have ht : entered.tasks = reviewOut.s.tasks := by
+      have ht := congrArg State.tasks hstate
+      rw [hend] at ht
+      exact ht.symm
+    rw [ht] at hst
+    rcases hst with hst | hst <;> exact absurd hst (by decide +kernel)
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)

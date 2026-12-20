@@ -332,6 +332,9 @@ structure FailedInput where
   /-- Where the settle returns a task no read can serve: its step has no run in this generation (main's start words,
   `workflow/attestation.go:806-808`). -/
   unread : Bool := false
+  /-- Where the settle returns a task whose pull request moved after its read stood: the step runs again at the new
+  head. -/
+  movedHead : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Owe where

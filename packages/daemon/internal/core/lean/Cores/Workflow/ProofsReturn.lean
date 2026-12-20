@@ -890,13 +890,13 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
-/-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place, or, where a task of `s0` verifies, held waiting for that verifying (`waitVerifying`); else rejoined
-by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17 08:05Z). -/
+/-- One loop iteration holds a return while a task verifies. Otherwise a ready join returns through `returnMoved`
+and an unready join through `returnToJoin`. A rejoin takes its own `rejoinAttester` path and verifying guard. -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
-    else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    else if (readInputs s0 t).2 = true then returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    else returnToJoin p (taskIndex p.s.tasks t.id).1 (lastImplementation (lackingTask p t))
   else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
@@ -912,7 +912,9 @@ theorem returnLacking_eq (st : Stepping) :
     split
     · split
       · rfl
-      · rw [← returnInput_moved]
+      · split
+        · rw [← returnInput_moved]
+        · rfl
     · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the

@@ -480,6 +480,7 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.Faults.ApprovalBehindWaits",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttestationReleasable",
@@ -519,6 +520,8 @@ MODULES = {
         "Cores.Workflow.Faults.HeldForever",
         "Cores.Workflow.Faults.HeldWithoutWait",
         "Cores.Workflow.Faults.InferredRecorded",
+        "Cores.Workflow.Faults.JoinWaitMootDropped",
+        "Cores.Workflow.Faults.JoinWaitMootOther",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
@@ -537,6 +540,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergedStands",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
+        "Cores.Workflow.Faults.MovedStartsUnready",
         "Cores.Workflow.Faults.NoPullRefused",
         "Cores.Workflow.Faults.OnMainHeldForever",
         "Cores.Workflow.Faults.OnMainHolds",
@@ -549,6 +553,7 @@ MODULES = {
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
+        "Cores.Workflow.Faults.PullMovedStays",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
@@ -592,6 +597,7 @@ MODULES = {
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
         "Cores.Workflow.HeldCompletion",
+        "Cores.Workflow.JoinWaitMove",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.LegacyWaits",
@@ -610,6 +616,7 @@ MODULES = {
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.PullHeadRules",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
@@ -652,6 +659,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.MergedGateUnloaded",
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+        "Cores.Workflow.Witnesses.PullHead",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.ReviewHold",
@@ -749,6 +757,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
         "Cores.Workflow.RejoinRound",
+    ],
+    "Cores.Workflow.Faults.ApprovalBehindWaits": [
+        "Cores.Workflow.Witnesses.PullHead",
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
@@ -887,6 +898,12 @@ MODULES = {
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.JoinWaitMootDropped": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.JoinWaitMootOther": [
+        "Cores.Workflow.C5",
+    ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
         "Cores.Workflow.Proofs",
@@ -951,6 +968,9 @@ MODULES = {
     "Cores.Workflow.Faults.MootUnentered": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.MovedStartsUnready": [
+        "Cores.Workflow.Main9982Rules",
+    ],
     "Cores.Workflow.Faults.NoPullRefused": [
         "Cores.Workflow.HeldCompletion",
     ],
@@ -1010,6 +1030,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ProgressUnreadWaits": [
         "Cores.Workflow.ProgressStated",
+    ],
+    "Cores.Workflow.Faults.PullMovedStays": [
+        "Cores.Workflow.Witnesses.PullHead",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
@@ -1167,6 +1190,10 @@ MODULES = {
     "Cores.Workflow.HeldRelease": [
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.StartAgentRelease",
+    ],
+    "Cores.Workflow.JoinWaitMove": [
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.LackingOnce": [
         "Cores.Workflow.DoneOnlyWalk",
@@ -1473,6 +1500,11 @@ MODULES = {
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.SettleRepeat",
     ],
+    "Cores.Workflow.PullHeadRules": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.UnreadRules",
+    ],
     "Cores.Workflow.PullRequestMergeWitness": [
         "Cores.Workflow.Step",
     ],
@@ -1699,6 +1731,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.OwnHeadRead": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.PullHead": [
+        "Cores.Workflow.PullHeadRules",
     ],
     "Cores.Workflow.Witnesses.ReachFinishedOnMain": [
         "Cores.Workflow.ProgressStalls",

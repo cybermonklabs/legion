@@ -63,7 +63,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
     h heldAndOwed heldAgain ((step heldAndOwed heldAgain).2.getD 0 default) (by decide +kernel)
       (by decide +kernel)
   · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨hbase, -⟩ | ⟨hen, -⟩
-    · exact hno g hg ((hk.imp (fun h => h.1) (fun h => h.1)).imp id Or.inl)
+    · exact hno g hg ((hk.imp (fun h => h.1) (fun h => h.elim (fun h => h.1) (fun h => h.1))).imp id Or.inl)
     · exact hno g hg (Or.inr (Or.inr hk))
     · obtain ⟨t, ht, -, hps, -⟩ := hbase
       exact (by decide +kernel : ∀ t ∈ heldAndOwed.tasks, t.pullState ≠ PullRequestMerged) t ht hps

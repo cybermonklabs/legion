@@ -213,8 +213,8 @@ starts one and passes over it while its agent is busy.
 
 In clauses 18 to 21, where the tasks' ids are distinct, the settle of the attestations (`settle_moves_frame`,
 `ProofsSettle.lean`) is stated too (`SettleFacts`): it only appends effects, and each task is as the
-report left it, made done, or (waiting for its attestation or not implementing) waits for it or has
-the end of its run or its attester's join emitted. With two tasks of one id the settle moves a task by
+report left it, made done, or (waiting for attestation or not implementing) waits for attestation or has its end,
+rejoin or review start emitted. A separate case records a verifying hold. With two tasks of one id the settle moves a task by
 the other's pass, which neither waits nor emits for it (`settle_moves_false_dup`), so the facts are
 stated for distinct ids. `Faults/AttestingMoves.lean` (steps that take such a report and move its
 task, emitting nothing) refutes clauses 19, 20 and 21 so.
@@ -5682,6 +5682,19 @@ theorem waits_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact waits_end hg _
     · exact hk rfl
 
+private theorem reenterReview_effects (st : Stepping) (ti : Nat) :
+    ∃ m, (reenterReview st ti).effects = st.effects ++ m ∧ (m = [] → reenterReview st ti = st) := by
+  by_cases hc : taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Reviewing
+  · obtain ⟨l, hl, f, hf, -⟩ := SettleFrame.reenter_starts_of st ti hc.1 hc.2
+    exact ⟨l, hl, fun h0 => by subst h0; simp at hf⟩
+  · rw [SettleFrame.reenterReview_of_not st ti hc]
+    exact ⟨[], (List.append_nil _).symm, fun _ => rfl⟩
+
+theorem waits_reenterReview (i : Nat) (st : Stepping) (ti : Nat) : WaitsAt i st (reenterReview st ti) := by
+  obtain ⟨m, hm, he⟩ := reenterReview_effects st ti
+  exact ⟨m, hm, fun h0 hk => by rw [he h0]; exact hk⟩
+
 /-- One attestation pass preserves the wait shape of a kept task unless it emits. It does not need an input verifier
 for an existing `WaitVerifying` wait; `pass_soFar` carries that witness when supplied. -/
 theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
@@ -5698,6 +5711,7 @@ theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (waits_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (waits_moveOn i _ _ _ _ _)⟩
+      | exact ⟨_, rfl, hx.step (waits_reenterReview i _ _)⟩
 
 /-- A held gate pass keeps task `i` kept. It preserves the verifier even if it writes that task's wait. -/
 theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true) :
@@ -5767,6 +5781,12 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
+/-- A review entered again starts its step (`SettleFrame.reenter_starts_of`), so it emits; where its task is not its
+id's first or stands at no review, it leaves the stepping. -/
+theorem keeps_reenterReview (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (reenterReview st ti) := by
+  obtain ⟨m, hm, he⟩ := reenterReview_effects st ti
+  exact ⟨m, hm, fun h0 hk => by rw [he h0]; exact hk⟩
+
 theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
   obtain ⟨m, hm, -⟩ := h
   exact ⟨m, hm⟩
@@ -5784,6 +5804,7 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (waits_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (waits_moveOn 0 _ _ _ _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (keeps_reenterReview 0 _ _).grows⟩
 
 /-- The settle of the attestations only appends effects. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
@@ -5806,6 +5827,7 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i defau
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+      | exact ⟨_, rfl, hx.step (keeps_reenterReview i _ _)⟩
 
 
 /-- `SoFar` from `a` to `b`, then a step from `b` to `c` that grows and, from a kept task, keeps `SoFar`. -/
@@ -6592,6 +6614,10 @@ theorem Al.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Al L st) : Al L 
   ok_unfold [Workflow.leftFrom]
   repeat' al_step
 
+theorem Al.reenterReview {st : Stepping} {ti : Nat} (h : Al L st) : Al L (reenterReview st ti) := by
+  ok_unfold [Workflow.reenterReview]
+  repeat' al_step
+
 theorem Al.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Al L st) : Al L (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
@@ -7107,10 +7133,9 @@ end
 
 /-! ## Attesting plans: the reports that move no task, and those of a phase their task left -/
 
-/-- What the settle does to `pre` (doc.go rule 17, "Last, whatever r moved, the attestations settle"). It only
-appends effects. Each task is unchanged, made done, left waiting for attestation, or moved by an emitted end or join.
-The separate `RepeatedHold` alternative identifies the pass that wrote a verifying wait, directly or after an
-ordinary attestation wait. -/
+/-- What the settle does to `pre` (doc.go rule 17): it appends effects. A task may stay put, become done, wait for
+attestation, or be moved by an emitted end, join or review start. `RepeatedHold` identifies a pass that wrote a
+verifying wait, directly or after an ordinary attestation wait. -/
 def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
   out.1.tasks.map (·.id) = pre.s.tasks.map (·.id) ∧
   ∃ m, out.2 = pre.effects ++ m ∧
@@ -7119,7 +7144,9 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
          (((pre.s.tasks.getD j default).wait = WaitAttestation ∨ implements (pre.s.tasks.getD j default) = false) ∧
           ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
+                    (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id) ∨
+                    ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                      f.owe.task = (pre.s.tasks.getD j default).id))) ∨
          SettleFrame.RepeatedHold pre out.1.tasks j
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
