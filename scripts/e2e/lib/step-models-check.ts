@@ -13,10 +13,10 @@ import { dirname, isAbsolute, resolve } from "node:path";
 // Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order.
 
 /** The two harnesses an agents file names: Oh My Pi and Claude Code. */
-export type Harness = "omp" | "claude";
+type Harness = "omp" | "claude";
 
 /** One response of the agent's own conversation, as its transcript holds it. */
-export interface Response {
+interface Response {
   /** The model's name as a step record writes it, `<provider>/<model>`. */
   model: string;
   /** When the response ended, as the transcript wrote it. */
@@ -215,14 +215,6 @@ function transcriptOf(path: string, harness: Harness): Transcript {
   const { responses, held } = harness === "omp" ? ompTranscript(path) : claudeTranscript(path);
   responses.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return { responses, held };
-}
-
-export function transcriptResponses(path: string, harness: Harness): Response[] {
-  return transcriptOf(path, harness).responses;
-}
-
-export function heldModels(path: string, harness: Harness): Set<string> {
-  return transcriptOf(path, harness).held;
 }
 
 interface Answer {
