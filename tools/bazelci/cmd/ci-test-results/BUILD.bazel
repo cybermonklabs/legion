@@ -59,6 +59,7 @@ go_test(
         "results_test.go",
         "runs_test.go",
         "samesuite_test.go",
+        "sources_test.go",
     ],
     # The reading test runs this repository's check-private-names.sh over a summary, read from its
     # runfiles (reading_test.go's realPrivateNamesScript). The report test lays out legs from
