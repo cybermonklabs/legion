@@ -273,6 +273,13 @@ type Checkpoint struct {
 	Provider    *ProviderRef `json:"provider,omitempty"`
 	// Attempts are the methods that fell through before the one that wrote this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
+	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
+	// what it spent so far, compaction included.
+	Turn *CheckpointTurn `json:"turn,omitempty"`
+	// Totals are the session's sums up to CoversToSeq.
+	Totals CheckpointTotals `json:"totals"`
+	// Usage is what the method that wrote this checkpoint spent.
+	Usage Usage `json:"usage"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
@@ -288,6 +295,20 @@ type ToolSpec struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Schema      json.RawMessage `json:"schema"`
+}
+
+// CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
+type CheckpointTurn struct {
+	Turn  int    `json:"turn"`
+	Model string `json:"model"`
+	Usage Usage  `json:"usage"`
+}
+
+// CheckpointTotals are a session's sums up to a checkpoint: tokens, cost and the files it changed.
+type CheckpointTotals struct {
+	Tokens       int64    `json:"tokens"`
+	CostUSD      float64  `json:"cost_usd"`
+	ChangedFiles []string `json:"changed_files"`
 }
 
 // ProviderRef is the provider call a remote compaction came from, so its item is replayed only
