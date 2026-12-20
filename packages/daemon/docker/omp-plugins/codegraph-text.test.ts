@@ -50,7 +50,11 @@ const node = join(cliRoot, "node");
 const dist = join(cliRoot, "lib", "dist");
 // The caller selects which installed plugin tree this standalone test imports.
 const { default: register } = await import(join(pluginSrc, "index.ts"));
-const { route_action: route } = await import(join(pluginSrc, "router.ts"));
+const {
+  route_action: route,
+}: {
+  route_action: (params: Params, signal?: AbortSignal) => Promise<Result>;
+} = await import(join(pluginSrc, "router.ts"));
 const { format_output: format } = await import(join(pluginSrc, "output.ts"));
 const { render_result: render } = await import(join(pluginSrc, "render.ts"));
 const { UNSUPPORTED } = await import(join(pluginSrc, "unsupported.ts"));
