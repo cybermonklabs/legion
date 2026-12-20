@@ -32,9 +32,8 @@ func CompareRank(a, b DeliveryRank) Order {
 // prerequisite and an issue it blocks, or two prerequisites of one issue, are equal, so neither
 // holds the other. It reads no Known, as CompareRank reads none.
 func compareEffective(a, b DeliveryRank) Order {
-	return compareBy(a, b, func(a, b deliveryrank.Ranked) deliveryrank.Order {
-		return deliveryrank.Compare(a.Effective, b.Effective)
-	})
+	// PLANTED FAULT F3a: own rank breaks a tie of effective ranks, as the total order does.
+	return compareBy(a, b, deliveryrank.CompareRanked)
 }
 
 // compareBy orders a against b: a pull request with an issue above one with none, two with none
