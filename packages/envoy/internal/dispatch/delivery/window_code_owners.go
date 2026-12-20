@@ -110,15 +110,25 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 	var errs []error
 	start := r.clock.Now()
 	choose, cancelChoose := r.clock.WithTimeout(outer, windowFileChooseTimeout)
+	var unchosen []string
 	for _, full := range repos {
+		if r.fileChoosing != nil {
+			r.fileChoosing()
+		}
 		repo, heads, err := r.passFileHeads(choose, full)
 		if err != nil {
 			if choose.Err() == nil {
 				errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", full, err))
+			} else {
+				unchosen = append(unchosen, full)
 			}
 			continue
 		}
 		batches = append(batches, chosen{repo, heads})
+	}
+	if len(unchosen) > 0 {
+		r.logger.Warn("dispatch: merge window: the choosing of the file reads ran out of its time; these repositories' files wait for the next pass",
+			"repositories", unchosen, "bound", windowFileChooseTimeout)
 	}
 	cancelChoose()
 	if r.filesChosen != nil {

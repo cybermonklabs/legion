@@ -142,8 +142,12 @@ type WindowReconcile struct {
 	// reads (readPassFiles), before the first read. Nil in production; a test moves its clock there,
 	// as choosing takes time on the real one.
 	filesChosen func()
-	rulesMu     sync.Mutex
-	rulesCache  map[string]windowRulesRead // One entry per configured repository.
+	// fileChoosing runs before a complete pass chooses each repository's pull requests whose files
+	// it reads (readPassFiles). Nil in production; a test moves its clock there, as choosing takes
+	// time on the real one, so the choosing's bound (windowFileChooseTimeout) is in force.
+	fileChoosing func()
+	rulesMu      sync.Mutex
+	rulesCache   map[string]windowRulesRead // One entry per configured repository.
 	// approvalCheck is the deployment's approval check (WithApprovalCheck), Name "" for none, and
 	// selection what the list and the direct read ask of each pull request: windowPullSelection,
 	// and GitHub's runs of that check where one is configured (windowApprovalCheckSelection).
