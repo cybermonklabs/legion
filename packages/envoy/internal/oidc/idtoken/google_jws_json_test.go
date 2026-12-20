@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,7 +56,7 @@ func TestRedTeamGoogleIdentityJSONSerialization(t *testing.T) {
 		"x":         "." + base64.RawURLEncoding.EncodeToString(forgedClaims) + ".",
 	})
 	raw := string(envelope)
-	if strings.Count(raw, ".") != 2 || !LooksLikeJWT(raw) {
+	if strings.Count(raw, ".") != 2 || !oidc.LooksLikeJWT(raw) {
 		t.Fatalf("test construction: %q is not three dot-separated segments", raw)
 	}
 

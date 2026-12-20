@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // projectRepositoriesPattern is the route's pattern under /api/v2.
@@ -62,7 +62,7 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
-		if token, present := auth.BearerToken(r); !present || !idtoken.LooksLikeJWT(token) {
+		if token, present := auth.BearerToken(r); !present || !oidc.LooksLikeJWT(token) {
 			handler(w, r)
 			return
 		}

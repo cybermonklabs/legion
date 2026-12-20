@@ -23,6 +23,7 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // The class of every Verify failure. A caller logs the class and answers 401;
@@ -424,22 +425,6 @@ func (v *Verifier) lists(audience string) bool {
 	return slices.ContainsFunc(v.byAudience, func(listed audienceVerifier) bool { return listed.audience == audience })
 }
 
-// LooksLikeJWT reports whether s is three dot-separated non-empty segments. It
-// is the callers' cheap discriminator between a JWT and the other bearer shapes
-// they accept, none of which contain a dot.
-func LooksLikeJWT(s string) bool {
-	header := strings.IndexByte(s, '.')
-	if header <= 0 {
-		return false
-	}
-	payload := strings.IndexByte(s[header+1:], '.')
-	if payload <= 0 {
-		return false
-	}
-	signature := s[header+1+payload+1:]
-	return signature != "" && !strings.Contains(signature, ".")
-}
-
 // tokenClaims are the claims a token carries about itself. They are read
 // without verifying the signature and are used to classify a failure, never to
 // authenticate anything.
@@ -482,7 +467,7 @@ func decodeUnverifiedClaims(raw string) (tokenClaims, error) {
 // tokenPayload is the JSON payload of raw, a compact JWT, decoded from base64url without verifying
 // anything.
 func tokenPayload(raw string) ([]byte, error) {
-	if !LooksLikeJWT(raw) {
+	if !oidc.LooksLikeJWT(raw) {
 		return nil, errors.New("not three dot-separated segments")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(raw[strings.IndexByte(raw, '.')+1 : strings.LastIndexByte(raw, '.')])
@@ -509,7 +494,7 @@ func stripSpaces(raw string) string {
 // segments of the base64url alphabet, separated by dots. The JSON serialization, and anything
 // else, is not.
 func compactSerialization(raw string) bool {
-	if !LooksLikeJWT(raw) {
+	if !oidc.LooksLikeJWT(raw) {
 		return false
 	}
 	for _, r := range raw {

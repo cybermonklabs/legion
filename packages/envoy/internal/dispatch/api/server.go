@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -1877,7 +1878,7 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 		return credentialNoBearer, ""
 	case auth.MatchesSharedAgentToken(r, token, s.deps.AgentTokens):
 		return credentialSharedToken, ""
-	case s.deps.OIDC != nil && idtoken.LooksLikeJWT(token):
+	case s.deps.OIDC != nil && oidc.LooksLikeJWT(token):
 		return credentialServiceToken, token
 	}
 	return credentialPersonalToken, token

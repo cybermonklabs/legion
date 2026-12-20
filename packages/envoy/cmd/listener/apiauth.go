@@ -552,7 +552,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			return
 		}
 
-		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && idtoken.LooksLikeJWT(raw) {
+		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
 				account, err := auth.admitsGoogle(r, raw)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -430,7 +431,7 @@ func TestLooksLikeJWT(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := LooksLikeJWT(tt.token); got != tt.want {
+			if got := oidc.LooksLikeJWT(tt.token); got != tt.want {
 				t.Errorf("LooksLikeJWT(%q) = %v, want %v", tt.token, got, tt.want)
 			}
 		})
