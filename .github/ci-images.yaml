@@ -248,9 +248,9 @@ images:
   # actionlint, the workflow-file checker a step of .github/workflows/workflow-files.yaml runs by
   # digest. The quality report runs the shellcheck it carries, through
   # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`. The Bazel tests
-  # //.github/scripts:actionlint and //.github/scripts:shellcheck_changed run neither image: each
-  # declares the release of actionlint and of ShellCheck this image carries (1.7.12 and 0.11.0),
-  # as .github/ci-tools.yaml's actionlint and shellcheck rows pin them.
+  # //.github/scripts:actionlint and //.github/scripts:shellcheck_changed run no image: the first
+  # declares the actionlint and the ShellCheck this image carries (1.7.12 and 0.11.0), the second
+  # that ShellCheck, at the releases .github/ci-tools.yaml's actionlint and shellcheck rows pin.
   # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
   # as a command rather than a service, a base or a builder. It carries the shellcheck
   # actionlint hands each inline `run:` body.

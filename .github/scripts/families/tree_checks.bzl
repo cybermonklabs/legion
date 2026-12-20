@@ -362,9 +362,9 @@ def tree_checks_targets():
 
     # ShellCheck is the declared shellcheck (the release .github/ci-tools.yaml's shellcheck row
     # pins), first on PATH, which shellcheck-changed.sh holds to the version the quality report
-    # pins; no Docker and no image. requires-network stays for the base read the comment above
-    # names. The script runs one ShellCheck for each of the machine's CPUs,
-    # so the target reserves all four of a leg's runner (cpu:4): Bazel 8.9.0 counts a CPU request at
+    # pins; no Docker and no image. It keeps the requires-network the comment above gives both
+    # halves for their base read. The script runs one ShellCheck for each of the machine's CPUs, so
+    # the target reserves all four of a leg's runner (cpu:4): Bazel 8.9.0 counts a CPU request at
     # 0.6 to admit it (ResourceManager.java), so it starts beside at most one running one-CPU action
     # and starts no other until it ends. Four at once over the whole tree peaked at 2.8 GB on an
     # arm runner (run 49608249571, job 152772040538).

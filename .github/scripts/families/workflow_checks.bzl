@@ -97,9 +97,13 @@ def workflow_checks_targets():
     # of .github/ci-images.yaml carries), first on PATH. actionlint skips a linter it cannot find
     # without a word, so the step names the ShellCheck it found and fails where it found none, and
     # turns pyflakes off, which no tool declares and which no `shell: python` step of a workflow
-    # needs, rather than run whatever pyflakes the host has. It reads no network and no host
-    # program: the declared files and tools are its whole input, so its result is cached on them
-    # (cacheable lifts the external no-sandbox would add) and a change to a tool's row reruns it.
+    # needs, rather than run whatever pyflakes the host has (the image runs pyflakes, so
+    # .github/workflows/workflow-files.yaml's run of it would read a `shell: python` step this one
+    # does not). actionlint runs ShellCheck with -x, which reads each file a `run:` body sources from
+    # the checkout (.github/scripts/gh-read.sh, ci-tools.sh), so the scripts of this package are
+    # data too. It reads no network and no host program: the declared files and tools are its
+    # whole input, so its result is cached on them (cacheable lifts the external no-sandbox would
+    # add) and a change to a tool's row reruns it.
     tool_step_test(
         name = "actionlint",
         command = [
@@ -111,6 +115,7 @@ def workflow_checks_targets():
             "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}'",
         ],
         data = [
+            ":all_files",
             "//:.github/actionlint.yaml",
             "//:github_workflows",
             "//.github/actions:tree",
