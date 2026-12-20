@@ -644,7 +644,7 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 		return false, false
 	}
 	byRank = !w.inFlight(i) && w.countsAgainstRun(q, i, x)
-	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
+	return byRank, byRank || w.queueEntry(q) // PLANTED FAULT F2: a member of a group in flight holds only by rank
 }
 
 // askQueueHead is whether subject i's layer x also asks about pull request q's last-read
