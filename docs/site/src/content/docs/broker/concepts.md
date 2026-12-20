@@ -1962,8 +1962,8 @@ replacement pod of the role; and the machine itself, by the subject its credenti
 machine's own session.
 Every project's daemon logs in as the same service under an account of its own, so a daemon whose
 pod states another project's claim token is another owner and takes nothing of that claim's.
-A pod that states no claim is its own pod's, and each slot of it, one role process of an issue pod,
-is its own slot's, so the roles of one pod read none of each other's requests.
+A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
+pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
 (`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
 (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):
