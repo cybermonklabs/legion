@@ -167,9 +167,9 @@ type Task struct {
 
 	AgentHeldByChildren bool
 
-	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
-	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
-	// with each task, and onMain is it or the task's own pull request's merge.
+	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of its base, the
+	// branch its own pull request targets: a person merged its work there outside Legion's merge.
+	// The loader reads it with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key

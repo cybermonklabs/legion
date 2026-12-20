@@ -81,10 +81,11 @@
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
 //     pull request merged into another issue's branch, which is no merge of the task's work
 //     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge);
-//     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
-//     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
-//     two ways: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
-//     or a person merged that work outside Legion's merge (PassedHeadOnMain). Every rule of merged
+//     and PassedHeadOnMain, that its last passed head is an ancestor of the head of its base, the
+//     branch its own pull request targets, the fact the loader reads with each task. Its work is
+//     on main (onMain) by either of two ways: its own pull request merged to main (PullState
+//     merged, not PullMergedIntoIssueBase), or a person merged that work outside Legion's merge
+//     (PassedHeadOnMain). Every rule of merged
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
