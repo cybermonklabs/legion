@@ -313,14 +313,21 @@ func answeredBeforeTheBinaryDeadline[T any](t *testing.T, what string, run func(
 	return testwait.Receive(t, what+" to answer", answered)
 }
 
-// heldQueryEmbedder reaches the caller's embedding context but never produces a vector.
+// heldQueryEmbedder reaches the caller's embedding context but never produces a vector. Each of a
+// query embedding's queryEmbeddingCalls calls sends its context on called, which needs room for
+// that many; a call that finds no room waits for it only until its context ends, since
+// embed.FirstOf returns only once every call it sent has returned.
 type heldQueryEmbedder struct {
 	*fakeEmbedder
 	called chan context.Context
 }
 
 func (e *heldQueryEmbedder) Embed(ctx context.Context, _ []string, _ embed.InputType) ([][]float32, error) {
-	e.called <- ctx
+	select {
+	case e.called <- ctx:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -474,7 +481,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	createSuggestionProject(t, handler, "MSLOW")
 	key := createSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
 	srv := directServer(deps)
-	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, 1)}
+	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, queryEmbeddingCalls)}
 	srv.deps.Embedder = embedder
 	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk

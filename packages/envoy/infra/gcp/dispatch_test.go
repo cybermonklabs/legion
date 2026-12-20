@@ -781,6 +781,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a zero Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(0) }, err: []string{"azureEmbedTokensPerMinute 0", "positive integer"}},
 		{name: "a negative Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"azureEmbedTokensPerMinute -1", "positive integer"}},
 		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
+		{name: "an Azure hedge deployment without the endpoint", input: "azureEmbedHedgeDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedHedgeDeployment = pulumi.String("example-hedge-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedHedgeDeployment is set"}},
+		{name: "an Azure keep-warm interval without the endpoint", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45s") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmInterval is set"}},
+		{name: "an Azure keep-warm deployment without the endpoint", input: "azureEmbedKeepWarmDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
 		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
 		// The sign-in is shared, so it takes either endpoint and is refused with neither.
@@ -808,6 +811,28 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("")
 		}, err: []string{"azureFederationAudience is empty", "api://AzureADTokenExchange"}},
+		// The keep-warm's interval is held to the rule Dispatch reads it by at boot: a Go duration,
+		// 0 or at least 1s. As written, so whitespace Dispatch would trim is refused too.
+		{name: "an empty Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("")
+		}, err: []string{"azureEmbedKeepWarmInterval is empty", "leave it unset, or set it to 0, for no keep-warm"}},
+		{name: "an Azure keep-warm interval below a second", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("999ms")
+		}, err: []string{`azureEmbedKeepWarmInterval "999ms"`, "is not a Go duration of at least 1s, such as 45s, or 0 for no keep-warm"}},
+		{name: "a negative Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("-1s")
+		}, err: []string{`azureEmbedKeepWarmInterval "-1s"`, "at least 1s"}},
+		{name: "an Azure keep-warm interval with no unit", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45")
+		}, err: []string{`azureEmbedKeepWarmInterval "45"`, "Go duration"}},
+		{name: "an Azure keep-warm interval with leading whitespace", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(" 45s")
+		}, err: []string{`azureEmbedKeepWarmInterval " 45s"`, "Go duration"}},
 		{name: "an Azure chat deployment without the chat endpoint", input: "azureChatDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureChatDeployment = pulumi.String("example-chat-deployment") }, err: []string{"azureChatEndpoint is required when azureChatDeployment is set"}},
 		{name: "an Azure chat api-version without the chat endpoint", input: "azureChatApiVersion", edit: func(a *gcp.DispatchArgs) { a.AzureChatApiVersion = pulumi.StringRef("2024-05-01-preview") }, err: []string{"azureChatEndpoint is required when azureChatApiVersion is set"}},
 		{name: "an Azure chat scope without the chat endpoint", input: "azureChatScope", edit: func(a *gcp.DispatchArgs) { a.AzureChatScope = pulumi.StringRef("https://ai.azure.com/.default") }, err: []string{"azureChatEndpoint is required when azureChatScope is set"}},
@@ -968,6 +993,11 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotGroupSizes = map[string]int{"owner-a/" + lower: 4}
 		}},
+		{"a seed in a proven stack route's repository", "mergeBotStacks[1]", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotStacks = []string{"owner-a/repo-a", "owner-a/" + lower}
+		}},
 		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
 			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
 		}},
@@ -1005,6 +1035,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in an allowed namespace", "allowedNamespaces[1]", func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy", lower} }},
 		{"a seed inside the agent secrets URL", "agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://" + lower + ".internal.example" }},
 		{"a seed inside the agent secrets audience", "agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "https://" + lower + ".internal.example" }},
+		{"a seed inside the broker URL", "brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://" + lower + ".internal.example" }},
+		{"a seed inside the broker's proxy URL", "brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://" + lower + ".internal.example:3128" }},
+		{"a seed as the broker's certificate ConfigMap", "brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = lower }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -1023,6 +1056,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
+		{"a seed as the Azure keep-warm interval", "azureEmbedKeepWarmInterval", func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(seed)
+		}},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
@@ -3138,9 +3175,10 @@ func TestDispatchBrokerAndAppLeaveTheOtherWorkloadsUnchanged(t *testing.T) {
 
 // Dispatch verifies a caller's projected ServiceAccount token with DISPATCH_OIDC_ISSUER and
 // DISPATCH_OIDC_AUDIENCE, and refuses to boot holding one of the two alone
-// (internal/oidc.ConfigFromEnv), so the component renders the pair whole or not at all: without
+// (internal/oidc.PairFromEnv), so the component renders the pair whole or not at all: without
 // an audience neither variable, with one both, the issuer this component's own cluster unless
-// oidcIssuer names another. azureIssuer is that cluster's issuer, the value the
+// oidcIssuer names another, or names each cluster Dispatch trusts as Dispatch's <name>=<issuer URL>
+// entries, which render as given. azureIssuer is that cluster's issuer, the value the
 // serviceAccountIssuer output carries for these arguments.
 func TestDispatchRendersTheServiceAccountVerifierWhole(t *testing.T) {
 	t.Parallel()
@@ -3161,6 +3199,13 @@ func TestDispatchRendersTheServiceAccountVerifierWhole(t *testing.T) {
 				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer
 			},
 			issuer: dispatchOidcIssuer, admits: dispatchOidcAudience,
+		},
+		{
+			name: "an audience with named issuers, one for each cluster",
+			edit: func(a *gcp.DispatchArgs) {
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
+			},
+			issuer: "other=" + dispatchOidcIssuer + ",own=" + azureIssuer, admits: dispatchOidcAudience,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -3190,6 +3235,32 @@ func TestDispatchRefusesAnOidcIssuerWithNoAudience(t *testing.T) {
 	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: oidcAudience is required when oidcIssuer is set")
 	requireInputError(t, err, "oidcAudience")
 	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+}
+
+// oidcIssuer takes Dispatch's named entries, each URL held to an https issuer URL as one bare
+// oidcIssuer is. The resolver refuses, naming oidcIssuer and before the component registers
+// anything, the lists Dispatch would refuse at boot, by the entry's own refusal and without the
+// value, where a credential could be pasted: a name Dispatch refuses, a bare URL beside named
+// entries, and an entry whose URL holds a made-up token in its query, which the refusal does not
+// print. An entry whose URL is not https, which Dispatch would read but the component holds to the
+// hub listener's shape, is refused by its place and name, without its URL.
+func TestDispatchRefusesAnOidcIssuerListDispatchWouldRefuse(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpIssuerToken0123456789"
+	for value, want := range map[string]string{
+		"Other=" + dispatchOidcIssuer + ",own=" + azureIssuer:                     "oidcIssuer entry 1 must be <name>=<issuer URL>",
+		dispatchOidcIssuer + ",own=" + azureIssuer:                                "oidcIssuer entry 1 gives its issuer no name beside other entries",
+		"other=" + dispatchOidcIssuer + "?token=" + token + ",own=" + azureIssuer: "oidcIssuer entry 1 cannot be read: it holds a query or a fragment",
+		"other=http://oidc.internal.example,own=" + azureIssuer:                   "oidcIssuer entry 1, other, must be an https URL with a host and no user, query or fragment",
+	} {
+		args := dispatchArgs()
+		args.OidcAudience, args.OidcIssuer = dispatchOidcAudience, value
+		m, err := runDispatch(t, args, true)
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), token, "the refusal prints the token in the entry's query")
+		requireInputError(t, err, "oidcIssuer")
+		require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+	}
 }
 
 // requireOptionalEnv fails unless env carries name with want, or, with want "", carries no name at

@@ -57,7 +57,7 @@ func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
 		"        - {name: operator-route, config_map: {name: legion-operator-route}}\n" +
 		"      volume_mounts:\n" +
 		"        - {volume: operator-route, mount_path: /etc/legion-operator}\n"
-	const secretsGap = "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
+	const secretsGap = "" // the fixture's broker, which dispatch_url needs, closes the secrets row
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
 	config := kubernetesCheckConfig(t, pod+"role_config_files: {implementer: [/etc/legion-operator/fallback.yml], merger: [/etc/legion-operator/fallback.yml]}\n")

@@ -266,6 +266,12 @@ export interface ProofDocumentProps {
     readonly markId: string | null;
   };
   artifact: Artifact;
+  /** The Element Timing identifier the document's first text block that holds words carries,
+   *  where its paint is a view's first screen (`lib/first-load.ts`). Fixed for the life of a
+   *  mount. */
+  firstTextTiming?: string;
+  /** Told whether the document holds words, with `firstTextTiming` (`firstTextTimingPlugin`). */
+  onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
@@ -387,6 +393,8 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  firstTextTiming,
+  onFirstText,
   highlight,
   highlightTerm = "",
   insertMenus = false,
@@ -405,6 +413,9 @@ export function ProofDocument({
   user,
   version,
 }: ProofDocumentProps): ReactNode {
+  // The editor is built once for a mount, and tells the latest callback.
+  const onFirstTextRef = useRef(onFirstText);
+  onFirstTextRef.current = onFirstText;
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
   // The editor effect's construction, for the close below: the editor from its construction on,
@@ -446,17 +457,22 @@ export function ProofDocument({
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
-  // How many of the person's edits the server's last refusal of an update cost, and how many of
-  // those the store keeps: they outlive the connection that closed, until this document is opened
-  // again.
+  // How many of the person's edits the server's last refusal of an update cost, how many of those
+  // are kept, and how many of the kept ones only this tab's memory keeps: they outlive the
+  // connection that closed, until this document is opened again.
   const [refusedEdits, setRefusedEdits] = useState<
-    Pick<RefusalOutcome, "dropped" | "kept"> | undefined
+    Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
   >(undefined);
   const shownPending = useMemo<ShownPending | undefined>(
     () =>
       pending === undefined || refusedEdits === undefined
         ? pending
-        : { ...pending, refused: refusedEdits.dropped, refusedKept: refusedEdits.kept },
+        : {
+            ...pending,
+            refused: refusedEdits.dropped,
+            refusedKept: refusedEdits.kept,
+            refusedKeptInTab: refusedEdits.keptInTab,
+          },
     [pending, refusedEdits]
   );
   // Whoever waits for this browser's edits of this document to reach the server
@@ -625,12 +641,24 @@ export function ProofDocument({
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
-  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
-  const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
-  // The server's read of the ask each mounted block shows, by block id, read once per render for
-  // the cards below and for the editor's refusal of a reading in an open ask, which reads the
-  // answer states at each edit: a ref, so the editor made once reads the latest asks read.
+  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`), made once per
+  // block for each read of the asks and the live text it is made from: a card keeps its served ask
+  // across every draw of the document that reads neither again - a redraw of another block's view,
+  // a reference's title - so those draw no card again (`AskBlockCard`). A new read of the asks
+  // makes every block's served ask anew.
+  const servedAsk = useMemo(() => {
+    const asks = asksQuery.data ?? [];
+    const byBlock = new Map<string, ServedAsk | undefined>();
+    return (blockId: string): ServedAsk | undefined => {
+      if (!byBlock.has(blockId)) {
+        byBlock.set(blockId, servedAskOfBlock(asks, liveTextQuery.data, artifact.id, blockId));
+      }
+      return byBlock.get(blockId);
+    };
+  }, [artifact.id, asksQuery.data, liveTextQuery.data]);
+  // The served ask of each mounted block, by block id, read for the cards below and for the
+  // editor's refusal of a reading in an open ask, which reads the answer states at each edit: a
+  // ref, so the editor made once reads the latest asks read.
   const servedAsks = new Map(
     askBlockHosts.map((host) => {
       const blockId = String(host.node.attrs.blockId);
@@ -1249,24 +1277,24 @@ export function ProofDocument({
               // Each edit typed from now on would follow the refused one, so the editor takes
               // none while the pending store keeps apart what the server refused.
               construction?.setAccess("read");
-              void outcome.then(({ changed, dropped, kept }) => {
+              void outcome.then(({ changed, dropped, kept, keptInTab }) => {
                 if (!mounted || document !== connection) {
                   return;
                 }
                 teardown();
+                if (dropped > 0) {
+                  setRefusedEdits({ dropped, kept, keptInTab });
+                }
                 if (changed) {
                   // The refused content is out of what the store sends, so a fresh read and a new
                   // document cannot meet the same refusal: no back-off.
-                  if (dropped > 0) {
-                    setRefusedEdits({ dropped, kept });
-                  }
                   setConnection("connecting");
                   admit();
                   return;
                 }
                 // A refusal that changed nothing - no message named the update, or the store
                 // failed - meets the same refusal at the next admission, so it backs off as a
-                // refused socket does, and stops.
+                // refused socket does, and stops. The notice above still names any edits it cost.
                 backOff(
                   updateRefusals,
                   "the server keeps refusing this page's edits; reload the page to try again"
@@ -1321,6 +1349,8 @@ export function ProofDocument({
                     ? null
                     : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),
+                firstTextTiming,
+                onFirstText: (hasWords: boolean) => onFirstTextRef.current?.(hasWords),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onDefine: definable ? define : undefined,
@@ -1457,6 +1487,7 @@ export function ProofDocument({
     createEditor,
     define,
     definable,
+    firstTextTiming,
     documentRef,
     focusInEditor,
     followBlockHash,

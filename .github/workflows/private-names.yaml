@@ -1,39 +1,49 @@
 name: Private names
 
-# why: .github/ci-notes/private-names.md#what-this-workflow-checks-and-why-only-it-holds-the-list
-# why: .github/ci-notes/private-names.md#why-pull_request_target-and-these-types
+# A pull request's head and its text name no private deployment repository, company, internal host
+# or term of the deployment's own list. The list, PRIVATE_NAME_TERMS, is a secret, which only a job
+# no pull request can change may read, so this is the one job that holds it: pull_request_target
+# runs main's copy of this file whatever the pull request changes, both scripts come from main's
+# commit, and the head is checked out beside them and read as data alone. The types are those on
+# which the head or the text can change.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
     branches: [main]
 
-# why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
+# No run cancels one in progress: a cancelled check run of a required name is no pass. The pull
+# request's number is the whole key.
 concurrency:
-  group: private-names-${{ github.event.pull_request.number }}
+  group: private-names-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !(github.event.changes.title || github.event.changes.body || github.event.changes.base) && '-none' || '' }}
   cancel-in-progress: false
 
 # The job declares what it needs; nothing runs under this default.
 permissions: {}
 
 jobs:
-  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
+  # A fork's pull request is skipped: actions/checkout refuses a fork's head under
+  # pull_request_target, and the verdict would let a fork's author probe the list one guess at a
+  # time. A skipped run posts the name expression's text, not private-names.
   private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # why: .github/ci-notes/private-names.md#where-the-list-comes-from
+    # The Environment holds PRIVATE_NAME_TERMS and admits main alone; deployment: false reads its
+    # secrets and creates no deployment.
     environment:
       name: private-names
       deployment: false
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # check-pr-text.sh reads the pull request's commits, reviews and issue comments; nothing is written.
+    # check-pr-text.sh reads the pull request's commits, reviews and issue comments, and
+    # private-names-text-rules.sh GitHub's compare of main with the head and the pull request's
+    # mergeable state; nothing is written.
     permissions:
       contents: read
       issues: read
       pull-requests: read
-    # why: .github/ci-notes/private-names.md#the-four-steps-and-why-the-heads-files-are-only-read
+    # No step runs a file of the head, installs a dependency or uses an action but actions/checkout.
     steps:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,17 +58,28 @@ jobs:
           path: candidate
           persist-credentials: false
 
-      - name: Check no file of the head names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list
+      - name: Check no file of the head names the private deployment repository, company, internal host, or a term of the deployment's own list
         env:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
           PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
 
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
+      - name: Choose the rules the text step applies to this edit
+        id: text-rules
+        if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
+
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PR_TEXT_LIST_ONLY: ${{ steps.text-rules.outputs.list_only == 'yes' && 'yes' || 'no' }}
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

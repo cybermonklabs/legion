@@ -8,6 +8,7 @@ go_library(
         "entry.go",
         "kvwatch.go",
         "marks.go",
+        "observation.go",
         "options.go",
         "repair.go",
         "scan.go",

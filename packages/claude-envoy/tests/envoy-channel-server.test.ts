@@ -3,7 +3,6 @@ import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
-import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 import {
   IDEMPOTENCY_KEY_COMMITTED,
   legacyAgentSubject,
@@ -26,11 +25,13 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
-import { z } from "zod"
 import codexMarketplace from "../../../.agents/plugins/marketplace.json" with { type: "json" }
 import marketplace from "../../../.claude-plugin/marketplace.json" with { type: "json" }
 import plugin from "../.claude-plugin/plugin.json" with { type: "json" }
@@ -97,13 +98,16 @@ import {
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
-// Bun holds `setDefaultTimeout` only for the rows registered after it.
+// Bun holds `setDefaultTimeout` only for the rows registered after it. Each row's waits end by it
+// (`useRowGuard`), naming what they waited for.
 setDefaultTimeout(ROW_GUARD_MS)
+beforeEach(() => useRowGuard(ROW_GUARD_MS))
 
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
+const harnessDirectory = temporaryDirectories("claude-envoy-harness")
 const marketplaceEntries = marketplace.plugins.filter((entry) => entry.name === plugin.name)
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
@@ -360,7 +364,28 @@ function listenerSend(
   })
 }
 
-/** The real channel and router, with a local Dispatch endpoint and two gated host writes. */
+/**
+ * The real channel and router, with a local Dispatch endpoint and two gated host writes.
+ *
+ * Each harness is one channel-server process, so its Dispatch is its own: its envoy.json names its
+ * server and token, and its working directory holds no checkout's file, rather than the
+ * process-wide DISPATCH_URL the next harness would point at its own server. A refusal from a closed
+ * relay can outlive `stop()`: shutdown waits for the closing relays at most SHUTDOWN_SETTLE_MS,
+ * then for the turn file's writes with no bound (`idle()`), but never for a refusal's POST, and
+ * the refusal reads Dispatch's settings when it is sent (`postDispatchReply`). A later row may set
+ * DISPATCH_URL and DISPATCH_TOKEN, which outrank any envoy.json, and this harness's envoy.json is
+ * gone once its row ends. Like a process that ended, a stopped harness reaches no Dispatch:
+ *
+ * - A refusal that reads its settings after `stop()` finds Dispatch off. `stop()` empties the
+ *   handle of the settings file that the channel holds, and a handle that names no file turns
+ *   Dispatch off whatever those variables say (`sessionDispatchSettings`).
+ * - A refusal that read them before posts to this harness's stopped server. On a slow disk its
+ *   turn-file write holds the shutdown in `idle()`, and it reads its settings as that write ends,
+ *   just before `stop()` empties the handle. It tries the closed port again for up to 30 s
+ *   (`DISPATCH_WRITE_RETRY`), and no later row's server can take that port meanwhile: the stopped
+ *   server's own TIME-WAIT socket holds it for 60 s, and a port-0 bind does not choose a port that
+ *   another socket holds (`ip_autobind_reuse` 0, the kernel's default).
+ */
 async function paneSendHarness(
   options: {
     readonly host?: "Claude Code" | "Codex"
@@ -382,7 +407,8 @@ async function paneSendHarness(
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
-  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const ownDirectory = harnessDirectory()
+  const identity = new SessionIdentity("ses_claude", ownDirectory)
   const nats = options.nats ?? new FakeNats()
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
@@ -411,10 +437,12 @@ async function paneSendHarness(
     },
   }
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     port: 0,
     fetch: keyedLayer(
       async (request: Request) => {
+        const { body: read, refusal } = await readStandinBody(request)
+        if (refusal !== undefined) return refusal
         const { pathname: path, search } = new URL(request.url)
         if (request.method === "GET" && path === "/api/v1/agents/ses_claude/artifacts/picture") {
           pictureReads.push(path)
@@ -423,8 +451,7 @@ async function paneSendHarness(
         }
         const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
         if (request.method === "POST" && repliedTo !== undefined) {
-          const body = z.record(z.string(), z.unknown()).parse(await request.json())
-          replies.push({ messageId: repliedTo, query: search, request: body })
+          replies.push({ messageId: repliedTo, query: search, request: read })
           await options.replyGate
           return Response.json({})
         }
@@ -432,9 +459,8 @@ async function paneSendHarness(
         if (request.method !== "POST" || messageId === undefined) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
-        const body: unknown = await request.json()
         const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
-        accepts.push({ messageId, request: body, handled })
+        accepts.push({ messageId, request: read, handled })
         if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
         return Response.json({
           message_id: messageId,
@@ -450,9 +476,14 @@ async function paneSendHarness(
     ),
   })
   try {
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
-    process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
-    const configFile = sessionConfigFile("claude", process.env)
+    const configPath = join(ownDirectory, "envoy.json")
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        dispatch: { serverUrl: server.url.origin, token: DISPATCH_TOKEN },
+      }),
+    )
+    const configFile = sessionConfigFile("claude", { ENVOY_CONFIG_FILE: configPath })
     const handoffPid = 781
     const handoff = sessionHandoffFile(stateDirectory, handoffPid)
     await writeSessionHandoff(handoff, identity.id)
@@ -562,6 +593,8 @@ async function paneSendHarness(
         try {
           await channel.shutdown()
         } finally {
+          // The channel reads this object at each Dispatch call, so it is ended in place.
+          Object.assign(configFile, { path: null, error: "the harness stopped" })
           server.stop(true)
           firstWrite.resolve()
           secondWrite.resolve()
@@ -1438,12 +1471,23 @@ for (const host of ["Claude Code", "Codex"] as const) {
         })
         await mkdir(dirname(restoredFile), { recursive: true })
         await writeFile(restoredFile, JSON.stringify(snapshot))
-      } finally {
+      } catch (error) {
         await live.stop()
+        throw error
       }
-
-      const resumed = await paneSendHarness({ host, stateDirectory, acceptedBody: "/compact" })
+      // Nothing orders a restart after the end of the process before it, whose close posts a
+      // refusal of the queued command of its own. Starting the restart first puts that refusal
+      // after it: the restart's record must hold only what the restart itself posts.
+      const resumed = await paneSendHarness({
+        host,
+        stateDirectory,
+        acceptedBody: "/compact",
+      }).catch(async (error: unknown) => {
+        await live.stop()
+        throw error
+      })
       try {
+        await live.stop()
         relayed(resumed.nats, 1, replay, recipient, 2)
         expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
         relayed(resumed.nats, 2, replay, recipient, 3)
@@ -1660,6 +1704,7 @@ const NEVER_ENDING_START_GUARD_MS = 10_000
 test(
   "a held row whose latch failed and whose start never ends fails with its own errors before the row's guard",
   async () => {
+    useRowGuard(NEVER_ENDING_START_GUARD_MS)
     const record = join(scratchState(), "turn-record.json")
     expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
     const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
@@ -2182,7 +2227,6 @@ test("registers no delivery mode for a session whose channel Claude Code did not
     ])
   } finally {
     await session.shutdown()
-    await Bun.sleep(5)
   }
 })
 
@@ -2319,7 +2363,7 @@ test("the Codex manifest starts the server in the plugin's own directory, as the
 // variable the broker path comes to read fails this row until the manifest names it.
 test("the Codex manifest names every variable the broker-token path reads", () => {
   const passedToEveryServer = new Set(["HOME"])
-  const read = [NATS_AUTH_VAR, ENVOY_INBOUND_VAR, ...BROKER_VARIABLES, METADATA_HOST_VAR].filter(
+  const read = [NATS_AUTH_VAR, ENVOY_INBOUND_VAR, ...BROKER_VARIABLES].filter(
     (name) => !passedToEveryServer.has(name),
   )
   const listed = new Set<string>(codexPlugin.mcpServers.envoy.env_vars)
@@ -2458,6 +2502,7 @@ test("the Codex server names itself to Dispatch as codex-envoy and its release",
     // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
     server = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: keyedLayer((request: Request) => {
         sent.push({
           path: new URL(request.url).pathname,
@@ -2466,7 +2511,7 @@ test("the Codex server names itself to Dispatch as codex-envoy and its release",
         return Response.json({ kind: "user", login: "alice", scopes: [] })
       }),
     })
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_URL"] = server.url.origin
     process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
     const configFile = sessionConfigFile("codex", process.env)
     const active = activeDispatchSettings(
@@ -2528,17 +2573,20 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
     // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
     server = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: keyedLayer(async (request: Request) => {
+        const { body, refusal } = await readStandinBody(request)
+        if (refusal !== undefined) return refusal
         sent.push({
           path: new URL(request.url).pathname,
           userAgent: request.headers.get("user-agent"),
           auth: request.headers.get("authorization"),
-          body: await request.json(),
+          body,
         })
         return Response.json({})
       }),
     })
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_URL"] = server.url.origin
     process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
     for (const [userAgent, want] of [
       [CODEX_ENVOY_USER_AGENT, `codex-envoy/${codexPkg.version}`],
@@ -2619,14 +2667,17 @@ test("a replacement Claude session posts the reply without the old command's out
   const sent: { readonly url: string; readonly body: unknown }[] = []
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: keyedLayer(async (request: Request) => {
+      const { body, refusal } = await readStandinBody(request)
+      if (refusal !== undefined) return refusal
       const { pathname, search } = new URL(request.url)
-      sent.push({ url: pathname + search, body: await request.json() })
+      sent.push({ url: pathname + search, body })
       return Response.json({})
     }),
   })
   try {
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_URL"] = server.url.origin
     process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
     const identity = new SessionIdentity("ses_claude", process.cwd())
     const acceptingSessionId = identity.id
@@ -2677,6 +2728,7 @@ test("a rejected frame's report that landed with no answer back is not said to b
     const replies: string[] = []
     server = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: keyedLayer(
         (request: Request) => {
           replies.push(new URL(request.url).pathname)
@@ -2688,7 +2740,7 @@ test("a rejected frame's report that landed with no answer back is not said to b
         { judged: () => true },
       ),
     })
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_URL"] = server.url.origin
     process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
     const identity = new SessionIdentity("ses_claude", process.cwd())
     const delivery = createChannelDelivery({
@@ -2739,15 +2791,18 @@ test("a Dispatch frame the channel answered with an error is answered again when
       ),
     )
     const replied: string[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`), so what it records is what this case's server sent.
     server = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: keyedLayer((request: Request) => {
         replied.push(new URL(request.url).pathname)
         return Response.json({})
       }),
     })
     const answersTo = (id: string) => replied.filter((path) => path.includes(id)).length
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_URL"] = server.url.origin
     process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
     const nats = new FakeNats()
     const notifier = new FakeNotifier()
@@ -2864,7 +2919,7 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
     servers.push(
       Bun.serve({
         port: 0,
-        hostname: "127.0.0.1",
+        hostname: loopbackHost(),
         fetch: async (request) => {
           const form = new URLSearchParams(await request.text())
           trades.push(form.get("session") ?? "no session")
@@ -2882,7 +2937,7 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
     servers.push(
       Bun.serve({
         port: 0,
-        hostname: "127.0.0.1",
+        hostname: loopbackHost(),
         fetch: (request) => {
           schemes.push((request.headers.get("authorization") ?? "").split(" ")[0] ?? "")
           return Response.json({ kind: "agent", owner: null, service: null })
@@ -2896,9 +2951,9 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
     const projected = join(home, "token")
     await writeFile(projected, "projected.service.account.token\n")
     for (const name of brokerVariables) delete process.env[name]
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${dispatch?.port}`
+    process.env["DISPATCH_URL"] = dispatch?.url.origin
     process.env["DISPATCH_TOKEN_BROKER"] = "1"
-    process.env["AGENT_SECRETS_URL"] = `http://127.0.0.1:${broker?.port}`
+    process.env["AGENT_SECRETS_URL"] = broker?.url.origin
     process.env["AGENT_SECRETS_MACHINE_IDENTITY"] = "kubernetes"
     process.env["AGENT_SECRETS_MACHINE_TOKEN_FILE"] = projected
     // Nobody signed in, so the trade is the pod's own.
@@ -3082,8 +3137,11 @@ test("an envoy.json that turns Envoy off opens no NATS connection and calls no l
     const broker = new FakeNatsServer({ host: "127.86.0.2" })
     stopBroker = () => broker.stop()
     const listenerCalls: string[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`): `listenerCalls` must stay empty.
     listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: (request) => {
         listenerCalls.push(`${request.method} ${new URL(request.url).pathname}`)
         return Response.json({ error: "no call belongs here" }, { status: 500 })
@@ -3094,7 +3152,7 @@ test("an envoy.json that turns Envoy off opens no NATS connection and calls no l
       CLAUDE_CONFIG_DIR: configDirectory,
       CLAUDE_CODE_SESSION_ID: "ses_off_file",
       CLAUDE_PLUGIN_DATA: home,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       ENVOY_NATS_URL: broker.url,
     })
 
@@ -3124,13 +3182,19 @@ test("the server calls the listener with the file's envoy.token and signs in to 
     const auth: Array<string | null> = []
     const registered = Promise.withResolvers<void>()
     const plugins: unknown[] = []
+    // The stand-in listens at an address of its own, out of reach on Linux of a client of another
+    // test that still dials its port at 127.0.0.1, and refuses by name a POST body that is no JSON
+    // object before it records the request (`loopbackHost`, `readStandinBody`).
     listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: async (request) => {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
         auth.push(request.headers.get("Authorization"))
         const url = new URL(request.url)
         if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-          const body = (await request.json()) as {
+          const body = read.body as {
             session_id: string
             topics: string[]
             plugin: string
@@ -3160,7 +3224,7 @@ test("the server calls the listener with the file's envoy.token and signs in to 
       JSON.stringify({
         envoy: {
           enabled: true,
-          url: `http://127.0.0.1:${listener.port}`,
+          url: listener.url.origin,
           natsUrls: [broker.url],
           token: listenerToken,
           natsSeed: new TextDecoder().decode(user.getSeed()),
@@ -3212,10 +3276,13 @@ test("the server calls the listener with the file's envoy.token and signs in to 
   }
 })
 
-/** A listener that answers `GET /v1/sessions` with no session and records every call. */
+/** A listener that answers `GET /v1/sessions` with no session and records every call, at an
+ *  address of its own, out of reach on Linux of a client of another test that still dials its port
+ *  at 127.0.0.1 (`loopbackHost`). */
 function recordingListener(calls: string[]) {
   return Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       const path = new URL(request.url).pathname
       calls.push(`${request.method} ${path}`)
@@ -3237,7 +3304,7 @@ test("with Envoy on and no NATS server the server serves its listener tools with
     listener = recordingListener(calls)
     await writeFile(
       join(configDirectory, "envoy.json"),
-      JSON.stringify({ envoy: { url: `http://127.0.0.1:${listener.port}` } }),
+      JSON.stringify({ envoy: { url: listener.url.origin } }),
     )
     const { exitCode, responses, stderr } = await runChannelServer(
       {
@@ -3293,6 +3360,7 @@ test("a tool call the listener refused because its sender is rate limited answer
     // built in packages/envoy/cmd/listener/sender_limit.go), to every call.
     listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: (request) => {
         calls.push(`${request.method} ${new URL(request.url).pathname}`)
         return Response.json(
@@ -3309,7 +3377,7 @@ test("a tool call the listener refused because its sender is rate limited answer
     })
     await writeFile(
       join(configDirectory, "envoy.json"),
-      JSON.stringify({ envoy: { url: `http://127.0.0.1:${listener.port}` } }),
+      JSON.stringify({ envoy: { url: listener.url.origin } }),
     )
     // No NATS server, so the server registers nothing and the tools' calls are the only ones.
     const { exitCode, responses } = await runChannelServer(
@@ -3358,7 +3426,7 @@ test("a refused NATS seed leaves the listener tools on, opens no NATS connection
       file,
       JSON.stringify({
         envoy: {
-          url: `http://127.0.0.1:${listener.port}`,
+          url: listener.url.origin,
           natsUrls: ["nats://file.internal.example:4222"],
           natsSeed: "SUFILESEED",
         },

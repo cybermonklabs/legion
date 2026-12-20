@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "number": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "number"
+  ],
+  "type": "object"
+}

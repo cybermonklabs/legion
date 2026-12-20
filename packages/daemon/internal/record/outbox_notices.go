@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -18,13 +19,14 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim   claim.Token `json:"claim,omitempty"`
-	Phase   phase.Phase `json:"phase,omitempty"`
-	Summary string      `json:"summary,omitempty"`
-	Verdict string      `json:"verdict,omitempty"`
-	Version int         `json:"version,omitempty"`
-	Reason  string      `json:"reason,omitempty"`
-	Topic   string      `json:"topic,omitempty"`
+	Claim      claim.Token    `json:"claim,omitempty"`
+	Phase      phase.Phase    `json:"phase,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Verdict    string         `json:"verdict,omitempty"`
+	Version    int            `json:"version,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Topic      string         `json:"topic,omitempty"`
+	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -127,6 +129,13 @@ type Notice struct {
 	// the legion.yaml line that records a decision; a gap is the operator's to close or decide, a
 	// live row's the session's environment to fix, and neither is the controller's.
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
+	// Question is an agent-question notice's account of the question the answer loop passed on,
+	// and absent from every other kind; the notice's Role is the agent's and its Reason why the
+	// question was passed on.
+	Question *AgentQuestion `json:"question,omitempty"`
+	// AgentDecision is an agent-decision notice's account of the person's decision the answer loop
+	// passed on, and absent from every other kind; the notice's Role is the agent's.
+	AgentDecision *AgentDecision `json:"agent_decision,omitempty"`
 	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for,
 	// one it has still to start or one it started that gave its admission slot back for the wait,
 	// with what each still waits on. Only a tick controller notice carries it, as OpenCapabilities
@@ -141,8 +150,8 @@ type Notice struct {
 	// carries none.
 	Held []HeldIssue `json:"held,omitempty"`
 	// Silent is every issue of the project whose phase worker is one nothing will prompt
-	// (workflow.SilentPhaseWorker), and every one whose worker's own
-	// report of background work has stood past its bound, which the daemon never prompts
+	// (workflow.SilentPhaseWorker), and every one whose worker's own session has reported
+	// background work running for longer than its bound, which the daemon never prompts
 	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
 	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
 	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
@@ -213,6 +222,27 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+}
+
+// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
+// owner notice without its obligation or without a recipient claim of issue's project, and a claim
+// on any other kind.
+func (n Notice) validateObligation(issue string) error {
+	if err := n.Obligation.validate(); err != nil {
+		return err
+	}
+	if n.Kind != CoreObligationOwnerNotice {
+		if n.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+		}
+		return nil
+	}
+	project, ok := n.Claim.Project()
+	_, _, valid := n.Claim.Cut()
+	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
+		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	}
+	return nil
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
@@ -406,6 +436,75 @@ func (v VolumeNearFull) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// AgentQuestion is a question to a stopped agent that the daemon's answer loop passed to the
+// controller (an agent-question notice): the question's id (answer_questions), the agent's issue
+// and session, who asked (`user:<login>`, or `session:<id>` with the asking session's title when
+// the listener stamped one), where it was asked (a dispatch:// reference, or `envoy:<event id>`),
+// its text, cut at AgentQuestionTextLimit characters with a note saying so, and every gh call that
+// writes which the loop ran for it before it was passed on, absent for none.
+type AgentQuestion struct {
+	ID      string               `json:"id"`
+	Issue   string               `json:"issue"`
+	Session string               `json:"session"`
+	Asker   string               `json:"asker"`
+	Ref     string               `json:"ref"`
+	Text    string               `json:"text"`
+	Writes  []AgentQuestionWrite `json:"writes,omitempty"`
+}
+
+// AgentQuestionWrite is one gh call that writes which the answer loop ran for a question, as the
+// loop's gh tool reads it from the question's calls: its seq among the question's calls, its
+// command words (for gh api its method and endpoint), the repository its arguments name ("" for
+// none), and gh's exit status, null where gh answered none, since it could not start or the
+// daemon stopped while it ran.
+type AgentQuestionWrite struct {
+	Seq        int    `json:"seq"`
+	Command    string `json:"command"`
+	Repository string `json:"repository"`
+	Exit       *int   `json:"exit"`
+}
+
+// AgentDecision is a person's decision on an ask a stopped agent opened, which the daemon's answer
+// loop passed on (an agent-decision notice): the decision's id (`dispatch:<event id>` of the ask's
+// answer, or `dispatch:<comment id>` of a reply that hands the ask back to the agent), the agent's
+// issue and session, the person who decided (`user:<login>`), where (`dispatch://<KEY>/ask/<id>`
+// or `dispatch://<KEY>/comment/<id>`), and what they decided (the options they selected and their
+// text), cut as AgentDecisionText cuts it.
+type AgentDecision struct {
+	ID      string `json:"id"`
+	Issue   string `json:"issue"`
+	Session string `json:"session"`
+	Asker   string `json:"asker"`
+	Ref     string `json:"ref"`
+	Text    string `json:"text"`
+}
+
+// AgentQuestionTextLimit is the most characters of a question's or a decision's text an
+// agent-question or agent-decision notice carries; the rest is left out, and a note says how long
+// the text was and where to read it.
+const AgentQuestionTextLimit = 2000
+
+// AgentQuestionText is text as an agent-question notice carries it: whole when it is at most
+// AgentQuestionTextLimit characters, otherwise its first AgentQuestionTextLimit characters and a
+// note naming its length and ref, where the whole question is.
+func AgentQuestionText(text, ref string) string { return cutNoticeText(text, ref, "question") }
+
+// AgentDecisionText is text as an agent-decision notice carries it, cut as AgentQuestionText cuts a
+// question's.
+func AgentDecisionText(text, ref string) string { return cutNoticeText(text, ref, "decision") }
+
+func cutNoticeText(text, ref, what string) string {
+	runes := 0
+	for i := range text {
+		if runes == AgentQuestionTextLimit {
+			return text[:i] + fmt.Sprintf("\n\n[cut: the %s is %d characters; the first %d are shown, the whole %s is at %s]",
+				what, AgentQuestionTextLimit+utf8.RuneCountInString(text[i:]), AgentQuestionTextLimit, what, ref)
+		}
+		runes++
+	}
+	return text
+}
+
 // NoticeFailure is why a claim failed, as the notices of that failure name it: Cause is the one
 // word the site that failed the claim chose, Detail the sentence that site wrote beside the word
 // (supervise.FailureCause and supervise.Claim.Failure), and the four counts the failure left,
@@ -531,10 +630,13 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 // It lives here beside BlockedIssue, below its reader, for the same reason that one does: one
 // shape of the fact, named where every reader of the notice can see it.
 //
-// BackgroundSince is set on an entry of the other kind alone: a worker whose own session's
-// report of background work has stood past `worker_background_hours`
-// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is the
-// moment of that report (RoleClaim.ActivityAt), and absent from a plain silence's entry.
+// BackgroundSince is set on an entry of the other kind alone: a worker whose own session has
+// reported background work running for longer than `worker_background_hours`
+// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is when the
+// session first reported that work running, in the stretch of reports that have each said it runs
+// since (RoleClaim.ActivityBackgroundSince): the newest report is no measure, since a session
+// reports at every turn's end and on each change of what it reads. It is absent from a plain
+// silence's entry.
 //
 // Silent is text rather than a number of seconds or a time.Duration, and it is
 // time.Duration.String's own text rounded to the minute ("2h30m0s"): the controller reads this
