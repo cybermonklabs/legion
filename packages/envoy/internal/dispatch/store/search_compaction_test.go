@@ -44,10 +44,10 @@ func bm25Compactions(t *testing.T, db *Store, names []string) map[string]string 
 	return compactions
 }
 
-// requireSuperuser fails t where the test database's login is no superuser: pg_textsearch's
-// debugging settings, which hold a maintenance lock still, are a superuser's to set. CI's login is
-// a superuser, as the issue pods' test server's is.
-func requireSuperuser(t *testing.T, db *Store) {
+// requireTextSearchSuperuser fails t where the test database's login is no superuser:
+// pg_textsearch's debugging settings, which hold a maintenance lock still, are a superuser's to
+// set. CI's login is a superuser, as the issue pods' test server's is.
+func requireTextSearchSuperuser(t *testing.T, db *Store) {
 	t.Helper()
 	var super bool
 	if err := db.Pool.QueryRow(context.Background(), `select rolsuper from pg_roles where rolname = current_user`).Scan(&super); err != nil {
@@ -169,7 +169,7 @@ func TestABM25StepRefusedByAHeldMaintenanceLockWaitsNoLongerThanItsLockTimeout(t
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
-	requireSuperuser(t, db)
+	requireTextSearchSuperuser(t, db)
 	seedSearchItemDocuments(t, db, 3)
 	var mu sync.Mutex
 	var reports []string
