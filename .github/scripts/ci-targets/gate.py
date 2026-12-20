@@ -6,7 +6,6 @@ build of the reached targets and the reached fast tests; every other decision st
 test (dispatch://INFRA-6469/spec, R4). The `gate` job of ci.yaml runs
 .github/scripts/ci-targets/gate.sh: it reads the pull request (pr-state.sh), runs `decide` here,
 and cancels the runs that decision replaces (cancel-runs.sh).
-Why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
 
 decide --event <payload> --state <pr-state.json> --head-runs <file> --out <dir>
   The first row of `decide_run` that matches. It prints the whole record first, as one log line

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The legion-stalled-work skill's advice row for a long-open pull request reads "many rounds",
+  where it said "many review rounds": the skill counts each test fail as a round as well as each
+  request for changes.
+time: 2026-12-20T03:39:12Z
+custom:
+  Issue: pr11045
