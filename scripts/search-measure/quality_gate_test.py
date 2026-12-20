@@ -9,22 +9,25 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import quality_score
 from dispatch_read import DispatchRefused
 from measure_test import FakeClock
-from quality_gate import DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_check
+from quality_gate import (DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_check, tuning_skipped_classes,
+                          tuning_verdict)
 from quality_judge import Judge, JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_outcome_test import baseline_row
 from quality_run import MODES, write_saved_run
 from quality_run_test import SearchHandler, write_rows
 from quality_score import Estimate, boot_ci
-from quality_score_test import answer, request
-from quality_set import REFERENCE_SET_ISSUE
-from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
+from quality_score_test import answer, judgments, request, run
+from quality_set import REFERENCE_SET_ISSUE, read_set, select_half
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
 from score_set import main
 
 CHANGE = "ACME-100"
@@ -32,8 +35,8 @@ DRY_ISSUE = "ACME-101"
 BAD = "issue:ACME-2"
 
 
-def paired(values, part="a", query_class=None):
-    return {(part, query_class, "held-out"): {METRIC: Estimate(len(values), *boot_ci(values))}}
+def paired(values, part="a", query_class=None, *, half="held-out"):
+    return {(part, query_class, half): {METRIC: Estimate(len(values), *boot_ci(values))}}
 
 
 class VerdictTest(unittest.TestCase):
@@ -64,6 +67,160 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(numbers["reasons"], ["People's part (b) interval is wholly below 0"])
         self.assertEqual(mode_numbers(paired([.01]) | paired([-.02, 0], part="b"), [], {})["verdict"], "pass")
 
+    def test_tuning_verdict_keeps_agent_and_people_thresholds(self):
+        held = (paired([-.9]) | paired([-.9], part="b") | paired([-.9], part="c")
+                | paired([-.9], query_class="short"))
+        for agents, people, reasons in (
+            ([0], {}, []),
+            ([-.01], {}, ["Agent mean is below 0"]),
+            ([-.05, .07], {}, ["Agent interval lower end is not above -0.05"]),
+            ([-.049, .069], {}, []),
+            ([], {}, ["Agent part has no paired tuning nDCG@10"]),
+            ([.01], {"b": [-.01]}, ["People's part (b) interval is wholly below 0"]),
+            ([.01], {"c": [-.01]}, ["People's part (c) interval is wholly below 0"]),
+            ([.01], {"b": [-.02, 0], "c": [.01]}, []),
+        ):
+            with self.subTest(agents=agents, people=people):
+                tuning = paired(agents, half="tuning")
+                for part, values in people.items():
+                    tuning |= paired(values, part=part, half="tuning")
+                numbers = mode_numbers(held | tuning, ["short"], {"short": 20}, half="tuning")
+                self.assertEqual(numbers["verdict"], "fail" if reasons else "pass")
+                self.assertEqual(numbers["reasons"], reasons)
+                self.assertEqual(set(numbers["people"]), set(people))
+                self.assertEqual(numbers["agent_classes"]["short"]["n"], 0)
+                self.assertEqual(numbers["aimed_classes"]["short"]["tuning_size"], 20)
+
+    def test_class_loss_uses_agent_tuning_minimum_and_frozen_header(self):
+        meta = header()
+        meta["class_rule"] = {**meta["class_rule"], "long": "len(text.split()) >= 2"}
+
+        def ids(prefix, held):
+            return [qid for n in range(1, 200) if held_out(qid := f"{prefix}{n:03d}") == held][:20]
+
+        tuning_ids, held_ids = ids("AT", False), ids("AH", True)
+        fields = {"text": "parcel delivery", "class": "long", "pool": {ITEM: 3},
+                  "opened": [], "unreadable": []}
+        other_parts = []
+        for part in ("b", "c"):
+            for qid in ids(part.upper(), False):
+                row = {**person(qid), **fields, "part": part}
+                if part == "c":
+                    del row["named"]
+                other_parts.append(row)
+
+        class HeldOutQuery:
+            held_out = True
+
+            def __init__(self, qid):
+                self.id = qid
+
+            def __getattr__(self, name):
+                raise AssertionError(f"held-out query reached {name}")
+
+        class HeldOutEstimates:
+            def get(self, *_args):
+                raise AssertionError("held-out estimates reached a tuning verdict")
+
+        for count in (19, 20):
+            canonical = read_set(data(
+                *(agent(qid, **fields) for qid in (*tuning_ids[:count], *held_ids)),
+                *other_parts, meta=meta,
+            ), ISSUE)
+            self.assertEqual({query.query_class for query in canonical.queries}, {"long"})
+            guarded = replace(canonical, queries=[
+                HeldOutQuery(query.id) if query.held_out else query for query in canonical.queries
+            ])
+            for upper in (-.01, 0, .01, None):
+                with self.subTest(agent_tuning_size=count, upper=upper):
+                    value = Estimate(3 if upper is not None else 0, *boot_ci([upper] * 3))
+                    raw_paired = {
+                        ("a", None, "tuning"): {"nDCG@10": Estimate(1, *boot_ci([.01]))},
+                        ("a", "long", "tuning"): {"nDCG@10": value},
+                        **{(part, None, "tuning"): {"nDCG@10": Estimate(1, *boot_ci([0]))}
+                           for part in ("b", "c")},
+                        **{(part, query_class, half): HeldOutEstimates()
+                           for part in ("a", "b", "c") for query_class in (None, "long")
+                           for half in ("held-out", "whole")},
+                    }
+                    skipped = tuning_skipped_classes(guarded, raw_paired)
+                    self.assertEqual(skipped, ["long"] if count == 20 and upper is not None and upper < 0 else [])
+                    # These prepared effective estimates stand for fused order in the skipped class.
+                    effective_value = replace(value, mean=0, lo=0, hi=0) if skipped else value
+                    effective_paired = raw_paired | {("a", "long", "tuning"): {"nDCG@10": effective_value}}
+                    numbers = tuning_verdict(guarded, effective_paired, aimed=("long",))
+                    self.assertEqual(numbers["verdict"], "pass")
+                    self.assertNotIn("skip_classes", numbers)
+                    self.assertEqual(numbers["agent_classes"]["long"]["tuning_size"], count)
+                    self.assertEqual(numbers["agent_classes"]["long"]["n"], value.n)
+                    self.assertEqual(numbers["aimed_classes"]["long"], numbers["agent_classes"]["long"])
+                    self.assertEqual(numbers["agent_classes"]["short"]["tuning_size"], 0)
+                    self.assertNotIn("held_out_size", numbers["agent_classes"]["long"])
+                    self.assertEqual(set(numbers["people"]), {"b", "c"})
+            self.assertEqual(canonical.meta, meta)
+            self.assertEqual(canonical.half, "all")
+            self.assertEqual(len(canonical.queries), count + 60)
+
+    def test_skipped_class_passes_only_after_fused_answers_are_rescored(self):
+        rows = []
+        for prefix, query_class, text in (
+            ("L", "long", "parcel delivery tracking number status"),
+            ("S", "short", "parcel delivery"),
+        ):
+            qids = [qid for n in range(1, 200) if not held_out(qid := f"{prefix}{n:03d}")][:20]
+            rows.extend(agent(qid, text=text, pool={ITEM: 3}, opened=[], unreadable=[],
+                              **{"class": query_class}) for qid in qids)
+        canonical = read_set(data(*rows), ISSUE)
+        tuning = select_half(canonical, "tuning")
+        bad = "issue:ACME-2"
+        fused_lines, raw_lines = [], []
+        for query in tuning.queries:
+            order = (ITEM, bad) if query.query_class == "long" else (bad, ITEM)
+            fused_lines.append(answer(query.id, *order))
+            raw_lines.append(answer(query.id, *reversed(order)))
+        fused, raw = run(*fused_lines), run(*raw_lines)
+        grades = judgments(tuning, {(query.id, bad): 0 for query in tuning.queries})
+        runs = {"fused": fused, "raw": raw}
+        raw_sides = quality_score.score_runs(tuning, runs, "synthetic-judge", grades)
+        raw_paired = quality_score.paired_differences(
+            tuning, raw_sides["fused"], raw_sides["raw"], measures=("nDCG@10",),
+        )
+        self.assertLess(raw_paired["a", "long", "tuning"]["nDCG@10"].hi, 0)
+        self.assertGreater(raw_paired["a", "short", "tuning"]["nDCG@10"].lo, 0)
+        skipped = tuning_skipped_classes(canonical, raw_paired)
+        self.assertEqual(skipped, ["long"])
+        self.assertEqual(tuning_verdict(canonical, raw_paired, aimed=("short",))["verdict"], "fail")
+
+        fused_by_id = {line["id"]: line for line in fused.lines}
+        skipped_ids = {query.id for query in tuning.queries if query.query_class in skipped}
+        effective = replace(raw, lines=[
+            fused_by_id[line["id"]] if line["id"] in skipped_ids else line for line in raw.lines
+        ])
+        # Keep the raw run in the comparison so rescoring uses the same shared candidate pool.
+        effective_sides = quality_score.score_runs(
+            tuning, runs | {"effective": effective}, "synthetic-judge", grades,
+        )
+        for label in runs:
+            self.assertEqual(effective_sides[label].per_query, raw_sides[label].per_query)
+        for query in tuning.queries:
+            source = "fused" if query.id in skipped_ids else "raw"
+            self.assertEqual(effective_sides["effective"].per_query[query.id],
+                             raw_sides[source].per_query[query.id])
+        effective_paired = quality_score.paired_differences(
+            tuning, effective_sides["fused"], effective_sides["effective"], measures=("nDCG@10",),
+        )
+        self.assertEqual(effective_paired["a", "long", "tuning"]["nDCG@10"], Estimate(20, 0, 0, 0))
+        self.assertEqual(tuning_skipped_classes(canonical, effective_paired), [])
+        numbers = tuning_verdict(canonical, effective_paired, aimed=("short",))
+        self.assertEqual(numbers["verdict"], "pass")
+        self.assertEqual(numbers["reasons"], [])
+        self.assertGreater(numbers["agents"]["mean"], 0)
+        self.assertGreaterEqual(numbers["agents"]["lo"], 0)
+        self.assertEqual(numbers["agent_classes"]["long"]["tuning_size"], 20)
+        self.assertNotIn("skip_classes", numbers)
+        self.assertEqual(skipped, ["long"])
+        self.assertLess(raw_paired["a", "long", "tuning"]["nDCG@10"].hi, 0)
+
 
 def artifact_path(issue, name):
     return f"/api/v1/issues/{issue}/artifacts/{name.replace('.', '-')}"
@@ -87,9 +244,10 @@ class DispatchFixture:
                        f"/api/v1/issues/{ISSUE}/artifacts": [
                            {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
                            for n in (1, 2, 3)]}
+        later = {2: lambda row: dict(row, context=context()), 3: sourced}
         for version in (1, 2, 3):
             self.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v{version}-jsonl-gz/versions/1"] = data(
-                *(dict(row, context=context()) if version > 1 else row for row in rows),
+                *(later[version](row) if version > 1 else row for row in rows),
                 meta=header(version, frozen=version != 3))
 
     def get(self, path):
@@ -142,7 +300,9 @@ class DispatchFixture:
         return list(map(json.loads, self.records.get(self.record_path(issue, name), [])))
 
 
-class GateCommandTest(unittest.TestCase):
+class GateCase(unittest.TestCase):
+    """A gate command against DispatchFixture, with saved runs that answer every query alike."""
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         ids = (f"H{n:04d}" for n in itertools.count())
@@ -185,6 +345,8 @@ class GateCommandTest(unittest.TestCase):
             args.extend(["--aim", aim])
         return self.invoke([*args, *(word for pair in options.items() for word in pair), *extras], status)
 
+
+class GateCommandTest(GateCase):
     def test_class_size_uses_held_out_set_queries_without_ndcg(self):
         for size in (19, 20):
             with self.subTest(size=size):
@@ -204,8 +366,8 @@ class GateCommandTest(unittest.TestCase):
                 self.assertEqual(err, "")
                 self.assertEqual(out.splitlines()[-1], f"Gate verdict: {verdict}")
                 full = out.split("Whole change: full\n")[1].split("Whole change: keywords_only\n")[0]
-                self.assertIn(f"n={size - 2}; set version held-out size={size}", full)
-                self.assertEqual("fewer than 20 held-out queries in the set version" in full, size == 19)
+                self.assertIn(f"n={size - 2}; scored held-out size={size}", full)
+                self.assertEqual("fewer than 20 scored held-out queries" in full, size == 19)
                 record = self.client.history(CHANGE, GATE_RECORD)[-1]
                 for reading in record["numbers"]["modes"]["full"]["readings"].values():
                     short = reading["agent_classes"]["short"]

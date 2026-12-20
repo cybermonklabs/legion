@@ -77,8 +77,11 @@ func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, k
 
 // CurrentIn answers, for each (kind, from_kind, from_id) into one node, the newest tuple, while
 // that newest one asserts (CurrentTupleRead). It reads through graph_tuples_as_of_in, which holds
-// a node's inbound tuples by kind, and sorts the node's tuples it reaches; no index keys the far
-// end with the near end after it. A value is no node, so nothing points into one.
+// a node's inbound tuples by kind, and sorts the node's tuples it reaches. graph_tuples_current_in
+// keys the far end with the near end after it, for the graph's own reads into a node: its
+// predicate lists the kinds of node it ends at and the view's tests of kinds as literals, and this
+// read binds the node's kind and names no kind of tuple or from_kind, so the planner cannot prove
+// it. A value is no node, so nothing points into one.
 func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (

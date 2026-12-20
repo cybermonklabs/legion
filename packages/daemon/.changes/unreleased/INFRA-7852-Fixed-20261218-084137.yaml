@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A pane user's helper that answered and then took longer than a second to exit is no longer
+    counted as one the daemon had to end. The daemon now waits for such a helper's own exit until
+    the op's bound, and ends it only past that. Before, a self-test that answered on a loaded host
+    could come back unanswered, the probe's warning path, until a later probe passed.
+time: 2026-12-18T08:41:37Z
+custom:
+    Issue: INFRA-7852
