@@ -143,12 +143,10 @@ MODULES = {
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.RefusalReceipt",
-        "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.ReturnOweFailure",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
-        "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
@@ -551,7 +549,6 @@ MODULES = {
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
         "Cores.Workflow.Faults.RefusalReceipt",
-        "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.ReturnOweFailure",
@@ -570,7 +567,6 @@ MODULES = {
         "Cores.Workflow.Faults.RunEndOwnEnds",
         "Cores.Workflow.Faults.SettleGateFaults",
         "Cores.Workflow.Faults.SettleLeavesComplete",
-        "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.SilentAnswers",
@@ -997,9 +993,6 @@ MODULES = {
     "Cores.Workflow.Faults.RefusalReceipt": [
         "Cores.Workflow.Proofs",
     ],
-    "Cores.Workflow.Faults.ReleaseKeepsOwed": [
-        "Cores.Workflow.C5Settle",
-    ],
     "Cores.Workflow.Faults.RerunWithdrawsOwe": [
         "Cores.Workflow.SettleRerun",
     ],
@@ -1058,9 +1051,6 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SettleLeavesComplete": [
         "Cores.Workflow.SettleAttest",
-    ],
-    "Cores.Workflow.Faults.SettleReleaseFirst": [
-        "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.Faults.SettleStartOpens": [
         "Cores.Workflow.C5",

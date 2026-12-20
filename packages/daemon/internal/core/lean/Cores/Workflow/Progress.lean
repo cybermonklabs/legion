@@ -343,8 +343,9 @@ def Contract (s : State) : Prop :=
 decision of 2026-12-18 15:01Z, `Task.stopCause`): the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept
 until INFRA-3570 p-agents (B) turns a stopped issue into backlog, and the stop of a lost role or model
 (`StopLostRole`, `EngineWrite.stopTask`), kept until p-agents (A); and, by LEGION's ruling of 2026-12-19, for a stop
-whose cause the record does not name, which the loader never guesses from the stop's reason text and whose move is one
-notice to the controller. The seven obsolete holds are gone from the copy (LEGION's decision of 2026-12-17 22:45Z);
+whose cause the record does not name (`StopUnknown`), which the loader never guesses from the stop's reason text and
+whose move is one notice to the controller. The seven obsolete holds are gone from the copy (LEGION's decision of
+2026-12-17 22:45Z);
 each is planted as a fault against guarantee 5 (`Faults/Hold*.lean`, `NoObsoleteHold.lean`). A held task has no next
 move `NextMove` names yet (`ProgressHolds.stopped_no_move`; `held_cx`, control `held_control`), and no state that meets
 `Ledger []` holds one (`ledger_unheld`); no engine write a constructor models makes one but the lost role's stop of a

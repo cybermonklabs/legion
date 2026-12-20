@@ -6936,26 +6936,6 @@
       "test": "TestLean_ProgressEntry_passAttested_task"
     },
     {
-      "name": "Workflow.ProgressEntry.grows_holdRetro",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_grows_holdRetro"
-    },
-    {
-      "name": "Workflow.ProgressEntry.grows_awaitChildren",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_grows_awaitChildren"
-    },
-    {
-      "name": "Workflow.ProgressEntry.grows_rememberHeldRetroAgent",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_grows_rememberHeldRetroAgent"
-    },
-    {
-      "name": "Workflow.ProgressEntry.grows_holdsStart",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_grows_holdsStart"
-    },
-    {
       "name": "Workflow.ProgressEntry.grows_enterRest",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_grows_enterRest"
@@ -7321,41 +7301,6 @@
       "test": "TestLean_Progress_HeldChain_EH_blocker_moves"
     },
     {
-      "name": "Workflow.Progress.Holds.planning_impl_control",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_planning_impl_control"
-    },
-    {
-      "name": "Workflow.Progress.Holds.lingers_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_lingers_cx"
-    },
-    {
-      "name": "Workflow.Progress.Holds.planning_retro_control",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_planning_retro_control"
-    },
-    {
-      "name": "Workflow.Progress.Holds.beneath_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_beneath_cx"
-    },
-    {
-      "name": "Workflow.Progress.Holds.resting_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_resting_cx"
-    },
-    {
-      "name": "Workflow.Progress.Holds.child_retro_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_child_retro_cx"
-    },
-    {
-      "name": "Workflow.Progress.Holds.awaiting_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_awaiting_cx"
-    },
-    {
       "name": "Workflow.Progress.Holds.ledger_unheld",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_ledger_unheld"
@@ -7371,16 +7316,6 @@
       "test": "TestLean_Progress_Holds_held_cx"
     },
     {
-      "name": "Workflow.Progress.Holds.agent_free_control",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_agent_free_control"
-    },
-    {
-      "name": "Workflow.Progress.Holds.agent_held_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_agent_held_cx"
-    },
-    {
       "name": "Workflow.Progress.Holds.held_free_no_move",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_held_free_no_move"
@@ -7389,16 +7324,6 @@
       "name": "Workflow.Progress.Holds.readmit_ends_waits",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_readmit_ends_waits"
-    },
-    {
-      "name": "Workflow.Progress.Holds.stale_free_control",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_stale_free_control"
-    },
-    {
-      "name": "Workflow.Progress.Holds.stale_children_excluded",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_stale_children_excluded"
     },
     {
       "name": "Workflow.Progress.Holds.holds_stalls",
@@ -7539,11 +7464,6 @@
       "name": "Workflow.Progress.held_moves",
       "module": "Cores.Workflow.ProgressRelease2",
       "test": "TestLean_Progress_held_moves"
-    },
-    {
-      "name": "Workflow.Progress.HeldOccupantCx.cx_unreleased",
-      "module": "Cores.Workflow.ProgressRelease2",
-      "test": "TestLean_Progress_HeldOccupantCx_cx_unreleased"
     },
     {
       "name": "Workflow.Progress.HeldOccupantCx.control_released",
@@ -7694,11 +7614,6 @@
       "name": "Workflow.ProgressSettle.joinCarried_keeps",
       "module": "Cores.Workflow.ProgressSettle",
       "test": "TestLean_ProgressSettle_joinCarried_keeps"
-    },
-    {
-      "name": "Workflow.ProgressSettle.releaseHeldRetro_inv",
-      "module": "Cores.Workflow.ProgressSettle",
-      "test": "TestLean_ProgressSettle_releaseHeldRetro_inv"
     },
     {
       "name": "Workflow.ProgressSettle.eventKeeps_settle_of",

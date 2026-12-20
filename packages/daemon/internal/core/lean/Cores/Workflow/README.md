@@ -138,8 +138,7 @@ index, and every chain ends in a running step ([ProgressHeldChain.lean](Progress
 with the fix the release starts the held start the ready task queued behind (`ActsControl.closeU_ok`, `between_acts`,
 `acts_hold`, `acts_release`, `acts_progress`); the close's contract refuses the order before the fix
 (`regression_refused`), under which nothing blocks the held start at the close's end and guarantee 1 is false
-(`regression_ok`, `regression_hold`, `preFix_refuted`). An agent held by children leaves its held start with no
-blocker, a hold `AtWrites NoHolds` takes (`Holds.agent_held_cx`).
+(`regression_ok`, `regression_hold`, `preFix_refuted`).
 
 The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
 part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
@@ -166,7 +165,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 
 | Where | Case split on | Row / after-cutover PR | Control |
 | --- | --- | --- | --- |
-| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a hold at the fact's first state or after one of its writes | p-core-holds (no obsolete hold, guarantee 5) / p-core-holds | `Holds.holds_stalls` (ProgressHolds) |
+| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a held task at the fact's first state or after one of its writes | the owner's stop, open until INFRA-3570 p-agents (B) / plan task t-g1-stop; the lost role's stop and a stop of unknown cause, whose proof (the controller's notice) is still to be completed | `Holds.holds_stalls` (ProgressHolds) |
 | same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
 | same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
 | ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |

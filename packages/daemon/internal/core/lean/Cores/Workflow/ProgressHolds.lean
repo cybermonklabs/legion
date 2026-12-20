@@ -9,7 +9,8 @@ R42); `Faults/Hold*.lean` plants each against guarantee 5 (`NoObsoleteHold.lean`
 (`TaskHeld`) stays for the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept until INFRA-3570 p-agents (B),
 and the stop of a lost role or model (`StopLostRole`, `EngineWrite.stopTask`, `workflow/engine_phase_start.go:454`),
 kept until p-agents (A) (LEGION 2026-12-18 15:01Z, `Task.stopCause`); and, by LEGION's ruling of 2026-12-19, for a stop
-whose cause the record does not name, which the loader never guesses and whose move is one notice to the controller.
+whose cause the record does not name (`StopUnknown`), which the loader never guesses and whose move is one notice to
+the controller.
 The proof's invariant keeps no held task (`NoHolds`, `Progress.lean`); the statement does not assume that
 (`ProgressStated.lean`), and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a held task at the fact's first
 state or after one of its writes: that branch is a `sorry` naming the owner's stop (plan task t-g1-stop), the lost
@@ -45,10 +46,10 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
 instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
+instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
