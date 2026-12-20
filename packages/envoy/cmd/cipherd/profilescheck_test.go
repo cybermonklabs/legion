@@ -241,7 +241,8 @@ func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 
 // everyField sets every kind field and uses separate valid profiles for incompatible blocks:
 // GITHUB_READ has repositories and a token, GITHUB_DELIVERIES selects App operations,
-// GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
+// GITHUB_ROUTED serves its account's repositories (serves), GOOGLE_READ sets google, and
+// RESULTS_TOKEN sets the dpop block.
 const everyField = `{"kinds": [
   {"name": "github", "hosts": ["api.github.com"], "headers": ["authorization", "x-github-token"], "variables": ["GH_TOKEN"], "ways": ["swap", "mint"],
    "allow": [{"method": "GET", "pathPrefix": "/repos/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
@@ -251,6 +252,8 @@ const everyField = `{"kinds": [
    "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}]},
   {"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github",
    "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app", "operations": "webhook-deliveries"}},
+  {"name": "GITHUB_ROUTED", "source": "LEGION_IMPLEMENT_APP", "requesters": ["ada@example.com"], "proxy": "github", "serves": ["example-org/*"],
+   "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "installations"}},
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
 ]}`
@@ -259,10 +262,11 @@ const everyField = `{"kinds": [
 // block's name), the lines the report of everyField as an added file must hold for it: the field
 // and the value the file gives it.
 var everyFieldLines = map[string][]string{
-	"name":                {`profile "GITHUB_READ": added`, `profile "GITHUB_DELIVERIES": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
+	"name":                {`profile "GITHUB_READ": added`, `profile "GITHUB_DELIVERIES": added`, `profile "GITHUB_ROUTED": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
 	"source":              {`profile "GITHUB_READ": source LEGION_IMPLEMENT_APP`, `profile "GOOGLE_READ": source GCS_READER`},
 	"tier":                {`profile "GITHUB_READ": tier agent`},
 	"requesters":          {`profile "GITHUB_READ": requesters ada@example.com`, `profile "GITHUB_READ": requesters legion-daemon`},
+	"serves":              {`profile "GITHUB_ROUTED": serves example-org/*`, `profile "GITHUB_READ": serves none`},
 	"maxGrant":            {`profile "GITHUB_READ": maxGrant 1h30m0s`},
 	"proxy":               {`profile "GITHUB_READ": proxy github`},
 	"allow":               {`profile "GITHUB_READ": allow GET /repos/example-org/ on api.github.com`},
