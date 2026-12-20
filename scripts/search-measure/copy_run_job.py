@@ -1086,7 +1086,7 @@ class CopyJob:
         # the builds' keyword-only runs proves the keyword index is live. The deliberately worse
         # build may add nothing, so any build's hit counts.
         with self.stage("keyword-hits"):
-            keyword = [run for run in runs if run.mode() == "keywords_only"]
+            keyword = [run for run in runs if run.mode == "keywords_only"]
             hits = sum(1 for run in keyword for line in run.lines if line["results"])
             self.emit("keyword_hits", runs=len(keyword), queries_with_hits=hits)
             if keyword and hits == 0:

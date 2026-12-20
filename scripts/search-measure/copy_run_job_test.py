@@ -20,7 +20,7 @@ import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
 from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
 from quality_dispatch import read_seeded_items
-from quality_run import read_saved_run, write_saved_run
+from quality_run import SavedRun, read_saved_run, write_saved_run
 
 HERE = Path(__file__).resolve().parent
 
@@ -769,6 +769,57 @@ class ScriptTest(JobFixture):
         [record] = self.records()
         self.assertIsNone(record["exit_status"])
         self.assertEqual(record["output"], "read 1\n")
+
+
+class KeywordHitsTest(JobFixture):
+    def keyword_run(self, *hit_counts):
+        return SavedRun(header={"mode": "keywords_only", "set_version": 2},
+                        lines=[{"id": f"q{i}", "results": [{"id": "x", "kind": "issue", "rank": r + 1}
+                                                            for r in range(n)]}
+                               for i, n in enumerate(hit_counts)])
+
+    def test_a_hit_in_any_keyword_run_passes_and_frames_the_count(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        run.keyword_hits_present([self.keyword_run(0, 2), self.keyword_run(0, 0),
+                                  SavedRun(header={"mode": "full", "set_version": 2}, lines=[])])
+        [frame] = [r for r in self.records() if r["kind"] == "keyword_hits"]
+        self.assertEqual((frame["runs"], frame["queries_with_hits"]), (2, 1))
+
+    def test_no_keyword_hit_fails_the_restored_run(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        with self.assertRaisesRegex(job.JobError, "keyword arm returned no hits"):
+            run.keyword_hits_present([self.keyword_run(0, 0)])
+
+
+class ScriptRedactionTest(JobFixture):
+    def run_script(self, *, seeded, snippet_safe):
+        if not seeded:
+            self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        path = self.tool / "smoke.sh"
+        path.write_text("#!/bin/sh\nprintf 'an item snippet\\nanother line\\n'\n", encoding="utf-8")
+        path.chmod(0o755)
+        run.run_script({"path": path.name, "args": [], "snippet_safe": snippet_safe},
+                       self.build("main"), run.work, self.tool, self.server, "http://127.0.0.1:12345")
+        [record] = [r for r in self.records() if r["kind"] == "script"]
+        return record
+
+    def test_a_copy_run_redacts_an_unsafe_scripts_output(self):
+        record = self.run_script(seeded=False, snippet_safe=False)
+        self.assertNotIn("output", record)
+        self.assertEqual((record["lines"], record["redacted"]), (2, True))
+        self.assertEqual(len(record["sha256"]), 64)
+
+    def test_a_copy_run_keeps_a_snippet_safe_scripts_output(self):
+        record = self.run_script(seeded=False, snippet_safe=True)
+        self.assertEqual(record["output"], "an item snippet\nanother line\n")
+
+    def test_a_seeded_run_keeps_an_unsafe_scripts_output(self):
+        record = self.run_script(seeded=True, snippet_safe=False)
+        self.assertEqual(record["output"], "an item snippet\nanother line\n")
 
 
 class RestoreTest(JobFixture):
