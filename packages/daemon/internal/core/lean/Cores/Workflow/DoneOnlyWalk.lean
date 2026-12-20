@@ -113,15 +113,18 @@ theorem DoneOnly.TaskOK.doneState {a y : Stepping} {i : Nat} {T : Task} (hT : Ta
     · exact Or.inr (Or.inl (by simpa [merges] using hc hat))
 
 /-- A record update that keeps the tasks, the evidence and the plan. -/
-theorem KeepsDone.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsDone a x)
+theorem KeepsDone.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
+    {cy : List GroupReport} (h : KeepsDone a x)
     (ht : S.tasks = x.s.tasks) (he : S.evidence = x.s.evidence) (hat : S.attests = x.s.attests) :
-    KeepsDone a { s := S, effects := E, «at» := t } :=
+    KeepsDone a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
   ⟨h.1, hat.trans h.2.1, he.trans h.2.2.1, by rw [ht]; exact h.2.2.2.1, fun i => by rw [ht]; exact h.task i⟩
 
 /-- A record update that writes one task `TaskOK` holds of, keeping the evidence and the plan. -/
 theorem KeepsDone.put {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {i : Nat} {T : Task}
+    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsDone a x) (ht : S.tasks = putTask x.s.tasks i T) (he : S.evidence = x.s.evidence)
-    (hat : S.attests = x.s.attests) (hT : TaskOK a.s i T) : KeepsDone a { s := S, effects := E, «at» := t } := by
+    (hat : S.attests = x.s.attests) (hT : TaskOK a.s i T) :
+    KeepsDone a { s := S, effects := E, «at» := t, group := g, carry := cy } := by
   refine ⟨h.1, hat.trans h.2.1, he.trans h.2.2.1, by rw [ht, putTask, List.length_set]; exact h.2.2.2.1,
     fun j => ?_⟩
   rw [ht, putTask]
@@ -175,10 +178,11 @@ theorem EnterOK.fresh_ref {s : State} {E : List Effect} {t : Core.Time} (hN : (s
 
 /-- A task written at its own id's index of a stepping from `a`. -/
 theorem KeepsDone.putId {a x : Stepping} {S : State} {E : List Effect} {at' : Core.Time} {t T : Task}
+    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsDone a x) (ht : EnterOK a t) (htk : S.tasks = putTask x.s.tasks (taskIndex x.s.tasks t.id).1 T)
     (he : S.evidence = x.s.evidence) (hat : S.attests = x.s.attests) (hsh : shape T = shape t)
     (hst : T.state = t.state ∧ T.passedHead = t.passedHead ∨ T.state ≠ TaskDone) :
-    KeepsDone a { s := S, effects := E, «at» := at' } := by
+    KeepsDone a { s := S, effects := E, «at» := at', group := g, carry := cy } := by
   refine KeepsDone.put h htk he hat ?_
   rw [h.index]
   rcases hst with ⟨hst, hph⟩ | hst

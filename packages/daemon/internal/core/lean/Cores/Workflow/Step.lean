@@ -25,15 +25,16 @@ def agentsMatch (a b : AgentIdentity) : Bool :=
   a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 
 /-- Go's `groupAgentRunning` (`group.go`): a member of `t`'s group other than the one at `place`, whose report the group
-has not taken, holds `identity`: the record's running agents where it reads them, then a start owed to that member. -/
+has not taken, holds `identity`: an open run of it (`OpenRuns`, of the state's generation) or a start owed to it. The
+record's running agents list every member of a join that has not reported, the one waiting for its agent among them,
+so they cannot tell which member holds the agent. -/
 def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
   let members := wholeGroupOf t
-  (s.runningAgentsKnown && s.runningAgents.any fun o =>
-      o.task == t.id && o.place != place && !o.childrenHeld && members.contains o.place &&
-        !tookReport t o.place && agentsMatch identity { planned := o.agent, claim := o.claimAgent }) ||
-    s.owed.any fun o =>
-      o.task == t.id && o.place != place && members.contains o.place && !tookReport t o.place &&
-        (stepAt t o.place).2 && agentsMatch identity (agentOfStep (stepAt t o.place).1 o.claim)
+  let holds := fun (p : Int64) (claim : String) =>
+    p != place && members.contains p && !tookReport t p && (stepAt t p).2 &&
+      agentsMatch identity (agentOfStep (stepAt t p).1 claim)
+  s.openRuns.any (fun u => u.task == t.id && u.generation == s.generation && holds u.place u.claim) ||
+    s.owed.any fun o => o.task == t.id && holds o.place o.claim
 
 /-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
 `workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
@@ -316,11 +317,10 @@ def enterGroup (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff)
     (groupOf t) ended
 
 /-- Go's `memberStarted` (`group.go`): `t`'s member at `p` was started in this round of its group: the group took its
-report, a start of it is owed, or it runs, by the record's running agents where it reads them and else by an open run
-of it. -/
+report, a start of it is owed, or an open run of it stands (`OpenRuns`, of the state's generation). The record's running
+agents list a member waiting for its agent as running, so they do not say it started. -/
 def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
   if tookReport t p || s.owed.any (fun o => o.task == t.id && o.place == p) then true
-  else if s.runningAgentsKnown then s.runningAgents.any fun o => o.task == t.id && o.place == p
   else s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation
 
 /-- Go's `memberStanding` (`group.go`): `place` is an active member of the group of joined steps `t` stands at, whose
@@ -390,7 +390,7 @@ def forgetMember (st : Stepping) (task : String) (place : Int64) : Stepping :=
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
-  let (holds, st) := holdsStart st t movedBack carried ended
+  let (holds, st) := holdsStart st t movedBack carried reason ended
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
@@ -739,14 +739,36 @@ def groupReportsOf (reports : List MemberReport) : List GroupReport :=
       returnTo := 0, report := m.row.report, role := m.step.role, record := m.row.record, version := m.row.version,
       session := m.row.session, summary := m.row.summary }
 
-/-- Go's `carriedOf`: the report the group's move carries as its own. -/
+/-- Go's `rowStands`: `row` holds a report a start can follow: it completed, or it holds a review's approval no person
+gave, which the core reads as standing (its settle of attestations). -/
+def rowStands (row : Row) : Bool :=
+  row.completed != 0 || row.decision.state == DecisionApproved && !row.decision.person
+
+/-- Go's `carriedOf`: the report the group's move carries as its own, among the members whose row stands
+(`rowStands`): the reviewer's where a reviewer is such a member, else the first failed such member's on a return and
+the first such member's on a pass; the first member's where no member's row stands (`carriedReport` then carries
+none). -/
 def carriedOf (reports : List MemberReport) (failed : Bool) : MemberReport :=
-  match reports.find? (fun m => m.reviewer && (!failed || !m.passed)) with
+  match reports.find? (fun m => rowStands m.row && m.reviewer && (!failed || !m.passed)) with
   | some m => m
   | none =>
-    match (if failed then reports.find? (fun m => !m.passed) else none) with
+    match (if failed then reports.find? (fun m => rowStands m.row && !m.passed) else none) with
     | some m => m
-    | none => reports.headD default
+    | none =>
+      match reports.find? (fun m => rowStands m.row) with
+      | some m => m
+      | none => reports.headD default
+
+/-- Go's `carriedReport`: `m`'s report as the group's move carries it (`handoffOfRow`), none where `m`'s row does not
+stand. -/
+def carriedReport (m : MemberReport) : Handoff :=
+  if !rowStands m.row then default else handoffOfRow m.row m.step.phase
+
+/-- Go's `rejectionOf`: the reason of the first failed reviewer member's rejected round in `reports`, "" for none. -/
+def rejectionOf (reports : List MemberReport) : String :=
+  match reports.find? (fun m => m.reviewer && !m.passed) with
+  | some m => m.reason
+  | none => ""
 
 /-- Go's `endGroupRuns` loop over `ms`, from the stepping, notice and run end `acc` holds. -/
 def endGroupRunsLoop (t : Task) (carried : MemberReport) (target : Int64) :
@@ -825,8 +847,8 @@ def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepp
   let t := st.s.tasks.getD ti default
   let earliest := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
   let carried := carriedOf reports true
-  let handoff := handoffOfRow carried.row carried.step.phase
-  let reason := if carried.reviewer && !carried.passed then carried.reason else ""
+  let handoff := carriedReport carried
+  let reason := rejectionOf reports
   let ended := endGroupRuns st t reports carried earliest
   let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti { t with groupTaken := [] } }
   let st := returnWork { st with carry := groupReportsOf reports } ti earliest handoff reason ended.2.1 ended.2.2
@@ -837,7 +859,7 @@ head, carrying every member's report. -/
 def passGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping :=
   let t := st.s.tasks.getD ti default
   let carried := carriedOf reports false
-  let handoff := handoffOfRow carried.row carried.step.phase
+  let handoff := carriedReport carried
   let ended := endGroupRuns st t reports carried 0
   let t := { t with groupTaken := [], «at» := (reports.getLastD default).place }
   let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti t }
@@ -845,10 +867,11 @@ def passGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Steppin
   { st with carry := [] }
 
 /-- Go's `settleGroup`: the task at `ti`, which stands at a group, moves once every active member has reported
-(`groupTaken`), and nothing moves before that. -/
+(`groupTaken`), and nothing moves before that, nor while its task waits (`wait` not "": the group's decision already
+holds it, so no member starts and nothing moves again). -/
 def settleGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
-  if t.state != TaskRunning || !grouped t then return st
+  if t.state != TaskRunning || t.wait != "" || !grouped t then return st
   let members := groupOf t
   if members.any (fun p => !tookReport t p) then return startWaitingMembers st ti
   let reports := members.map (readMember st t)
@@ -1194,6 +1217,12 @@ def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
     return fin st (refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue)))
   if !endsRetro && r.rating != 0 then
     return fin st (refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue)))
+  -- A report of a member of a group whose decision holds its task is refused here, unspent, after every refusal a
+  -- report of its step meets (an attesting member's ATTESTATION_WAITING among them, as before joins): the group
+  -- decided, and its held move is not the member's to make again (CHECK's ruling of 2026-12-20 04:26Z).
+  if st.group.any (·.decided) then
+    return fin st (refuse st 409 "HANDOFF_GROUP_DECIDED"
+      (groupDecidedWords r.role (st.group.getD { place := 0 }).place t.id s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -1276,14 +1305,17 @@ where
 
 /-- Go's `report` (`step.go`): a report of a member of a group (`reportMember`) is read at the member's own place
 (`memberView`), under the group's take (`Stepping.group`), and the group takes what it came to (`afterMemberReport`).
-Go's three tests of the member are this one branch. -/
+Go's three tests of the member are this one branch. A report of a member of a group whose decision holds its task
+(`wait` not "") is of a group already decided: it is read as far as its refusals, and refused unspent where it would
+apply (`GroupTake.decided`). -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect :=
   let m := reportMember s r
   if m.2 == 0 then (reportOn { s, effects := [], «at» } r).out
   else
     let t := s.tasks.getD m.1 default
     let s := { s with tasks := putTask s.tasks m.1 (memberView t m.2) }
-    (afterMemberReport (reportOn { s, effects := [], «at», group := some { place := m.2 } } r) m.1 t.«at»).out
+    (afterMemberReport (reportOn { s, effects := [], «at», group := some { place := m.2, decided := t.wait != "" } } r)
+      m.1 t.«at»).out
 
 def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     (point : Option WorkPoint) : State × List Effect := Id.run do
@@ -1317,7 +1349,7 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     st := removeAgentWait st i
     let t := { t with wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    let (holds, st') := holdsStart st t w.start.movedBack w.start.report default
+    let (holds, st') := holdsStart st t w.start.movedBack w.start.report w.start.reason default
     st := st'
     if holds then
       st := rememberHeldRetroAgent st t.id

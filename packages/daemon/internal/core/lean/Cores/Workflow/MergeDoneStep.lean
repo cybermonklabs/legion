@@ -370,7 +370,7 @@ theorem report_rfinishes {s : State} {t : Core.Time} {r : Report} (h : Taken s r
 theorem pre_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc : Rows.Contract s)
     (hm : MergeContract s) (h : C5Reach.Pre s t r st) : KeepsMain { s, effects := [], «at» := t } st := by
   induction h with
-  | base row h =>
+  | base row g h =>
     subst h
     unfold takenWith
     rw [closeOwed_eq]

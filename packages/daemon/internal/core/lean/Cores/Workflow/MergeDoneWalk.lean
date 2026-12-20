@@ -340,8 +340,9 @@ theorem KeepsMain.line {a b : Stepping} (h : KeepsMain a b) {i : Nat} (hi : i < 
   exact ⟨h.2.1.1 _ hm, h.2.1.2.1 _ hm, h.2.1.2.2 _ hm⟩
 
 /-- A record update that keeps the tasks. -/
-theorem KeepsMain.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsMain a x)
-    (ht : S.tasks = x.s.tasks) : KeepsMain a { s := S, effects := E, «at» := t } :=
+theorem KeepsMain.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
+    {cy : List GroupReport} (h : KeepsMain a x)
+    (ht : S.tasks = x.s.tasks) : KeepsMain a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
   ⟨h.1, h.2.1, by rw [ht]; exact h.2.2.1, fun i => by rw [ht]; exact h.task i⟩
 
 theorem KeepsMain.same {a x y : Stepping} (h : KeepsMain a x) (ht : y.s.tasks = x.s.tasks) : KeepsMain a y :=
@@ -349,8 +350,9 @@ theorem KeepsMain.same {a x y : Stepping} (h : KeepsMain a x) (ht : y.s.tasks = 
 
 /-- A record update that writes one task `TaskMain` holds of. -/
 theorem KeepsMain.put {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {i : Nat} {T : Task}
+    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsMain a x) (ht : S.tasks = putTask x.s.tasks i T) (hT : TaskMain a.s i T) :
-    KeepsMain a { s := S, effects := E, «at» := t } := by
+    KeepsMain a { s := S, effects := E, «at» := t, group := g, carry := cy } := by
   refine ⟨h.1, h.2.1, by rw [ht, putTask, List.length_set]; exact h.2.2.1, fun j => ?_⟩
   rw [ht, putTask]
   by_cases hij : i = j

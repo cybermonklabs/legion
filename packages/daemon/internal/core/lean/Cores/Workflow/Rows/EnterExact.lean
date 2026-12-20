@@ -1077,8 +1077,9 @@ def busyBlock (st : Stepping) (t : Task) (step : LineStep) (c : Handoff) (reason
     Stepping :=
   let X := mootOwed (rowsIf st t step) (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role)
     Core.EntrySuperseded
-  tellEnded (waitAgent X t step { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason,
-    groupReports := X.carry } X.«at») ended
+  tellEnded (waitAgent X t step
+    { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason, groupReports := X.carry }
+    X.«at») ended
 
 theorem busyBlock_shape (st : Stepping) (t : Task) (step : LineStep) (c : Handoff) (reason : String)
     (ended : Notice) :
@@ -1108,10 +1109,12 @@ theorem busyBlock_shape (st : Stepping) (t : Task) (step : LineStep) (c : Handof
   obtain ⟨ms2, aa, op, w, cmp, e1, e2, e3, e4, e5, e6, e7, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, f1, f2, -,
     -, -, -, -⟩ := waitAgent_shape { st with
       s.rows := rows, s.owed := ow, s.lastEffect := L, effects := st.effects ++ ms1 } t step
-      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason } st.«at»
+      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason, groupReports := st.carry }
+      st.«at»
   obtain ⟨tail, t1, t2, t3, t4, t5, -⟩ := tellEnded_shape (waitAgent { st with
       s.rows := rows, s.owed := ow, s.lastEffect := L, effects := st.effects ++ ms1 } t step
-      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason } st.«at») ended
+      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason, groupReports := st.carry }
+      st.«at») ended
   refine ⟨ms1 ++ ms2, aa, op, tail, w, cmp, ?_, fun x hx => ?_, e3, e4, e5, t2, ?_, e7, w1, w2, w3, w4, w5, w6, w7,
     w8, w9, w10, w11, ?_, ?_⟩
   · rw [t1, e1]
@@ -1158,9 +1161,11 @@ theorem busyBlock_id (st : Stepping) (t : Task) (step : LineStep) (c : Handoff) 
   generalize mootOwed (rowsIf st t step) (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role)
     Core.EntrySuperseded = X at h1e h1l hXw ⊢
   obtain ⟨tail, t1, t2, -⟩ := tellEnded_shape (waitAgent X t step
-    { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason } X.«at») ended
+    { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason, groupReports := X.carry }
+    X.«at») ended
   obtain ⟨ms2, aa, op, w1, w2, w3, -, -⟩ := waitAgent_id X t step
-    { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason } X.«at»
+    { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason, groupReports := X.carry }
+    X.«at»
   rw [hR] at h1e h1l h1n
   refine ⟨ms1, ms2, aa, op, tail, ?_, t2, ?_, h1n, by rw [hXw] at w3; exact w3⟩
   · rw [t1, w1, h1e]
@@ -1316,21 +1321,20 @@ theorem busyBlock_counts (st : Stepping) (t : Task) (step : LineStep) (c : Hando
   · show (busyBlock st t step c reason ended).s.owed.length ≤ _
     unfold busyBlock
     dsimp only
-    obtain ⟨-, -, -, -, -, -, ho⟩ := tellEnded_shape (waitAgent (mootOwed (rowsIf st t step)
-      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded) t step
-      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason }
-      (mootOwed (rowsIf st t step) (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role)
-        Core.EntrySuperseded).«at») ended
-    obtain ⟨-, -, -, -, -, -, -, hw⟩ := waitAgent_id (mootOwed (rowsIf st t step)
-      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded) t step
-      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason }
-      (mootOwed (rowsIf st t step) (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role)
-        Core.EntrySuperseded).«at»
     obtain ⟨-, -, -, -, hmo, -⟩ := mootOwed_ids (rowsIf st t step)
       (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
     obtain ⟨rows, hR⟩ := rowsIf_eq st t step
+    rw [hR] at hmo
+    rw [hR]
+    generalize mootOwed { st with s.rows := rows }
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded = X at hmo ⊢
+    obtain ⟨-, -, -, -, -, -, ho⟩ := tellEnded_shape (waitAgent X t step
+      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason, groupReports := X.carry }
+      X.«at») ended
+    obtain ⟨-, -, -, -, -, -, -, hw⟩ := waitAgent_id X t step
+      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason, groupReports := X.carry }
+      X.«at»
     rw [ho, hw]
-    rw [hR] at hmo ⊢
     exact hmo
   · show (busyBlock st t step c reason ended).s.agentWaiters.length ≤ _
     rw [e7]
@@ -1519,7 +1523,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
         aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-          movedBack := true, report := c, reason } ∧
+          movedBack := true, report := c, reason, groupReports := st.carry } ∧
         OpenRight st.s.issue st.s.owner aa op ∧ EndedTail ended tail ∧
         w ∈ out.s.agentWaiters ∧ w.start = aa.owe ∧ w.episode = aa.id ∧ w.task = t.id ∧ w.place = t.«at» ∧
         w.role = step.role ∧ w.claim = step.claim ∧ w.generation = st.s.generation ∧ w.since = st.«at» ∧
@@ -1534,7 +1538,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
         ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-          entry := nextEntry st.s step.role, movedBack := true, report := c, reason } ∧
+          entry := nextEntry st.s step.role, movedBack := true, report := c, reason, groupReports := st.carry } ∧
         OpenRight st.s.issue st.s.owner ot op ∧ EndedTail ended tail ∧
         out.s.agentWaiters = st.s.agentWaiters.filter (·.task != t.id) ∧
         out.s.childrenWait = st.s.childrenWait) := by
@@ -2060,7 +2064,7 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (why : FailedIn
         aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place := Y.«at», phase := step.phase,
-          movedBack := true, report := carried, failed := why } ∧
+          movedBack := true, report := carried, failed := why, groupReports := st.carry } ∧
         OpenRight st.s.issue st.s.owner aa op ∧ aa.id = st.s.lastEffect + Int64.ofNat ms.length + 1 ∧
         (∃ w ∈ out.s.agentWaiters, w.task = id ∧ w.episode = aa.id ∧ w.place = Y.«at» ∧ w.role = step.role ∧
           w.claim = step.claim ∧ w.generation = st.s.generation ∧ w.since = st.«at» ∧ w.childrenHeld = false ∧
@@ -2082,7 +2086,8 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (why : FailedIn
         ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place := Y.«at», phase := step.phase,
-          entry := nextEntry st.s step.role, movedBack := true, report := carried, failed := why } ∧
+          entry := nextEntry st.s step.role, movedBack := true, report := carried, failed := why,
+          groupReports := st.carry } ∧
         OpenRight st.s.issue st.s.owner ot op ∧ out.s.agentWaiters = st.s.agentWaiters.filter (·.task != id)) := by
   intro out step
   let st1 : Stepping := { st with s.tasks := putTask st.s.tasks k Y }
@@ -2421,7 +2426,7 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
         aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place, phase := step.phase, movedBack := true,
-          report := carried, failed := why } ∧
+          report := carried, failed := why, groupReports := st.carry } ∧
         goodStart (specOf st.s R carried "") aa = true ∧ OpenRight st.s.issue st.s.owner aa op ∧
         aa.id = st.s.lastEffect + Int64.ofNat (M.length + ms.length) + 1 ∧
         (∃ w ∈ out.s.agentWaiters, w.task = id ∧ w.episode = aa.id ∧ w.place = place ∧ w.role = step.role ∧
@@ -2444,7 +2449,8 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
         ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := id, place, phase := step.phase,
-          entry := nextEntry st.s step.role, movedBack := true, report := carried, failed := why } ∧
+          entry := nextEntry st.s step.role, movedBack := true, report := carried, failed := why,
+          groupReports := st.carry } ∧
         goodStart (specOf st.s R carried "") ot = true ∧ OpenRight st.s.issue st.s.owner ot op ∧
         out.s.agentWaiters = st.s.agentWaiters.filter (·.task != id)) := by
   intro out X R step

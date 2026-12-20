@@ -299,14 +299,16 @@ theorem KeepsMerged.nodup {a b : Stepping} (h : KeepsMerged a b) : (b.s.tasks.ma
   rw [h.ids]; exact h.1
 
 /-- A record update that keeps the tasks. -/
-theorem KeepsMerged.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsMerged a x)
-    (ht : S.tasks = x.s.tasks) : KeepsMerged a { s := S, effects := E, «at» := t } :=
+theorem KeepsMerged.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
+    {cy : List GroupReport} (h : KeepsMerged a x)
+    (ht : S.tasks = x.s.tasks) : KeepsMerged a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
   ⟨h.1, by rw [ht]; exact h.2.1, fun i => by rw [ht]; exact h.task i⟩
 
 /-- A record update that writes one task `TaskOK` holds of. -/
 theorem KeepsMerged.put {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {i : Nat} {T : Task}
+    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsMerged a x) (ht : S.tasks = putTask x.s.tasks i T) (hT : TaskOK a.s i T) :
-    KeepsMerged a { s := S, effects := E, «at» := t } := by
+    KeepsMerged a { s := S, effects := E, «at» := t, group := g, carry := cy } := by
   refine ⟨h.1, by rw [ht, putTask, List.length_set]; exact h.2.1, fun j => ?_⟩
   rw [ht, putTask]
   by_cases hij : i = j
@@ -367,8 +369,10 @@ theorem StartOK.of_task {a : Stepping} {t : Task} (ht : TaskOK a.s (taskIndex a.
 
 /-- A task written at its own id's index. -/
 theorem KeepsMerged.putId {a x : Stepping} {S : State} {E : List Effect} {at' : Core.Time} {t T : Task}
+    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsMerged a x) (htk : S.tasks = putTask x.s.tasks (taskIndex x.s.tasks t.id).1 T)
-    (hT : TaskOK a.s (taskIndex a.s.tasks t.id).1 T) : KeepsMerged a { s := S, effects := E, «at» := at' } := by
+    (hT : TaskOK a.s (taskIndex a.s.tasks t.id).1 T) :
+    KeepsMerged a { s := S, effects := E, «at» := at', group := g, carry := cy } := by
   refine KeepsMerged.put h htk ?_
   rw [h.index]
   exact hT

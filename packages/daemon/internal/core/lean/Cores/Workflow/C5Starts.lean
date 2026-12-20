@@ -164,9 +164,10 @@ theorem KeepsStarts.emit {a x : Stepping} {f : Effect} (h : KeepsStarts a x) : K
   h.trans (KeepsStarts.of_eq (by rw [emit_eq]) (by rw [emit_eq]) ⟨_, by rw [emit_eq]⟩)
 
 /-- A record update that keeps the issue, the held starts and the effects. -/
-theorem KeepsStarts.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsStarts a x)
+theorem KeepsStarts.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
+    {cy : List GroupReport} (h : KeepsStarts a x)
     (he : E = x.effects) (hw : S.agentWaiters = x.s.agentWaiters) (hi : S.issue = x.s.issue) :
-    KeepsStarts a { s := S, effects := E, «at» := t } :=
+    KeepsStarts a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
   h.trans (KeepsStarts.of_eq hi hw ⟨[], by rw [he, List.append_nil]⟩)
 
 theorem KeepsStarts.spend {a x : Stepping} {r : Report} (h : KeepsStarts a x) : KeepsStarts a (spend x r) :=
@@ -984,7 +985,7 @@ theorem keptBy_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : S
 theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : C5Reach.Pre s t r st) :
     KeepsStarts { s, effects := [], «at» := t } st := by
   induction h with
-  | base row h =>
+  | base row g h =>
     subst h
     unfold takenWith
     exact KeepsStarts.closeOwed (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)

@@ -2932,8 +2932,9 @@ theorem paired_closes {issue outcome : String} {L : Core.EffectID} {l : List Owe
     exact paired_cons_plain (by simp only [closeOf]; decide)
       (expects_none (by simp only [closeOf]; decide) (by simp only [closeOf]; decide)) ih
 
-theorem ok_takenWith {t : Core.Time} {row : Row} (hT : Taken s e.report) (he : e.kind = EventReport) :
-    Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (takenWith s t e.report row) := by
+theorem ok_takenWith {t : Core.Time} {row : Row} {g : Option GroupTake} (hT : Taken s e.report)
+    (he : e.kind = EventReport) :
+    Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (takenWith s t e.report row g) := by
   unfold takenWith
   rw [closeOwed_eq]
   refine ⟨rfl, rfl, rfl, ⟨?_, ?_, ?_⟩, ?_, C5Frames.lines_refl s, ?_, waiters_init s _, rfl, ⟨rfl, rfl⟩⟩
@@ -2956,7 +2957,7 @@ theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.k
     (h : C5Reach.Pre s t e.report st) :
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) st := by
   induction h with
-  | base row h => subst h; exact ok_takenWith hT he
+  | base row g h => subst h; exact ok_takenWith hT he
   | keep _ _ _ ih => exact Ok.keepAttestations ih
   | merger _ _ ih => exact Ok.mergerCompleted (ok_update ih ih.lines)
   | plain f hq _ ih => exact ok_emit ih hq
