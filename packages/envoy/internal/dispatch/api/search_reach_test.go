@@ -22,10 +22,10 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
-	// The shared index can win on a tiny limit even with sorting disabled. Remove it only
-	// from this disposable database, so the executed walk must use its own kind's index.
-	if _, err := fixture.database.Pool.Exec(ctx, "drop index embeddings_cosine"); err != nil {
-		t.Fatal(err)
+	// The shared index could win on a tiny limit even with sorting disabled. The template holds
+	// none (store.RetireIndexes dropped it), so the executed walk must use its own kind's index.
+	if retiredGraphStands(t, fixture.database) {
+		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)

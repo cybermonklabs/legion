@@ -1,11 +1,11 @@
 package main
 
 import (
-	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
 // TestTheReplayScannersReadTheFenceCases reads the shared fence cases
@@ -18,24 +18,8 @@ import (
 // (`:::ask{#q1}`) is read as no code: sectionStarts opens the block on it, so a heading the block
 // holds after a blank line starts no section.
 func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
-	raw, err := os.ReadFile("../internal/dispatch/text/testdata/cases/fences.json")
-	if err != nil {
-		t.Fatalf("read the fence cases: %v", err)
-	}
-	var cases []struct {
-		Name  string `json:"name"`
-		Text  string `json:"text"`
-		Line  int    `json:"line"`
-		Reads string `json:"reads"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d fence cases: %v", len(cases), err)
-	}
-	for _, c := range cases {
-		lines := strings.Split(c.Text, "\n")
-		if c.Line < 0 || c.Line >= len(lines) {
-			t.Fatalf("%s: line %d is no line of %q", c.Name, c.Line, c.Text)
-		}
+	for _, c := range fencecases.Read(t, "../internal/dispatch/text/testdata/cases/fences.json") {
+		lines := c.Lines
 		line := lines[c.Line]
 		start := 0
 		for _, before := range lines[:c.Line] {
