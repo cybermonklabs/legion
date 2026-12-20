@@ -908,14 +908,6 @@
       "frames": []
     },
     {
-      "id": "issue-search-owed",
-      "title": "an owed issue search batch (store.WriteOwedIssueSearch: owners held before it begins, rows taken without waiting, 1 ms lock_timeout, 5 s transaction_timeout, IssueSpecSearchLexemeBudget)",
-      "role": "census",
-      "kinds": [],
-      "statements": ["\\bissue_search_owed\\b"],
-      "frames": []
-    },
-    {
       "id": "issue-spec-search-step",
       "title": "a step of the issue spec passes (store.StepIssueSpecSearch: a fill batch, the cutover or a narrowing batch; the state row NOWAIT, owners tried, 1 ms lock_timeout, 5 s transaction_timeout)",
       "role": "census",
@@ -1166,6 +1158,7 @@
       "store.Store.DrainSearchItemsQueue",
       "store.Store.drainSearchItemsQueue",
       "store.Store.fillSearchItemsBatch",
+      "store.Store.WriteOwedIssueSearch",
       "projectowners.giveOnce",
       "store.GitHubSnippets.Publish",
       "store.GitHubSnippets.Claim",
