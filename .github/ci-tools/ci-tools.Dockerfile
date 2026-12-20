@@ -35,10 +35,14 @@
 # version and bytes, so a build reads the same packages whenever it runs. The snapshot of the
 # `ubuntu` archive holds the arm64 indexes and packages too, so both legs read it; its
 # `ubuntu-ports` path answers 401 (read on 2026-12-20). Reading the snapshot takes TLS, which the
-# base image cannot verify, so ca-certificates alone comes from the live archive first. Each
-# download is held to its SHA-256 for the architecture BuildKit's TARGETARCH names, and the last
-# step runs every program and fails the build if one is missing or answers for another
-# architecture.
+# base image cannot verify, so the bootstrap installs ca-certificates from the live archive first,
+# and with it openssl and libssl3t64 at the live archive's versions. The snapshot install then puts
+# those three back at the snapshot's versions, downgrading where the live one is newer: an apt
+# preference ranks the snapshot's origin above any installed version (Pin-Priority 1001), and a
+# check fails the build unless each of the three is installed at a version the snapshot serves. So
+# the image keeps no package of the live archive. Each download is held to its SHA-256 for the
+# architecture BuildKit's TARGETARCH names, and the last step runs every program and fails the
+# build if one is missing or answers for another architecture.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -60,12 +64,20 @@ RUN set -eu; \
       echo "a source of $sources still names the live archive" >&2; exit 1; \
     fi; \
     rm -rf /var/lib/apt/lists/*; \
+    printf 'Package: *\nPin: origin snapshot.ubuntu.com\nPin-Priority: 1001\n' > /etc/apt/preferences.d/snapshot; \
     apt-get -o Acquire::Retries=5 -o Acquire::Check-Valid-Until=false update; \
-    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-      binutils busybox ca-certificates curl e2fsprogs file g++ gcc git iproute2 jq libc6-dev locales \
-      lsb-release make openssh-client openssl patch perl pkg-config postgresql-client procps \
-      python-is-python3 python3 python3-yaml strace sudo "tmux=${TMUX_VERSION}" tree unzip \
-      util-linux wget xz-utils zsh; \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends --allow-downgrades \
+      binutils busybox ca-certificates curl e2fsprogs file g++ gcc git iproute2 jq libc6-dev \
+      libssl3t64 locales lsb-release make openssh-client openssl patch perl pkg-config \
+      postgresql-client procps python-is-python3 python3 python3-yaml strace sudo \
+      "tmux=${TMUX_VERSION}" tree unzip util-linux wget xz-utils zsh; \
+    for package in ca-certificates openssl libssl3t64; do \
+      installed=$(dpkg-query -W -f '${Version}' "$package"); \
+      source=$(apt-cache madison "$package" \
+        | awk -F' [|] ' -v v="$installed" '$2 == v && $3 ~ /^https:\/\/snapshot\.ubuntu\.com\// { print $3; exit }'); \
+      [ -n "$source" ] || { echo "$package $installed is not a version the snapshot serves" >&2; exit 1; }; \
+      echo "$package $installed from $source"; \
+    done; \
     sed -i 's/^# *en_US.UTF-8 UTF-8$/en_US.UTF-8 UTF-8/' /etc/locale.gen; \
     locale-gen; \
     rm -rf /var/lib/apt/lists/*
