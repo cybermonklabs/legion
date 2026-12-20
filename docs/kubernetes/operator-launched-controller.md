@@ -51,7 +51,8 @@ In order, and keeping nothing until the daemon has answered, the command:
 4. writes the secret 0600 under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions;
 
 5. asks `POST /legion/v1/controller/github-credential` with the capability step 3 minted (`{"secret": <capability>}`).
-   The daemon checks the capability and answers the review App's read-only tokens for its installed owners, rendered as a gh bundle under `<state_dir>/gh`. The answer also names the configured renames and the installed owners; the command prints `[legion] the controller's gh acts as the review App for owners
+   The daemon checks the capability and answers the review App's read-only tokens for its installed owners, rendered as a gh bundle under `<state_dir>/gh`.
+   The answer also names the configured renames and the installed owners; the command prints `[legion] the controller's gh acts as the review App for owners
    <owners> (read-only) from <dir>; this process refreshes the tokens before they expire
    (<expiresAt>)`.
    While Oh My Pi runs, a goroutine re-fetches every minute, asking for the default the first answer named (`"default"` in the request), and rewrites only the owners whose `hosts.yml` changed, logging each change, failure and stop to `<state_dir>/github-credential.log` (never to the terminal, never a token);

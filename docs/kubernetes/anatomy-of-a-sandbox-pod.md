@@ -235,7 +235,8 @@ It is the implement App's for the implementer, the merger, each role of `roles` 
 It is the review App's for every other role, `acceptance`, a role of `roles` with no `github_app` and each role of a plan of another type or of none among them.
 A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
 Each token is a lease of its owner's installation, minted at the role's permissions and cut to what that installation grants.
-It reaches every repository the installation holds. A directory the bundle leaves out receives no new token, so any token it held expires within the hour.
+It reaches every repository the installation holds.
+A directory the bundle leaves out receives no new token, so any token it held expires within the hour.
 In an issue pod each role sees the directories of its own bundle, as the projection below says.
 `GH_CONFIG_DIR` names the directory the issue's repository routes to: its recorded owner's, or, for a repository a configured rename moved, the directory of the owner it moved to.
 Which repository the issue names decides that default and nothing else.
@@ -258,7 +259,8 @@ each role gets a config home of its own at `~/.config`, a copy of the shared one
 the copy holds a `.legion-config-home-complete` file once whole, and one without it is made again), with any mount under the shared config home bound back on top.
 A git `core.fsmonitor` or a jj alias one role writes in its own `~/.config` so never runs in a sibling's git or jj;
 a jj setting it plants in the issue clone's `.jj/repo/config.toml`, or a git setting in the clone's `.git/config` other than the two the git pins below hold, does.
-A pod projects the directories its role bundles held at creation. A later installation can put a new directory in a role's Secret, but the existing pod cannot project it.
+A pod projects the directories its role bundles held at creation.
+A later installation can put a new directory in a role's Secret, but the existing pod cannot project it.
 The drift check compares the pod against the directories shared by the role Apps; an added directory is available once a replacement pod projects it.
 An owner whose every lease GitHub refuses is in no bundle, so no pod could project it, and the next pod would lack it too.
 The daemon keeps one record per project of what its mints found refused, so the drift check never asks a pod for such a directory, and the next mint that answers for such an owner clears the record.
@@ -403,7 +405,8 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 `<owner>`, `<repo>`, `<key-lower>` and `<generation>` are the pod's own:
 the owner and repository of the issue's repository, the issue key in lower case, and the role's generation counter.
 The daemon-launched controller's container differs:
-of these sixteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout. Its `GH_CONFIG_DIR` is the first directory of its read-only bundle, sorted, including any configured rename alias (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
+of these sixteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout.
+Its `GH_CONFIG_DIR` is the first directory of its read-only bundle, sorted, including any configured rename alias (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
 [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller) has the rest of it.
 
 The token behind `DISPATCH_TOKEN_FILE` is the daemon's own, not the role's.
@@ -529,7 +532,8 @@ Set `exchange_audience` only as [Operator configuration](operator-configuration.
 The worker image's Oh My Pi must also take `--session-id`, as the Oh My Pi that this release's `.omp-pin` names does.
 The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds.
 That closes a direct mint only: the roles of one issue are no boundary against code a sibling plants in another role's process, which then runs with that role's key as it runs with that role's tokens ([Trust model](trust-model-the-provisioning-token.md#trust-model-the-provisioning-token) lists what a plant reaches).
-Through the helper, every git a role runs uses the role's own token for an owner its gh bundle holds. That token reaches the repositories the owner's installation holds;
+Through the helper, every git a role runs uses the role's own token for an owner its gh bundle holds.
+That token reaches the repositories the owner's installation holds;
 git in the issue clone asks the same helper it asked before, and every other host is left to the configuration files.
 The `legion` in the helper resolves on the PATH of whichever process runs git.
 `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are set to the empty string, which gh ignores, so no value the image or an operator's rc file leaves in the environment outranks the files.
