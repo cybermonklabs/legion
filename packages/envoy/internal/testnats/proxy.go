@@ -121,29 +121,6 @@ func ProxySmallClientWindow() ProxyOption {
 	return func(p *Proxy) { p.smallClientWindow = true }
 }
 
-// smallBuffer is the size setSmallBuffer asks for. Linux doubles it, to 16 KiB, so the proxy's
-// receive buffer and the client's send buffer hold at most 32 KiB together, half of one 64 KiB
-// publish. It is not the kernel's smallest: with a 2,304-byte receive buffer, Linux at times sends
-// no window update once the proxy reads again, and the client's bytes then move only at its
-// zero-window probes.
-const smallBuffer = 8 << 10
-
-// setSmallBuffer asks for smallBuffer bytes of conn's socket buffer option (SO_RCVBUF or
-// SO_SNDBUF), and the size being set, the kernel sizes it no more itself.
-func setSmallBuffer(conn syscall.Conn, option int) error {
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var set error
-	if err := raw.Control(func(fd uintptr) {
-		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, option, smallBuffer)
-	}); err != nil {
-		return err
-	}
-	return set
-}
-
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
 // loopback port and address of its own (testport.LoopbackIP), until the test ends. URL is the same
 // server through the proxy.

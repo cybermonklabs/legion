@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -764,61 +763,6 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 		return nil, errors.New("nats.go's Conn holds no mu sync.RWMutex, the connection lock the handshake hold reads (nats.go v1.55.0 nats.go:659)")
 	}
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
-}
-
-// setSmallSendBuffer asks for a send buffer of smallBuffer bytes on the socket under conn
-// (setSmallBuffer). It reads nats.go's connection (the Conn's conn field, nats.go
-// v1.56.1-0.20261214110948-3817e088bf1f nats.go:675) under lock, conn's connection lock, and the
-// socket under it through the wrappers a dialer put around it (socketOf).
-func setSmallSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
-	lock.RLock()
-	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
-	if !field.IsValid() || field.Type() != reflect.TypeFor[net.Conn]() {
-		lock.RUnlock()
-		return errors.New("nats.go's Conn holds no conn net.Conn, the connection its dialer made (nats.go v1.56.1-0.20261214110948-3817e088bf1f nats.go:675)")
-	}
-	held, _ := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(net.Conn)
-	lock.RUnlock()
-	socket, err := socketOf(held)
-	if err != nil {
-		return err
-	}
-	return setSmallBuffer(socket, syscall.SO_SNDBUF)
-}
-
-// socketOf returns the socket under c: c itself when it is one (syscall.Conn), else the socket under
-// the net.Conn a wrapper struct holds, its field named socket first (the bus's severable connection
-// holds the socket there) and else its first net.Conn field, through at most four wrappers.
-func socketOf(c net.Conn) (syscall.Conn, error) {
-	start := c
-	for range 4 {
-		if c == nil {
-			break
-		}
-		if socket, ok := c.(syscall.Conn); ok {
-			return socket, nil
-		}
-		value := reflect.ValueOf(c)
-		if value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
-			break
-		}
-		wrapper := value.Elem()
-		next := wrapper.FieldByName("socket")
-		if !next.IsValid() || next.Type() != reflect.TypeFor[net.Conn]() {
-			next = reflect.Value{}
-			for i := range wrapper.NumField() {
-				if wrapper.Field(i).Type() == reflect.TypeFor[net.Conn]() {
-					next = wrapper.Field(i)
-					break
-				}
-			}
-		}
-		if !next.IsValid() {
-			break
-		}
-		c, _ = reflect.NewAt(next.Type(), unsafe.Pointer(next.UnsafeAddr())).Elem().Interface().(net.Conn)
-	}
-	return nil, fmt.Errorf("no socket under the client's connection %T", start)
 }
 
 // Answers runs each call at once, each on a goroutine of its own, and returns their answers in
