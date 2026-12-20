@@ -3982,7 +3982,7 @@ const (
 // savepoint that read runs in (embeddingProjectKeysFilled). The one lock the read can queue behind
 // is one somebody holds on embeddings_project_key_backfill - a hand repair, a migration of a later
 // release - and a read refused at once answers what a read that waited and gave up would.
-const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '1ms'`
+const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 
 // embeddingProjectKeysFilledQuery reads that row's done and nothing else of it: the kind and id
 // beside it are the pass's keyset cursor, which the pass alone reads
