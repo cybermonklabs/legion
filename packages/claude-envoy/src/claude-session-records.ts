@@ -10,7 +10,7 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work"
-import { rememberBoundedEntry } from "./bounded-set"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import { type CallRecord, type ClaudeChild, ClaudeSubagents, RECORDS_MAX } from "./claude-subagents"
 import {
   type ClaudeTaskChange,

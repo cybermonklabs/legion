@@ -1248,7 +1248,7 @@ export class AgentStreamPublisher {
     for (const entry of [...this.#history.values()]) {
       if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
       if (compareHistory(entry, pagesOnly) > 0) continue;
-      if (entry.key.startsWith("t:")) this.#noteOutsideRing(entry.key);
+      this.#noteOutsideRing(entry.key);
       this.#history.delete(entry.key);
       this.#settled.delete(entry.key);
       this.#publishedAt.delete(entry.key);
@@ -1482,7 +1482,7 @@ export class AgentStreamPublisher {
         }
       }
       this.#history.delete(oldest.key);
-      if (oldest.key.startsWith("t:")) this.#noteOutsideRing(oldest.key);
+      this.#noteOutsideRing(oldest.key);
       this.#settled.delete(oldest.key);
       this.#publishedAt.delete(oldest.key);
       this.#historyEvicted = true;
@@ -1601,7 +1601,7 @@ export class AgentStreamPublisher {
    * (`buildAdapterPage`). `earlier(start)` gives the cursor of the page before. `ended` says the
    * record's owner has ended: each of its calls with no result among `messages` then goes out
    * `incomplete` where the adapter gave it no end of its own.
-   * `start` lets the adapter restrict image cursors to rows the page contains.
+   * `start` is the index of the oldest of `messages` the page holds a frame of.
    */
   adapterPage(
     sessionID: string,
@@ -1696,15 +1696,17 @@ export class AgentStreamPublisher {
         if (!("raw" in entry)) {
           return Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, settling));
         }
-        if (entry.key.startsWith("t:")) this.#noteOutsideRing(entry.key);
+        this.#noteOutsideRing(entry.key);
         return this.#transcriptFrame(history, transcript, materialize, entry, settling);
       })
     );
   }
 
-  /** A result served or dropped again is the newest a viewer can hold, so it moves to the end,
-   *  where `rememberBounded` alone would keep its first place. */
+  /** Only a result can be redrawn (`redrawResult`). One served or dropped again is the newest a
+   *  viewer can hold, so it moves to the end, where `rememberBounded` alone would keep its first
+   *  place. */
   #noteOutsideRing(key: string): void {
+    if (!key.startsWith("t:")) return;
     this.#resultsOutsideRing.delete(key);
     rememberBounded(this.#resultsOutsideRing, key, RESULTS_OUTSIDE_RING_MAX);
   }

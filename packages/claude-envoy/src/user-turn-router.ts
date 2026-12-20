@@ -38,6 +38,7 @@ import {
   isUserTurnCandidate,
   type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
@@ -48,7 +49,6 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"

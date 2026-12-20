@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { type FileHandle, open } from "node:fs/promises"
-import { rememberBoundedEntry } from "./bounded-set"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 
 /** A line of a file as it was read: the byte it starts at, and its bytes without its newline. */
 export interface LineAt {

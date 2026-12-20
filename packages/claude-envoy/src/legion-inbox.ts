@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import type { DeliveryCapability } from "@legion/contracts"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
-import { rememberBoundedEntry } from "./bounded-set"
 import type {
   ChannelNotification,
   ChannelNotificationOutcome,

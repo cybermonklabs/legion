@@ -8,9 +8,9 @@ import {
   conversationPlace,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
+import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import type { ModEvent } from "../hooks/mod-protocol"
 import type { ClaudeRowIdentity, StreamInput } from "./agent-stream-claude"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ClaudeTranscriptRead } from "./claude-transcript"
 import { type KeptPlace, type TimelineChain, timelineStep } from "./claude-transcript-events"
 

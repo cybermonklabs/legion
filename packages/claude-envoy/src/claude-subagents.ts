@@ -18,6 +18,7 @@ import {
 } from "@legion/contracts"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { type AgentWork, type AgentWorkEnd, cardCallStatus } from "@legion/pi-shared/agent-work"
+import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
@@ -29,7 +30,6 @@ import {
   claudeRowStreamId,
   partOf,
 } from "./agent-stream-claude"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeRowText } from "./claude-rows"
 import { subagentTaskNotification } from "./claude-task-notifications"
 import {

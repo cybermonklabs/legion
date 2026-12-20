@@ -54,8 +54,7 @@ const IMAGE_PIECE_CHARS = Math.floor((AGENT_STREAM_LIMITS.historyBytes - 1024) /
  * only when the messages before index `start` did not fit. `ended` says the record's owner, such
  * as a subagent, has ended: each of its calls with no result among `messages` then goes out
  * `incomplete` where the adapter gave it no end of its own.
- * `start` lets an adapter restrict image cursors to the returned rows, even when some handed
- * messages produce no frame.
+ * `start` is the index of the oldest of `messages` the page holds a frame of.
  */
 export function buildAdapterPage(
   frameFor: FrameOf,

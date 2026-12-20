@@ -980,6 +980,10 @@ test.each(["watching", "watch lapsed"] as const)(
     if (watch === "watch lapsed") {
       const before = stream.replay(SESSION);
       now += AGENT_STREAM_WATCH_TTL_MS;
+      stream.redrawResult(SUBJECT, "running-call");
+      stream.noteViewer();
+      expect(stream.replay(SESSION).unwatchedThrough).toBe(before.unwatchedThrough);
+      now += AGENT_STREAM_WATCH_TTL_MS;
       stream.redrawResult(SUBJECT, "call-1");
       expect(reads).toBe(0);
       expect(published).toEqual([]);

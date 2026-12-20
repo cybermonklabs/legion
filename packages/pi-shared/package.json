@@ -53,6 +53,10 @@
       "types": "./src/agent-work.ts",
       "bun": "./src/agent-work.ts"
     },
+    "./bounded-set": {
+      "types": "./src/bounded-set.ts",
+      "bun": "./src/bounded-set.ts"
+    },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
       "bun": "./src/delivery-pictures.ts"

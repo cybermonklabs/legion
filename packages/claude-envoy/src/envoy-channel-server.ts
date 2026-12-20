@@ -99,6 +99,7 @@ import {
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import {
   handledAttemptKey,
   MOVED_BTW_REFUSAL,
@@ -120,7 +121,6 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,

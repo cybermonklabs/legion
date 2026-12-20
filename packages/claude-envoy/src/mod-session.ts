@@ -28,6 +28,7 @@
 // events and hands each one here (`observe`).
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import {
   type ComposerRecovery,
   type ComposerRecoveryResult,
@@ -43,7 +44,6 @@ import {
   type ModWithdrawal,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
-import { rememberBounded } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
 import type { ModLink } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"

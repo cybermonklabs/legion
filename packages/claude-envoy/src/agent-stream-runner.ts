@@ -13,13 +13,13 @@ import {
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import {
   claudeAgentStreamCommands,
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
-import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import {
   AGENT_STREAM_HELD_ROW_MS,

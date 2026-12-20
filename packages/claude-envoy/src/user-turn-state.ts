@@ -18,15 +18,15 @@
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps.
 //
-// These records are bounded, by the rule the package writes once (`rememberBounded` and
-// `rememberBoundedEntry` in `./bounded-set`): a session that runs for weeks must not grow a file
-// without end, and entries thousands of messages old no longer help.
+// These records are bounded, by the rule written once (`rememberBounded` and
+// `rememberBoundedEntry` in `@legion/pi-shared/bounded-set`): a session that runs for weeks must
+// not grow a file without end, and entries thousands of messages old no longer help.
 import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import { z } from "zod"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {

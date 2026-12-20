@@ -7,7 +7,7 @@ import {
   conversationPlace,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
-import { rememberBoundedEntry } from "./bounded-set"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import { claudeRenderedText } from "./claude-rows"
 import { taskNotificationEvent, transcriptTaskNotification } from "./claude-task-notifications"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
