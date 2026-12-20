@@ -56,9 +56,8 @@ const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 /** The route one ask's snooze is written to. */
 const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
 
-/** The Inbox, 900 pixels tall, by default beside the reading column at 1280 px: the rows here read
- *  every band's heading, and from the split width to 1279 px the column draws no heading over the
- *  first band. */
+/** The Inbox, 900 pixels tall, by default beside the reading column at 1280 px, the width these
+ *  rows read every band's heading at on `main`. */
 async function inboxPage(
   context: BrowserContext,
   address = "/",

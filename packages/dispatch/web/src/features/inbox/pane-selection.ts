@@ -784,7 +784,7 @@ export function usePaneSelection({
    *  the list back at its place, saying so; with nowhere to go the view gives way to the list. */
   const settleReadingView = (): void => {
     // An address that names no row is the list with nothing open, whatever was open before: the
-    // browser's Back, or the reading view's own Inbox control. Read before the rows are, since
+    // browser's Back, or the reading strip's own Back. Read before the rows are, since
     // an empty list is still a list to come back to.
     if (filter.item === undefined) {
       shownItem.current = undefined;

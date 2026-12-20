@@ -709,9 +709,9 @@ test("k enters a band at its last row instead of its heading", async () => {
 });
 
 // The table of the reader's inputs reads a key by what its binding declares (`effectOf`, which
-// runs nothing). Below 1280 px with no row open, `y` on a thread row presses the row's own copy
-// control and moves nobody; an ask's short row draws no copy control, and on it the key opens
-// the row's reading view, which moves the reader.
+// runs nothing). Below the split width with no row open, `y` on a thread row presses the row's
+// own copy control and moves nobody; an ask's short row draws no copy control, and on it the key
+// opens the row's reading view, which moves the reader.
 test("below the split width with no row open, `y` reads as moving nobody on a thread row and as moving the reader on an ask's short row", async () => {
   const restoreViewport = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
@@ -2253,8 +2253,8 @@ type OwnSendSize = "one row" | "two rows";
 /** An own Send on row X, alone in the list or beside the other row Y (`size`), its write held
  *  until `land` answers it or `refuse` refuses it: an own Answer on the ask X, whose write takes X
  *  out of the Inbox, or an own Reply on X, the thread of an answered ask, which Dispatch keeps in
- *  the Inbox. `layout` is where it is sent from: the reading column beside the list from 1280 px
- *  (`column`), or the reading view a pick of X opens in the list's place below that width (`view`).
+ *  the Inbox. `layout` is where it is sent from: the reading column beside the list from the split
+ *  width (`column`), or the reading view a pick of X opens in the list's place below it (`view`).
  *  The case puts up its own `getInbox` and `listMyReplies` from what Dispatch lists at first
  *  (`asks`, `threads`; `withoutX` once X has left) before `render` draws the Inbox inside the page's
  *  `main` (`renderInbox`). `pickAndSend` waits for the rows, picks X, sends and answers the rows
@@ -2408,7 +2408,8 @@ test("an own Answer's row the list held past a live read stays listed when the r
 // An own Reply on an ask's thread keeps its row: Dispatch keeps the thread in the reader's Inbox
 // after their reply, so a live read while the write is out and the write's own read-back both
 // list it, the read-back drawing it read. The row stays where the reader saw it, drawn read, with
-// the selection on it and its thread in the reading column, or below 1280 px in the reading view.
+// the selection on it and its thread in the reading column, or below the split width in the
+// reading view.
 test.each(["column", "view"] as const)(
   "an own Reply on an ask's thread from the reading %s keeps its row, drawn read, with the selection on it",
   async (layout) => {
@@ -2457,7 +2458,7 @@ test.each(["column", "view"] as const)(
 
 /** A step of the reader's after an own Send from row X in the reading column or view, its write
  *  held: a pick of the other row Y; a way back to X, a pick of its row or Escape from its pane;
- *  below 1280 px, Back to the Inbox list from X's reading view (`Back`); a live read that leaves
+ *  below the split width, Back to the Inbox list from X's view (`Back`); a live read that leaves
  *  X out; and the write's answer, at which the server drops nothing itself (`land`), or whose
  *  read-back leaves X out as the server's own dismissal at the write does (`land dropping X`), or
  *  whose read-back is held (`answer`) until it answers without X (`read-back dropping X`). */
@@ -2677,7 +2678,7 @@ const ownSendOrders = OWN_SEND_SIZES.flatMap((size) =>
   )
 );
 
-/** Every order of the reader's steps below 1280 px, where X is sent from its reading view, with
+/** Every order of the reader's steps below the split width, where X is sent from its view, with
  *  what the rules say each step leaves (`ownSendListing`), for an own Answer, with each end of
  *  `OWN_SEND_ENDS`, X the only row or beside Y (`OWN_SEND_SIZES`): the reader stays in the view,
  *  or presses Back to the Inbox list before every read that leaves X out. A read adopted later or
@@ -2803,7 +2804,7 @@ async function ownSendThrough(
   let served = own.asks;
   let threadRows = own.threads;
   /** Whether the list is in sight, where the pointer can travel over its rows: beside the column,
-   *  and below 1280 px once Back has closed the reading view. */
+   *  and below the split width once Back has closed the reading view. */
   let listShown = layout === "column";
   /** The reads the write's answer brings, held from `answer` to `read-back dropping X`. */
   let readBack: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -3021,11 +3022,11 @@ test.each(ownSendOrders)(
   }
 );
 
-// Below 1280 px the same holds of an own Answer sent from X's reading view, with X the only row or
+// Below the split width the same holds of an own Answer sent from X's view, with X the only row or
 // beside Y: whether the reader stays in the view, or goes Back to the Inbox list, whose return puts
 // the focus on X's row, before the read that takes X away.
 test.each(viewOwnSendOrders)(
-  "an own %s from the reading view below 1280 px with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
+  "an own %s from the reading view below the split width with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
   async (send, size, timing, _title, order, expected) => {
     await ownSendThrough("view", size, send, timing, order, expected);
   }
@@ -3081,7 +3082,7 @@ test("an own Answer from the reading column, its row taken from the reader's foc
   );
 });
 
-// Below 1280 px, the reader sends an own Answer from X's reading view and goes Back to the Inbox
+// Below the split width, the reader sends an own Answer from X's view and goes Back to the Inbox
 // list, whose return puts the focus on X's row. The read the write's answer brings takes X away
 // under that focus, which goes where X stood: the next row's own stop, else the row before it,
 // else the list's own stop.
@@ -8235,7 +8236,7 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
 // `Inbox.reading-view.test.tsx`'s.
 // ----------------------------------------------------------------------------------------
 
-test("from 1280 px the Inbox is two columns: short rows in the list, the question in the pane", async () => {
+test("from the split width the Inbox is two columns: short rows in the list, the question in the pane", async () => {
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "# Which approach?\n\nThe detail.");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -8514,9 +8515,9 @@ function bindingApplies(scope: string, id: string): boolean {
 }
 
 /** Draws the Inbox with the selected question's card where `width` puts it: the reading column
- *  from 1280 px, or each row's own card, which the drawer's list draws (`DrawerHostedInbox`, in
- *  the dialog's scope). Answers what undoes the width, and the scopes the card's keys and the
- *  list's own keys are registered in there. */
+ *  from the split width, or each row's own card, which the drawer's list draws
+ *  (`DrawerHostedInbox`, in the dialog's scope). Answers what undoes the width, and the scopes the
+ *  card's keys and the list's own keys are registered in there. */
 function inboxAt(width: "the reading column" | "a row's own card"): {
   readonly cardScope: string;
   readonly listScope: string;
@@ -10297,13 +10298,13 @@ test("a Snooze pick in the column's head hands the focus to the next question's 
   }
 });
 
-// From 1280 px up Enter answers from the column's own focus stop too, where main answers it only
-// from the reading view's (the architect's ruling of 2026-11-29,
+// From the split width up Enter answers from the column's own focus stop too, where main answers
+// it only from the reading view's (the architect's ruling of 2026-11-29,
 // dispatch://INFRA-3135/comment/afece171-f3cc-439a-8337-c54e7e064cd5). A Snooze in the column
 // takes its question away, and the column's hand-off puts the focus on that stop, where main
 // let it fall to the page, from which Enter opens the next shown question's answer box: so the
 // key is the reader's still (R6). Enter here is the first key after the hand-off.
-test("from 1280 px, Enter from the focus stop a Snooze in the column handed the focus to puts the caret in the next question's answer box", async () => {
+test("from the split width, Enter from the focus stop a Snooze in the column handed the focus to puts the caret in the next question's answer box", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const rows = [
@@ -14680,8 +14681,8 @@ interface OwedPress extends HeldPress {
 /** What the reader does while the bar's press is held. */
 type InboxReader = (user: UserEvent, held: HeldPress) => Promise<void>;
 
-/** The two widths at which the Inbox draws its list: below 1280 px with no row open, each row a
- *  card, and from 1280 px with the reading column beside it, each row a short one. */
+/** The two widths at which the Inbox draws its list: below the split width with no row open, each
+ *  row a card, and from the split width with the reading column beside it, each row a short one. */
 const LIST_WIDTHS = [
   ["the Inbox list", false],
   ["the Inbox list beside the reading column", true],
@@ -16326,12 +16327,12 @@ test("from the split width the page draws its search box while the Inbox loads, 
   }
 });
 
-// c-fixes row 27's unit part: at the middle widths, from the split width to 1279 px, the first
-// band draws no heading over the first row - its rows carry their band's marks - and every band
-// below it keeps its own; from 1280 px every band is headed.
+// c-fixes row 27's unit part, with spec R4: beside the column every band is headed, from the split
+// width up - the first band keeps its name, its count and its fold control at the middle widths
+// as it does from 1280 px.
 test.each([
-  { headed: ["P2 (1)"], width: 1024 },
-  { headed: ["P2 (1)"], width: 1279 },
+  { headed: ["P1 (1)", "P2 (1)"], width: 1024 },
+  { headed: ["P1 (1)", "P2 (1)"], width: 1279 },
   { headed: ["P1 (1)", "P2 (1)"], width: 1280 },
 ])("beside the column at $width px the bands' headings read $headed", async ({ headed, width }) => {
   const restoreViewport = setInboxViewport({ width });

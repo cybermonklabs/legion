@@ -80,16 +80,8 @@ interface LineLayout {
  *  only while it is drawn. */
 type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
 
-/** How much narrower the row's search box can still draw: its slot's width less its narrowest
- *  (`searchFloor`). None where the row has no search box. */
-function searchGives(row: Element | null): number {
-  const slot = row?.querySelector(":scope > [data-row-search]");
-  if (slot === null || slot === undefined) return 0;
-  return Math.max(0, slot.getBoundingClientRect().width - searchFloor(slot));
-}
-
 /** The width the row leaves the chips: its width less its gaps, every other control it draws and
- *  the search box at its narrowest. Undefined where the row is laid out nowhere. */
+ *  the search box at its narrowest (`searchFloor`). Undefined where the row is laid out nowhere. */
 function rowRoom(box: HTMLElement): number | undefined {
   const row = box.parentElement;
   if (row === null || row.clientWidth === 0) return undefined;
@@ -106,11 +98,14 @@ function rowRoom(box: HTMLElement): number | undefined {
   return Math.max(0, room);
 }
 
-/** The narrowest the search box's slot draws: its placeholder's width (`data-row-search-floor`),
- *  rounded up, and two pixels of slack for the field's whole-pixel text box. */
+/** The narrowest the search box's slot draws: the wider of its placeholder and the words typed in
+ *  it (each a `data-row-search-floor`), rounded up, and two pixels of slack for the field's
+ *  whole-pixel text box. A typed query is never cut to give the chips room. */
 function searchFloor(slot: Element): number {
-  const floor = slot.querySelector("[data-row-search-floor]")?.getBoundingClientRect().width ?? 0;
-  return Math.ceil(floor) + 2;
+  const floors = [...slot.querySelectorAll("[data-row-search-floor]")].map(
+    (floor) => floor.getBoundingClientRect().width
+  );
+  return Math.ceil(Math.max(0, ...floors)) + 2;
 }
 
 /**
@@ -119,13 +114,14 @@ function searchFloor(slot: Element): number {
  * page lays the box out nowhere (no room): a test DOM, or a line in a box the page does not draw,
  * which draws every chip until it has room to share out.
  *
- * The chips' room is all the row holds beside its other controls and the gaps between them, with
- * the search box counted at its narrowest - its placeholder's width, which its slot never narrows
- * past (`searchFloor`): a narrowing the reader put on stays in the line, and the search box gives
- * way to it before any chip goes into `+N more`. The room is read from the row and not from the
- * box, which takes its chips' width (`flex-auto`), so it never counts a chip as fitting because
- * the box grew to hold it. Where the row is laid out nowhere (a test DOM, whose `clientWidth` is
- * 0), the room is the box's own width and all the search box can still give (`searchGives`).
+ * The chips' room is the box's own width: the room the rest of the line leaves. Where the search
+ * box gives way to them (`searchGivesWay`, the Inbox page's head), it is all the row holds beside
+ * its other controls and the gaps between them, with the search box counted at its narrowest -
+ * the wider of its placeholder and its typed words, which its slot never narrows past
+ * (`searchFloor`): a narrowing the reader put on stays in the line, and the search box gives way
+ * to it before any chip goes into `+N more`. That room is read from the row and not from the box,
+ * which takes its chips' width (`flex-auto`), so it never counts a chip as fitting because the
+ * box grew to hold it. Where the row is laid out nowhere, the room is the box's own width.
  *
  * A chip's width is its own, not the width `max-w-full` cuts a chip wider than the line to: the
  * strip is read as wide as all it holds, for this read alone.
@@ -133,12 +129,13 @@ function searchFloor(slot: Element): number {
 function readLine(
   box: HTMLElement,
   more: HTMLElement | null,
-  drawn: readonly string[]
+  drawn: readonly string[],
+  searchGivesWay: boolean
 ): LineReading | null {
   const own = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
   if (own === 0 || !(strip instanceof HTMLElement)) return null;
-  const room = rowRoom(box) ?? own + searchGives(box.parentElement);
+  const room = searchGivesWay ? (rowRoom(box) ?? own) : own;
   // Read before the strip is widened, since neither the gap nor `+N more`, which never shrinks,
   // changes with the strip's width: read after it, they would lay the page out once more.
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
@@ -383,6 +380,10 @@ export interface ControlRowProps<TData = unknown> {
   readonly phone?: ControlRowPhone;
   /** The page's search box, the bar's first control. */
   readonly search?: SearchBoxProps;
+  /** The Inbox page's head alone: its search box gives the narrowings' chips its room, down to the
+   *  wider of its placeholder and the words typed in it, before any chip goes behind `+N more`
+   *  (`readLine`). Every other bar keeps its chips in the room the rest of its line leaves. */
+  readonly searchGivesWay?: boolean;
   /** How much room the bar's controls take (`ControlSize`): the bar hands it to every control
    *  it draws, whatever size a slot's own props name. */
   readonly size?: ControlSize;
@@ -525,6 +526,7 @@ export function ControlRow<TData = unknown>({
   narrowDisplayInMore = false,
   phone,
   search,
+  searchGivesWay = false,
   size = "comfortable",
   switch: segments,
   trigger,
@@ -605,7 +607,7 @@ export function ControlRow<TData = unknown>({
     measure.current = () => {
       const box = boxRef.current;
       if (box === null) return;
-      const reading = readLine(box, moreRef.current, drawn);
+      const reading = readLine(box, moreRef.current, drawn, searchGivesWay);
       setLayout((before) => merged(before, reading, keys));
     };
     if (boxRef.current === null) {
@@ -623,16 +625,17 @@ export function ControlRow<TData = unknown>({
     const box = boxRef.current;
     if (box === null) return;
     const stopBox = observeStrip(box, () => measure.current(), { childList: true });
-    // The chips' room is the row's less its other controls (`readLine`), so the row resizing or
-    // a control of it growing - a count in the switch, a word arriving - reads the line again.
-    const row = box.parentElement;
+    // Where the search box gives way, the chips' room is the row's less its other controls
+    // (`readLine`), so the row resizing or a control of it growing - a count in the switch, a
+    // word arriving - reads the line again.
+    const row = searchGivesWay ? box.parentElement : null;
     const stopRow =
       row === null ? undefined : observeStrip(row, () => measure.current(), { childList: true });
     return () => {
       stopBox();
       stopRow?.();
     };
-  }, [inPhone]);
+  }, [inPhone, searchGivesWay]);
   // A watched click whose chip has left lands its replacement after the commit; the doc of
   // `components/focus-place.ts` states the hand-off rule.
   useLayoutEffect(() => {
@@ -709,14 +712,19 @@ export function ControlRow<TData = unknown>({
     forgetOnBlur(focusedDisplay, event);
   };
 
-  // The chips, in the bar's empty space: the box is as wide as the chips it draws and the room the
-  // search box leaves it (`readLine`), and gives way rather than push a control after it past the
-  // bar's edge. In a narrow bar with no Filter, +N more stands in the line and needs a slot of its
-  // own.
+  // The chips, in the bar's empty space: the box takes the room the rest of the line leaves, and
+  // gives way rather than push a control after it past the bar's edge. Where the search box gives
+  // way to the chips (`searchGivesWay`), the box is as wide as the chips it draws and the room the
+  // search box leaves it (`readLine`). In a narrow bar with no Filter, +N more stands in the line
+  // and needs a slot of its own.
   const chipsBox = (
     <div
       className={`flex min-w-0 flex-nowrap items-center gap-2 ${
-        narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-auto [flex-shrink:0.001]"
+        narrowBar && inPanel.length > 0
+          ? "shrink-0"
+          : searchGivesWay
+            ? "flex-auto [flex-shrink:0.001]"
+            : "flex-1"
       }`}
       ref={boxRef}
     >
@@ -788,24 +796,32 @@ export function ControlRow<TData = unknown>({
   // The box's own placeholder, drawn with no height and seen by nobody, is what keeps the slot
   // from narrowing past it: its width in the box's font - `text-sm`, and the 16 px `styles.css`
   // gives every field below 1280 px - with the box's own side padding and border, and the room a
-  // hint takes at the box's end.
+  // hint takes at the box's end. Where the search box gives way to the chips (`searchGivesWay`),
+  // the words typed in it are drawn the same way, so the slot never narrows past them and a typed
+  // query is never cut; each is as wide as its words, not stretched across the slot
+  // (`self-start`), so its width is the narrowest the slot can draw (`searchFloor`), with a pixel
+  // of margin past the words: the field lays its text box out in whole pixels, so a slot at the
+  // words' fractional width would leave the field a fraction short of them (48 px for a 48.1 px
+  // "Search").
+  const floorOf = (words: string, key: string) => (
+    <span
+      aria-hidden="true"
+      className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${searchGivesWay ? "mr-px self-start" : ""} ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+      data-row-search-floor={searchGivesWay ? "" : undefined}
+      key={key}
+    >
+      {words}
+    </span>
+  );
   const searchSlot =
     inPhone || search === undefined ? null : (
-      <div className="flex flex-1 basis-64 flex-col" data-row-search="" data-row-slot="">
-        {search.placeholder === undefined ? null : (
-          <span
-            aria-hidden="true"
-            // As wide as its words, not stretched across the slot (`self-start`), so its width
-            // is the narrowest the slot can draw (`searchGives`). A pixel of margin past the
-            // words: the field lays its text box out in whole pixels, so a slot at the words'
-            // fractional width would leave the field a fraction short of them (48 px for a
-            // 48.1 px "Search").
-            className={`invisible mr-px h-0 self-start border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
-            data-row-search-floor=""
-          >
-            {search.placeholder}
-          </span>
-        )}
+      <div
+        className="flex flex-1 basis-64 flex-col"
+        data-row-search={searchGivesWay ? "" : undefined}
+        data-row-slot=""
+      >
+        {search.placeholder === undefined ? null : floorOf(search.placeholder, "placeholder")}
+        {searchGivesWay && search.value !== "" ? floorOf(search.value, "typed") : null}
         {searchBox}
       </div>
     );
@@ -940,14 +956,7 @@ export function ControlRow<TData = unknown>({
     },
     search: searchBox,
   });
-  // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
-  // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge
-  // while their shapes line up with the page's words. The row's box takes in that margin too,
-  // `-mx-2.5` given back as `px-2.5`, so every control of the row stands inside its box and
-  // nothing in it moves.
-  const own = inPhone
-    ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
-    : "flex min-w-0 flex-nowrap items-center gap-2";
+  const own = inPhone ? "flex min-w-0 flex-col" : "flex min-w-0 flex-nowrap items-center gap-2";
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus and blur handlers only note which control of a slot holds the focus, for the hand-off when a commit takes that control away (`useFocusPlace`) and for the one to **More** as the bar narrows, and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.

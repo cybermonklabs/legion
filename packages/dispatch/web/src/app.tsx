@@ -702,26 +702,22 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     return () => setPageNavigation((count) => count - 1);
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
-  // At the Inbox's middle widths, from its split width to 1279 px, its head is one row, and the
-  // page's own inset above that row is 8 px, not 24, so the row stands under the shell's bar and
-  // the opened item's card and the list's first row start within the 128 px spec R2 holds them
-  // to (c-fixes row 27).
+  // At the Inbox's middle widths, from its split width to where the shell docks its sidebar, its
+  // head is one row, and the page's own inset above that row is 8 px, not 24, so the row stands
+  // right under the shell's bar and the list starts near the window's top (spec R2, c-fixes row 27).
   const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
   // `<main>`'s inset, its bottom with one owner in each case: under a page that scrolls the
   // document, the end room the foot needs; under one that fills the screen, the inset alone. The
   // Inbox's bar in its phone layout takes no inset above it, and 20 px at its sides, the room a
   // row's checkbox square reaches into (`MarkCheckbox`).
+  const pageInset = inboxTightHead ? `${shellMainInset} pt-2` : shellMainInset;
   const mainInset = inboxBarOnPhone
     ? fillsViewport
       ? "px-5 pb-3"
       : "px-5 pb-32"
-    : inboxTightHead
-      ? fillsViewport
-        ? "px-6 pt-2 pb-6"
-        : "px-6 pt-2 pb-32 xl:pb-6"
-      : fillsViewport
-        ? shellMainInset
-        : `${shellMainInset} pb-32 xl:pb-6`;
+    : fillsViewport
+      ? pageInset
+      : `${pageInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;

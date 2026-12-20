@@ -1514,7 +1514,7 @@ function InboxBody({
       columns ? (
         <div className={tightHead ? "mb-2" : "mb-4"} data-inbox-head="">
           <h1 className="sr-only">Inbox</h1>
-          {controls ?? <ControlRow lead={doneControl} search={pageSearch} />}
+          {controls ?? <ControlRow lead={doneControl} search={pageSearch} searchGivesWay />}
         </div>
       ) : phonePage ? null : (
         <h1 className="sr-only">Inbox</h1>
@@ -2762,7 +2762,7 @@ function InboxBody({
       // it, so the key opens the question shown next as it would from the body. `h` stands down
       // inside an ask card for the same reason (`outsideAskCard`). In the phone layout the row is
       // hidden with the list once its view is open, and the view's scroller, where the pick
-      // left the focus, stands in for it: the Inbox control beside it keeps its own Enter.
+      // left the focus, stands in for it: the strip's Back beside it keeps its own Enter.
       when: () =>
         mode !== "list" &&
         (keysOnShownRow
@@ -3594,7 +3594,7 @@ function InboxBody({
   // defaults. On the page the move pushes a history entry, as following a link does, so Back
   // gives the agent's asks back. The entry it pushes keeps whether the column picked the row by
   // itself, but it is no row's opening (`inboxOverList`): a row opened below the split width, the window
-  // widened and the filter cleared, the view's Inbox control still leaves in one step. A host
+  // widened and the filter cleared, the strip's Back still leaves in one step. A host
   // that owns the filter (the drawer) is told of the move instead, as it is of every other
   // chip's removal.
   const clearAgent = () => {
@@ -4185,6 +4185,7 @@ function InboxBody({
           : undefined
       }
       search={header.kind === "page" ? pageSearch : undefined}
+      searchGivesWay={header.kind === "page"}
       switch={inboxSwitch}
       trigger={{
         actionName: "Inbox filter",
@@ -4709,13 +4710,12 @@ function InboxBody({
           : drawn.flatMap(({ band, rows: visible }, index) =>
               groupItems({
                 folded: folded.has(band.key),
-                // On a phone the first band draws no heading over the first row, which shows its
-                // own band's marks; a folded first band keeps its heading, the way to open it. At
-                // the middle widths the same holds, for the head's own reason: with that heading
-                // the list's first row started past the 128 px spec R2 holds it to (c-fixes row
-                // 27). The bands below it keep their headings at every width.
+                // In the phone layout the first band draws no heading over the first row, which
+                // shows its own band's marks; a folded first band keeps its heading, the way to
+                // open it. Beside the column every band keeps its heading, its count and its fold
+                // control, the first included (spec R4).
                 group:
-                  (phonePage || tightHead) && index === 0 && !folded.has(band.key)
+                  phonePage && index === 0 && !folded.has(band.key)
                     ? { ...band, label: undefined }
                     : band,
                 held: folded.has(band.key) ? 0 : band.rows.length - visible.length,

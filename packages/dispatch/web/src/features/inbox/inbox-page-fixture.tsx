@@ -17,7 +17,11 @@ import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { INBOX_PHONE_VIEWPORT_QUERY, INBOX_TIGHT_HEAD_QUERY } from "../shell/useDialog";
+import {
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_SPLIT_WIDTH,
+  INBOX_TIGHT_HEAD_QUERY,
+} from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
@@ -228,7 +232,7 @@ export function setInboxViewport(size: { width: number; height?: number }): () =
 
 /** A window 2 px below the split width of 1024 px, inside the phone layout: where the Inbox page
  *  reads a row the reader opens in place of the list. */
-export const PHONE_LAYOUT_WIDTH = 1022;
+export const PHONE_LAYOUT_WIDTH = INBOX_SPLIT_WIDTH - 2;
 
 /** Draws every row of the calling file in the phone layout unless the row sets its own width:
  *  happy-dom's own window is 1024 px, the split width, where the page draws its reading column. */
@@ -245,9 +249,9 @@ export function inPhoneLayoutByDefault(): void {
 }
 
 /** Draws every row of the calling file beside the reading column at 1440 px unless the row sets
- *  its own width: the width main drew its column at, where the head stands over the columns with
- *  every band's heading. happy-dom's own 1024 px is the split width, whose tight head draws no
- *  heading over the first band (`INBOX_TIGHT_HEAD_QUERY`). */
+ *  its own width: the width main drew its column at, where the head stands 16 px over the columns.
+ *  happy-dom's own 1024 px is the split width, whose tight head stands 8 px over them
+ *  (`INBOX_TIGHT_HEAD_QUERY`). */
 export function inColumnsByDefault(): void {
   let restore: (() => void) | undefined;
   beforeEach(() => {
@@ -303,8 +307,8 @@ export function movableReadingPaneWidth(width: number): {
       dispatchEvent: () => true,
       get matches() {
         return (
-          (query === INBOX_PHONE_VIEWPORT_QUERY && now < 1024) ||
-          (query === INBOX_TIGHT_HEAD_QUERY && now >= 1024 && now < 1280)
+          (query === INBOX_PHONE_VIEWPORT_QUERY && now < INBOX_SPLIT_WIDTH) ||
+          (query === INBOX_TIGHT_HEAD_QUERY && now >= INBOX_SPLIT_WIDTH && now < 1280)
         );
       },
       media: query,

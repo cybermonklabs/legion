@@ -45,9 +45,8 @@ export interface InboxLayout {
   /** The list's width the reader set beside the pane, kept for their browser. */
   readonly listWidth: number;
   readonly setListWidth: (next: number) => void;
-  /** The page beside the column at its middle widths, up to 1279 px, where the head is drawn
-   *  tight: 8 px over the columns, and no heading over the first band
-   *  (`INBOX_TIGHT_HEAD_QUERY`). */
+  /** The page beside the column at its middle widths, below where the shell docks its sidebar,
+   *  where the head is drawn tight: 8 px over the columns (`INBOX_TIGHT_HEAD_QUERY`). */
   readonly tightHead: boolean;
 }
 

@@ -64,7 +64,7 @@ export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNo
   return (
     <hr
       aria-controls="inbox-pane"
-      aria-label="Resize reading pane"
+      aria-label="Resize the list"
       aria-orientation="vertical"
       aria-valuemax={widest}
       aria-valuemin={LIST_MIN_WIDTH}

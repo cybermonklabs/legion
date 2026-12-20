@@ -980,8 +980,8 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
   expect(byKind).not.toHaveBeenCalled();
 });
-/** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
- *  short rows beside a reading column, below it cards. */
+/** The test DOM's window, whose viewport `matchMedia` answers from: from the split width the Inbox
+ *  draws short rows beside a reading column, below it short rows in its phone layout. */
 const testWindow = window as unknown as {
   happyDOM: { setViewport(size: { width: number }): void };
   innerWidth: number;
@@ -992,7 +992,7 @@ const testWindow = window as unknown as {
 // carry, rather than as an empty line; an edited root carries ` · edited` after its title; and
 // a root that stands unedited carries neither. Both layouts draw the same.
 test.each([
-  ["a card, below the reading column's width", undefined],
+  ["a short row, in the phone layout", undefined],
   ["a short row, beside the reading column", 1440],
 ] as const)(
   "a thread row drawn as %s reads a deleted root as deleted and marks an edited one",

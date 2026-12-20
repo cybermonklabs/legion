@@ -301,7 +301,7 @@ test("the divider resizes the two columns, the width survives a reload, and the 
 
   // Dragging the line left widens the pane and narrows the list.
   const divider = page.getByTestId("inbox-pane-divider");
-  await expect(divider).toHaveAttribute("aria-label", "Resize reading pane");
+  await expect(divider).toHaveAttribute("aria-label", "Resize the list");
   await expect(divider).toBeVisible();
   // The wait above drew the divider, and a drawn element has a box, so the box is there.
   const handle = await divider.boundingBox();
