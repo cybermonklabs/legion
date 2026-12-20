@@ -145,9 +145,9 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 // (sessionanswers.Changes), up to the event log's horizon (sinceHorizon), each item rendered over
 // the oldest window a read takes (sessionAnswersOldest), and the cursor the next read names. It
 // reads the whole of what changed, so it takes no since and no max_chars; command_outcomes reads as
-// the full read reads it. A cursor the log no longer holds answers 409 ANSWERS_CURSOR_STALE, and
-// the caller reads the whole list again. At a cut nothing changes after any point, so the read
-// answers no change and the cursor it was given.
+// the full read reads it. A cursor the log no longer holds, or one too far behind the horizon,
+// answers 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again. At a cut nothing
+// changes after any point, so the read answers no change and the cursor it was given.
 func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, session string, query url.Values) {
 	values := query["after"]
 	if len(values) != 1 {
@@ -187,7 +187,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, session, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		writeError(w, r, apicode.AnswersCursorStale,
-			"the event log no longer holds this cursor's place: read the whole list again, with no after, for a new cursor")
+			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
 		return
 	}
 	if err != nil {

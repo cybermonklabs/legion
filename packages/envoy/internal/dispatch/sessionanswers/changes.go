@@ -344,15 +344,14 @@ func Changes(ctx context.Context, pool *store.Pool, session string, after Positi
 // maxAfterEvents is the most event ids an after read walks past its cursor: touchedQuery reads
 // every event in that range, of any type, along the primary key. A cursor further behind the
 // horizon is refused as stale, and the caller reads the whole list, which reads the session's
-// window through its index instead. Production's log gained 5,022,523 ids in the 24 hours to
-// 2026-12-20T14:28:40Z, about 58 a second, so the bound is about nine minutes of its log.
+// window through its index instead.
 const maxAfterEvents = 30_000
 
 // checkCursor refuses after where the log no longer holds it, or where it is more than
 // maxAfterEvents ids behind upTo (ErrCursorStale).
 func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
 	if upTo-after.ID > maxAfterEvents {
-		return fmt.Errorf("%w: the horizon %d is %d events past event %d, more than an after read walks (%d)",
+		return fmt.Errorf("%w: the horizon %d is %d event ids past event %d, more than an after read walks (%d)",
 			ErrCursorStale, upTo, upTo-after.ID, after.ID, maxAfterEvents)
 	}
 	var createdAt, next *time.Time
