@@ -779,7 +779,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         simp [List.getD_eq_getElem?_getD, h1]
       have e2 : Z.s.tasks.getD i default = Z.s.tasks[i] := by simp [List.getD_eq_getElem?_getD, h2]
       rw [← e1, ← e2]
-      rcases hat i with h | h
+      rcases hat i with h | ⟨-, h⟩
       · exact h
       · have h5 := (hR i h2).2.2.2.2.1
         rw [hout] at h5
