@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // Verdict is a group run's verdict and the reasons it is not green.
@@ -158,15 +160,16 @@ func NativeTargets(n NativeEvidence) []TargetResult {
 	return out
 }
 
-// conclusionOutcome reads a step's conclusion.
+// conclusionOutcome reads a step's conclusion by cievidence's table: a step with no conclusion has
+// no result, a step GitHub skipped is owed nothing, a pass passes, and every other conclusion fails.
 func conclusionOutcome(conclusion string) Outcome {
-	switch conclusion {
-	case "success":
-		return Passed
-	case "skipped":
-		return NotOwed
-	case "":
+	switch c := cievidence.Conclusion(conclusion); {
+	case c == "":
 		return Missing
+	case c.RanNothing():
+		return NotOwed
+	case c.Class() == cievidence.ClassPass:
+		return Passed
 	default:
 		return Failed
 	}
@@ -202,7 +205,7 @@ func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 		}
 		out[check.ID] = worse(out[check.ID], o)
 	}
-	if !strings.HasPrefix(job.Job, "test-") || job.Conclusion == "skipped" {
+	if !strings.HasPrefix(job.Job, "test-") || cievidence.Conclusion(job.Conclusion).RanNothing() {
 		return out
 	}
 	selected, ok := n.Selection.Legs[job.Job][job.Leg]
@@ -212,7 +215,7 @@ func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	}
 	if selected.Docker {
 		canary := Missing
-		if s, ok := job.step("Check the test Docker's contract"); ok && s.Conclusion != "skipped" {
+		if s, ok := job.step("Check the test Docker's contract"); ok && !cievidence.Conclusion(s.Conclusion).RanNothing() {
 			canary = conclusionOutcome(s.Conclusion)
 		}
 		out["ci-step"] = canary
@@ -240,7 +243,7 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 // graph checks) is failed.
 func NativeVerdict(n NativeEvidence) Verdict {
 	var v Verdict
-	results := map[string]string{}
+	results := map[string]cievidence.Conclusion{}
 	failsGroup := map[string]bool{}
 	for _, check := range RequiredChecks {
 		if check.FailsGroup && check.Runner != nil {
@@ -248,30 +251,30 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		}
 	}
 	for _, job := range n.Jobs {
-		result := job.Conclusion
-		switch result {
-		case "success", "skipped":
-		case "":
-			result = "failure"
+		result := cievidence.Conclusion(job.Conclusion)
+		switch {
+		case result.Class() == cievidence.ClassPass, result.RanNothing():
+		case result == "":
+			result = cievidence.ConclusionFailure
 			v.Reasons = append(v.Reasons, fmt.Sprintf("%s did not finish", job.name()))
 		default:
-			result = "failure"
+			result = cievidence.ConclusionFailure
 		}
 		if job.Job != "ci-ok" {
 			outcomes := n.jobOutcomes(job)
 			for _, id := range slices.Sorted(maps.Keys(outcomes)) {
 				if o := outcomes[id]; failsGroup[job.Job+"\x00"+id] && (o == Failed || o == Missing) {
-					result = "failure"
+					result = cievidence.ConclusionFailure
 					v.Reasons = append(v.Reasons, fmt.Sprintf("%s: check %s %s", job.name(), id, o))
 				}
 			}
 		}
 		prior, ok := results[job.Job]
 		switch {
-		case !ok || prior == "skipped":
+		case !ok || prior.RanNothing():
 			results[job.Job] = result
-		case result == "failure":
-			results[job.Job] = "failure"
+		case result.Class() == cievidence.ClassFail:
+			results[job.Job] = cievidence.ConclusionFailure
 		}
 	}
 	admitted := map[string]bool{}
@@ -285,14 +288,14 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		}
 		result, ok := results[job]
 		if !ok {
-			result = "skipped"
+			result = cievidence.ConclusionSkipped
 		}
-		if result == "success" || result == "skipped" && targets == "success" || result == "failure" && admitted[job] {
+		if result.Class() == cievidence.ClassPass || result.RanNothing() && targets.Class() == cievidence.ClassPass || result.Class() == cievidence.ClassFail && admitted[job] {
 			continue
 		}
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: %s ended %s", job, result))
 	}
-	if n.Event == "push" && strings.HasPrefix(n.HeadBranch, "automation/merge-bot/") && results["private-names"] != "success" {
+	if n.Event == "push" && strings.HasPrefix(n.HeadBranch, "automation/merge-bot/") && results["private-names"].Class() != cievidence.ClassPass {
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: private-names ended %q on the merge bot's staging push", results["private-names"]))
 	}
 	if n.Attempt != 1 {
@@ -311,7 +314,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		if s, ok := job.step("Judge the failed test legs against the group's change"); ok && conclusionOutcome(s.Conclusion) == Failed {
 			v.Reasons = append(v.Reasons, "ci-ok: the untouched step failed")
 		}
-		if job.Conclusion != "success" {
+		if cievidence.Conclusion(job.Conclusion).Class() != cievidence.ClassPass {
 			v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok concluded %q", job.Conclusion))
 		}
 	}
