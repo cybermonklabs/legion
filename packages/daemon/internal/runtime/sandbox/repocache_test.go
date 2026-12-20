@@ -764,7 +764,7 @@ func cacheStored(g *rig, repo ghrepo.Repository) {
 	})
 }
 
-// A cache is ready, at its Service's http://<sandbox>.<namespace>.svc:8418, when the pod its Sandbox
+// A cache is ready, at its Service's https://<sandbox>.<namespace>.svc:8418, when the pod its Sandbox
 // owns has passed its readiness probe, and not before, whatever address the pod holds; a long
 // repository is found by the name it derives, with its whole name; and a cache name another
 // repository's cache holds answers not found, logged once.
