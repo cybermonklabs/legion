@@ -264,13 +264,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		}
 		// The reports a group took, where the task stays at its place: a move and a stop clear them
 		// themselves (record.MoveTask, StopTask).
-		if task.At == before.At && task.State == workflow.TaskRunning &&
-			(!slices.Equal(task.GroupTaken, before.GroupTaken) || task.GroupReturnTo != before.GroupReturnTo) {
+		if task.At == before.At && task.State == workflow.TaskRunning && !slices.Equal(task.GroupTaken, before.GroupTaken) {
 			reported := make([]int, len(task.GroupTaken))
-			for i, p := range task.GroupTaken {
-				reported[i] = l.taskPlace(p).Position
+			targets := make([]int, len(task.GroupTaken))
+			for i, r := range task.GroupTaken {
+				reported[i], targets[i] = l.taskPlace(r.Place).Position, int(r.ReturnTo)
 			}
-			if err := c.store.SetJoinReports(ctx, tx, issue.Key, issue.Generation, task.ID, reported, int(task.GroupReturnTo)); err != nil {
+			if err := c.store.SetJoinReports(ctx, tx, issue.Key, issue.Generation, task.ID, reported, targets); err != nil {
 				return "", err
 			}
 		}

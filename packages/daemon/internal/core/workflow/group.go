@@ -14,8 +14,9 @@ import (
 // the one before it; the first step of a line is never joined (the store's plan_step_together
 // check). A task stands at the group's first member and its members run at once, on the head the
 // move into the group names, each at its own place as a view of the task (memberView). The report
-// of one member moves nothing: the group takes it (GroupTaken, GroupReturnTo) and moves once every
-// active member has reported on one head (settleGroup), on past its last member where each passed,
+// of one member moves nothing: the group takes it (GroupTaken, with the step a failure of it named)
+// and moves once every active member has reported on one head (settleGroup), on past its last
+// member where each passed,
 // or back once, carrying every member's report. A task a failed member sent back into the middle of
 // a group stands at that member, and its active members are it and the joined steps after it; the
 // members before it must still hold a pass of the head the group moves on (unreadyEarlier).
@@ -83,15 +84,38 @@ func memberStanding(t Task, place int64) bool {
 	return (t.State == TaskRunning || t.State == TaskHeld) && grouped(t) && slices.Contains(groupOf(t), place)
 }
 
+// groupUndecided says whether t stands in a group of joined steps that has not decided: it runs at
+// a group of more than one step, and no decision of the group holds it at the attestation gate. A
+// group's pass or return that waits for attestation leaves the task waiting there with no report
+// taken (passGroup, returnGroup); every other running task at a group waits for its members.
+func groupUndecided(t Task) bool {
+	return t.State == TaskRunning && grouped(t) && (t.Wait != WaitAttestation || len(t.GroupTaken) > 0)
+}
+
+// settleReport is the settle of attestations a report's handling ends with (settleAttestations). A
+// member's report moves nothing itself (stepping.group): its settle waits until the group has taken
+// the report and settled, and afterMemberReport runs it then, in the same step, so no move of any
+// task that settle makes is taken for the member's.
+func (st *stepping) settleReport() {
+	if st.group != nil {
+		st.group.settle = true
+		return
+	}
+	st.settleAttestations()
+}
+
 // groupTake is what a member's report came to under the report's group (stepping.group): whether
 // it reported at all (a pass or a fail: moveOn and returnWork take it in place of moving), whether
-// it failed, the step it named to return to and its reason.
+// it failed, the step it named to return to and its reason; and whether the report owes the settle
+// of attestations its handling ends with (settle), which waits until the group has taken the report
+// (afterMemberReport) so that no move of any task that settle makes is taken for the member's.
 type groupTake struct {
 	place    int64
 	reported bool
 	failed   bool
 	returnTo int64
 	reason   string
+	settle   bool
 }
 
 // reportMember is the place of the member of a group a report is of, 0 for none: the report's role
@@ -110,27 +134,48 @@ func reportMember(s State, r Report) (int, int64) {
 }
 
 // afterMemberReport ends a member's report: the task stands at its group's first active member
-// again (first), the group takes the report where it was one, and settles.
+// again (first), the group takes the report where it was one, and settles; then, with no member's
+// report under way, the settle of attestations the report's handling owes runs (settleAttestations),
+// in the same step, whether or not the group decided.
 func (st *stepping) afterMemberReport(ti int, first int64) {
 	g := st.group
 	st.group = nil
 	t := st.s.Tasks[ti]
 	t.At = first
 	if g.reported {
-		t.GroupTaken = putPlace(t.GroupTaken, g.place)
-		if g.failed && g.returnTo > 0 && (t.GroupReturnTo == 0 || g.returnTo < t.GroupReturnTo) {
-			t.GroupReturnTo = g.returnTo
+		taken := TakenReport{Place: g.place}
+		if g.failed {
+			taken.ReturnTo = g.returnTo
 		}
+		t.GroupTaken = putTaken(t.GroupTaken, taken)
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	if g.reported {
 		st.forgetMember(t.ID, g.place)
 		st.settleGroup(ti)
 	}
+	if g.settle {
+		st.settleAttestations()
+	}
 }
 
-func putPlace(places []int64, p int64) []int64 {
-	return put(places, p, cmp.Compare[int64])
+// putTaken is taken in reports, in place order, in place of any report of its place.
+func putTaken(reports []TakenReport, taken TakenReport) []TakenReport {
+	return put(reports, taken, func(a, b TakenReport) int { return cmp.Compare(a.Place, b.Place) })
+}
+
+// tookReport says whether t's group took the report of its member at place.
+func tookReport(t Task, place int64) bool {
+	return slices.ContainsFunc(t.GroupTaken, func(r TakenReport) bool { return r.Place == place })
+}
+
+// takenReturnTo is the step the report t's group took of its member at place named to return to, 0
+// for none.
+func takenReturnTo(t Task, place int64) int64 {
+	if i := slices.IndexFunc(t.GroupTaken, func(r TakenReport) bool { return r.Place == place }); i >= 0 {
+		return t.GroupTaken[i].ReturnTo
+	}
+	return 0
 }
 
 // enterGroup starts each active member of t's group at its own place, as enter starts one step: a
@@ -139,7 +184,7 @@ func putPlace(places []int64, p int64) []int64 {
 // the move ended once.
 func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t.GroupTaken, t.GroupReturnTo = nil, 0
+	t.GroupTaken = nil
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	for i, p := range groupOf(t) {
 		told := Notice{}
@@ -209,13 +254,13 @@ func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) boo
 	if s.RunningAgentsKnown {
 		for _, o := range s.RunningAgents {
 			if o.Task == t.ID && o.Place != place && !o.ChildrenHeld && slices.Contains(members, o.Place) &&
-				!slices.Contains(t.GroupTaken, o.Place) && agentsMatch(identity, agentIdentity{planned: o.Agent, claim: o.ClaimAgent}) {
+				!tookReport(t, o.Place) && agentsMatch(identity, agentIdentity{planned: o.Agent, claim: o.ClaimAgent}) {
 				return true
 			}
 		}
 	}
 	for _, o := range s.Owed {
-		if o.Task != t.ID || o.Place == place || !slices.Contains(members, o.Place) || slices.Contains(t.GroupTaken, o.Place) {
+		if o.Task != t.ID || o.Place == place || !slices.Contains(members, o.Place) || tookReport(t, o.Place) {
 			continue
 		}
 		if other, ok := stepAt(t, o.Place); ok && agentsMatch(identity, agentOfStep(other, o.Claim)) {
@@ -229,7 +274,7 @@ func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) boo
 // its report, a start of it is owed, or it runs, by the record's running agents where it reads
 // them and else by an open run of it.
 func memberStarted(s State, t Task, p int64) bool {
-	if slices.Contains(t.GroupTaken, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == p }) {
+	if tookReport(t, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == p }) {
 		return true
 	}
 	if s.RunningAgentsKnown {
@@ -415,7 +460,7 @@ func (st *stepping) settleGroup(ti int) {
 	}
 	members := groupOf(t)
 	for _, p := range members {
-		if !slices.Contains(t.GroupTaken, p) {
+		if !tookReport(t, p) {
 			st.startWaitingMembers(ti)
 			return
 		}
@@ -488,8 +533,8 @@ func (st *stepping) enterGroupAgain(ti int, place int64) {
 
 // rerunMembers starts again each member of stale, whose report is of another head than head or
 // whose review round no longer ends, on head: the group takes its report back, its row's last
-// completion is cleared, and its task says why. A failure of a step that named a step to return to
-// among them takes the named step back too (GroupReturnTo), since the report that named it is gone.
+// completion is cleared, and its task says why. The report the group took back takes back the step
+// it named to return to with it; every other member keeps its own (GroupTaken).
 func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head string) {
 	t := st.s.Tasks[ti]
 	said := make([]string, len(reports))
@@ -505,10 +550,7 @@ func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head str
 		}
 	}
 	for _, m := range stale {
-		t.GroupTaken = slices.DeleteFunc(slices.Clone(t.GroupTaken), func(p int64) bool { return p == m.place })
-		if !m.reviewer && !m.passed {
-			t.GroupReturnTo = 0
-		}
+		t.GroupTaken = slices.DeleteFunc(slices.Clone(t.GroupTaken), func(r TakenReport) bool { return r.Place == m.place })
 	}
 	if len(t.GroupTaken) == 0 {
 		t.GroupTaken = nil
@@ -576,9 +618,9 @@ func carriedOf(reports []memberReport, failed bool) memberReport {
 }
 
 // returnGroup returns the task at ti once, every member having reported on one head and at least
-// one failed: to the earliest step a failed member names, the step GroupReturnTo holds for a
-// failed member that is no reviewer where a failure named one, and the step a failure that names
-// none returns to (returnPlace) for every other. Each member's step is told finished, and each
+// one failed: to the earliest step a failed member names, the step the report the group took of a
+// failed member that is no reviewer named where it named one (GroupTaken), and the step a failure
+// that names none returns to (returnPlace) for every other. Each member's step is told finished, and each
 // member's run ends with its own report: passed, or failed and returned to that step. The move
 // carries every member's report, and a rejected review's reason.
 func (st *stepping) returnGroup(ti int, reports []memberReport) {
@@ -590,8 +632,8 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 			continue
 		}
 		named := fallback
-		if !m.reviewer && t.GroupReturnTo > 0 {
-			named = t.GroupReturnTo
+		if rt := takenReturnTo(t, m.place); !m.reviewer && rt > 0 {
+			named = rt
 		}
 		if earliest == 0 || named < earliest {
 			earliest = named
@@ -604,7 +646,7 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 		reason = carried.reason
 	}
 	ended, worked := st.endGroupRuns(t, reports, carried, earliest)
-	t.GroupTaken, t.GroupReturnTo = nil, 0
+	t.GroupTaken = nil
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.carry = groupReportsOf(reports)
 	st.returnWork(ti, earliest, handoff, reason, ended, worked)
@@ -619,7 +661,7 @@ func (st *stepping) passGroup(ti int, reports []memberReport) {
 	carried := carriedOf(reports, false)
 	handoff := handoffOfRow(carried.row, carried.step.Phase)
 	ended, worked := st.endGroupRuns(t, reports, carried, 0)
-	t.GroupTaken, t.GroupReturnTo = nil, 0
+	t.GroupTaken = nil
 	t.At = reports[len(reports)-1].place
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.carry = groupReportsOf(reports)

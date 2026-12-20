@@ -267,10 +267,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
-	for _, at := range slices.Sorted(slices.Values(l.task.JoinReported)) {
-		t.GroupTaken = append(t.GroupTaken, l.place(record.TaskPlace{Kind: record.PlaceStep, Position: at}))
-	}
-	t.GroupReturnTo = int64(l.task.JoinReturnTo)
+	t.GroupTaken = groupTakenOf(l)
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
 		if err != nil {

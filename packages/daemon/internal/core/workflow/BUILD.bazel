@@ -43,6 +43,8 @@ go_test(
         "first_start_table_test.go",
         "gate_read_asked_test.go",
         "group_attest_test.go",
+        "group_return_test.go",
+        "group_settle_test.go",
         "late_report_table_test.go",
         "late_review_other_task_test.go",
         "main_9982_table_test.go",

@@ -187,12 +187,19 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
-	// GroupTaken is the place of each member of the group the task stands at whose report the group
-	// has taken, in place order, and GroupReturnTo the earliest step a taken failure named to return
-	// to (0 for none): record.PlanTask.JoinReported and JoinReturnTo. The reports themselves are the
-	// members' rows (groupReports). A move or a stop clears both.
-	GroupTaken    []int64
-	GroupReturnTo int64
+	// GroupTaken is each member of the group the task stands at whose report the group has taken, in
+	// place order: its place and the step its failure named to return to, 0 for none or for a pass
+	// (record.PlanTask.JoinReported and JoinReturnTargets). The reports themselves are the members'
+	// rows (readMember). Each member keeps its own target, so taking back a stale member's report
+	// takes back its target and leaves every other member's. A move or a stop clears it.
+	GroupTaken []TakenReport
+}
+
+// TakenReport is a member's report a group has taken: the member's place and the step its failure
+// named to return to, 0 for none.
+type TakenReport struct {
+	Place    int64
+	ReturnTo int64
 }
 
 type LineStep struct {

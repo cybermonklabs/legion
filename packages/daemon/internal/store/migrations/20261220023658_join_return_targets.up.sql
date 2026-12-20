@@ -1,0 +1,47 @@
+-- 20261220023658_join_return_targets.up.sql — the step each taken report of a join named to return
+-- to, kept with that report.
+--
+-- A task at a group of joined steps keeps the place of each step whose report the group has taken
+-- (plan_tasks.join_reported, migration 20261203095600) and the earliest step a failed one named to
+-- return to (plan_tasks.join_return_to). One earliest step cannot tell whose target it is: where a
+-- report of another head than the group's is taken back so its step runs again, the target it named
+-- goes, and a target another member named on the group's head must stay. This migration adds
+--
+--   - plan_tasks.join_return_targets, the step each taken report named to return to, in the order
+--     of join_reported (element i is the target of the report of step join_reported[i]), 0 for a
+--     report that named none or passed; '{}' for a task whose join has taken no report and for a
+--     task at no join, with the check that no target names a step below 0
+--     (plan_tasks_join_return_targets_check).
+--
+-- The workflow core writes it beside join_reported and join_return_to, which stays the earliest
+-- positive target of the reports it keeps (record's SetJoinReports and ReportJoinedStep). A move
+-- and a stop of the task clear it with the other two (record's MoveTask and StopTask), and a carry
+-- that carries its run copies it (CarryPlan). Every row this migration finds reads '{}': a report
+-- the release before took is read as naming no target of its own, and join_return_to still names
+-- the earliest one it kept. It changes no outbox kind.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned.
+-- Use PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
+-- Run this before 20261203095600_join_reports's way back when the rollback requires both, and before
+-- the way back that drops plan_tasks.
+-- Follow the recorded application order, not migration stamps ("The ways back a rollback runs" in docs/kubernetes.md).
+-- plan_tasks holds every project's rows, so the way back applies to the whole database.
+-- It drops the column and its check, then deletes this migration's version row.
+-- Each statement runs again without error, even after 20261117034837's way back drops plan_tasks.
+--
+-- The release before names each column of plan_tasks in every statement it runs and does not name
+-- this one, so it boots and writes its tasks with the column in place, at its default, and boots
+-- after the transaction too. It keeps join_return_to as the earliest target of a group's reports,
+-- so a group whose stale report it takes back loses the targets the others named, as it did before
+-- this migration. With the column dropped and the row deleted, store.apply runs this file again at
+-- the roll forward, which adds the column again, with no target kept.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists join_return_targets;
+-- delete from schema_version where version = 20261220023658;
+-- commit;
+alter table plan_tasks
+  add column join_return_targets integer[] not null default '{}',
+  add constraint plan_tasks_join_return_targets_check check (0 <= all (join_return_targets));

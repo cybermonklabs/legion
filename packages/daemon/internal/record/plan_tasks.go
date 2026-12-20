@@ -339,16 +339,19 @@ func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string
 
 // ReportJoinedStep writes the report of the step at place, a step of the join at the place of the
 // running task of the plan of issue at generation, as taken (PlanTask.JoinReported), so that step
-// is no running step any longer, and returnTo, the step a failed report named as the one its task
-// returns to (0 for none), as the join's return where it is earlier than the one it kept
-// (PlanTask.JoinReturnTo). A place taken twice is kept once. A place below 1, a step to return to
-// below 0, and a task that is not running or not in the plan are refused.
+// is no running step any longer, with returnTo, the step a failed report named as the one its task
+// returns to (0 for none), as that report's own target (JoinReturnTargets) and as the join's return
+// where it is earlier than the one it kept (JoinReturnTo). A place taken twice is kept once, with
+// the target it was first taken with. A place below 1, a step to return to below 0, and a task that
+// is not running or not in the plan are refused.
 func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
 	describe := fmt.Sprintf("take the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
 	if place < 1 || returnTo < 0 {
 		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set
+		join_return_targets = case when $4 = any(join_reported) then join_return_targets else array_append(array_cat(join_return_targets,
+			array_fill(0, array[greatest(cardinality(join_reported) - cardinality(join_return_targets), 0)])), $5) end,
 		join_reported = case when $4 = any(join_reported) then join_reported else array_append(join_reported, $4) end,
 		join_return_to = case when $5 > 0 and (join_return_to = 0 or $5 < join_return_to) then $5 else join_return_to end
 		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
@@ -363,18 +366,21 @@ func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string
 }
 
 // RetractJoinedReport takes back the report of the step at place, a step of the join at the place
-// of the running task of the plan of issue at generation (PlanTask.JoinReported), so that step runs
-// again, and writes returnTo, the step the join returns to (0 for none), in place of the one it
-// kept (PlanTask.JoinReturnTo): the caller decides whether the target a report named still holds,
-// as the workflow's startJoinedAgain keeps the current-head tester's and drops a stale tester's. A
-// place whose report the join has not taken stays untaken. A place below 1, a step to return to
-// below 0, and a task that is not running or not in the plan are refused.
+// of the running task of the plan of issue at generation (PlanTask.JoinReported), with the target
+// it named (JoinReturnTargets), so that step runs again, and writes returnTo, the step the join
+// returns to (0 for none), in place of the one it kept (PlanTask.JoinReturnTo): the caller decides
+// whether the target a report named still holds. A place whose report the join has not taken stays
+// untaken. A place below 1, a step to return to below 0, and a task that is not running or not in
+// the plan are refused.
 func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
 	describe := fmt.Sprintf("take back the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
 	if place < 1 || returnTo < 0 {
 		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set
+		join_return_targets = coalesce((select array_agg(coalesce(r.target, 0) order by r.i)
+			from unnest(join_reported, join_return_targets) with ordinality as r(place, target, i)
+			where r.place is not null and r.place <> $4), '{}'),
 		join_reported = array_remove(join_reported, $4), join_return_to = $5
 		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
 	if err != nil {
@@ -389,19 +395,27 @@ func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue str
 
 // SetJoinReports writes reported, the places of the steps of the join at the place of the running
 // task of the plan of issue at generation whose reports the join has taken, in place order, and
-// returnTo, the earliest step a failed report named as the one the task returns to (0 for none),
-// as the workflow core decides them (PlanTask.JoinReported, JoinReturnTo). A place below 1, a step
-// to return to below 0, and a task that is not running or not in the plan are refused.
-func (s *Postgres) SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported []int, returnTo int) error {
+// targets, the step each of those reports named to return to (0 for none), in the same order, as
+// the workflow core decides them (PlanTask.JoinReported, JoinReturnTargets), with the earliest
+// positive target as the join's return (JoinReturnTo). A place below 1, a target below 0, targets
+// of another length than reported, and a task that is not running or not in the plan are refused.
+func (s *Postgres) SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported, targets []int) error {
 	describe := fmt.Sprintf("write the reports the join of task %s of %s at generation %d has taken", task, issue, generation)
-	if returnTo < 0 || slices.ContainsFunc(reported, func(place int) bool { return place < 1 }) {
-		return fmt.Errorf("%s: places %v returning to %d name no step of a task", describe, reported, returnTo)
+	if len(targets) != len(reported) || slices.ContainsFunc(reported, func(place int) bool { return place < 1 }) ||
+		slices.ContainsFunc(targets, func(target int) bool { return target < 0 }) {
+		return fmt.Errorf("%s: places %v returning to %v name no step of a task each", describe, reported, targets)
+	}
+	returnTo := 0
+	for _, target := range targets {
+		if target > 0 && (returnTo == 0 || target < returnTo) {
+			returnTo = target
+		}
 	}
 	if reported == nil {
-		reported = []int{}
+		reported, targets = []int{}, []int{}
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set join_reported = $4, join_return_to = $5
-		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, reported, returnTo)
+	tag, err := tx.Exec(ctx, `update plan_tasks set join_reported = $4, join_return_targets = $5, join_return_to = $6
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, reported, targets, returnTo)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

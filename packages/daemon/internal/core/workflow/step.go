@@ -230,7 +230,7 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
 				Entry: entry.Entry, Record: row.Record}})
 		}
-		st.settleAttestations()
+		st.settleReport()
 		return st.s, st.effects
 	}
 	if !takes {
@@ -245,7 +245,7 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
 				Entry: entry.Entry, Record: row.Record}})
 		}
-		st.settleAttestations()
+		st.settleReport()
 		return st.s, st.effects
 	}
 	ended, worked := endingOf(s, t, stands, row, entry)
@@ -280,7 +280,7 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 	if deferred {
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
-	st.settleAttestations()
+	st.settleReport()
 	return st.s, st.effects
 }
 
