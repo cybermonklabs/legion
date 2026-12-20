@@ -120,14 +120,24 @@ theorem settledParts_of {s x : State} {t : Task} (h : WaitsSettled s x t) : Sett
   simp only [githubDecides, Bool.and_eq_true, Bool.not_eq_true'] at g
   exact g.1
 
+/-- The parts of `ReviewLeft` that do not read the settle's stepping: a review whose task's own pull request moved past
+the head the review read, whether or not GitHub decides it. -/
+def LeftParts (t : Task) : Prop :=
+  (stepAt t t.«at»).1.phase = Reviewing ∧ t.pullState ≠ "" ∧ t.joinedHead ≠ "" ∧ t.pullHead ≠ t.joinedHead
+
+/-- A `ReviewLeft` on any stepping holds its `LeftParts`. -/
+theorem leftParts_of {x : State} {t : Task} (h : ReviewLeft x t) : LeftParts t :=
+  ⟨h.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+
 /-- The parts of `RejoinsWaiting` that do not read the settle's stepping: its work standing as far as `SettledParts`
 reads it, its rejection read without the stepping's verdict and request reads (`rowRejects_parts`: a rejection failed
-or requested changes) and without R7's `MergedRow`, and its failure or unreported row without R7's `MayRejoin`. -/
+or requested changes) and without R7's `MergedRow`, and its failure, unreported row or left review (as far as
+`LeftParts` reads it) without R7's `MayRejoin`. -/
 def WaitingParts (s : State) (t : Task) : Prop :=
   implements t = false ∧ SettledParts s t ∧
     (joinedCurrent s.tasks t = false ∨
       ((stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested) ∨
-      WorkUnreported s t)
+      WorkUnreported s t ∨ LeftParts t)
 
 /-- A step at reviewing that attests no input, off main, whose row holds no mark of a failure recorded as defects
 (`mainFailureRecorded`) and no approval that lets it on: GitHub decides it on every stepping (`githubDecides` reads only

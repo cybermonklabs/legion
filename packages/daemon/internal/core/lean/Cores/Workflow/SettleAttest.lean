@@ -1706,35 +1706,54 @@ theorem stands_r1 {s x : State} {T : Task} (h : WorkStandsDoc s x T) :
   · simp [h]
   · simp [h0, h1, h2]
 
+/-- The settle's left review, as its loop reads it, is `ReviewLeft`. -/
+theorem left_iff (x : State) (T : Task) :
+    ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») && T.pullState != "" &&
+      T.joinedHead != "" && T.pullHead != T.joinedHead) = true ↔ ReviewLeft x T := by
+  unfold ReviewLeft
+  simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq, and_assoc]
+
 theorem waiting_r2 {s x : State} {T : Task} (h : RejoinsWaiting s x T) :
     (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = true := by
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T) ||
+        ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») &&
+          T.pullState != "" && T.joinedHead != "" && T.pullHead != T.joinedHead)))) = true := by
   obtain ⟨hi, -, hr⟩ := h
   rcases hr with hj | ⟨hm, hr⟩
   · simp [hi, hj]
   · unfold MayRejoin at hm
     unfold WorkRejected WorkUnreported MergedRow at hr
-    rcases hr with ⟨h, hn⟩ | h
+    rcases hr with ⟨h, hn⟩ | h | h
     · simp [hi, hm, h, Bool.eq_false_iff.mpr hn]
     · simp [hi, hm, h]
+    · rw [(left_iff x T).mpr h]
+      simp [hi, hm]
 
 theorem moves_r2 {s x : State} {T : Task} (h : MovesOn s x T) :
     (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = false := by
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T) ||
+        ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») &&
+          T.pullState != "" && T.joinedHead != "" && T.pullHead != T.joinedHead)))) = false := by
   obtain ⟨-, hn, -⟩ := h
   cases hb : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T))))
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T) ||
+        ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») &&
+          T.pullState != "" && T.joinedHead != "" && T.pullHead != T.joinedHead))))
   · rfl
   · exfalso
     apply hn
-    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at hb
+    have hl := left_iff x T
+    generalize ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») &&
+      T.pullState != "" && T.joinedHead != "" && T.pullHead != T.joinedHead) = L at hb hl
+    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hb
     obtain ⟨hi, hr⟩ := hb
     refine ⟨hi, ?_⟩
     unfold MayRejoin WorkRejected WorkUnreported MergedRow
-    rcases hr with hj | ⟨hm, (⟨h, hf⟩ | h)⟩
+    rcases hr with hj | ⟨hm, ((⟨h, hf⟩ | h) | h)⟩
     · exact Or.inl hj
     · exact Or.inr ⟨hm, Or.inl ⟨h, by rw [hf]; decide⟩⟩
-    · exact Or.inr ⟨hm, Or.inr h⟩
+    · exact Or.inr ⟨hm, Or.inr (Or.inl h)⟩
+    · exact Or.inr ⟨hm, Or.inr (Or.inr (hl.mp h))⟩
 
 theorem moves_r3 {s x : State} {T : Task} (h : MovesOn s x T) :
     ((stepAt T T.«at»).1.phase == Reviewing && githubDecides x T (attestedInputs x T T.«at») &&
@@ -1804,20 +1823,28 @@ theorem lets_of_r3 {s x : State} {T : Task}
 
 theorem waiting_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s x T)
     (h : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = true) :
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T) ||
+        ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») &&
+          T.pullState != "" && T.joinedHead != "" && T.pullHead != T.joinedHead)))) = true) :
     RejoinsWaiting s x T := by
-  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h
+  have hl := left_iff x T
+  generalize ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») &&
+    T.pullState != "" && T.joinedHead != "" && T.pullHead != T.joinedHead) = L at h hl
+  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
   obtain ⟨hi, hr⟩ := h
   refine ⟨hi, hw, ?_⟩
   unfold MayRejoin WorkRejected WorkUnreported MergedRow
-  rcases hr with hj | ⟨hm, (⟨h, hf⟩ | h)⟩
+  rcases hr with hj | ⟨hm, ((⟨h, hf⟩ | h) | h)⟩
   · exact Or.inl hj
   · exact Or.inr ⟨hm, Or.inl ⟨h, by rw [hf]; decide⟩⟩
-  · exact Or.inr ⟨hm, Or.inr h⟩
+  · exact Or.inr ⟨hm, Or.inr (Or.inl h)⟩
+  · exact Or.inr ⟨hm, Or.inr (Or.inr (hl.mp h))⟩
 
 theorem moves_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s x T) (hl : ReviewLets s x T)
     (h : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = false) :
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T) ||
+        ((stepAt T T.«at»).1.phase == Reviewing && !githubDecides x T (attestedInputs x T T.«at») &&
+          T.pullState != "" && T.joinedHead != "" && T.pullHead != T.joinedHead)))) = false) :
     MovesOn s x T := by
   refine ⟨hw, fun ⟨hi, hr⟩ => ?_, hl⟩
   have := waiting_r2 ⟨hi, hw, hr⟩
