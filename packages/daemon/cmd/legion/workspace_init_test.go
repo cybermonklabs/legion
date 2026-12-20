@@ -36,6 +36,11 @@ import (
 
 const winitRepo = "acme/widgets"
 
+// provisionToken is the provisioning token the issue volume's token file holds (newIssueVolume).
+// holdsNoToken seeks it under the volume and fails first when the file holds another, and the tests
+// that follow where the token went compare with it.
+const provisionToken = "ghs_test"
+
 // winitHelper is the credential helper every provisioned clone gets; a test function's local
 // `workspace` path shadows the package where the clone is checked.
 const winitHelper = workspace.GitHubCredentialHelper
@@ -169,7 +174,7 @@ func newIssueVolume(t *testing.T) *issueVolume {
 		}
 	}
 	token := filepath.Join(dir, "provision-token")
-	if err := os.WriteFile(token, []byte("ghs_test\n"), 0o600); err != nil {
+	if err := os.WriteFile(token, []byte(provisionToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(dir, "legion")
@@ -878,7 +883,7 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 	if calls := v.codegraphCalls(t); calls != nil {
 		t.Fatalf("workspace-init called codegraph %q, want it to build no index on the pod's registration path", calls)
 	}
-	holdsNoToken(t, v.root, "after provisioning")
+	v.holdsNoToken(t, "after provisioning")
 }
 
 // A repository whose default branch is not main, and holds a slash, provisions at that branch: the
@@ -1364,15 +1369,20 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 	}
 }
 
-// holdsNoToken fails when any file under dir contains the provisioning token (tokenWalk). It walks
-// dir again while a walk passes over an entry that was gone when it came to read it, as a file
-// renamed after the walk listed its directory would be (walkUntilComplete), and fails on the last
-// walk's failure.
-func holdsNoToken(t *testing.T, dir, when string) {
+// holdsNoToken fails when any file under the volume's root contains the provisioning token
+// (tokenWalk), and first when the volume's token file holds any token but provisionToken, the one
+// the walk seeks: a walk for a token the fixture no longer writes would pass on a volume that holds
+// the one it does. It walks the root again while a walk passes over an entry that was gone when it
+// came to read it, as a file renamed after the walk listed its directory would be
+// (walkUntilComplete), and fails on the last walk's failure.
+func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	t.Helper()
+	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
+		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
+	}
 	walk := walkUntilComplete(testwait.Bounded(t, 1<<60, 30*time.Second), func() *tokenWalk {
-		w := &tokenWalk{dir: dir}
-		w.err = filepath.WalkDir(dir, w.visit)
+		w := &tokenWalk{dir: v.root}
+		w.err = filepath.WalkDir(v.root, w.visit)
 		return w
 	})
 	for _, path := range walk.found {
@@ -1436,7 +1446,7 @@ func (w *tokenWalk) visit(path string, entry os.DirEntry, err error) error {
 		var body []byte
 		if body, err = os.ReadFile(path); err == nil {
 			w.read++
-			if bytes.Contains(body, []byte("ghs_test")) {
+			if bytes.Contains(body, []byte(provisionToken)) {
 				w.found = append(w.found, path)
 			}
 		}
@@ -1460,7 +1470,7 @@ func TestHoldsNoTokenPassesOverWhatIsRemovedMidWalk(t *testing.T) {
 	check := filepath.Join(dir, ".legion-history-check-1")
 	probe := filepath.Join(check, "repo.git", "tDnT5lw")
 	inSibling, atRoot := filepath.Join(dir, "acme", "widgets.git", "config"), filepath.Join(dir, "planted")
-	for path, body := range map[string]string{probe: "", inSibling: "token = ghs_test\n", atRoot: "ghs_test\n"} {
+	for path, body := range map[string]string{probe: "", inSibling: "token = " + provisionToken + "\n", atRoot: provisionToken + "\n"} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -1626,7 +1636,7 @@ func TestWorkspaceInitProvisionUsesTheProvisioningToken(t *testing.T) {
 	if _, err := os.Stat(v.clone()); err != nil {
 		t.Fatalf("provision did not make the clone: %v", err)
 	}
-	if credential, err := os.ReadFile(v.credentialLog); err != nil || !strings.Contains(string(credential), " ghs_test") {
+	if credential, err := os.ReadFile(v.credentialLog); err != nil || !strings.Contains(string(credential), " "+provisionToken) {
 		t.Fatalf("GitHub credential log %q (%v), want the provisioning token", credential, err)
 	}
 	if entries, err := os.ReadDir(v.tmp); err != nil || len(entries) != 0 {
@@ -2036,7 +2046,7 @@ func TestWorkspaceInitProvisionLogsNoToken(t *testing.T) {
 	if code != workspace.InitExitOutsideVolume {
 		t.Fatalf("exit %d, stderr %q; want %d", code, stderr, workspace.InitExitOutsideVolume)
 	}
-	if strings.Contains(stdout+stderr, "ghs_test") {
+	if strings.Contains(stdout+stderr, provisionToken) {
 		t.Fatalf("provision logged the provisioning token:\nstdout %q\nstderr %q", stdout, stderr)
 	}
 	// The user name git's URL carries, which the rule removes with the token.
