@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    An issue pod's launcher runs a process census beside the memory guard under gVisor. Every 2
+    seconds it lists the pod's processes with stat-level reads alone, no smaps and no descriptor
+    walk, and for each role it writes a `launcher: memory guard: census` line at the role's first
+    census of each UTC hour and at each census where the role's process count or its largest
+    command tree passes the hour's high: the count, the largest tree's count and its root's
+    executable. A command tree is a process the guard may end whose parent is protected or gone,
+    with every process under it. The census ends nothing and changes no rule, order or threshold of
+    the guard; its lines are the data a later per-role and per-command ceiling on processes is to be
+    sized from, after a fan-out of git fetches took INFRA-8499's implementer from 471 processes to
+    1,686 in six minutes on 2026-12-19 and the kernel ended the pod's container. The guard also
+    writes a `launcher: memory guard: scan` line right after each `processes` line, with that scan's
+    trigger, its time and how long it took.
+time: 2026-12-20T06:59:29Z
+custom:
+    Issue: INFRA-9324

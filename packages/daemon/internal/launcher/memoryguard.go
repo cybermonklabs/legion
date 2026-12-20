@@ -27,6 +27,13 @@ var newMemoryGuard = memoryguard.New
 // directory and clock.
 var newGuest = memoryguard.NewGuest
 
+// newCensus builds an issue pod's process census from the classifier and the log the launcher
+// gives the pod's guard (serveMemoryGuard). It is memoryguard.NewCensus, held in a package variable
+// as newMemoryGuard is, so that a test can point the census the launcher built at a fake /proc and
+// clock, which memoryguard.CensusConfig takes, and keep the classifier and the log the launcher
+// gave it.
+var newCensus = memoryguard.NewCensus
+
 // guestSessionDrain is the guest watch's SessionDrain: how long after a role's session process
 // leaves /proc a SIGKILL the role's processes show can still be its role-init's. The guest watch
 // runs in a microVM pod, whose role-init is the child subreaper of the role's processes rather
@@ -120,6 +127,13 @@ const maxWaitingMemoryKills = 32
 // roles-dir form a kill of a process in no role has the watch's own line and nothing else. In the
 // single-role form every process is the controller's, whose classifier marks no warm-up set, so
 // every kill is reported to its one manager.
+//
+// Beside an issue pod's guard, under gVisor alone, it runs the process census
+// (memoryguard.Census, dispatch://INFRA-9324) on a goroutine of its own, with the guard's
+// classifier and lines: every 2 seconds the census lists the pod's processes with stat-level reads
+// and logs each role's new hourly highs of its process count and of its largest command tree. It
+// ends nothing, and the guard runs as it did without it. The controller's pod and a microVM pod run
+// none: the ceilings its lines are to size are an issue pod's roles'.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	singleRole := cfg.RolesDir == ""
@@ -160,7 +174,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			}
 		}
 	}
-	var watch func(context.Context)
+	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
 		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
@@ -170,6 +184,9 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
+		if !controllerPod {
+			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
+		}
 	}
 	var running sync.WaitGroup
 	for _, m := range managers {
@@ -185,6 +202,13 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 		defer running.Done()
 		watch(ctx)
 	}()
+	if census != nil {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			census(ctx)
+		}()
+	}
 	go func() {
 		running.Wait()
 		close(done)

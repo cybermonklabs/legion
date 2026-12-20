@@ -11,6 +11,7 @@ At or above the urgent share, the guard also ends eligible processes by the urge
 The daemon tells a role why its process ended, except for warm-up processes, which the role did not start.
 The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
 After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
+Beside the guard, the launcher runs a census of the pod's processes that counts each role's processes and its largest command tree every 2 seconds and logs each new high of the hour; the census ends nothing ("The process census", below).
 The guard is `packages/daemon/internal/memoryguard`, and the launcher runs it with the issue pod's rules (`serveMemoryGuard` and `podClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
 
 Measured on 2026-11-14 in gVisor test pods with memory limits of 4, 8 and 19 GiB, in the tester's `wc-gvisor` result at `bebc420b` (dispatch://INFRA-3557, from the Jobs of dispatch://INFRA-3557/artifact/wc-gvisor-jobs-md):
@@ -432,7 +433,7 @@ A dropped connection leaves the settings in force.
 
 **The lines.**
 Every line of the guard starts `launcher: memory guard: ` in the `roles` container's log and carries `key=value` fields (`packages/daemon/internal/memoryguard/lines.go`):
-sizes in bytes, times in RFC 3339 UTC, `wait` and `interval` as Go durations (`5s`, `100ms`), and a process's name last and in quotes, but in the `processes` line, whose last three fields are JSON (below).
+sizes in bytes, times in RFC 3339 UTC, `wait`, `interval` and `elapsed` as Go durations (`5s`, `100ms`), and a process's name last and in quotes, but in the `processes` line, whose last three fields are JSON (below).
 A line names a process by the base name of its executable, the target of its `/proc/<pid>/exe` link, or by its `comm`, the name in its `stat`, where that link cannot be read (`processName`).
 Each character of the name that does not print is escaped (`\n`, `\x1b`, `\u202e`), and the name is cut to 256 bytes with `…` where it was cut.
 No line prints an argument of a process, because an argument is text the process chose, and it may hold a credential that no masking rule names, such as a positional password.
@@ -451,6 +452,10 @@ launcher: memory guard: off reason=<why>
 launcher: memory guard: unread pid=<pid> reason=<why>
 launcher: memory guard: kill failed pid=<pid> reason=<why>
 launcher: memory guard: processes trigger=<hour|band|kill|stopped> window=<time> at=<time> reading=<bytes> limit=<bytes> named=<n> rest_count=<n> rest_bytes=<bytes> unread=<n> left_out=<n> no_role=<JSON> roles=<JSON> processes=<JSON>
+launcher: memory guard: scan trigger=<hour|band|kill|stopped> at=<time> elapsed=<d>
+launcher: memory guard: census window=<time> at=<time> role=<role> count=<n> largest_tree=<n> previous_count=<n|-> previous_largest_tree=<n|-> root_pid=<pid> root="<name>"
+launcher: memory guard: census unread reason=<why>
+launcher: memory guard: census off reason=<why>
 ```
 
 `started` comes once, with the first reading, and `settings` once for each change of the settings.
@@ -543,6 +548,12 @@ A `kill` line's scan starts after the kill is sent, and a killed process took up
 Under gVisor a fork reports the pages it shares with its parent as its own, so the sizes can sum to more than the reading, which the line gives beside them.
 Read a pod's `processes` lines with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: processes '`.
 
+`scan` comes right after each `processes` line that a scan wrote, at the same reading, with that scan's `trigger` and `at`, so a reader joins the two lines by those two fields (`scanLine`, `takeScan`).
+`elapsed` is how long the scan took by the guard's clock, from its start to its end: the listing, the classifier, and every process's `smaps` and descriptors, as a Go duration rounded to the millisecond.
+A scan reads of every process what the guard's full pass reads of each process it may end, so `elapsed` gives in production the cost of that pass at the pod's process count, which dispatch://INFRA-9324 had to infer for INFRA-8499's pod from its readings.
+It is a line of its own, and not a field of the `processes` line, so that a reader of that line, which reads its fields in their order and its list to the line's end, reads it as before.
+The `processes` line that follows an `hour` line where no hour scan of the hour finished comes from no scan and has no `scan` line.
+
 The launcher writes four lines of its own about the reports below, each behind the role's `<role>: ` prefix:
 
 ```text
@@ -619,6 +630,32 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
 - The role's session held no topic when the outbox row ran, so the message was not delivered:
   the outbox finishes the row with one log line (`roleMessage`, `packages/daemon/internal/daemon/outbox.go`).
 
+**The process census.**
+Beside the guard, an issue pod's launcher runs a census of the pod's processes (`memoryguard.Census`, `packages/daemon/internal/memoryguard/census.go`, dispatch://INFRA-9324).
+The census ends nothing: it has no way to signal a process, and it changes no rule, order or threshold of the guard.
+It runs under gVisor in an issue pod alone, on a goroutine of its own beside the guard's loop, so a slow census delays no reading of the guard's; the controller's pod and a microVM pod run none.
+It takes a census when the launcher starts and then 2 seconds after each one ends.
+Each census lists the pod's processes with the guard's own listing (`Scan`): of each process its `stat`, the first 4 KiB of its `cmdline`, and its `exe` and `ns/pid` links, and no `smaps` and no descriptor.
+So it costs four small reads a process each 2 seconds: at 1,700 processes about 6,800 reads, which at the 0.025 to 0.044 ms median of a small read measured in gVisor ("What it reads", above) is an estimated 0.2 to 0.3 seconds each 2 seconds on a CPU that the host does not throttle.
+It knows each process's role, and whether the guard protects it, by the guard's classifier ("What it protects, and why", above).
+
+For each role it counts the role's processes, protected ones included, and finds the role's largest command tree.
+A command tree's root is a process the guard may end whose parent is protected (a `role-init`, a shim, an agent or an Oh My Pi helper) or is not in the listing, and the tree is the root and every process under it that is not protected.
+So a command the agent ran roots a tree, `gopls` under Oh My Pi's LSP multiplexer roots its own, and an orphan that `role-init` adopted roots a tree of what it still runs, not of the command that left it.
+A protected process counts in its role's count and roots no tree, and a tree is its root's role's.
+
+`census` comes for a role at the role's first census of each UTC hour, and at each census where the role's `count` or its `largest_tree` passes the highest of that hour; no line comes while neither rose.
+`window` is the start of that UTC hour, and `at` is the time of the census.
+`count` is how many processes of the role the census listed, protected ones included; `role=none` counts the processes of no role, the launcher's own among them.
+`largest_tree` is how many processes the role's largest command tree holds, and `root_pid` and `root` name its root as the other lines name a process, by its executable's base name or its `comm`, never by an argument.
+Of two equal trees the line names the one whose root has the lower pid, and a role with no tree writes `largest_tree=0 root_pid=0 root=""`.
+`previous_count` and `previous_largest_tree` are the role's highs in the hour before this census, and `-` at the role's first census of the hour.
+`census unread` comes once when a census cannot list the processes, and not again until a listing reads; `census off` comes once when a census panics, and the launcher then takes no other census and goes on.
+
+These lines are there to size a later bound on processes, a ceiling for each role and one for each command tree, checked from this listing (dispatch://INFRA-9324/artifact/infra-9324-study-md).
+No other line counts a command tree's processes, and the `roles` field of a `processes` line counts a role's processes only at the scans that memory highs start.
+Read them with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: census '`.
+
 **What it does not do.**
 
 - It does not end memory that Oh My Pi holds in its own process, its embedded shell engine's included, but by an issue pod's rule for a grown agent ("What it ends where it would give a rise up", above).
@@ -638,6 +675,12 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
   Either way it ends nothing more until the reading has gone below the mark, or in an issue pod until a step 1% of the limit above the lowest reading since: a process that grows meanwhile by less than a step is not ended, nor at a step an agent that grew by less than the floor, and the kernel can still stop the sandbox before then.
   dispatch://INFRA-7466 accepts that risk for an agent, since ending one for a rise of 1% of the limit would end agents whose memory only moves up and down.
   A reading that keeps crossing the mark has at most one such line a minute, with the stops left out counted in `left_out`, and a crossing at which the processes it may end hold the floor is still acted on at once.
+
+- It does not bound how many processes a role starts.
+  No kernel mechanism bounds one role in a gVisor pod: every role runs as the launcher's uid, the launcher cannot make a cgroup for each role, and `oom_score_adj` does nothing under gVisor (dispatch://INFRA-9324/artifact/infra-9324-study-md).
+  The process census ("The process census", above) counts each role's processes and command trees and ends nothing.
+  On 2026-12-19 a fan-out of lazy git fetches in INFRA-8499's pod took the implementer from 471 processes at 23:13:00Z to 1,686 at 23:18:55Z; the guard ended one process, wrote nothing for about 2.5 minutes, and the kernel ended the `roles` container at 23:21:42Z.
+  The study on dispatch://INFRA-9324 infers that each of the guard's passes over every process's `smaps` took tens of seconds at that count.
 
 - It does not stop a fill faster than its margin.
   Between the mark and the point where the kernel stops the sandbox, measured at 95.5% to 99.4% of the limit in the tester's result at `bebc420b` and as low as 95.4% in an earlier run (above), the guard must take a reading at or above the mark and end the process.
