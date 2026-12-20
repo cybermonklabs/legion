@@ -321,6 +321,69 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 	}
 }
 
+// TestTheGitHubStandCutsACommentsAnswerOnRequest: POST github_drop_url has the next comment the
+// stand makes made and its answer cut, which a check behind the proxy reads as a write whose
+// answer was lost: the comment is in the issue's list, the caller read no answer, and the calls
+// route names the call dropped. The comment after it is answered 201.
+func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
+	t.Parallel()
+	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
+		"--installation-permissions", "acme-org=metadata:read,issues:write")
+	if out.GitHubDropURL != out.RecordsURL+"/answers/github-drop" {
+		t.Fatalf("the report names the drop route %q; want it on the recording server at %s", out.GitHubDropURL, out.RecordsURL)
+	}
+	plain := out.Stands[standGitHub].URL
+	status, body := mintAt(t, plain, 7, `{"repositories":["proofs"],"permissions":{"issues":"write"}}`)
+	var minted struct {
+		Token string `json:"token"`
+	}
+	if status != http.StatusCreated || json.Unmarshal([]byte(body), &minted) != nil || minted.Token == "" {
+		t.Fatalf("the token request answered %d %s; want 201 and a token", status, body)
+	}
+	comment := func(text string) (*http.Response, error) {
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, plain+"/repos/acme-org/proofs/issues/3/comments", strings.NewReader(`{"body":"`+text+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+minted.Token)
+		return http.DefaultClient.Do(request)
+	}
+	drop, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, out.GitHubDropURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := send(t, http.DefaultClient, drop); status != http.StatusNoContent {
+		t.Fatalf("POST %s answered %d %s; want 204", out.GitHubDropURL, status, body)
+	}
+	if answer, err := comment("lost"); err == nil {
+		answer.Body.Close()
+		t.Fatalf("the comment after the drop was answered %d; want its answer cut", answer.StatusCode)
+	}
+	answer, err := comment("answered")
+	if err != nil {
+		t.Fatalf("the comment after the dropped one: %v; want it answered", err)
+	}
+	answer.Body.Close()
+	if answer.StatusCode != http.StatusCreated {
+		t.Fatalf("the comment after the dropped one answered %d; want 201", answer.StatusCode)
+	}
+	if status, list := callGitHub(t, http.DefaultClient, plain, http.MethodGet, "/repos/acme-org/proofs/issues/3/comments", minted.Token); status != http.StatusOK ||
+		!strings.Contains(list, `"lost"`) || !strings.Contains(list, `"answered"`) {
+		t.Errorf("the issue's comments are %d %s; want the dropped comment and the answered one", status, list)
+	}
+	var calls []proxyrulestest.GitHubCall
+	getJSON(t, out.GitHubCallsURL, &calls)
+	dropped := 0
+	for _, call := range calls {
+		if call.Dropped {
+			dropped++
+		}
+	}
+	if dropped != 1 {
+		t.Errorf("the calls route names %d dropped calls in %+v; want 1", dropped, calls)
+	}
+}
+
 // installationsHeld reads the GitHub stand's installations listing as what each owner's
 // installation holds, by owner.
 func installationsHeld(t *testing.T, url string) map[string]map[string]string {
