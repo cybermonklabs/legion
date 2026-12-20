@@ -17,8 +17,8 @@ const (
 	// sessionAnswersWindow is the window an answers read reads when the request names no start:
 	// GET /api/v1/agents/{session_id}/answers with no since, and GET
 	// /api/v2/agents/{session_id}/answers with no from (listSessionAnswersV2). It is the 72 hours
-	// every agent host carries on each model request.
-	sessionAnswersWindow = 72 * time.Hour
+	// every agent host carries on each model request, sessionanswers.Window.
+	sessionAnswersWindow = sessionanswers.Window
 	// sessionAnswersOldest bounds how far back a read's start may reach, /api/v1's since and
 	// /api/v2's from alike (sessionAnswersStart), so one read never walks more than a week of the
 	// events index.

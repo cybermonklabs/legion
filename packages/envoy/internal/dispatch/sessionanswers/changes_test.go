@@ -273,6 +273,41 @@ func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	}
 }
 
+// A person's event the outbox has not settled for longer than Window holds a position's Unsettled
+// at its time, but an after read re-reads late publications from no earlier than Window before
+// its cursor's event: a comment published to the reader before then, which the full read over the
+// oldest window renders (the control), is not named changed.
+func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	stuck := f.comment(fixtureComment{issue: "AN-3", author: bob, body: "Shard 3 is stuck.", at: time.Now().Add(-Window - 8*time.Hour)})
+	f.commentCreated(stuck, roleTopic)
+	f.exec(`update events set published_at = null where type = 'comment.created' and payload->>'id' = $1`, stuck.ID)
+	older := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Shard 2 is back.", at: time.Now().Add(-Window - 4*time.Hour)})
+	f.commentCreated(older, agentTopic(answersReader))
+	// The newest event, so the cursor's event is of now.
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, published_at)
+		values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
+	`)
+	f.send()
+	cursor := f.position(t)
+	if cursor.Unsettled.IsZero() || !cursor.Unsettled.Before(older.CreatedAt) {
+		t.Fatalf("control: the position %+v names no unsettled publication older than the comment of %s", cursor, older.CreatedAt)
+	}
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: older.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the full read over the oldest window lacks the comment published before the window")
+	}
+
+	change := f.changesSince(t, answersReader, cursor)
+	for _, item := range change.Changed {
+		if item.Kind == ref.Kind && item.ID == ref.ID {
+			t.Fatalf("the after read names the comment of %s changed, published %s before its cursor's event, more than Window", older.CreatedAt, time.Since(older.CreatedAt).Round(time.Hour))
+		}
+	}
+}
+
 // A mention delivered after the cursor brings into the reader's list a comment whose own event is
 // below the cursor: its comment.delivery receipt, appended where the delivery is settled, names
 // the comment and the session it reached in its payload, whoever settled it.
@@ -364,6 +399,37 @@ func TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn(t *testing.T
 
 	change := f.changesSince(t, answersReader, cursor)
 	f.requireChanged(t, answersReader, change.Changed, ref)
+}
+
+// A session that renews another session's open approval request hands it back (ask.handed_back)
+// and follows it (asks.PlanFollowAuthor) with no ask.follower_added. The hand-back's payload names
+// the ask, not its thread: a person's reply in the thread, which the reader's list holds by the
+// issue's route and not as an owner's (the control), is replied_on_your_ask once the reader
+// follows the ask, and the after read names it and the ask's answer changed as the full read then
+// renders them.
+func TestAnAfterReadCarriesTheThreadOfAnAskTheSessionRenewed(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	pool := f.askNamed(t, "How large is the pool?")
+	reply := f.comment(fixtureComment{issue: "AN-2", author: alice, body: "Eight is plenty.", ask: pool, at: time.Now().Add(-time.Minute)})
+	f.commentCreated(reply, roleTopic, agentTopic(answersReader), agentTopic(answersAsker))
+	f.send()
+	answer := model.SessionAnswerRef{Kind: model.SessionAnswerKindAnswer, ID: pool.ID}
+	comment := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: reply.ID}
+	if item, ok := f.rendered(t, answersReader)[comment]; !ok || item.Relation == model.SessionAnswerRelationRepliedOnYourAsk {
+		t.Fatalf("control: before the renewal the reader's list holds the reply as %+v (listed %t), want it listed and not as an owner's", item, ok)
+	}
+	cursor := f.position(t)
+	f.event(pool.owner, "ask.handed_back", reader, model.NewAskEventPayload(pool.Ask, model.ReferenceChanges{}, ""), time.Now(),
+		roleTopic, agentTopic(answersAsker))
+	f.follow(pool, answersReader)
+	f.send()
+	if got := f.rendered(t, answersReader)[comment].Relation; got != model.SessionAnswerRelationRepliedOnYourAsk {
+		t.Fatalf("control: after the renewal the full read renders the reply as %q, want %q", got, model.SessionAnswerRelationRepliedOnYourAsk)
+	}
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, answer, comment)
 }
 
 // A cursor round-trips: the cursor a position writes parses back to that position, with and

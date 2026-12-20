@@ -170,28 +170,32 @@ const cursorCheckQuery = `
 // what a session the comment or the answer reached reads. Which items are the session's is the
 // render's to say (renderQuery, reachQuery).
 //
-// The session's own replies, the session $5 their actor, change items their payloads name only
+// The session's own events, the session $5 their actor, change items their payloads name only
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so
 // a message the session writes names its parent's in_reply_to too, read through messages; a
 // comment the session writes in an ask's thread makes the session a follower of the ask
 // (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
-// and a session's reply to a mention brings the mentioned comment into its list (the reply route
-// pins the mention's attempt to the session and marks it sent), which its comment.answered names
-// only as answers. These arms read own, the walked events whose actor is the session.
+// a session that renews another session's approval request hands it back (ask.handed_back) and
+// follows it with no ask.follower_added either, so each of the session's own events of an ask
+// names the ask's thread; and a session's reply to a mention brings the mentioned comment into
+// its list (the reply route pins the mention's attempt to the session and marks it sent), which
+// its comment.answered names only as answers. These arms read own, the walked events whose actor
+// is the session.
 //
 // The destination arm's events at or below the cursor's event whose publication was not settled
-// at the cursor's read, from their created_at $3 (Position.Unsettled; null reads none), whose
-// published_destinations now hold the session's topic $4 (destinationTest): an event the outbox
-// published to the session after that read. They are read through
-// events_person_words_destinations, as the full read reads the session's window, from $3 rather
-// than from the window's start.
+// at the cursor's read, from their created_at $3 (Position.Unsettled, held to Window before the
+// cursor's event at the earliest, readTouched; null reads none), whose published_destinations
+// now hold the session's topic $4 (destinationTest): an event the outbox published to the session
+// after that read. They are read through events_person_words_destinations, as the full read reads
+// the session's window, from $3 rather than from the window's start.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
 	), own as (
 		select type, payload from logged
 		where actor->>'kind' = 'session' and actor->>'id' = $5
-		  and type in ('message.created', 'message.answered', 'comment.created', 'comment.answered')
+		  and (type in ('message.created', 'message.answered', 'comment.created', 'comment.answered')
+		       or (type like 'ask.%' and type not in ('ask.follower_added', 'ask.follower_removed')))
 	), named as (
 		select 'ask' as kind, payload->>'id' as id from logged
 		where type like 'ask.%' and type not in ('ask.follower_added', 'ask.follower_removed')
@@ -224,6 +228,8 @@ var touchedQuery = `
 		where o.type in ('comment.created', 'comment.answered')
 		union all
 		select 'comment', payload->>'answers' from own where type = 'comment.answered'
+		union all
+		select 'thread', payload->>'id' from own where type like 'ask.%'
 		union all
 		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
@@ -373,8 +379,16 @@ func Changes(ctx context.Context, pool *store.Pool, session string, after Positi
 // ids are sparse, about a hundred to an event, but come in dense bursts. Measured on production's
 // event mix, a walk of 250 events cost at most half the cheapest full read of a session's list,
 // whether one event in three named an item, as in a burst of comments, or almost none; 500 events
-// cost about as much as that full read.
+// cost about as much as that full read. Where three events in four name an item, 250 events cost
+// about what the full read of the fixture's list does (18.0 ms against 16.9 ms), so the bound
+// must not be raised.
 const maxAfterEvents = 250
+
+// Window is the window a full read of a session's answers reads when it names no start. An
+// after read re-reads the publications it may have missed (touchedQuery's destination arm) from
+// no further back than Window before its cursor's event: an event the outbox has not settled for
+// longer reads as one the session's default list no longer holds.
+const Window = 72 * time.Hour
 
 // checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
 // events follow it up to upTo (ErrCursorStale).
@@ -407,13 +421,19 @@ func (t touchedItems) empty() bool {
 	return len(t.asks) == 0 && len(t.comments) == 0 && len(t.messages) == 0
 }
 
+// readTouched lists the items touchedQuery names after after, up to upTo. It re-reads late
+// publications from after's Unsettled, but from no earlier than since or than Window before
+// after's event.
 func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
 	var unsettled *time.Time
 	if !after.Unsettled.IsZero() {
-		unsettled = new(after.Unsettled)
-		if unsettled.Before(since) {
-			unsettled = &since
+		from := after.Unsettled
+		for _, floor := range []time.Time{since, after.CreatedAt.Add(-Window)} {
+			if from.Before(floor) {
+				from = floor
+			}
 		}
+		unsettled = &from
 	}
 	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session), session)
 	if err != nil {
