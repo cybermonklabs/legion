@@ -448,9 +448,11 @@ const rollupsRead = "read of the CI rollups"
 func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batch []rollupHead, c *counts, read *rollupRead) (took time.Duration, goOn bool) {
 	query, variables := rollupQuery(batch)
 	clock := r.deadlineClock()
+	waited, waits := githubapp.WithGraphQLWaits(ctx)
 	began := clock.Now()
-	body, status, header, err := r.GitHub.GraphQL(ctx, token, query, variables)
-	took = clock.Now().Sub(began)
+	body, status, header, err := r.GitHub.GraphQL(waited, token, query, variables)
+	// The client's wait for room in the App's shared GraphQL time is no time GitHub took.
+	took = max(clock.Now().Sub(began)-waits(), 0)
 	// A query a limit the shared ledger holds was not sent (githubapp.Client.GraphQL).
 	if limited, ok := githubapp.AsRateLimit(err); !ok || !limited.Held {
 		c.queries++
