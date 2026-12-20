@@ -1,7 +1,7 @@
 # A deployment's model table, in the form the harness configuration (harness.models) or
 # --models-file gives it. The prices are test values, not a provider's prices. gpt-6.1-sol's window
 # is the input limit OpenAI takes for it, as the dev box writes it; claude-opus-5 names no window,
-# so the harness does not know one.
+# so the harness does not know one, and it takes tool changes on Anthropic's own API.
 providers:
   anthropic:
     api: anthropic-messages
@@ -14,6 +14,7 @@ providers:
         price: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}
         vision: true
         image_limit: 20
+        tool_changes: true
   openai-codex:
     api: openai-responses
     base_url: http://127.0.0.1:2

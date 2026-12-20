@@ -49,7 +49,8 @@ func (a *API) UnmarshalYAML(node *yaml.Node) error {
 
 // TableModel is one model of a provider: its price in USD per million tokens, whether it reads
 // images and how many one request may carry, whether its provider compacts its context remotely,
-// and its context window in tokens, 0 where the table does not know it.
+// its context window in tokens, 0 where the table does not know it, and whether it takes tool
+// changes (agentloop.Model.ToolChanges) on the platform its provider serves it from (ModelEntry).
 type TableModel struct {
 	Price struct {
 		Input      float64 `yaml:"input"`
@@ -61,6 +62,7 @@ type TableModel struct {
 	ImageLimit       int  `yaml:"image_limit"`
 	RemoteCompaction bool `yaml:"remote_compaction"`
 	ContextWindow    int  `yaml:"context_window"`
+	ToolChanges      bool `yaml:"tool_changes"`
 }
 
 // ReadModelTable reads the model table at path, refusing a key it does not know, an api
@@ -107,6 +109,7 @@ func (t ModelTable) Deployment() (Deployment, error) {
 			provider.Models[id] = ModelEntry{
 				Price:  agentloop.Price{Input: m.Price.Input, Output: m.Price.Output, CacheWrite: m.Price.CacheWrite, CacheRead: m.Price.CacheRead},
 				Vision: m.Vision, ImageLimit: m.ImageLimit, RemoteCompaction: m.RemoteCompaction, ContextWindow: m.ContextWindow,
+				ToolChanges: m.ToolChanges,
 			}
 		}
 		d.Providers[name] = provider
