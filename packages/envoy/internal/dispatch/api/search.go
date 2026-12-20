@@ -1397,8 +1397,9 @@ func (p searchParameters) countScan() []string {
 // project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
 // of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
 // exact: lossy, it makes the count test the words again on every row of each lossy block.
-// cmd/dispatch/README.md's keyword search section holds the measurement, the choice of 16 MB, why a
-// search of every project keeps the default and the memory it can take.
+// The "Ranking and paging" section of docs/site/src/content/docs/dispatch/server/search.md holds
+// the measurement, the choice of 16 MB, why a search of every project keeps the default and the
+// memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).
@@ -2396,19 +2397,21 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // documents or both, answered by keywords while every meaning slot is held (runSearch);
 // keyword-degraded is that statement because no embedder answered; and the three meaning shapes
 // name meaningStatementFor's three statements.
-// A search at a cut names the same two keyword shapes for the keyword statement at the cut
-// (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
-// meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
-// searchAsOfMeaningScopedQuery. A search of GET /api/v2/search-results that names
-// several projects names its shape followed by searchShapeSeveral, one that names the end of its
-// window by searchShapeUntil, and one of both by both, so each statement only /api/v2 runs names
-// a shape of its own: keyword-several, keyword-until and keyword-several-until for keywordSeveral,
-// keywordUntil and keywordSeveralUntil, the same after keyword-degraded and keyword-busy,
-// meaning-scoped-several for meaningSeveral and meaning-joined-several for meaningSeveralJoined
-// (meaningStatementForSeveral), and meaning-joined-until for meaningJoinedUntil and
-// meaning-joined-several-until for meaningSeveralJoinedUntil, the end being a filter
-// (statementShape); the keyword read a meaning timeout falls back to is named on search_fallback
-// the same way, whether it ran after the meaning statement or beside it
+// A search at a cut names keyword, keyword-degraded and keyword-busy (below) for the keyword
+// statement at the cut (searchAsOfQuery), and keyword for searchAsOfKeywordQuery, which a search at
+// a cut whose kinds are comments, documents or both alone runs with no meaning slot and no
+// embedding call; for meaningStatementAtACut's two statements, which it runs in place of
+// meaningStatementFor's three, it names meaning-as-of for searchAsOfMeaningQuery and
+// meaning-as-of-scoped for searchAsOfMeaningScopedQuery. A search of GET /api/v2/search-results
+// that names several projects names its shape followed by searchShapeSeveral, one that names the
+// end of its window by searchShapeUntil, and one of both by both, so each statement only /api/v2
+// runs names a shape of its own: keyword-several, keyword-until and keyword-several-until for
+// keywordSeveral, keywordUntil and keywordSeveralUntil, the same after keyword-degraded and
+// keyword-busy, meaning-scoped-several for meaningSeveral and meaning-joined-several for
+// meaningSeveralJoined (meaningStatementForSeveral), and meaning-joined-until for
+// meaningJoinedUntil and meaning-joined-several-until for meaningSeveralJoinedUntil, the end being
+// a filter (statementShape); the keyword read a meaning timeout falls back to is named on
+// search_fallback the same way, whether it ran after the meaning statement or beside it
 // (runMeaningSearchWithFallback, runHedgedMeaningSearch). A query of stop words alone, which runs
 // no statement, names searchShapeNone, whatever projects and window it names.
 //

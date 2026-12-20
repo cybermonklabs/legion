@@ -137,6 +137,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"With no heads it instead has case no_head, no commit, and ci_repo as repo if specified. Neither case reads runs at an unmatched commit. " +
 			"States are pass, fail, no_result and unread. success passes. failure, timed_out, action_required, startup_failure, stale and unlisted completed conclusions fail. " +
 			"neutral, skipped, cancelled, not_completed, absent, no_head and not_derived_at give no_result. absent means no exact-name run at the head. " +
+			"A run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText +
+			", or carries no started_at, derives no result and reads as case absent: from then a pull request's run of ci.yaml " +
+			"runs no test job. Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run " +
+			"of the name the head holds. " +
 			"Conclusion classes are shared with Delivery measures for check runs, suites, jobs and workflow runs. " +
 			"Missing App keys, token-mint failures, HTTP errors, rate limits and deadlines give unread with github_unreadable. Missing merge order gives unread with read_failed. " +
 			routeDescriptionNumbers.Sprintf("detail identifies the case in at most %d runes. An HTTP refusal includes GitHub's status and JSON message, never its response body or token. ", ciUnreadDetailRunes) +
