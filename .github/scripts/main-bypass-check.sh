@@ -19,30 +19,32 @@
 # tested main as the push leaves it, every commit under the head included. The queue lands a group
 # by pushing that group's head onto main, so a push that came from the queue has a head the queue
 # tested. The merge train lands a group outside the queue. It builds the group on a branch under
-# force-march/, one merge per pull request, each on the first parent of the next, over the commit
-# it passes as the run's migration-base: main's tip, or the head of the group before it. It tests
-# that head with a workflow_dispatch of ci.yaml, and once the run passes it squash-merges the
-# group's pull requests onto main one by one, a push each, so the landing's commits on main name
-# the trees of the group's merges, in order. The merge bot lands outside the queue as well. It
-# tests a staging ref holding main and every pull request of its batch, then lands them one at a
-# time: it checks that main is the staging's base plus the batch's squash commits so far, posts
-# the check run merge-bot as GitHub App 5341240 on the pull request's head, and squash-merges it
-# with that head pinned, a push each. After the cutover, main's ruleset refuses a merge whose head
-# carries no merge-bot from that App. A native stack lands by one merge-async call: GitHub
-# squash-merges every layer, one commit each in stack order, or none, and refuses the call unless
-# every layer's head carries the App's merge-bot, which the bot posts only once the staging of main
-# and every layer passed. So a push of the bot's has the squash commit of a pull request whose head
-# carries that check as its head, a stack's layers in one push included, where each commit under
-# the top layer's is a layer that carried the check too. As in a train's landing, the commits
-# before a batch's last name trees no run tested alone, and its last names the tree the staging
-# passed. A train or a staging can also land its members by an admin squash-merge each, a push
-# each, outside both of those routes. Each such squash commit's message then ends with two
-# trailers: `Train-Run: <run id>`, the run of ci.yaml that tested the train or the staging, and
-# `Train-Member: #<pull request> <member head sha>`, the member it lands, whose head that run
-# merged and tested with every member under it. As in a train's landing, such a commit names a
-# tree no run tested alone. A push carrying anything no run passed therefore arrives with a head
-# that is the head of no passing merge-group run, ends no passing group's landing, is no landing
-# of the merge bot and is no squash of a member a passing run merged, which is what this reads.
+# force-march/, one merge per pull request, each on the first parent of the next, or one octopus
+# merge of them all, over the commit it passes as the run's migration-base: main's tip, or the
+# head of the group before it. It tests that head with a workflow_dispatch of ci.yaml, and once
+# the run passes it squash-merges the group's pull requests onto main one by one, a push each, so
+# the landing's commits on main name the trees of the group's merges, in order, the last squash
+# of an octopus merge's pull requests naming its tree. The merge bot lands outside the queue as
+# well. It tests a staging ref holding main and every pull request of its batch, then lands them
+# one at a time: it checks that main is the staging's base plus the batch's squash commits so
+# far, posts the check run merge-bot as GitHub App 5341240 on the pull request's head, and
+# squash-merges it with that head pinned, a push each. After the cutover, main's ruleset refuses a
+# merge whose head carries no merge-bot from that App. A native stack lands by one merge-async
+# call: GitHub squash-merges every layer, one commit each in stack order, or none, and refuses the
+# call unless every layer's head carries the App's merge-bot, which the bot posts only once the
+# staging of main and every layer passed. So a push of the bot's has the squash commit of a pull
+# request whose head carries that check as its head, a stack's layers in one push included, where
+# each commit under the top layer's is a layer that carried the check too. As in a train's
+# landing, the commits before a batch's last name trees no run tested alone, and its last names
+# the tree the staging passed. A train or a staging can also land its members by an admin
+# squash-merge each, a push each, outside both of those routes. Each such squash commit's message
+# then ends with two trailers: `Train-Run: <run id>`, the run of ci.yaml that tested the train or
+# the staging, and `Train-Member: #<pull request> <member head sha>`, the member it lands, whose
+# head that run merged and tested with every member under it. As in a train's landing, such a
+# commit names a tree no run tested alone. A push carrying anything no run passed therefore
+# arrives with a head that is the head of no passing merge-group run, ends no passing group's
+# landing, is no landing of the merge bot and is no squash of a member a passing run merged, which
+# is what this reads.
 #
 # When the head counts as tested, any of:
 #   A. both of:
@@ -58,8 +60,12 @@
 #         formal-models-deep false or absent,
 #      8. names a migration-base that its head's first-parent history holds K >= 1 commits
 #         below the head, those K commits being the group's merges,
-#      9. and main's last K commits, the push's head first, name the trees of those K merges in
-#         order, and the commit under them names the migration-base's tree,
+#      9. and main's last N commits, the push's head first, are those K merges' landing: a merge
+#         of two or more pull requests (its parents other than its first that neither main's
+#         history nor the group's own below the migration-base holds) lands as one commit for
+#         each, the last of which names its tree, and any other merge as one commit that names
+#         its tree, in order; N is the sum, and the commit under them names the
+#         migration-base's tree,
 #      10. and this push moved main forward from the commit under them or from one of them below
 #          the push's head.
 #   C. it is the squash commit of a pull request the merge bot landed: a pull request GitHub
@@ -110,7 +116,9 @@
 #     main held before the landing began, and the landing all main gained since. A push that
 #     puts an older tested tree back on main after later commits landed, by a force-push to an
 #     earlier landing's commit or by a commit that restores its tree, is refused, and the run it
-#     gets compares with what it removed.
+#     gets compares with what it removed. The squash commits under an octopus merge's last are
+#     held to no tree: the run never held their trees, as it never tested the trees under a
+#     chain's last merge either, and parts 9 and 10 still bound the landing at both ends.
 # Each part of C is there for a pull request that would otherwise count:
 #   * 11: GitHub associates a commit with pull requests it did not merge at that commit, such as
 #     an open one whose head holds the commit.
@@ -260,10 +268,11 @@
 #   TREE_RUNS_FILE path to a JSON array of the ci.yaml runs whose head names HEAD_TREE, each {"id": …,
 #                 "event": "…", "headBranch": "…", "headSha": "…", "treeId": "…", "conclusion":
 #                 "success|failure|…|null", "ciOk": [{"name": "…", "conclusion": "…"}, …],
-#                 "inputs": {…} or null, "history": [{"sha": "…", "tree": "…"}, …]}; a tree no
-#                 such run names is []. The workflow lists the dispatch runs of ci.yaml that
-#                 concluded success, created in the last three days (a re-run keeps its first
-#                 attempt's date), and keeps those whose head commit's tree_id is HEAD_TREE:
+#                 "inputs": {…} or null, "history": [{"sha": "…", "tree": "…", "parents": ["…",
+#                 …]}, …]}; a tree no such run names is []. The workflow lists the dispatch runs
+#                 of ci.yaml that concluded success, created in the last three days (a re-run
+#                 keeps its first attempt's date), and keeps those whose head commit's tree_id is
+#                 HEAD_TREE:
 #                   gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&status=success&created=>=$since&per_page=100" \
 #                     --jq '.workflow_runs[] | select(.head_commit.tree_id == "<HEAD_TREE>") | {…, checkSuiteId: .check_suite_id}'
 #                 then reads, for each one, the ci-ok check runs of its own check suite, at its head:
@@ -272,7 +281,11 @@
 #                 (`ci-ok (dispatch)` is the name ci-ok takes in a dispatch of any branch but
 #                 main). For a dispatch on a force-march/ branch, it also reads its dispatch
 #                 inputs from the event-fields artifact, null when it cannot be read (ci.yaml
-#                 keeps it 7 days), and its head's history, [] when GitHub no longer serves it.
+#                 keeps it 7 days), and its head's history with each commit's parents, [] when
+#                 GitHub no longer serves it:
+#                   git fetch --filter=tree:0 --depth=100 origin <headSha>
+#                   git log --first-parent -n 100 --format='%H %T %P' <headSha>
+#                 A commit read without its parents lands as one commit under part 9.
 #                 For other runs inputs are null and history is []. The decision holds every run
 #                 to all of B, so a run the reads let through counts only where it meets B.
 #   HEAD_PULLS_FILE path to a JSON array of the pull requests GitHub associates with HEAD_SHA, each
@@ -449,15 +462,38 @@ def checks_said($checks):
       | map(.conclusion // "not finished") | join(", "))"
   end;
 
+# Rule B's landing of a run's group: the number of commits on main that each of the group's $k
+# entries above the migration-base lands as, the head's entry first. An entry that merges two or
+# more pull requests at once, as an octopus merge does, lands one squash commit for each, and the
+# last of them names the entry's tree. A pull request is a parent of the entry, other than its
+# first, that neither main's history, as read from the push's head, nor the group's own history
+# from the migration-base down holds: a parent either holds is work the base holds already, merged
+# into the branch, and lands nothing. Any other entry lands as one commit, as each merge of a
+# train's chain of one merge per pull request does. A parent the base holds that neither history
+# shows reads as a pull request, so the landing counts a commit more than it holds and the run
+# does not count: such a push gets a run, and none is passed over.
+def landed_commits($group; $k; $main):
+  (($main + $group[$k:]) | map({key: .sha, value: true}) | from_entries) as $held
+  | [$group[0:$k][] | [(.parents // [])[1:][] | select($held[.] | not)] | length
+      | if . > 1 then . else 1 end];
+
+# What rule B's reasoning adds to a group of $k merges that land as $n commits, when the two differ.
+def lands_as($k; $n): if $n == $k then "" else " that land as \($n) commit(s)" end;
+
 # Rule B of the header, for one run of TREE_RUNS: why the run does not count — the first part it
 # misses, in the header's order — or null when it meets them all. The decision and the reasoning
 # both read this one definition. $main is HEAD_HISTORY, $before BASE_SHA; K, the number of the
-# group's merges, is the place of the run's migration-base in its head's first-parent history.
+# group's merges, is the place of the run's migration-base in its head's first-parent history, and
+# N, the number of commits they land as, the sum of landed_commits.
 def group_run_miss($tree; $before; $main):
   (.inputs // null) as $in
   | (.history // []) as $group
   | (($in // {})["migration-base"] // "") as $base
   | ([range(0; $group | length) | select($group[.].sha == $base)] | first) as $k
+  | (if ($k // 0) < 1 then [] else landed_commits($group; $k; $main) end) as $lands
+  # The place in main's history of the commit that names each merge's tree.
+  | [foreach $lands[] as $c (0; . + $c; . - $c)] as $at
+  | ($lands | add // 0) as $n
   | [(.ciOk // [])[] | select(.name == "ci-ok (dispatch)")] as $ci_ok
   | if .treeId != $tree then "names tree \(.treeId // "none"), not this one"
     elif .event != "workflow_dispatch" then "is a \(.event // "no") run, not a dispatch"
@@ -476,12 +512,12 @@ def group_run_miss($tree; $before; $main):
     elif $base == "" then "was dispatched with no migration-base, the commit its group was built on"
     elif ($k // 0) < 1 then
       "names migration-base \($base), which its head's first-parent history does not hold below the head"
-    elif ($main | length) <= $k
-      or ($main[0:$k] | map(.tree)) != ($group[0:$k] | map(.tree))
-      or $main[$k].tree != $group[$k].tree then
-      "is a group of \($k) merge(s) over \($base), and main's last \($k) commit(s) and the one under them do not name the trees of those merges and of \($base) in order"
-    elif (any($main[1:($k + 1)][]; .sha == $before) | not) then
-      "is a group of \($k) merge(s) over \($base) whose landing this push did not continue: it moved main from \($before)"
+    elif ($main | length) <= $n
+      or any(range(0; $k); $main[$at[.]].tree != $group[.].tree)
+      or $main[$n].tree != $group[$k].tree then
+      "is a group of \($k) merge(s) over \($base)\(lands_as($k; $n)), and main's last \($n) commit(s) and the one under them do not name the trees of those merges and of \($base) in order"
+    elif (any($main[1:($n + 1)][]; .sha == $before) | not) then
+      "is a group of \($k) merge(s) over \($base)\(lands_as($k; $n)) whose landing this push did not continue: it moved main from \($before)"
     else null
     end;
 
