@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint/gatenames"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // tsGateDeclaration matches a declaration of a refuse… or within… name in a TypeScript file: a
@@ -20,8 +21,8 @@ var tsGateDeclaration = regexp.MustCompile(`(?m)^(?:func (?:\([^)]*\) )?|\s*(?:e
 // package is declared, outside comment lines, in the .ts or .tsx file the census names beside it,
 // from the repository's root. A census entry that names any other file is refused: a check of Go
 // code is declared in Go, where the code-rule analyzer gatenames reads it. Under Bazel the root is
-// the runfiles of the test's target (repositoryRoot), which hold only the files the target
-// declares, so a file the census names is read only where the target declares it.
+// the runfiles of the test's target (testcheckout.RepositoryRoot), which hold only the files the
+// target declares, so a file the census names is read only where the target declares it.
 func TestEveryTSGateNameIsDeclared(t *testing.T) {
 	t.Parallel()
 	// The root is found only for a census that names a file to read.
@@ -32,7 +33,7 @@ func TestEveryTSGateNameIsDeclared(t *testing.T) {
 			continue
 		}
 		if root == "" {
-			root = repositoryRoot(t)
+			root = testcheckout.RepositoryRoot(t)
 		}
 		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
 		if err != nil {

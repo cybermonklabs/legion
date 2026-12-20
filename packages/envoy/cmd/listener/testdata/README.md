@@ -6,12 +6,13 @@ The listener's tests read no package of Dispatch, so the frames, events and requ
 `dispatch-frames.json` holds frames and events as Dispatch's types write them, the JSON keys of `model.Event` and `model.MessageEventPayload`, the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
 `TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once Dispatch writes otherwise.
 `dispatch-kept-copies.json` holds, by the name of each test of `internal/dispatch/outbox/listener_kept_copies_test.go`, the copies Dispatch's outbox kept on a role's kept lane, with each database id, uuid and moment written as a fixed one, and the tests of the same name in `dispatch_kept_role_test.go` and `dispatch_kept_second_mention_test.go` put those copies on a lane.
+Once those tests have run, the outbox's test binary compares the whole file with the rows they kept: a row of a test the run selected that no test kept, one whose test is gone, fails the run, and `-update` drops it.
 Each test compares values, not bytes, so the formatter may lay the files out.
 The commands, from `packages/envoy`, the second with a `DISPATCH_TEST_DATABASE_URL` of a Postgres server, then the formatter from the repository root:
 
 ```sh
 go test -count=1 -run '^TestTheListenersDispatchFramesAreWhatDispatchWrites$' ./internal/dispatch/envoy/ -update
-go test -count=1 -run '^(TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder|TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey|TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey|TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote)$' ./internal/dispatch/outbox/ -update-listener-fixtures
+go test -count=1 -run '^(TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder|TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey|TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey|TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote)$' ./internal/dispatch/outbox/ -update
 bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/listener/testdata/dispatch-frames.json packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json
 ```
 
@@ -19,6 +20,7 @@ bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/lis
 
 These hold the listener's own answers that Dispatch's tests read: the send route's 503 for a send whose publish went out and was never acknowledged, and for one that sent nothing (`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored`), and the registry route's answer to a read of a session whose record the session bucket cannot give (`TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer`).
 Each answer's error is cut to the listener's own prefix, which names what went wrong, and a session's id in it is written as `ses_fixture_target`.
+`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it.
 Each test fails once the listener answers otherwise, and writes its file again with `-update`, from `packages/envoy`, then the formatter from the repository root:
 
 ```sh

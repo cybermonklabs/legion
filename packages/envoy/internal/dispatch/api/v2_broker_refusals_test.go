@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -235,12 +236,12 @@ const cipherRefgenEnv = "CIPHER_REFGEN"
 
 // readBrokerReference reads the refusals and their bodies from the model that generates the
 // broker's HTTP reference. The generator parses the broker's source without running the broker,
-// from the repository's files (repositoryRoot): under Bazel the cipher-refgen the target declares
-// (cipherRefgenEnv) over the files its runfiles hold, and under go test the one go run builds from
-// the checkout.
+// from the repository's files (testcheckout.RepositoryRoot): under Bazel the cipher-refgen the
+// target declares (cipherRefgenEnv) over the files its runfiles hold, and under go test the one go
+// run builds from the checkout.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	root := repositoryRoot(t)
+	root := testcheckout.RepositoryRoot(t)
 	var command *exec.Cmd
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
 		binary := os.Getenv(cipherRefgenEnv)

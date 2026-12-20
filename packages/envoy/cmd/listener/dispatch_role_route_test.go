@@ -20,11 +20,11 @@ import (
 // This file is the listener's half of the check c-dispatch-role-route: Dispatch's sends for a
 // route to a role, as Dispatch's envoy client makes them (dispatchFramesFile), to the real
 // listener behind its real API auth. Dispatch's half, its API's sends through the listener's own
-// binary (listenerservertest), is the test of the same name in internal/dispatch/outbox. Here the
+// binary (listenerservertest), is the test of the same name in internal/dispatch/api. Here the
 // listener behind its API auth takes the role mark from Dispatch's principal alone; the rows that
 // need the listener's own clocks, its auth's other credentials or its wake reports are here, and
-// the reply routes' rows are TestAReplyToARoleRouteAttemptComesFromTheRolesHolder in
-// internal/dispatch/api.
+// the reply routes' rows are TestAReplyToARoleRouteAttemptComesFromTheRolesHolder in the same
+// package.
 
 // roleRouteListener is the cold listener of rig behind apiAuth, as Dispatch reaches it: the shared
 // token, a projected-token verifier over a local issuer admitting Dispatch's account and one other
@@ -195,7 +195,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Fatalf("delete role %s's claim: %v", role, err)
 		}
 		sent := rig.dispatchRequest(t, "a send for a role", holder.id, role)
-		requireNotKept(t, []watchedSend{{status: sent.Code, body: sent.Body.String()}}, role)
+		requireNotKept(t, sent, role)
 		if got := len(storedEnvelopes(t, rig.warm.client, bus.KeptRoleSubject(role))); got != 0 {
 			t.Fatalf("role %s's kept lane holds %d copies after the refused send; want none", role, got)
 		}

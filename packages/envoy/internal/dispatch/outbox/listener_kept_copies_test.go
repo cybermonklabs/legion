@@ -6,14 +6,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -34,121 +38,222 @@ import (
 // dispatch_kept_second_mention_test.go): it puts on a lane the copies this half's outbox kept, as
 // keptCopiesFixture holds them, and has its own drain hand them over.
 
-var updateListenerFixtures = flag.Bool("update-listener-fixtures", false,
+var updateListenerFixtures = flag.Bool("update", false,
 	"rewrite the listener's fixture these tests write, packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json, rather than compare with it")
-
-// keptCopiesWrites holds the parallel tests of this file to one read and rewrite of
-// keptCopiesFixture at a time under -update-listener-fixtures, so none loses another's entry.
-var keptCopiesWrites sync.Mutex
 
 // keptCopiesFixture holds the copies the outbox kept in each test of this file, by the test's name,
 // for the listener's half of that test.
 const keptCopiesFixture = "packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json"
 
-// keptCopies is one test's entry of keptCopiesFixture: the copies the outbox kept, in the order the
-// lane holds them, and the dedupe keys of the mentions they repeat, by name.
+// keptCopiesEntry is one test's entry of keptCopiesFixture: the copies the outbox kept, in the
+// order the lane holds them, and the dedupe keys of the mentions they repeat, by name.
 type keptCopiesEntry struct {
 	Copies []contracts.Envelope `json:"copies"`
 	Keys   map[string]string    `json:"keys,omitempty"`
 }
 
-var (
-	uuidPattern      = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	momentPattern    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	issuedAtPattern  = regexp.MustCompile(`"issued_at":\d+`)
-	eventIDPatterns  = []*regexp.Regexp{regexp.MustCompile(`dispatch-(\d+)`), regexp.MustCompile(`"source_event_id":"(\d+)"`), regexp.MustCompile(`\\"id\\":(\d+)`)}
-	normalizedMoment = "2026-01-01T00:00:00Z"
-)
+// keptCopiesRun is what the tests of this file kept in this run, which TestMain holds
+// keptCopiesFixture to once they have all run (holdKeptCopiesFixture): each test's entry by its
+// name, and the fixture's path, which the tests find from the repository root
+// (testcheckout.RepositoryRoot) and TestMain has no test to find it with.
+var keptCopiesRun struct {
+	sync.Mutex
+	file    string
+	entries map[string]keptCopiesEntry
+}
 
-// holdKeptCopies fails t unless keptCopiesFixture holds entry under t's name, or writes it there
-// under -update-listener-fixtures. The fixture is the same file at every run: the ids the database
-// gives each of eventIDs are written as 1, 2 and on in their order, each uuid as one of its own in
-// the order it first appears, and each moment and each envelope's issued_at as one fixed moment,
-// none of which the listener's drain reads.
+// normalizedMoment is every moment keptCopiesFixture holds.
+var normalizedMoment = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// holdKeptCopies records entry, as keptCopiesFixture holds it (normalizedKeptCopies), as t's
+// test's entry of this run, and fails t unless keptCopiesFixture holds it under t's name. Under
+// -update it compares nothing: TestMain writes the file once every test has run.
 func holdKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry) {
 	t.Helper()
-	data, err := json.Marshal(entry)
-	if err != nil {
-		t.Fatalf("encode the kept copies: %v", err)
-	}
-	text := string(data)
-	numbers := map[string]string{}
-	for i, id := range eventIDs {
-		numbers[strconv.FormatInt(id, 10)] = strconv.Itoa(i + 1)
-	}
-	for _, pattern := range eventIDPatterns {
-		text = pattern.ReplaceAllStringFunc(text, func(match string) string {
-			id := pattern.FindStringSubmatch(match)[1]
-			if n, ok := numbers[id]; ok {
-				return strings.Replace(match, id, n, 1)
-			}
-			return match
-		})
-	}
-	uuids := map[string]string{}
-	text = uuidPattern.ReplaceAllStringFunc(text, func(match string) string {
-		if _, ok := uuids[match]; !ok {
-			uuids[match] = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(uuids)+1)
-		}
-		return uuids[match]
-	})
-	text = momentPattern.ReplaceAllString(text, normalizedMoment)
-	text = issuedAtPattern.ReplaceAllString(text, `"issued_at":0`)
-	var normalized keptCopiesEntry
-	if err := json.Unmarshal([]byte(text), &normalized); err != nil {
-		t.Fatalf("decode the normalized kept copies: %v", err)
-	}
-
-	keptCopiesWrites.Lock()
-	defer keptCopiesWrites.Unlock()
-	file := filepath.Join(listenerFixtureRoot(t), keptCopiesFixture)
-	held := map[string]keptCopiesEntry{}
-	if data, err := os.ReadFile(file); err == nil {
-		if err := json.Unmarshal(data, &held); err != nil {
-			t.Fatalf("decode %s: %v", keptCopiesFixture, err)
-		}
-	} else if !*updateListenerFixtures {
-		t.Fatalf("read %s (-update-listener-fixtures writes it): %v", keptCopiesFixture, err)
-	}
+	normalized := normalizedKeptCopies(t, eventIDs, entry)
 	name := strings.SplitN(t.Name(), "/", 2)[0]
+	file := filepath.Join(testcheckout.RepositoryRoot(t), keptCopiesFixture)
+	keptCopiesRun.Lock()
+	if keptCopiesRun.entries == nil {
+		keptCopiesRun.entries = map[string]keptCopiesEntry{}
+	}
+	keptCopiesRun.file, keptCopiesRun.entries[name] = file, normalized
+	keptCopiesRun.Unlock()
 	if *updateListenerFixtures {
-		held[name] = normalized
-		encoded, err := json.MarshalIndent(held, "", "  ")
-		if err != nil {
-			t.Fatalf("encode %s: %v", keptCopiesFixture, err)
-		}
-		if err := os.WriteFile(file, append(encoded, '\n'), 0o644); err != nil {
-			t.Fatalf("write %s: %v", keptCopiesFixture, err)
-		}
 		return
 	}
+	held, err := readKeptCopies(file)
+	if err != nil {
+		t.Fatalf("read %s (-update writes it): %v", keptCopiesFixture, err)
+	}
 	if want, ok := held[name]; !ok || !reflect.DeepEqual(want, normalized) {
-		t.Fatalf("%s holds %+v under %s, and the outbox kept %+v: write it again with -update-listener-fixtures and run the listener's test of this name",
+		t.Fatalf("%s holds %+v under %s, and the outbox kept %+v: write it again with -update and run the listener's test of this name",
 			keptCopiesFixture, want, name, normalized)
 	}
 }
 
-// listenerFixtureRoot is the directory the repository's files start at: under Bazel the root of the
-// test's runfiles tree (testcheckout.Runfile), which holds the files the target declares; under go
-// test the checkout's root, the directory above the package's that holds .git or .jj.
-func listenerFixtureRoot(t *testing.T) string {
+// normalizedKeptCopies is entry as keptCopiesFixture holds it, the same file at every run, each
+// value read from the field that holds it. The database id of each of eventIDs is written as 1, 2
+// and on in their order: in each copy's event id, source event id, trace id and dedupe key, and in
+// the id of the event its payload carries, which is the outbox's envelope payload (model.Event and
+// quiet). The id of the message or comment that event carries is written as a uuid of its own in
+// the order of the copies, there and in each dedupe key that names it. The event's created_at and
+// its payload's, and each copy's issued_at, are written as one fixed moment. The listener's drain
+// reads none of these.
+func normalizedKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry) keptCopiesEntry {
 	t.Helper()
-	if runfiles := testcheckout.Runfile(""); runfiles != "" {
-		return runfiles
+	numbers := make(map[int64]int64, len(eventIDs))
+	for i, id := range eventIDs {
+		numbers[id] = int64(i + 1)
 	}
-	here := testcheckout.Dir(t)
-	for directory := here; ; {
-		for _, marker := range []string{".git", ".jj"} {
-			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
-				return directory
+	keys, sources := map[string]string{}, map[string]string{}
+	uuids := map[string]string{}
+	var renames []string
+	payloads := make([]string, len(entry.Copies))
+	for i, item := range entry.Copies {
+		var event struct {
+			model.Event
+			Quiet bool `json:"quiet"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(item.Payload))
+		decoder.UseNumber()
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatalf("decode the event the kept copy %s carries: %v", item.EventID, err)
+		}
+		number, ok := numbers[event.ID]
+		if !ok {
+			t.Fatalf("the kept copy %s carries event %d, none of %v", item.EventID, event.ID, eventIDs)
+		}
+		keys[fmt.Sprintf("dispatch-%d", event.ID)] = fmt.Sprintf("dispatch-%d", number)
+		sources[strconv.FormatInt(event.ID, 10)] = strconv.FormatInt(number, 10)
+		event.ID, event.CreatedAt = number, normalizedMoment
+		fields, ok := event.Payload.(map[string]any)
+		if !ok {
+			t.Fatalf("the event the kept copy %s carries has the payload %T, want an object", item.EventID, event.Payload)
+		}
+		if id, ok := fields["id"].(string); ok {
+			if _, seen := uuids[id]; !seen {
+				uuids[id] = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(uuids)+1)
+				renames = append(renames, id, uuids[id])
 			}
+			fields["id"] = uuids[id]
 		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			t.Fatalf("no repository root above %s", here)
+		if _, ok := fields["created_at"].(string); ok {
+			fields["created_at"] = normalizedMoment.Format(time.RFC3339)
 		}
-		directory = parent
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatalf("encode the event the kept copy %s carries: %v", item.EventID, err)
+		}
+		payloads[i] = string(encoded)
 	}
+	named := strings.NewReplacer(renames...)
+	key := func(value string) string {
+		if fixed, ok := keys[value]; ok {
+			return fixed
+		}
+		return named.Replace(value)
+	}
+	namedKeys := func(byName map[string]string) map[string]string {
+		if byName == nil {
+			return nil
+		}
+		fixed := make(map[string]string, len(byName))
+		for name, value := range byName {
+			fixed[name] = key(value)
+		}
+		return fixed
+	}
+	normalized := keptCopiesEntry{Copies: make([]contracts.Envelope, len(entry.Copies)), Keys: namedKeys(entry.Keys)}
+	for i, item := range entry.Copies {
+		item.EventID, item.TraceID, item.DedupeKey = key(item.EventID), key(item.TraceID), key(item.DedupeKey)
+		if fixed, ok := sources[item.SourceEventID]; ok {
+			item.SourceEventID = fixed
+		}
+		item.MentionDedupeKeys = namedKeys(item.MentionDedupeKeys)
+		item.IssuedAt, item.Payload = 0, payloads[i]
+		normalized.Copies[i] = item
+	}
+	return normalized
+}
+
+// readKeptCopies is the file of keptCopiesFixture at file, by test name.
+func readKeptCopies(file string) (map[string]keptCopiesEntry, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var held map[string]keptCopiesEntry
+	return held, json.Unmarshal(data, &held)
+}
+
+// holdKeptCopiesFixture holds keptCopiesFixture whole to what the tests of this file kept in this
+// run (keptCopiesRun), once code, the run's exit code, says every test passed, and answers the
+// exit code to end with. Each test held its own entry (holdKeptCopies); this refuses a row of a
+// test the run selected (selectedByTheRun) that no test kept: its test is gone, and the listener's
+// half would go on reading the row with nothing here to keep it true. Under -update it writes the
+// file as the run kept it, without those rows, and with the rows of the tests the run did not
+// select left as they were. A run that kept nothing, none of these tests selected or each skipped
+// for want of a database, holds nothing.
+func holdKeptCopiesFixture(code int) int {
+	keptCopiesRun.Lock()
+	defer keptCopiesRun.Unlock()
+	if code != 0 || len(keptCopiesRun.entries) == 0 {
+		return code
+	}
+	held, err := readKeptCopies(keptCopiesRun.file)
+	if err != nil && !(*updateListenerFixtures && errors.Is(err, fs.ErrNotExist)) {
+		fmt.Fprintf(os.Stderr, "read %s (-update writes it): %v\n", keptCopiesFixture, err)
+		return 1
+	}
+	var gone []string
+	for name := range held {
+		if _, kept := keptCopiesRun.entries[name]; !kept && selectedByTheRun(name) {
+			gone = append(gone, name)
+		}
+	}
+	slices.Sort(gone)
+	if !*updateListenerFixtures {
+		if len(gone) == 0 {
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "%s holds the rows %q, which no test of this run kept: write it again with -update, and delete the listener's half of each\n",
+			keptCopiesFixture, gone)
+		return 1
+	}
+	written := map[string]keptCopiesEntry{}
+	for name, entry := range held {
+		if !slices.Contains(gone, name) {
+			written[name] = entry
+		}
+	}
+	maps.Copy(written, keptCopiesRun.entries)
+	encoded, err := json.MarshalIndent(written, "", "  ")
+	if err == nil {
+		err = os.WriteFile(keptCopiesRun.file, append(encoded, '\n'), 0o644)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "write %s: %v\n", keptCopiesFixture, err)
+		return 1
+	}
+	return 0
+}
+
+// selectedByTheRun is whether this run's -test.run and -test.skip select the top-level test
+// named name, each matched whole against the name, as cmd/dispatch's early builds match them
+// (selectedTopLevel).
+func selectedByTheRun(name string) bool {
+	if run := flag.Lookup("test.run").Value.String(); run != "" {
+		if matched, err := regexp.MatchString(run, name); err != nil || !matched {
+			return false
+		}
+	}
+	if skip := flag.Lookup("test.skip").Value.String(); skip != "" {
+		if matched, err := regexp.MatchString(skip, name); err != nil || matched {
+			return false
+		}
+	}
+	return true
 }
 
 // runOutboxOn runs the outbox on deps until the test ends, as cmd/dispatch runs it, woken by the
@@ -404,7 +509,7 @@ func failedRoleComment(t *testing.T, database *store.Store, broker *events.Broke
 // next may be either of them: the kept copy carries the lowest session's failed mention
 // (roleFallbackKey, role.go). The listener's half of this test has the second mentioned session
 // claim the role, and its drain forward that copy under that session's own mention's key, which
-// this half names beside the copy.
+// this half names beside the copy. The outbox itself sends the second mentioned session no copy.
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -427,23 +532,16 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	if kept.DedupeKey != firstKey {
 		t.Fatalf("the kept copy carries %q, want the first mentioned session's failed mention's key %q", kept.DedupeKey, firstKey)
 	}
-	// What the outbox itself sends the second mentioned session is that session's own mention's
-	// copy, under its own key and never the first session's: with the listener's forward under the
-	// same key (the listener's half), its host is shown the comment once.
-	ctx := testwait.Context(t)
-	for seq := uint64(1); ; {
-		stored, err := rig.client.NextStoredMessage(ctx, contracts.LegacyAgentSubject(second), seq)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("read %s's agent subject from %d: %v", second, seq, err)
-		}
-		var item contracts.Envelope
-		if err := json.Unmarshal(stored.Data, &item); err != nil || item.DedupeKey != secondKey {
-			t.Fatalf("the outbox sent %s a copy %s, want its own mention's key %q alone (not %q): %v", second, stored.Data, secondKey, firstKey, err)
-		}
-		seq = stored.Sequence + 1
+	// A session the comment only mentions is no destination of the outbox's: the outbox sends a
+	// session the event's copy only as the issue's route or claimant, an author of the thread or
+	// document the comment is on, or a follower of its ask (selectEventDestinations, publisher.go),
+	// and the second mentioned session is none of them. So its host is handed the comment by the
+	// listener's drain forward of the kept copy alone (the listener's half), beside the mention's
+	// own send. The outbox marks the event published once every copy it sends is stored, so the
+	// stream holds any such copy by now.
+	if stored, err := rig.client.NextStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(second), 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("%s's agent subject holds %s (%v), want nothing: the outbox sends a session the comment only mentions no copy, so its host is handed the comment by the drain's forward under %q alone",
+			second, stored.Data, err, secondKey)
 	}
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}, Keys: map[string]string{"first": firstKey, "second": secondKey}})
 }

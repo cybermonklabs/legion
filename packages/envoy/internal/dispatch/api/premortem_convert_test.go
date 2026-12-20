@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // premortemCapturePath is the capture of the graph pre-mortem of cybermonklabs/legion#3142, copied
@@ -37,7 +38,7 @@ type premortemCapture struct {
 
 func readPremortemCapture(t *testing.T) premortemCapture {
 	t.Helper()
-	raw := readRepositoryFile(t, repositoryRoot(t), premortemCapturePath)
+	raw := readRepositoryFile(t, testcheckout.RepositoryRoot(t), premortemCapturePath)
 	var capture premortemCapture
 	if err := json.Unmarshal([]byte(raw), &capture); err != nil {
 		t.Fatalf("decode the capture: %v", err)

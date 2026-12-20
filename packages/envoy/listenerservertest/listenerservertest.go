@@ -12,6 +12,7 @@ package listenerservertest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,10 +50,10 @@ const (
 	DispatchPrincipal = "system:serviceaccount:dispatch:example-dispatch"
 	// SharedToken is the listener's shared bearer (ENVOY_API_TOKEN).
 	SharedToken = "listener-shared-token"
-	// Audience is the audience the listener verifies a projected token for (ENVOY_OIDC_AUDIENCE).
-	Audience = "envoy"
-	// MachineID is the machine the listener runs on (ENVOY_MACHINE_ID).
-	MachineID = "test-machine"
+	// audience is the audience the listener verifies a projected token for (ENVOY_OIDC_AUDIENCE).
+	audience = "envoy"
+	// machineID is the machine the listener runs on (ENVOY_MACHINE_ID).
+	machineID = "test-machine"
 	// command is the name a test target's ENVOY_TEST_BINARIES gives the listener's build.
 	command = "envoy-listener"
 )
@@ -118,11 +119,11 @@ func Start(t *testing.T, options ...Option) *Server {
 	cmd.Env = []string{
 		"PORT=" + strconv.Itoa(held.Port),
 		"ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=" + MachineID,
+		"ENVOY_MACHINE_ID=" + machineID,
 		"NATS_URLS=" + natsURL,
 		"ENVOY_API_TOKEN=" + SharedToken,
 		"ENVOY_OIDC_ISSUER=" + issuer.URL(),
-		"ENVOY_OIDC_AUDIENCE=" + Audience,
+		"ENVOY_OIDC_AUDIENCE=" + audience,
 		"ENVOY_OIDC_ACCOUNTS=" + DispatchPrincipal,
 		"ENVOY_DISPATCH_PRINCIPAL=" + DispatchPrincipal,
 	}
@@ -165,20 +166,15 @@ func (s *Server) awaitHealthy(t *testing.T) {
 			t.Fatalf("the listener exited before it was healthy:\n%s", s.process.Output.String())
 		default:
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/healthz", nil)
-		if err != nil {
-			t.Fatalf("build the /healthz request: %v", err)
-		}
-		response, err := s.http.Do(request)
+		status, answer, err := s.call(ctx, http.MethodGet, "/healthz", nil)
 		if err != nil {
 			return err.Error(), false
 		}
-		defer response.Body.Close()
 		var health struct {
 			Status string `json:"status"`
 		}
-		_ = json.NewDecoder(response.Body).Decode(&health)
-		return fmt.Sprintf("status %d %q; output:\n%s", response.StatusCode, health.Status, s.process.Output.String()), health.Status == "healthy"
+		_ = json.Unmarshal(answer, &health)
+		return fmt.Sprintf("status %d %q; output:\n%s", status, health.Status, s.process.Output.String()), health.Status == "healthy"
 	})
 }
 
@@ -193,14 +189,14 @@ func (s *Server) NATSURL() string { return s.natsURL }
 // an hour.
 func (s *Server) Token(t testing.TB, subject string) string {
 	t.Helper()
-	return s.issuer.Mint(t, s.key, s.issuer.Claims(subject, Audience))
+	return s.issuer.Mint(t, s.key, s.issuer.Claims(subject, audience))
 }
 
 // TokenUntil is Token expiring at exp, as a projected token the kubelet rewrote later is: two
 // tokens minted for one subject in one second differ only by their exp.
 func (s *Server) TokenUntil(t testing.TB, subject string, exp time.Time) string {
 	t.Helper()
-	claims := s.issuer.Claims(subject, Audience)
+	claims := s.issuer.Claims(subject, audience)
 	claims["exp"] = exp.Unix()
 	return s.issuer.Mint(t, s.key, claims)
 }
@@ -217,34 +213,34 @@ func (s *Server) AccountTokenFile(t testing.TB) string {
 	return path
 }
 
-// call makes one request of the listener on its shared token, with body as JSON when it is not
-// nil, and answers its status and body.
-func (s *Server) call(t testing.TB, method, path string, body any) (int, []byte) {
-	t.Helper()
+// call makes one request of the listener on its shared token under ctx, with body as JSON when it
+// is not nil, and answers its status and body. It fails no test, so a row can run it on the
+// goroutine of a request it holds (ClaimFor).
+func (s *Server) call(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			t.Fatalf("encode the %s %s body: %v", method, path, err)
+			return 0, nil, fmt.Errorf("encode the %s %s body: %w", method, path, err)
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), method, s.URL+path, reader)
+	request, err := http.NewRequestWithContext(ctx, method, s.URL+path, reader)
 	if err != nil {
-		t.Fatalf("build %s %s: %v", method, path, err)
+		return 0, nil, fmt.Errorf("build %s %s: %w", method, path, err)
 	}
 	request.Header.Set("Authorization", "Bearer "+SharedToken)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := s.http.Do(request)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		return 0, nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		t.Fatalf("read the answer to %s %s: %v", method, path, err)
+		return 0, nil, fmt.Errorf("read the answer to %s %s: %w", method, path, err)
 	}
-	return response.StatusCode, answer
+	return response.StatusCode, answer, nil
 }
 
 // Register registers sessionID, titled title and advertising capabilities, through the listener's
@@ -254,11 +250,14 @@ func (s *Server) call(t testing.TB, method, path string, body any) (int, []byte)
 func (s *Server) Register(t *testing.T, sessionID, title string, capabilities ...string) *Session {
 	t.Helper()
 	session := s.standIn(t, sessionID)
-	status, answer := s.call(t, http.MethodPost, "/v1/interests/subscribe", map[string]any{
+	status, answer, err := s.call(testwait.Context(t), http.MethodPost, "/v1/interests/subscribe", map[string]any{
 		"session_id": sessionID, "self_subscribed": true, "topics": []string{}, "title": title,
 		"dir": "/test/" + sessionID, "capabilities": capabilities,
 		"delivery": map[string]any{"consumer": true, "epoch": "listenerservertest-" + id.New()},
 	})
+	if err != nil {
+		t.Fatalf("register %s on consumer delivery: %v", sessionID, err)
+	}
 	if status != http.StatusOK || !strings.Contains(string(answer), `"mode":"consumer"`) {
 		t.Fatalf("register %s on consumer delivery: status %d %s", sessionID, status, answer)
 	}
@@ -277,24 +276,12 @@ func (s *Server) Claim(t testing.TB, sessionID, role string) {
 // ClaimFor is Claim answering what went wrong rather than failing a test: a row runs it on the
 // goroutine of a request it holds.
 func (s *Server) ClaimFor(sessionID, role string) error {
-	body, err := json.Marshal(map[string]any{"session_id": sessionID, "role": role})
-	if err != nil {
-		return fmt.Errorf("encode %s's claim of %s: %w", sessionID, role, err)
-	}
-	request, err := http.NewRequest(http.MethodPost, s.URL+"/v1/roles/set", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build %s's claim of %s: %w", sessionID, role, err)
-	}
-	request.Header.Set("Authorization", "Bearer "+SharedToken)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := s.http.Do(request)
+	status, answer, err := s.call(context.Background(), http.MethodPost, "/v1/roles/set", map[string]any{"session_id": sessionID, "role": role})
 	if err != nil {
 		return fmt.Errorf("%s claims %s: %w", sessionID, role, err)
 	}
-	defer response.Body.Close()
-	answer, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s claims %s: status %d %s", sessionID, role, response.StatusCode, answer)
+	if status != http.StatusOK {
+		return fmt.Errorf("%s claims %s: status %d %s", sessionID, role, status, answer)
 	}
 	return nil
 }
@@ -408,8 +395,12 @@ func (s *Server) StoreSession(t testing.TB, sessionID, title string) {
 	if _, err := s.client.JS().Publish("$KV."+bus.SessionBucket+"."+sessionID, entry, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store the %d-byte session %.16s by a direct bucket write: %v", len(sessionID), sessionID, err)
 	}
+	ctx := testwait.Context(t)
 	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s", len(sessionID), sessionID), func() (string, bool) {
-		status, answer := s.call(t, http.MethodGet, "/v1/sessions", nil)
+		status, answer, err := s.call(ctx, http.MethodGet, "/v1/sessions", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var rows []listenerwire.SessionInfo
 		if status != http.StatusOK || json.Unmarshal(answer, &rows) != nil {
 			return fmt.Sprintf("status %d %.300s", status, answer), false

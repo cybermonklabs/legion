@@ -1,4 +1,4 @@
-package outbox
+package api
 
 import (
 	"bytes"
@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,9 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // This file is Dispatch's half of the checks that span Dispatch and the listener: Dispatch's API
@@ -54,28 +55,18 @@ const (
 	// rigDeliveryMode is the targeted delivery mode every mention and broadcast here asks for, and
 	// one every session here advertises: resolution, not capability, is under test.
 	rigDeliveryMode = "steer"
-	// dispatchLookupBound is Dispatch's bound on one listener lookup of a comment's mention
-	// (mentionLookupTimeout in internal/dispatch/api, unexported there), timed on Dispatch's clock.
-	dispatchLookupBound = 250 * time.Millisecond
-	// retryPause is the pause before Dispatch's first take-over retry of a send
-	// (takeoverFirstBackoff in internal/dispatch/api, unexported there); each later pause doubles
-	// the one before, up to retryPauseMax (takeoverPauses).
-	retryPause = 250 * time.Millisecond
-	// retryPauseMax is the longest of Dispatch's take-over pauses (takeoverMaxBackoff in
-	// internal/dispatch/api, unexported there).
-	retryPauseMax = 2 * time.Second
 )
 
 // rigCapabilities are the delivery modes every session here advertises.
 var rigCapabilities = []string{"aside", "btw", "steer"}
 
-// takeoverPauses is Dispatch's take-over backoff (takeoverRetry), the pause before each retry of a
-// send in turn: retryPause, and each later one twice the one before until the pauses reach
-// retryPauseMax, which every later pause repeats.
+// takeoverPauses is Dispatch's take-over backoff (takeoverBackoff), the pause before each retry of
+// a send in turn: takeoverFirstBackoff, and each later one twice the one before until the pauses
+// reach takeoverMaxBackoff, which every later pause repeats.
 func takeoverPauses() []time.Duration {
-	pauses := []time.Duration{retryPause}
-	for pause := retryPause; pause < retryPauseMax; {
-		pause = min(2*pause, retryPauseMax)
+	pauses := []time.Duration{takeoverFirstBackoff}
+	for pause := takeoverFirstBackoff; pause < takeoverMaxBackoff; {
+		pause = min(2*pause, takeoverMaxBackoff)
 		pauses = append(pauses, pause)
 	}
 	return pauses
@@ -83,11 +74,11 @@ func takeoverPauses() []time.Duration {
 
 // rigClockSteps are the spans past its present that a rig's fake clock is moved by
 // (dispatchSendRig.step), each the bound or the pause one wait of Dispatch's arms on it: its bound
-// on one lookup of a comment's mention (dispatchLookupBound), and its pauses between the tries of
+// on one lookup of a comment's mention (mentionLookupTimeout), and its pauses between the tries of
 // a send through a listener take-over (takeoverPauses). A listener call's window
 // (contracts.ListenerCallTimeout, 5 s) is none of them, so no move ends a call Dispatch has in
 // flight: the listener's own answer ends each.
-var rigClockSteps = append([]time.Duration{dispatchLookupBound}, takeoverPauses()...)
+var rigClockSteps = append([]time.Duration{mentionLookupTimeout}, takeoverPauses()...)
 
 // sendWatch stands in front of the listener and records the answer of every POST
 // /v1/messages/send and the credential it carried, and runs, once, the step a row sets to happen
@@ -111,7 +102,7 @@ func (s *sendWatch) wrap(t *testing.T, next string) http.Handler {
 		t.Fatalf("parse the listener's URL %s: %v", next, err)
 	}
 	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
+	testcleanup.Add(t, transport.CloseIdleConnections)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = transport
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +152,7 @@ type dispatchSendRig struct {
 	url      string
 	database *store.Store
 	// dispatch is the real Dispatch API calling the listener on its own identity, and resume one
-	// pass of its delivery sweep (api.Background.ResumeDeliveries), which the maintenance loop runs
+	// pass of its delivery sweep (Background.ResumeDeliveries), which the maintenance loop runs
 	// once a minute in cmd/dispatch.
 	dispatch http.Handler
 	resume   func(context.Context) error
@@ -173,15 +164,15 @@ type dispatchSendRig struct {
 // newDispatchSendRig starts the listener's binary behind a sendWatch, migrates a database, and
 // builds Dispatch's API over them on its own identity, its bounds on clk (nil for the real clock),
 // and configure's changes where it is set.
-func newDispatchSendRig(t *testing.T, clk *clocktest.Fake, configure func(*api.DepsInput)) *dispatchSendRig {
+func newDispatchSendRig(t *testing.T, clk *clocktest.Fake, configure func(*DepsInput)) *dispatchSendRig {
 	t.Helper()
 	server := listenerservertest.Start(t)
 	sends := &sendWatch{}
 	front := httptest.NewServer(sends.wrap(t, server.URL))
-	t.Cleanup(front.Close)
+	testcleanup.Add(t, front.Close)
 	rig := &dispatchSendRig{server: server, sends: sends, url: front.URL, database: migratedDispatchDatabase(t), clock: clk}
 	tokenFile := server.AccountTokenFile(t)
-	rig.dispatch, rig.resume = rig.dispatchMux(t, clk, func(input *api.DepsInput) {
+	rig.dispatch, rig.resume = rig.dispatchMux(t, clk, func(input *DepsInput) {
 		input.EnvoyAccountTokenFile = tokenFile
 		if configure != nil {
 			configure(input)
@@ -203,11 +194,12 @@ func migratedDispatchDatabase(t *testing.T) *store.Store {
 }
 
 // dispatchMux is the real Dispatch API over the rig's database, built as cmd/dispatch builds it,
-// calling the listener behind the rig's sendWatch with the credential configure gives it, and
-// queueing a person's targeted message for a session no store of the listener's holds through a
-// NATS client of its own on the listener's NATS, its bounds and pauses on clk (the real clock
-// where it is nil). It returns one pass of the API's delivery sweep beside it.
-func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, configure func(*api.DepsInput)) (http.Handler, func(context.Context) error) {
+// calling the listener at the rig's url with the credential configure gives it, its bounds and
+// pauses on clk (the real clock where it is nil). Where the rig runs the listener's binary, it
+// queues a person's targeted message for a session no store of the listener's holds through a
+// NATS client of its own on the listener's NATS; a rig with no listener process queues through no
+// NATS. It returns one pass of the API's delivery sweep beside it.
+func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, configure func(*DepsInput)) (http.Handler, func(context.Context) error) {
 	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
 	if err != nil {
@@ -220,28 +212,31 @@ func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, confi
 	// settlement, and a service nobody ended would still be warming that document after the
 	// database pool had closed.
 	documents := docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
-	input := api.DepsInput{
+	input := DepsInput{
 		Store: rig.database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
-		EnvoyURL: rig.url, Docs: documents, Events: broker, AgentPublisher: bustest.Client(t, rig.server.NATSURL()),
+		EnvoyURL: rig.url, Docs: documents, Events: broker,
+	}
+	if rig.server != nil {
+		input.AgentPublisher = bustest.Client(t, rig.server.NATSURL())
 	}
 	if clk != nil {
 		input.Clock = clk
 	}
 	configure(&input)
-	deps, err := api.NewDeps(input)
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new Dispatch API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
 	// The wait returns once the server's lifetime, t.Context(), is cancelled, which it is just
 	// before the cleanups run, and it must finish before the database pool closes.
-	background := api.Register(mux, t.Context(), deps)
-	t.Cleanup(background.Wait)
+	background := Register(mux, t.Context(), deps)
+	testcleanup.Add(t, background.Wait)
 	return mux, background.ResumeDeliveries
 }
 
@@ -275,8 +270,8 @@ func serveOnItsOwn(handler http.Handler, request *http.Request) <-chan *httptest
 	return answered
 }
 
-// dispatchRequest is one Dispatch request carrying body as JSON, none when body is nil, and header.
-func dispatchRequest(t *testing.T, method, target string, body any, header, value string) *http.Request {
+// rigRequest is one Dispatch request carrying body as JSON, none when body is nil, and header.
+func rigRequest(t *testing.T, method, target string, body any, header, value string) *http.Request {
 	t.Helper()
 	var data []byte
 	if body != nil {
@@ -295,7 +290,7 @@ func dispatchRequest(t *testing.T, method, target string, body any, header, valu
 func (rig *dispatchSendRig) request(t *testing.T, method, target string, body any, header, value string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	rig.dispatch.ServeHTTP(recorder, dispatchRequest(t, method, target, body, header, value))
+	rig.dispatch.ServeHTTP(recorder, rigRequest(t, method, target, body, header, value))
 	return recorder
 }
 
@@ -314,7 +309,7 @@ func (rig *dispatchSendRig) asHumanMovingClock(t *testing.T, method, target stri
 	if rig.clock == nil {
 		return rig.asHuman(t, method, target, body)
 	}
-	answered := serveOnItsOwn(rig.dispatch, dispatchRequest(t, method, target, body, identity.UserHeader, rigHuman).WithContext(t.Context()))
+	answered := serveOnItsOwn(rig.dispatch, rigRequest(t, method, target, body, identity.UserHeader, rigHuman).WithContext(t.Context()))
 	var recorder *httptest.ResponseRecorder
 	testwait.Until(t, fmt.Sprintf("Dispatch's answer to %s %s, the rig's clock moved past each bound and pause it waits out", method, target),
 		func() (string, bool) {
@@ -532,7 +527,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 		RetryAfter string          `json:"retry_after"`
 		Body       json.RawMessage `json:"body"`
 	}
-	data, err := os.ReadFile(filepath.Join(listenerFixtureRoot(t), stalledReadAnswer))
+	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), stalledReadAnswer))
 	if err == nil {
 		err = json.Unmarshal(data, &answer)
 	}
@@ -551,14 +546,14 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 		w.WriteHeader(answer.Status)
 		_, _ = w.Write(answer.Body)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	fake := clocktest.New(time.Now())
 	rig := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t), clock: fake}
 	tokenFile := filepath.Join(t.TempDir(), "dispatch-account-token")
 	if err := os.WriteFile(tokenFile, []byte("dispatch-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's account token: %v", err)
 	}
-	rig.dispatch, rig.resume = rig.dispatchMuxWithout(t, fake, tokenFile)
+	rig.dispatch, rig.resume = rig.dispatchMux(t, fake, func(input *DepsInput) { input.EnvoyAccountTokenFile = tokenFile })
 	key := rig.issueKey(t, "A mention while the bucket cannot be read")
 
 	response := rig.asHumanMovingClock(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
@@ -588,36 +583,6 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if strings.HasPrefix(*attempt.Error, contracts.NoLiveSession+" ") {
 		t.Fatalf("the mention recorded %q, which Dispatch and the dashboard read as a session that has ended", *attempt.Error)
 	}
-}
-
-// dispatchMuxWithout is dispatchMux for a rig with no listener process: Dispatch presents the
-// account token in tokenFile and queues through no NATS.
-func (rig *dispatchSendRig) dispatchMuxWithout(t *testing.T, clk *clocktest.Fake, tokenFile string) (http.Handler, func(context.Context) error) {
-	t.Helper()
-	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
-	if err != nil {
-		t.Fatalf("parse the shared agent token: %v", err)
-	}
-	people := peoplestore.NewPgPeopleStore(rig.database.Pool, auth.SingleSigningKey("signing-key"), nil)
-	broker := events.NewBroker()
-	caller := identity.HeaderIdentity{People: people}
-	documents := docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	})
-	deps, err := api.NewDeps(api.DepsInput{
-		Store: rig.database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
-		EnvoyURL: rig.url, Docs: documents, Events: broker, Clock: clk, EnvoyAccountTokenFile: tokenFile,
-	})
-	if err != nil {
-		t.Fatalf("new Dispatch API dependencies: %v", err)
-	}
-	mux := http.NewServeMux()
-	background := api.Register(mux, t.Context(), deps)
-	t.Cleanup(background.Wait)
-	return mux, background.ResumeDeliveries
 }
 
 // An issue's claim is the one thing that says two sessions never work the same issue. Dispatch
@@ -724,7 +689,7 @@ type rigMessage struct {
 // roleMessageRequest is the person's send of body to role, as a message on issue key.
 func roleMessageRequest(t *testing.T, key, role, body string) *http.Request {
 	t.Helper()
-	return dispatchRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
+	return rigRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
 		map[string]any{"body": body, "target": "role:" + role, "delivery": rigDeliveryMode}, identity.UserHeader, rigHuman)
 }
 
@@ -881,8 +846,9 @@ func rotateAccountToken(t *testing.T, path, token string) {
 // (1), (2), (5) and (6) and more, (7) to (10), each Dispatch's sends through the listener's own
 // binary; the listener's half of this test holds the rows that need the listener's own hand ((2)'s
 // relay pause, (5)'s other credentials and the verifier's clock, (8)'s wake report and (9)), and
-// (3) and (4) are the reply routes' alone, in internal/dispatch/api. Dispatch on its Google
-// identity is TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers.
+// (3) and (4) are the reply routes' alone (TestAReplyToARoleRouteAttemptComesFromTheRolesHolder).
+// Dispatch on its Google identity is
+// TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers.
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
 	// The rows sharing this rig run one after another: its sendWatch runs the step a row sets on
@@ -961,7 +927,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		firstToken := rig.server.Token(t, listenerservertest.DispatchPrincipal)
 		tokenFile := filepath.Join(t.TempDir(), "dispatch-account-token")
 		rotateAccountToken(t, tokenFile, firstToken)
-		refreshing, _ := rig.dispatchMux(t, nil, func(input *api.DepsInput) { input.EnvoyAccountTokenFile = tokenFile })
+		refreshing, _ := rig.dispatchMux(t, nil, func(input *DepsInput) { input.EnvoyAccountTokenFile = tokenFile })
 		before := len(rig.sends.answered())
 		first := dispatchRoleMessage(t, refreshing, key, role, "Principal message before the rotation")
 		if got := first.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
@@ -1028,7 +994,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		const role = "route-no-identity"
 		holder := rig.register(t, "ses_route_no_identity", "Holder")
 		rig.server.Claim(t, holder.ID, role)
-		shared, _ := rig.dispatchMux(t, nil, func(input *api.DepsInput) { input.EnvoyToken = listenerservertest.SharedToken })
+		shared, _ := rig.dispatchMux(t, nil, func(input *DepsInput) { input.EnvoyToken = listenerservertest.SharedToken })
 		before := len(rig.sends.answered())
 		refused := dispatchRoleMessage(t, shared, key, role, "No-identity message")
 		got := refused.Deliveries[0]
@@ -1126,7 +1092,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		// The rows after this one run the delivery sweep, which would send this pending attempt
 		// again once it is a minute old; it is settled here so each of their sweeps sends only the
 		// attempt the row is about.
-		t.Cleanup(func() { settleForTest(t, message) })
+		testcleanup.Add(t, func() { settleForTest(t, message) })
 	})
 
 	t.Run("(8a) R's claim is gone before Dispatch's send arrives and B takes R inside the hour: B receives the message once and the attempt is sent", func(t *testing.T) {
@@ -1246,7 +1212,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		rig.server.Claim(t, holder.ID, role)
 		path := filepath.Join(t.TempDir(), "dispatch-account-token")
 		retries := clocktest.New(time.Now())
-		late, _ := rig.dispatchMux(t, retries, func(input *api.DepsInput) { input.EnvoyAccountTokenFile = path })
+		late, _ := rig.dispatchMux(t, retries, func(input *DepsInput) { input.EnvoyAccountTokenFile = path })
 		token := rig.server.Token(t, listenerservertest.DispatchPrincipal)
 		// The kubelet's first write of the projected token, once the send's first try found the
 		// file empty and Dispatch paused before trying again: the file is written whole and
@@ -1303,7 +1269,7 @@ func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataSer
 	defer metadata.Close()
 	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
 	retries := clocktest.New(time.Now())
-	google, _ := rig.dispatchMux(t, retries, func(input *api.DepsInput) {
+	google, _ := rig.dispatchMux(t, retries, func(input *DepsInput) {
 		input.EnvoyAccountTokenFile = ""
 		input.EnvoyGoogleAudience = "envoy-listener"
 	})

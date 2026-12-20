@@ -486,7 +486,7 @@ func holdListenerFixture(t *testing.T, path string, want any) {
 	if err != nil {
 		t.Fatalf("encode %s: %v", path, err)
 	}
-	file := filepath.Join(repositoryRoot(t), path)
+	file := filepath.Join(testcheckout.RepositoryRoot(t), path)
 	if *updateListenerFixtures {
 		if err := os.WriteFile(file, append(encoded, '\n'), 0o644); err != nil {
 			t.Fatalf("write %s: %v", path, err)
@@ -507,29 +507,5 @@ func holdListenerFixture(t *testing.T, path string, want any) {
 	if !reflect.DeepEqual(got, written) {
 		t.Fatalf("%s is not what Dispatch's types write; write it again with -update and format it as cmd/listener/testdata/README.md says.\nDispatch writes:\n%s",
 			path, encoded)
-	}
-}
-
-// repositoryRoot is the directory the repository's files start at. Under Bazel it is the root of
-// the test's runfiles tree (testcheckout.Runfile), which holds the files the target declares and
-// no other; under go test it is the checkout's root, found by climbing out of the package's
-// directory to the directory that holds .git or .jj.
-func repositoryRoot(t *testing.T) string {
-	t.Helper()
-	if runfiles := testcheckout.Runfile(""); runfiles != "" {
-		return runfiles
-	}
-	here := testcheckout.Dir(t)
-	for directory := here; ; {
-		for _, marker := range []string{".git", ".jj"} {
-			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
-				return directory
-			}
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			t.Fatalf("no repository root above %s", here)
-		}
-		directory = parent
 	}
 }

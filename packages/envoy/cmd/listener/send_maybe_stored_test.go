@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,9 @@ import (
 // sendMaybeStoredAnswers holds the listener's answers to the sends of
 // TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored, by its row's name: the test of that
 // name in internal/dispatch/envoy has Dispatch's client read each, so the client is held to the
-// wire this listener writes. -update writes it (testdata/README.md).
+// wire this listener writes. The test compares the whole file with the rows it answered, so a row
+// whose subtest is gone fails it rather than staying for Dispatch's test to read. -update writes
+// it (testdata/README.md).
 const sendMaybeStoredAnswers = "testdata/send-maybe-stored-answers.json"
 
 // sentAnswer is one answer of the send route as sendMaybeStoredAnswers holds it: its status, its
@@ -70,19 +73,20 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	var answersMu sync.Mutex
 	answers := map[string]sentAnswer{}
 	t.Cleanup(func() {
-		if *update && !t.Failed() {
+		if t.Failed() {
+			return
+		}
+		if *update {
 			writeSentAnswers(t, answers)
+			return
 		}
+		requireSentAnswers(t, answers)
 	})
-	// hold records answer as row's, and fails t unless sendMaybeStoredAnswers holds it there.
-	hold := func(t *testing.T, row string, answer sentAnswer) {
-		t.Helper()
+	// hold records answer as row's, for the cleanup above to hold sendMaybeStoredAnswers to.
+	hold := func(row string, answer sentAnswer) {
 		answersMu.Lock()
+		defer answersMu.Unlock()
 		answers[row] = answer
-		answersMu.Unlock()
-		if !*update {
-			requireSentAnswer(t, row, answer)
-		}
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
@@ -120,7 +124,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if answer.Status != http.StatusServiceUnavailable || answer.Body["code"] != listenerwire.CodeMaybeStored {
 			t.Fatalf("the send whose publish was never acknowledged was answered %+v; want 503 with code %q", answer, listenerwire.CodeMaybeStored)
 		}
-		hold(t, "maybe_stored", answer)
+		hold("maybe_stored", answer)
 	})
 
 	t.Run("control: a 503 that sent nothing carries no code and is no ErrStoreUnconfirmed", func(t *testing.T) {
@@ -148,31 +152,37 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if code, coded := answer.Body["code"]; answer.Status != http.StatusServiceUnavailable || (coded && code != "") {
 			t.Fatalf("the send that could not reconnect was answered %+v; want a 503 with no code", answer)
 		}
-		hold(t, "sent_nothing", answer)
+		hold("sent_nothing", answer)
 	})
 }
 
-// sendAsDispatch posts the send Dispatch's client makes of one message to target through mux, d's
-// routes, behind the API auth of a listener that names Dispatch's principal, on Dispatch's own
-// identity (dispatchsListener), and answers the route's answer as sendMaybeStoredAnswers holds it.
-// drive advances the listener while the send waits on it.
+// sendAsDispatch posts the send Dispatch's client makes of one message to target, its body the
+// wire type that client sends (listenerwire.SendRequest), through mux, d's routes, behind the API
+// auth of a listener that names Dispatch's principal, on Dispatch's own identity
+// (dispatchsListener), and answers the route's answer as sendMaybeStoredAnswers holds it. drive
+// advances the listener while the send waits on it.
 func sendAsDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) sentAnswer {
 	t.Helper()
-	routes, tokenFile := dispatchsListener(t, d, mux)
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatalf("read Dispatch's account token: %v", err)
-	}
+	routes, token := dispatchsListener(t, d, mux)
 	listener := httptest.NewServer(routes)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the HTTP listener to close after the send request ends", listener.Close)
 	})
-	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"may be stored","payload":"{}","idempotency_key":%q}`, target, "maybe-stored-"+target)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.URL+"/v1/messages/send", strings.NewReader(body))
+	payload := "{}"
+	body, err := json.Marshal(listenerwire.SendRequest{
+		MessageBody: listenerwire.MessageBody{
+			Source: "dispatch", Message: "may be stored", Payload: &payload, IdempotencyKey: "maybe-stored-" + target,
+		},
+		TargetSession: target,
+	})
+	if err != nil {
+		t.Fatalf("encode the send to %s: %v", target, err)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.URL+"/v1/messages/send", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("build the send to %s: %v", target, err)
 	}
-	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	type sent struct {
 		answer sentAnswer
@@ -215,8 +225,9 @@ func listenerPrefixOf(reason string) string {
 	return parts[0] + ": " + parts[1]
 }
 
-// requireSentAnswer fails t unless sendMaybeStoredAnswers holds answer under row.
-func requireSentAnswer(t *testing.T, row string, answer sentAnswer) {
+// requireSentAnswers fails t unless sendMaybeStoredAnswers holds answers and no other row: each
+// row's answer as the listener answered it, and no row whose subtest is gone.
+func requireSentAnswers(t *testing.T, answers map[string]sentAnswer) {
 	t.Helper()
 	var held map[string]sentAnswer
 	data, err := os.ReadFile(sendMaybeStoredAnswers)
@@ -224,11 +235,12 @@ func requireSentAnswer(t *testing.T, row string, answer sentAnswer) {
 		err = json.Unmarshal(data, &held)
 	}
 	if err != nil {
-		t.Fatalf("read %s (-update writes it): %v", sendMaybeStoredAnswers, err)
+		t.Errorf("read %s (-update writes it): %v", sendMaybeStoredAnswers, err)
+		return
 	}
-	if want, ok := held[row]; !ok || !reflect.DeepEqual(want, answer) {
-		t.Fatalf("the listener answered %+v, and %s holds %+v under %q: write it again with -update, and run Dispatch's test of this name",
-			answer, sendMaybeStoredAnswers, want, row)
+	if !reflect.DeepEqual(held, answers) {
+		t.Errorf("the listener answered %+v, and %s holds %+v: write it again with -update, and run Dispatch's test of this name",
+			answers, sendMaybeStoredAnswers, held)
 	}
 }
 

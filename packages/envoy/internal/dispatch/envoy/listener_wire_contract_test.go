@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // targetedDeliveryFixture is the targeted frame the contracts hold for every reader of a delivery
@@ -24,7 +25,7 @@ const targetedDeliveryFixture = "packages/contracts/fixtures/dispatch-targeted-d
 // readTargetedDelivery is targetedDeliveryFixture's bytes.
 func readTargetedDelivery(t *testing.T) []byte {
 	t.Helper()
-	payload, err := os.ReadFile(filepath.Join(repositoryRoot(t), targetedDeliveryFixture))
+	payload, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), targetedDeliveryFixture))
 	if err != nil {
 		t.Fatalf("read the targeted delivery fixture: %v", err)
 	}

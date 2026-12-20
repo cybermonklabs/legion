@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // sendMaybeStoredAnswers holds the listener's answers to a send whose publish went out and was
@@ -35,7 +36,7 @@ type listenerAnswer struct {
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
 	var answers map[string]listenerAnswer
-	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), sendMaybeStoredAnswers))
+	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), sendMaybeStoredAnswers))
 	if err == nil {
 		err = json.Unmarshal(data, &answers)
 	}

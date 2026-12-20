@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
@@ -1187,29 +1186,4 @@ func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) 
 		answers = append(answers, answer)
 	}
 	return answers, rows.Err()
-}
-
-// repositoryRoot is the directory the repository's files start at. Under Bazel it is the root of
-// the test's runfiles tree (testcheckout.Runfile), which holds the files the target declares and
-// no other, so a test reads only its declared inputs and the read of an undeclared file fails;
-// under go test it is the checkout's root, found by climbing out of the package's directory to
-// the directory that holds .git or .jj.
-func repositoryRoot(t *testing.T) string {
-	t.Helper()
-	if runfiles := testcheckout.Runfile(""); runfiles != "" {
-		return runfiles
-	}
-	here := testcheckout.Dir(t)
-	for directory := here; ; {
-		for _, marker := range []string{".git", ".jj"} {
-			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
-				return directory
-			}
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			t.Fatalf("no repository root above %s", here)
-		}
-		directory = parent
-	}
 }

@@ -1476,6 +1476,7 @@ go_test(
         "line_endings_test.go",
         "link_seed_test.go",
         "list_answers_test.go",
+        "listener_dispatch_sends_test.go",
         "listener_takeover_test.go",
         "listener_unauthorized_test.go",
         "live_agent_replay_test.go",
@@ -2086,6 +2087,10 @@ go_test(
         "//packages/envoy:go_tree",  # keep
         # readBrokerReference runs this cipher-refgen (CIPHER_REFGEN, in env below).
         "//packages/envoy/cmd/cipher-refgen",  # keep
+        # The listener the tests of listener_dispatch_sends_test.go start (listenerservertest,
+        # ENVOY_TEST_BINARIES in env below), and the listener's answer one of them reads.
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
@@ -2108,6 +2113,15 @@ go_test(
     ],
     env = {
         "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
+        # listenerservertest runs the listener Bazel built, not a host go build of it (cmdtest's
+        # ENVOY_TEST_BINARIES).
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
         # The mergewindow harness's git runs in repositories of the test's own: no file of the
         # runner's configures it.
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -2260,6 +2274,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/approvalreaders",
@@ -2289,6 +2304,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
@@ -2506,7 +2522,7 @@ go_test_part(
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
 # in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
-# the cipher-refgen api_test's env names (CIPHER_REFGEN).
+# the cipher-refgen and the listener that api_test's env names (CIPHER_REFGEN, ENVOY_TEST_BINARIES).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2518,6 +2534,7 @@ go_test_part(
     data = [
         "//packages/envoy:tree",
         "//packages/envoy/cmd/cipher-refgen",
+        "//packages/envoy/cmd/listener",
     ],
     deadline = 480,
     tags = ["resources:memory:7500"],

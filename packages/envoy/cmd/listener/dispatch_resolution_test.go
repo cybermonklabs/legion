@@ -23,7 +23,7 @@ import (
 
 // This file is the listener's half of the checks that a Dispatch send resolves a session by its id
 // against a listener whose cache has not refilled. Dispatch's half of each is the test of the same
-// name in internal/dispatch/outbox, which drives Dispatch's API against the listener's binary
+// name in internal/dispatch/api, which drives Dispatch's API against the listener's binary
 // (listenerservertest); this half drives the listener as the rig of two listeners over one NATS
 // (listenerRig), a warm one the sessions register through and a cold one whose session cache
 // stopped following the bucket before any of them registered, and makes of the cold one the
@@ -105,7 +105,7 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 
 // stalledReadAnswers holds the cold listener's answer to Dispatch's read of a session by its id
 // while its session bucket cannot be read: the test of TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer's
-// name in internal/dispatch/outbox has Dispatch read that answer, so Dispatch is held to the wire
+// name in internal/dispatch/api has Dispatch read that answer, so Dispatch is held to the wire
 // this listener writes. -update writes it (testdata/README.md).
 const stalledReadAnswers = "testdata/stalled-session-read-answer.json"
 

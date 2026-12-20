@@ -922,16 +922,20 @@ exports_files(
     ],
 )
 
-# The fixtures Dispatch's outbox tests write from the copies its outbox keeps
-# (dispatch-kept-copies.json) and read as the listener answered (stalled-session-read-answer.json),
-# named in their data.
+# The fixture Dispatch's outbox tests write from the copies its outbox keeps, named in their data.
 # keep
 exports_files(
-    [
-        "testdata/dispatch-kept-copies.json",
-        "testdata/stalled-session-read-answer.json",
-    ],
+    ["testdata/dispatch-kept-copies.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    ],
+)
+
+# The listener's answer Dispatch's API tests read, named in their data.
+# keep
+exports_files(
+    ["testdata/stalled-session-read-answer.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

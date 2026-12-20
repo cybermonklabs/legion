@@ -8,11 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -36,9 +33,9 @@ import (
 // This file is the listener's side of the checks that span the listener and Dispatch: the
 // listener tests that stand in for Dispatch's sends (dispatch_*_test.go), the listeners they
 // serve, and Dispatch's principal at the listener. Dispatch's side of each such check is a test of
-// internal/dispatch (its outbox's and its envoy client's tests), which drives the listener's own
-// binary (listenerservertest) and writes the requests and the frames these tests make
-// (dispatchFramesFile).
+// internal/dispatch (its API's, its outbox's and its envoy client's tests), which drives the
+// listener's own binary (listenerservertest) or writes the requests and the frames these tests
+// make (dispatchFramesFile).
 
 const (
 	// rigMachineID is the machine both listeners and every session of these tests run on, as the
@@ -67,37 +64,15 @@ func useDispatchPrincipal(d *listenerDeps, principal string) {
 
 // dispatchsListener is the listener Dispatch sends through: it names Dispatch's principal on d
 // (useDispatchPrincipal) and answers routes, d's, behind the API auth of a projected-token issuer
-// that proves it. It returns that listener and the file of a token the issuer minted for the
-// principal, Dispatch's identity as cmd/dispatch reads it from ENVOY_ACCOUNT_TOKEN_FILE. Every
-// Dispatch send carries source dispatch, which a listener takes from that principal alone.
+// that proves it. It returns that listener and a token the issuer minted for the principal,
+// Dispatch's identity as cmd/dispatch reads it from ENVOY_ACCOUNT_TOKEN_FILE. Every Dispatch send
+// carries source dispatch, which a listener takes from that principal alone.
 func dispatchsListener(t *testing.T, d *listenerDeps, routes http.Handler) (http.Handler, string) {
 	t.Helper()
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	issuer := newClusterIssuer(t)
 	listener := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "listener auth")}, routes)
-	return listener, accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
-}
-
-// accountTokenFile writes token into a file of its own, as the kubelet projects Dispatch's
-// service-account token, and returns its path.
-func accountTokenFile(t *testing.T, token string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "dispatch-account-token")
-	rotateAccountToken(t, path, token)
-	return path
-}
-
-// rotateAccountToken replaces the token in path at once, as the kubelet rewrites a projected
-// token before it expires.
-func rotateAccountToken(t *testing.T, path, token string) {
-	t.Helper()
-	next := path + ".next"
-	if err := os.WriteFile(next, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the account token: %v", err)
-	}
-	if err := os.Rename(next, path); err != nil {
-		t.Fatalf("replace the account token: %v", err)
-	}
+	return listener, issuer.token(t, rigDispatchPrincipal)
 }
 
 // v1Routes is d's /v1 mux, with no API auth in front of it.
@@ -315,12 +290,8 @@ func newListenerRig(t *testing.T, coldClock clock.Clock, configureRelay ...func(
 	}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
-	listener, tokenFile := dispatchsListener(t, cold, mux)
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatalf("read Dispatch's account token: %v", err)
-	}
-	return &listenerRig{warm: warm, cold: cold, listener: listener, token: strings.TrimSpace(string(token)),
+	listener, token := dispatchsListener(t, cold, mux)
+	return &listenerRig{warm: warm, cold: cold, listener: listener, token: token,
 		deliveryLog: deliveryLog, sessionClock: sessionClock, nats: testnats.URL(t)}
 }
 
@@ -442,20 +413,12 @@ func (s *rigSession) awaitFrame(t *testing.T) string {
 	return string(frame.msg.Data)
 }
 
-// claimRoleAs has sessionID claim role outright through the warm listener's claim route, as a
-// session's plugin does, and answers what went wrong, "" when the claim landed. It returns rather
-// than failing the test, since a row also runs it from the listener's own goroutine.
-func (rig *listenerRig) claimRoleAs(sessionID, role string) string {
-	if recorder := postRoleClaim(roleSetHandler(rig.warm, rigMachineID, rig.warm.delivery.logger), sessionID, role, "", false); recorder.Code != http.StatusOK {
-		return fmt.Sprintf("%s claims %s: status %d %s", sessionID, role, recorder.Code, recorder.Body.String())
-	}
-	return ""
-}
-
+// claim has sessionID claim role outright through the warm listener's claim route, as a session's
+// plugin does.
 func (rig *listenerRig) claim(t *testing.T, sessionID, role string) {
 	t.Helper()
-	if failure := rig.claimRoleAs(sessionID, role); failure != "" {
-		t.Fatal(failure)
+	if recorder := postRoleClaim(roleSetHandler(rig.warm, rigMachineID, rig.warm.delivery.logger), sessionID, role, "", false); recorder.Code != http.StatusOK {
+		t.Fatalf("%s claims %s: status %d %s", sessionID, role, recorder.Code, recorder.Body.String())
 	}
 }
 
@@ -497,18 +460,6 @@ func (rig *listenerRig) stored(t *testing.T, subject string) []bus.StoredMessage
 		t.Fatalf("read what the stream holds on %s: %v", subject, err)
 	}
 	return stored
-}
-
-// storedWith is how many of the messages the stream holds on subject carry text.
-func (rig *listenerRig) storedWith(t *testing.T, subject, text string) int {
-	t.Helper()
-	carrying := 0
-	for _, message := range rig.stored(t, subject) {
-		if bytes.Contains(message.Data, []byte(text)) {
-			carrying++
-		}
-	}
-	return carrying
 }
 
 // nothingStoredFor fails the test when the stream holds a copy on s's agent subject. The listener
@@ -623,60 +574,21 @@ func receivedOnce(t *testing.T, s *rigSession, role string, frames map[string][]
 	}
 }
 
-// sendWatch stands in front of a listener's /v1 and records the answer of every POST
-// /v1/messages/send, and runs, once, the step a row sets to happen before the next send arrives.
-type sendWatch struct {
-	mu      sync.Mutex
-	before  func()
-	answers []watchedSend
-}
-
-type watchedSend struct {
-	status int
-	body   string
-}
-
-func (s *sendWatch) wrap(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/messages/send" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		s.mu.Lock()
-		before := s.before
-		s.before = nil
-		s.mu.Unlock()
-		if before != nil {
-			before()
-		}
-		recorder := httptest.NewRecorder()
-		next.ServeHTTP(recorder, r)
-		s.mu.Lock()
-		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String()})
-		s.mu.Unlock()
-		for key, values := range recorder.Header() {
-			w.Header()[key] = values
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = w.Write(recorder.Body.Bytes())
-	})
-}
-
-// requireNotKept fails the test unless answers is the listener's one answer to a send marked with
-// role that kept nothing: 404, code role_not_kept (listenerwire.CodeRoleNotKept, spelled here so
-// the row also runs against a listener that predates the code, and fails there on it), reason
-// unclaimed, its error saying why.
-func requireNotKept(t *testing.T, answers []watchedSend, role string) {
+// requireNotKept fails the test unless answer is the listener's answer to a send marked with role
+// that kept nothing: 404, code role_not_kept (listenerwire.CodeRoleNotKept, spelled here so the row
+// also runs against a listener that predates the code, and fails there on it), reason unclaimed,
+// its error saying why.
+func requireNotKept(t *testing.T, answer *httptest.ResponseRecorder, role string) {
 	t.Helper()
 	var refusal struct {
 		listenerwire.RoleRefusal
 		Code string `json:"code"`
 	}
-	if len(answers) != 1 || json.Unmarshal([]byte(answers[0].body), &refusal) != nil ||
-		answers[0].status != http.StatusNotFound || refusal.Code != "role_not_kept" || refusal.Reason != "unclaimed" ||
+	if json.Unmarshal(answer.Body.Bytes(), &refusal) != nil ||
+		answer.Code != http.StatusNotFound || refusal.Code != "role_not_kept" || refusal.Reason != "unclaimed" ||
 		!strings.Contains(refusal.Error, "nothing was kept, because the send names no source_session") {
-		t.Fatalf("the listener answered %+v, want one 404 for role %s with code role_not_kept, reason unclaimed, saying nothing was kept because the send names no source_session",
-			answers, role)
+		t.Fatalf("the listener answered %d %s, want a 404 for role %s with code role_not_kept, reason unclaimed, saying nothing was kept because the send names no source_session",
+			answer.Code, answer.Body.String(), role)
 	}
 }
 
