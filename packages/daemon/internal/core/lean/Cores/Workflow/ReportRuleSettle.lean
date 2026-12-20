@@ -140,6 +140,11 @@ theorem OwnMainOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : OwnMain
   obtain ⟨hs, pre, h1, h2⟩ := h
   exact ⟨hs, pre, hS _ _ h1, h2⟩
 
+theorem ReviewOnMainOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : ReviewOnMainOutcomeWith S s t r out) :
+    ReviewOnMainOutcomeWith S' s t r out := by
+  obtain ⟨hs, pre, h1, h2⟩ := h
+  exact ⟨hs, pre, hS _ _ h1, h2⟩
+
 /-- The statement only grows when its settle does: the settle stands in it only as what an outcome's stepping settles
 to. -/
 theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
@@ -160,7 +165,8 @@ theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
     fun h1 h2 h3 h4 => (c30 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c31 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 h5 h6 h7 => (c32 h1 h2 h3 h4 h5 h6 h7).mono hS,
     fun h1 h2 h3 h4 h5 => (c33 h1 h2 h3 h4 h5).mono hS, fun h1 h2 h3 h4 h5 => (c34 h1 h2 h3 h4 h5).mono hS,
-    fun h1 h2 h3 h4 => (c35 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 => (c36 h1 h2 h3 h4).mono hS, fun h1 h2 => ?_,
+    fun h1 h2 h3 h4 => (c35 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 => (c36 h1 h2 h3 h4).mono hS,
+    fun h1 h2 => (c37 h1 h2).imp (LateReviewOutcomeWith.mono hS) (ReviewOnMainOutcomeWith.mono hS),
     c38, c39, fun h1 h2 => (c40 h1 h2).imp (LateReviewOutcomeWith.mono hS) (MergedGoesOnWith.mono hS),
     fun h1 h2 => (c41 h1 h2).imp (LateReviewOutcomeWith.mono hS) (OwnMainOutcomeWith.mono hS)⟩
   · exact (c13 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
@@ -171,7 +177,6 @@ theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
   · exact (c16 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StaysAttestWith.mono hS)
   · exact (c19 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StuckAttestWith.mono hS)
   · exact (c21 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StaysAttestWith.mono hS)
-  · exact (c37 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StaysToldAttestWith.mono hS)
 
 end Mono
 
