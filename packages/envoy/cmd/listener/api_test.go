@@ -3922,9 +3922,9 @@ func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 // cannot tell whether the message landed. Its retry under the same idempotency key is a
 // JetStream duplicate, which the stream stores no second time; the answer has to say so, or
 // Dispatch records the retry as an ordinary send and the attempt history claims a delivery that
-// never happened. A send under a key its caller chose is stored under its own event_id and topic
-// (bus.envelopeMsgID), and each send gets a new event_id, so its repeat is a new copy and never a
-// duplicate; a key minted once for its message names the MsgId itself, so its repeat can be one.
+// never happened. A send that names its idempotency_key is stored under the message id of its
+// dedupe key whatever the key's form (bus.PublishAckByKeyWithinKeptFor), so its repeat is a
+// duplicate: a key its caller chose, and a key minted once for its message alike.
 // Each send names the key-taken answer as one it reads, as Dispatch's client does: a Dispatch copy
 // names no session, so its repeat is answered with the copy's ids alone (requestSender.answer),
 // whose event_id is the first send's. Dispatch's sends are made from its own verified principal,
@@ -3984,12 +3984,15 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
 
-	// An agent-sourced send under a key its caller chose is stored under its own event_id and
-	// topic, and each send gets a new event_id, so the stream cannot recognise a repeat.
+	// An agent-sourced send under a key its caller chose is stored under the message id of its
+	// dedupe key, so the stream recognises a repeat as it does a minted key's.
 	const agentSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"agent-dup:steer"}`
-	send(t, agentSend)
-	if repeated := send(t, agentSend); repeated.Duplicate {
-		t.Fatalf("an agent-sourced send under its caller's own key cannot be a duplicate: %+v", repeated)
+	agentFirst := send(t, agentSend)
+	if agentFirst.Duplicate {
+		t.Fatalf("the first agent-sourced send under its caller's own key reported a duplicate; the stream held nothing")
+	}
+	if repeated := send(t, agentSend); !repeated.Duplicate || repeated.EventID != agentFirst.EventID {
+		t.Fatalf("a repeat of an agent-sourced send under its caller's own key must answer duplicate with the first send's event %s: %+v", agentFirst.EventID, repeated)
 	}
 
 	// The shared transport mints a UUID idempotency key once per message and re-sends under it only
