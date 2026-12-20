@@ -28,8 +28,8 @@ func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, numbe
 	return err
 }
 
-// windowMergeableReads is the global cap before open-list/review work. Unattempted stale heads
-// come first, then the least recently attempted, so refused answers do not starve other heads.
+// windowMergeableReads is the most stale heads one repair reads. Unattempted stale heads come
+// first, then the least recently attempted, so refused answers do not starve other heads.
 const windowMergeableReads = 20
 
 type windowMergeableTarget struct {
@@ -70,26 +70,26 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 				join server_process_mergeable_barriers b on b.instance = p.instance
 				where p.heartbeat_at > now() - make_interval(secs => $4))) as read_since
 		)
-		select repo, number, head_sha, base_ref from (
-			-- One head per facts row, the spelling the head writer lands on (storedHeadSpelling: the
-			-- first in sort order), so a legacy duplicate in another case neither makes the batch's
-			-- attempt upsert update one key twice nor validates an answer against a stale row.
-			select distinct on (f.repo, h.number) f.repo, h.number, h.head_sha, h.base_ref,
-				greatest(a.attempted_at, f.mergeable_read_at) as touched
-			from pull_request_heads h
-			join pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
-			left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = h.number
-				and a.head_sha = h.head_sha and a.base_ref = h.base_ref
-			cross join cutoff
-			where cutoff.read_since is not null
-				and lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
-				and f.head_sha = h.head_sha
-				and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
-			order by f.repo, h.number, h.repo
-		) stale
+		select f.repo, h.number, h.head_sha, h.base_ref
+		from pull_request_window_facts f
+		-- The pull request's one canonical head row, chosen before any filter: the spelling every
+		-- head write lands on (storedHeadSpelling, the first in sort order). A legacy row of another
+		-- spelling is never read, so a closed or moved canonical row is not stood in for by a stale
+		-- alias, and the batch holds one target per facts row.
+		cross join lateral (
+			select h.number, h.head_sha, h.base_ref, h.state from pull_request_heads h
+			where lower(h.repo) = lower(f.repo) and h.number = f.number
+			order by h.repo limit 1) h
+		left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = h.number
+			and a.head_sha = h.head_sha and a.base_ref = h.base_ref
+		cross join cutoff
+		where cutoff.read_since is not null
+			and lower(f.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
+			and f.head_sha = h.head_sha
+			and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
 		-- The stalest observation or repair attempt first, so an answer GitHub omitted waits
 		-- behind heads nobody tried since, and an ordinary head keeps its observation's place.
-		order by touched nulls first, repo, number limit $3`,
+		order by greatest(a.attempted_at, f.mergeable_read_at) nulls first, f.repo, h.number limit $3`,
 		r.repos, ownCutoff, windowMergeableReads+1, r.mergeableLiveWindow.Seconds())
 	if err != nil {
 		return err
@@ -211,10 +211,12 @@ func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windo
 	if !older || head != target.head {
 		return tx.Commit(ctx)
 	}
+	// The canonical head row alone (storedHeadSpelling's spelling) says whether the answer is
+	// current; a legacy row of another spelling never does.
 	var current bool
 	if err := tx.QueryRow(ctx, `
-		select exists (select from pull_request_heads where lower(repo) = lower($1) and number = $2
-			and state = 'open' and head_sha = $3 and base_ref = $4)`,
+		select coalesce((select state = 'open' and head_sha = $3 and base_ref = $4 from pull_request_heads
+			where lower(repo) = lower($1) and number = $2 order by repo limit 1), false)`,
 		target.repo, target.number, target.head, target.base).Scan(&current); err != nil {
 		return err
 	}
