@@ -723,6 +723,7 @@ func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	}
 	return nil
 }
+
 // validateNoticeEscalation accepts the words in a queued legacy escalation.
 func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error {
 	if escalation != "" && (kind != "held" || reason != "escalated") {
@@ -730,7 +731,6 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	}
 	return nil
 }
-
 
 // validateNoticeGiveUps holds a notice's count and named give-ups to the intake-gave-up notice,
 // which counts one give-up or more, names between one and min(Count, giveUpNoticeNames) of them,

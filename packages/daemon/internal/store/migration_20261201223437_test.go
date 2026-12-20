@@ -210,9 +210,9 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		t.Fatalf("writing verifying before the migration = %v, want issues_phase_check to refuse it", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the done-by-checks migration: %v", err)
-	}
+	// The held issue's hold has no reason, a failed claim's, which 20261219212515_failed_claim_holds
+	// releases, so the store migrates up to that migration.
+	migrateThrough(t, store, failedClaimHoldsVersion-1)
 
 	if after := rowsAsText(t, store, kept); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the issues after the migration = %v, want each as the release before left it: %v", after, before)

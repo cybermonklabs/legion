@@ -180,6 +180,9 @@ func TestRetryRoutesRestartTheRequestedRunningTask(t *testing.T) {
 		ask   func(*testing.T, *harness, claim.Token) *httptest.ResponseRecorder
 	}{
 		{"controller retry", false, func(t *testing.T, h *harness, _ claim.Token) *httptest.ResponseRecorder {
+			// The controller's plain retry restarts the phase only where the issue holds its slot
+			// (TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait).
+			slotOf(t, h, "LEGION-209")
 			return askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleReviewer)
 		}},
 		{"operator retry", false, func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {

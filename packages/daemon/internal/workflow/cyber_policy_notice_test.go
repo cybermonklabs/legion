@@ -24,8 +24,8 @@ const cyberPolicyFailure = "a provider error that cannot clear ended a turn this
 // as a claim that failed for any other cause (dispatch://LINUX-2309), so its worker-died notices
 // promise what any failure's promise: a child's own architect is started again at its child's next
 // phase start, a role that fails outside its issue's phase holds nothing and starts again at that
-// phase's next start, and the held phase's worker is held for its architect, with nothing more said
-// (the checking role's notice is TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's).
+// phase's next start, and the phase's worker holds nothing, with nothing more said (the checking
+// role's notice is TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's).
 // The daemon before said in place of each start that the role "does not start again by itself". A
 // claim that died is the control: each notice reads the same for it.
 func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) {
@@ -56,7 +56,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		}{
 			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
 			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
-			{"the held phase's worker", claim.RoleTester, ""},
+			{"the phase's worker", claim.RoleTester, ""},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -68,10 +68,10 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 				}
 				if tc.want == "" {
 					if reason != "" {
-						t.Errorf("the held phase's worker-died says %q, want nothing beyond what any failure's says", reason)
+						t.Errorf("the phase worker's worker-died says %q, want nothing beyond what any failure's says", reason)
 					}
-					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Held {
-						t.Errorf("the child stands in %s, want it held for its architect", got.Phase)
+					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing || got.Hold != nil {
+						t.Errorf("the child stands in %s with hold %+v, want testing with no hold", got.Phase, got.Hold)
 					}
 					return
 				}

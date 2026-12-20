@@ -842,7 +842,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			starts := roleStartsOf(t, pool, root.Key, "linter")
 			if tc.held {
 				if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step || len(starts) != 0 {
-				t.Fatalf("%s after the restart stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
+					t.Fatalf("%s after the restart stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
 						root.Key, issue.Phase, issue.ChildrenWait, starts)
 				}
 				return

@@ -692,14 +692,14 @@ func sameReadLifecycle(t *testing.T) {
 		{"J17_direct_retro", phase.Retro, "", "retro", "", false},
 		{"J17_direct_merging", phase.Merging, "", "retro", "", false},
 		{"J16_held_from_admitted", phase.Held, phase.Admitted, "todo", "", true},
-		{"J16_held_from_planning", phase.Held, phase.Planning, "in_progress", "", true},
-		{"J16_held_from_implementing", phase.Held, phase.Implementing, "in_progress", "", true},
-		{"J16_held_from_testing", phase.Held, phase.Testing, "testing", "", true},
-		{"J16_held_from_reviewing", phase.Held, phase.Reviewing, "needs_review", "", true},
-		{"J16_held_from_step", phase.Held, phase.Step, "in_progress", "", true},
-		{"J16_held_from_accepting", phase.Held, phase.Accepting, "needs_review", "", true},
-		{"J17_held_from_retro", phase.Held, phase.Retro, "retro", "", false},
-		{"J17_held_from_merging", phase.Held, phase.Merging, "retro", "", false},
+		{"J16_held_from_planning", phase.Held, phase.Planning, "in_progress", record.HoldTaskStopped, true},
+		{"J16_held_from_implementing", phase.Held, phase.Implementing, "in_progress", record.HoldTaskStopped, true},
+		{"J16_held_from_testing", phase.Held, phase.Testing, "testing", record.HoldTaskStopped, true},
+		{"J16_held_from_reviewing", phase.Held, phase.Reviewing, "needs_review", record.HoldTaskStopped, true},
+		{"J16_held_from_step", phase.Held, phase.Step, "in_progress", record.HoldTaskStopped, true},
+		{"J16_held_from_accepting", phase.Held, phase.Accepting, "needs_review", record.HoldTaskStopped, true},
+		{"J17_held_from_retro", phase.Held, phase.Retro, "retro", record.HoldTaskStopped, false},
+		{"J17_held_from_merging", phase.Held, phase.Merging, "retro", record.HoldTaskStopped, false},
 		{"J16_held_without_From", phase.Held, "", "in_progress", "", true},
 		{"J17_held_for_children_from_retro", phase.Held, phase.Retro, "retro", record.HoldForChildren, false},
 		{"J17_held_for_children_from_merging", phase.Held, phase.Merging, "retro", record.HoldForChildren, false},
@@ -710,7 +710,7 @@ func sameReadLifecycle(t *testing.T) {
 			if row.at != phase.Held || row.from == "" || row.reason == record.HoldForChildren {
 				direct[row.at] = true
 			}
-			if row.at == phase.Held && row.from != "" && row.reason == "" {
+			if row.at == phase.Held && row.from != "" && row.reason != record.HoldForChildren {
 				held[row.from] = true
 			}
 		}

@@ -238,7 +238,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Held)
-		root.Hold = &record.Hold{From: phase.Implementing}
+		root.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		seedAt(t, pool, root, phase.Held)
 
 		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
@@ -397,7 +397,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				t.Helper()
 				root := stepRoot(t, pool, phase.Held)
-				root.Hold = &record.Hold{From: phase.Implementing}
+				root.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 				seedAt(t, pool, root, phase.Held)
 				return root
 			},

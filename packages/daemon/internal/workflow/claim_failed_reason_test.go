@@ -117,10 +117,9 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 	}
 }
 
-// The held path is the other one that said nothing: the role that works the issue's phase died,
-// the phase is held for its architect to decide, and the worker-died beside that hold now names
-// what ended the worker. The negative control is the same code at the merge base.
-func TestAHeldPhasesWorkerDiedNamesWhatEndedIt(t *testing.T) {
+// The phase's worker died, which holds nothing, and its worker-died names what ended the worker.
+// The negative control is the same code at the merge base.
+func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -131,30 +130,30 @@ func TestAHeldPhasesWorkerDiedNamesWhatEndedIt(t *testing.T) {
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the implementer's failed claim: %v", err)
 	}
-	var held phase.Phase
-	if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-208'").Scan(&held); err != nil {
+	var at phase.Phase
+	if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-208'").Scan(&at); err != nil {
 		t.Fatalf("read the root: %v", err)
 	}
-	if held != phase.Held {
-		t.Fatalf("the issue stands at %s, want it held for its architect to decide", held)
+	if at != phase.Implementing {
+		t.Fatalf("the issue stands at %s, want implementing: a failed claim holds nothing", at)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
 	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d worker-died notices, want one beside the hold", len(notices))
+		t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
 	}
 	for _, want := range []string{budgetRanOut, evictedPodEnd} {
 		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the held phase's worker-died does not name %q: %q", want, notices[0].Reason)
+			t.Errorf("the phase worker's worker-died does not name %q: %q", want, notices[0].Reason)
 		}
 	}
 }
 
-// The held path keeps from repeating the sentence its failure record already carries: with a
-// cause and no pod end, the worker-died's failure record names the sentence in its detail and
-// the reason is empty. A held phase whose fact names no cause — a failure recorded before the
-// daemon kept one, replayed at a boot — carries no failure record at all, so its reason is the
+// The phase worker's worker-died keeps from repeating the sentence its failure record already
+// carries: with a cause and no pod end, the worker-died's failure record names the sentence in its
+// detail and the reason is empty. A failure whose fact names no cause — a failure recorded before
+// the daemon kept one, replayed at a boot — carries no failure record at all, so its reason is the
 // sentence, quoted, as the tree architect's is.
-func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
+func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string

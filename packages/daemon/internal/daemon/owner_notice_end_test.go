@@ -407,7 +407,8 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
 	for run := int64(1); run <= starts; run++ {
 		status := record.RunEnded
-		if run == starts {
+		// The stop of a held issue's task ended the run of its step (recordtest.SeedAt).
+		if run == starts && shape != endAtHeld {
 			status = record.RunOpen
 		}
 		seedAcceptanceRun(t, base.pool, key, "default", run, architect, status, base.at.Add(-time.Hour))

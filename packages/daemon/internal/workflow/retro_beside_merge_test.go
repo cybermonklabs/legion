@@ -375,7 +375,7 @@ func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 			}
 			switch at {
 			case phase.Held:
-				r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+				r.apply("stop-default", ownersStop(t, *issueRecord(t, r.pool, key), "default"))
 			case phase.Verifying:
 				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			}

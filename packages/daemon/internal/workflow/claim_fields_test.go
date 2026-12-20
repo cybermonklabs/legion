@@ -74,20 +74,21 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	}
 }
 
-// Only the failure of the claim that works the role's step holds the issue (intake.ClaimFailed.
-// Claim): here the agent of key a, `…-implementer`, works the tester's step. The failure of the
-// tester's own claim, a fact that names no claim and so stands for the tester's own token
-// (record.ClaimOrOwn), holds nothing; the failure naming key a's claim holds the issue.
-func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
+// Only the failure of the claim that works the role's step is that step's worker-died
+// (intake.ClaimFailed.Claim), and neither failure holds the issue: here the agent of key a,
+// `…-implementer`, works the tester's step. The failure of the tester's own claim, a fact that
+// names no claim and so stands for the tester's own token (record.ClaimOrOwn), tells nobody; the
+// failure naming key a's claim tells the architect in a worker-died.
+func TestOnlyTheFailureOfTheStepsWorkerIsItsWorkerDied(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 	for _, tc := range []struct {
 		name  string
 		named claim.Token
-		held  bool
+		told  int
 	}{
 		{name: "the failure of the tester's own claim", named: ""},
-		{name: "the failure of the step's worker", named: keyed, held: true},
+		{name: "the failure of the step's worker", named: keyed, told: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -104,8 +105,11 @@ func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the failure: %v", err)
 			}
-			if got := storedIssue(t, pool, issue.Key); (got.Phase == phase.Held) != tc.held {
-				t.Fatalf("%s after the failure = %s, want held %t", issue.Key, got.Phase, tc.held)
+			if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Testing || got.Hold != nil {
+				t.Fatalf("%s after the failure = %s with hold %+v, want testing with no hold", issue.Key, got.Phase, got.Hold)
+			}
+			if died := noticesOfKind(t, pool, issue.Key, "worker-died"); len(died) != tc.told {
+				t.Fatalf("the worker-died notices after the failure = %+v, want %d", died, tc.told)
 			}
 		})
 	}

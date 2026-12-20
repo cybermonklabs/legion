@@ -87,10 +87,11 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //     LEGION-220 a child of it at work in implementing in a slot of its own, whose own architect
 //     failed: its notices go to LEGION-208's architect until it runs again (workflow's
 //     claimFailed).
-//   - LEGION-210, held from implementing on its architect's escalation, with a failed implementer
-//     nothing will wake, no architect claim, and a spec whose architect registered a version after
-//     its approval. Dispatch corrected its repository from acme/widgets to zeta/tools, and the
-//     pull request it opened before the correction is open on acme/widgets still.
+//   - LEGION-210, held from implementing for its task, which its owner stopped, with a failed
+//     implementer nothing will wake, no architect claim, and a spec whose architect registered a
+//     version after its approval. Dispatch corrected its repository from acme/widgets to
+//     zeta/tools, and the pull request it opened before the correction is open on acme/widgets
+//     still.
 //   - LEGION-211, a P1 root another tree (LEGION-200) handed over whose own tree has not been
 //     opened, waiting in the line's starting part of its band; its implementer is released in
 //     LEGION-200's tree with two failed sends. It carries a run, so no Dispatch link holds it
@@ -109,7 +110,8 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //     `behind` its base and told of it, its architect retired by the close of the run before.
 //   - LEGION-240, a root whose task runs the step of checker, a role the deployment defines
 //     (populatedDeployment), at work in a slot, whose checker's start waits for its pod; and
-//     LEGION-241, a root held from that step with the checker's failed claim nothing will wake.
+//     LEGION-241, a root held from that step for its task, which its owner stopped there, with
+//     the checker's failed claim.
 func populatedRecord(s *seeding) {
 	issue := func(key, tree string, ph phase.Phase, status, repo string, generation uint64, seq int64) record.Issue {
 		branch := "main"
@@ -153,8 +155,8 @@ func populatedRecord(s *seeding) {
 	// taskStopped). A hand-over out of LEGION-200's tree made it a root of its own, and its
 	// promotion cleared the hand-over's mark (admit's promotion). It was recorded on acme/widgets,
 	// which the correction below moves it off.
-	escalated := issue("LEGION-210", "LEGION-210", phase.Held, "in_progress", "acme/widgets", 1, 6)
-	escalated.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
+	stoppedRoot := issue("LEGION-210", "LEGION-210", phase.Held, "in_progress", "acme/widgets", 1, 6)
+	stoppedRoot.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 
 	// LEGION-211: a root LEGION-200's tree handed over with the phase it ran there (admit's
 	// hand-over, admit.go's HandedOverFrom). Its own tree has not been opened. Dispatch shows it at
@@ -238,7 +240,7 @@ func populatedRecord(s *seeding) {
 		recorded{merged, mirror("LEGION-207", "done", 3, ""), at(22, 8, 40, 12)},
 		recorded{root, mirror("LEGION-208", "in_progress", 4, ""), at(22, 8, 58, 14)},
 		recorded{child, mirror("LEGION-209", "in_progress", 5, "LEGION-208", "LEGION-210", "LEGION-213"), at(22, 7, 30, 0)},
-		recorded{escalated, mirror("LEGION-210", "in_progress", 6, ""), at(22, 6, 18, 0)},
+		recorded{stoppedRoot, mirror("LEGION-210", "in_progress", 6, ""), at(22, 6, 18, 0)},
 		recorded{handed, ranked(mirror("LEGION-211", "todo", 7, "", "LEGION-210"), "00011"), at(21, 9, 18, 0)},
 		recorded{answered, mirror("LEGION-212", "in_progress", 8, ""), answeredAt},
 		recorded{labelOff, mirror("LEGION-214", "todo", 9, ""), at(22, 7, 2, 0)},
@@ -270,8 +272,8 @@ func populatedRecord(s *seeding) {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 2}, at(22, 6, 2, 0))
 		return err
 	})
-	// The escalated root's implementer stands on the entry its start raised on the run the hold keeps
-	// going, so its row reads the return counts kept on that run's task (recordtest.SeedEntry).
+	// The stopped root's implementer stands on the entry its start raised on the run its stop
+	// ended, so its row reads the return counts kept on that run's task (recordtest.SeedEntry).
 	s.in("the implementer's entry of LEGION-210", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-210", claim.RoleImplementer, record.RunEntry{Entry: 1}, at(22, 6, 0, 0))
 		return err
@@ -456,7 +458,7 @@ func populatedRecord(s *seeding) {
 	// recordPass, record.Store.PutReturnCounts), which the state serves as the implementer's counts
 	// (projection's Project): the runs of the default steps the seed of each record wrote
 	// (workflow's defaultRows, recordtest.SeedAt). The root made three passes, two of them ended by
-	// a review that requested changes, each pair of the moves back that made them; the escalated
+	// a review that requested changes, each pair of the moves back that made them; the stopped
 	// root's one pass ended in its round; the waiting reviewing root's implementer passed once; and
 	// the stuck one's twice, the first sent back by its review.
 	for _, counted := range []struct {
@@ -552,7 +554,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// stands now, and nothing queued a start of one, so the stall reading's second arm holds
 		// (admit/architect_stall.go's architectClaimUnreachable).
 		{Issue: "LEGION-210", Role: claim.RoleArchitect, Entry: 1, EntryRaisedAt: at(21, 19, 5, 26)},
-		// The escalated, handed-over and two reviewing roots' implementers count their returns
+		// The stopped, handed-over and two reviewing roots' implementers count their returns
 		// on their runs' tasks (populatedRecord), as the root's does, so their rows hold none.
 		{Issue: "LEGION-210", Role: claim.RoleImplementer, Claim: token("LEGION-210", claim.RoleImplementer)},
 		// The transition that sent the handed-over root's work back raised its implementer's entry 2 on its

@@ -244,8 +244,8 @@ func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T)
 		holdFrom(t, h, statusRoot, phase.Retro)
 
 		message := refused(t, rerun(t, h, architect), http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
-		if !strings.Contains(message, "register_plan") {
-			t.Fatalf("the refusal under a stopped root says %q, want it to name register_plan", message)
+		if !strings.Contains(message, "a later version of its plan starts the task again") {
+			t.Fatalf("the refusal under a stopped root says %q, want it to say a later version of its plan starts the task again", message)
 		}
 		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")

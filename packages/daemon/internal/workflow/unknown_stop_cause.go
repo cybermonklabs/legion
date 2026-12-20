@@ -8,10 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const (
-	unknownStopSource        = "unknown-stop-cause"
-	unknownStopEpisodeSource = "unknown-stop-episode"
-)
+// unknownStopEpisodeSource marks an unknown stop episode by issue, task and episode, whatever its
+// generation, beside the generation-specific mark of record.UnknownStopSource.
+const unknownStopEpisodeSource = "unknown-stop-episode"
 
 // tellUnknownStops reports every stored unknown stop episode in the project, including old
 // generations, issues outside the workflow, and a legacy row held with an unknown cause. Each
@@ -44,8 +43,7 @@ func (e *Engine) tellUnknownStops(ctx context.Context, tx pgx.Tx) error {
 		}
 		alreadyTold := !freshEpisode
 		for _, task := range tasks[first:last] {
-			key := fmt.Sprintf("%s:%d:%s:%d", task.Issue, task.Generation, task.Task, task.StopCauseEpisode)
-			fresh, err := e.store.MarkProcessed(ctx, tx, unknownStopSource, key)
+			fresh, err := e.store.MarkProcessed(ctx, tx, record.UnknownStopSource, record.UnknownStopEvent(task))
 			if err != nil {
 				return err
 			}

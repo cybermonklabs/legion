@@ -2487,7 +2487,7 @@ test("a failed claim carries its cause", async () => {
   expect(held.workers.implementer?.claim.failure).toEqual(failure);
   expect({ heldFrom: held.heldFrom, holdReason: held.holdReason }).toEqual({
     heldFrom: "implementing",
-    holdReason: "escalated",
+    holdReason: "task-stopped",
   });
 
   // The controller's read_state is this same body whole, the record beside the limits in

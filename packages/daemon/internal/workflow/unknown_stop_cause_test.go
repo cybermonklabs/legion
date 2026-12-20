@@ -75,8 +75,8 @@ func (r *unknownStopRig) assertTold(t *testing.T, when string, notices int) {
 		t.Fatalf("the controller's unknown-cause notices %s = %+v, want %d", when, told, notices)
 	}
 	for _, notice := range told {
-		if !strings.Contains(notice.Reason, "task a of LEGION-208") {
-			t.Fatalf("the unknown-cause notice %+v does not name task a of LEGION-208", notice)
+		if notice.Kind != "task-stopped" || notice.Role != "" || notice.Phase != "" || !strings.Contains(notice.Reason, "task a of LEGION-208") {
+			t.Fatalf("the unknown-cause notice %+v, want a task-stopped notice with no role and no phase that names task a of LEGION-208", notice)
 		}
 	}
 	if lines := strings.Count(r.logs.String(), "a task has an unknown stop cause"); lines != notices {
@@ -165,7 +165,7 @@ func TestAnUnknownStopCauseIsToldOncePerEpisodeAndNeverRestartsOnItsOwn(t *testi
 	t.Run("a legacy merge row held for its children", func(t *testing.T) {
 		t.Parallel()
 		r := stoppedByItsOwner(t)
-		execSQL(t, r.pool, `update plan_tasks set state = 'held', hold_reason = 'children', running_kind = 'merge', stopped_reason = ''
+		execSQL(t, r.pool, `update plan_tasks set state = 'held', hold_reason = 'children', running_kind = 'merge', position = 0, stopped_reason = ''
 			where issue = $1 and task = 'a'`, r.root.Key)
 		r.boot(t)
 		r.boot(t)

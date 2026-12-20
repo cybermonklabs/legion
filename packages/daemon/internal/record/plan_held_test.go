@@ -88,7 +88,7 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldTaskStopped)
 		}},
 		{name: "a hold for a failed claim", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldForChildren)
+			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "")
 		}},
 		{name: "a hold of a task the plan does not hold", task: "z", write: func(tx pgx.Tx) error {
 			return NewStore().HoldTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), HoldForChildren)

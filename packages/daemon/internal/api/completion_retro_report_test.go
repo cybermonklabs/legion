@@ -292,7 +292,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 	for _, held := range []bool{false, true} {
 		name := "merging"
 		if held {
-			name = "held from merging"
+			name = "held from merging for its stopped task"
 		}
 		t.Run(name, func(t *testing.T) {
 			h, engine, _ := newEntryHarness(t)
@@ -300,12 +300,11 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 			stands, completionPhase := phase.Merging, "implementing"
 			if held {
-				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{
-					Issue: worker.issue, Role: claim.RoleMerger, Reason: "the merger's process died",
-				})
+				applyEntryFact(t, h, engine, "stop", intake.TaskStopped{Issue: worker.issue, Task: "a",
+					By: claim.Token("legion-legion-legion-208-architect"), Generation: 1})
 				issue := readIssue(t, h, worker.issue)
 				if issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
-					t.Fatalf("issue after the merger's claim failed = %+v, want held from merging", issue)
+					t.Fatalf("issue after its task's stop = %+v, want held from merging", issue)
 				}
 				stands = phase.Held
 			}

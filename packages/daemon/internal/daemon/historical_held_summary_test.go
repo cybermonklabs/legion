@@ -9,9 +9,9 @@ import (
 func TestHistoricalHeldNoticeSummaryParsesForRehold(t *testing.T) {
 	for _, tc := range []struct {
 		summary string
-		kind record.NoticeKind
-		issue string
-		ok bool
+		kind    record.NoticeKind
+		issue   string
+		ok      bool
 	}{
 		{"earlier hold on LEGION-1 (historical)", "held", "LEGION-1", true},
 		{"held on LEGION-1", "held", "LEGION-1", true},

@@ -533,7 +533,7 @@
       "defaultBranch": "release/v7.1",
       "repoBefore": "acme/widgets",
       "repoCorrectedAt": "2126-09-22T07:40:00Z",
-      "holdReason": "escalated",
+      "holdReason": "task-stopped",
       "heldFrom": "implementing",
       "priority": null,
       "workers": {
@@ -595,7 +595,7 @@
       "tasks": [
         {
           "id": "default",
-          "state": "held",
+          "state": "stopped",
           "needs": [],
           "kind": "step",
           "phase": "implementing",
@@ -604,7 +604,7 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-210-implementer",
-          "holdReason": "escalated",
+          "stoppedReason": "task default of LEGION-210 was stopped by its owner",
           "counts": {
             "pass": 1
           }
@@ -1367,7 +1367,7 @@
       "treeRuns": true,
       "repo": "acme/widgets",
       "defaultBranch": "main",
-      "holdReason": "escalated",
+      "holdReason": "task-stopped",
       "heldFrom": "step",
       "priority": null,
       "workers": {
@@ -1420,7 +1420,7 @@
       "tasks": [
         {
           "id": "a",
-          "state": "held",
+          "state": "stopped",
           "needs": [],
           "kind": "step",
           "phase": "step",
@@ -1428,7 +1428,7 @@
           "position": 2,
           "role": "checker",
           "claim": "legion-legion-legion-241-checker",
-          "holdReason": "escalated",
+          "stoppedReason": "task a of LEGION-241 was stopped by its owner",
           "counts": {
             "pass": 0
           }

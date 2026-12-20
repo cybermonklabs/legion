@@ -361,7 +361,7 @@ func TestTheAdmissionPassLeavesTheseParentsWhereTheyStand(t *testing.T) {
 		{name: "a merged pull request", at: phase.Implementing, slotted: true, pr: record.PullRequestMerged},
 		{name: "a queued root", at: phase.Implementing, queued: true},
 		{name: "held from implementing", at: phase.Held, slotted: true, shape: func(issue *record.Issue) {
-			issue.Hold = &record.Hold{From: phase.Implementing}
+			issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		}},
 		{name: "retro", at: phase.Retro},
 		{name: "merging", at: phase.Merging},

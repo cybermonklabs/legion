@@ -313,7 +313,7 @@ func slotRuleReaders() []slotRuleReader {
 				}
 				if stands == phase.Held {
 					waiting = func(issue *record.Issue) {
-						issue.Hold = &record.Hold{From: effective}
+						issue.Hold = &record.Hold{From: effective, Reason: record.HoldTaskStopped}
 					}
 				}
 				if stands == phase.AwaitingChildren {

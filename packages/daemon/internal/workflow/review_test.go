@@ -1066,10 +1066,10 @@ func TestAReviewOutsideReviewingSendsNothingBack(t *testing.T) {
 }
 
 // A review can be processed after the reviewer's claim failed: its launch budget ran out after it
-// posted the review. The failed claim holds nothing, so the issue stays in reviewing, and once the
-// restart starts the reviewer again (intake.RestartPhase), the reviewer's completion ends the round
-// on that review; and it records the head its footer names as the commit the reviewer read, over
-// the one an earlier review recorded, which a request for changes tells the reviewer's next round.
+// posted the review. The failed claim holds nothing, so the issue stays in reviewing and the review
+// decides the round there, as it would had the claim not failed; and it records the head its footer
+// names as the commit the reviewer read, over the one an earlier review recorded, which a request
+// for changes tells the reviewer's next round.
 func TestAReviewAfterTheReviewersClaimFailedDecidesTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1089,8 +1089,6 @@ func TestAReviewAfterTheReviewersClaimFailedDecidesTheRound(t *testing.T) {
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
 					SubmittedAt: reviewTestedAt},
-				intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim},
-				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 			} {
 				if i == 1 {
 					if got := issuePhase(t, pool); got != phase.Reviewing {
@@ -1244,12 +1242,7 @@ func TestARestartWithASettledHeadRestartsThePhase(t *testing.T) {
 				Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"}, tc.from)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			worker := claim.Token("implement-claim")
-			if role != claim.RoleImplementer {
-				worker = claim.Token(string(role) + "-claim")
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: worker})
-			}
+			worker := agentClaim(t, "LEGION-208", claim.Agent(role))
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			for i, fact := range []intake.Fact{
 				intake.ClaimFailed{Issue: "LEGION-208", Role: role},

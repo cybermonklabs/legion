@@ -300,7 +300,7 @@ func wantLaunchedAfresh(t *testing.T, machine *supervise.Machine) {
 
 func heldRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
-		Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+		Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 }
 
 // The re-admission's start of the root's architect is attempted three times

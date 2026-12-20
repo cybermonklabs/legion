@@ -60,7 +60,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		pool := migratedPool(t)
 		seedSlotted(t, pool, root, "A")
 		held := issue(t, pool, root)
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		held.Status, held.DispatchStatus, held.LastDispatchSeq = "in_progress", "in_progress", 4
 		putIssue(t, pool, held)
 
@@ -110,7 +110,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		seedSlotted(t, pool, root, "A")
 		parent := root
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &parent,
-			Project: testProject, Title: child, Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1,
+			Project: testProject, Title: child, Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1,
 			Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 4})
 
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(child, root, "B", 5, false), newEngine())

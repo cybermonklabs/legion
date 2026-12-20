@@ -40,7 +40,7 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 		GitHubRepo: "acme/widgets", Project: testProject, Title: row.key, Phase: row.stands, Generation: 1,
 		Status: row.status, DispatchStatus: row.status, Rank: rank, HandedOver: true, LastDispatchSeq: 1}
 	if row.from != "" {
-		stands.Hold = &record.Hold{From: row.from}
+		stands.Hold = &record.Hold{From: row.from, Reason: record.HoldTaskStopped}
 	}
 	if row.stands == phase.AwaitingPerson {
 		stands.Awaiting = &record.Awaiting{Ask: "ask-" + row.key, Since: record.EventMark{Seq: 5}}

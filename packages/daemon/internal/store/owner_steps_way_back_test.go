@@ -285,9 +285,19 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			}
 			for _, h := range holds {
 				hold := h.reason
+				if hold.Reason == "escalated" {
+					// No writer of this release holds an issue escalated, so the row of an earlier
+					// release is seeded held for a stop and given that reason.
+					hold.Reason = record.HoldTaskStopped
+				}
 				project := strings.SplitN(h.key, "-", 2)[0]
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
+				if h.reason.Reason == "escalated" {
+					if _, err := store.Pool().Exec(ctx, `update issues set hold_reason = 'escalated' where key = $1`, h.key); err != nil {
+						t.Fatalf("hold %s escalated: %v", h.key, err)
+					}
+				}
 			}
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)

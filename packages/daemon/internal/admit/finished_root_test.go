@@ -1017,7 +1017,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: finishedRoot, Project: testProject, Title: key, Parent: &parent, Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: "B", LastDispatchSeq: 3}
 	}
 	held := child(heldTesting, phase.Held, "testing")
-	held.Hold = &record.Hold{From: phase.Testing}
+	held.Hold = &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		root, err := records.Issue(ctx, tx, finishedRoot)

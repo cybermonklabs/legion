@@ -64,7 +64,7 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 		})
 	}
 
-	t.Run("a restart naming a claim of an issue held from admitted for a stopped task", func(t *testing.T) {
+	t.Run("a restart naming a claim of an issue held for a stopped task", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -72,7 +72,7 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
-		result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleArchitect, Claim: keyed})
+		result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: keyed})
 		if result.Refusal == nil || result.Refusal.Code == "PHASE_NOT_RESTARTED" {
 			t.Fatalf("the restart = %+v, want the plan hold's own refusal, before any claim is read", result.Refusal)
 		}

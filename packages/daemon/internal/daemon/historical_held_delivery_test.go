@@ -14,8 +14,8 @@ import (
 
 func TestQueuedLegacyHeldNoticeIsDeliveredAsHistorical(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		reason string
+		name       string
+		reason     string
 		controller bool
 		historical bool
 	}{

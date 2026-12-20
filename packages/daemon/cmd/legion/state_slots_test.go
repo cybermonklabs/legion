@@ -213,7 +213,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			return err
 		}
 		held := root("ACME-2", "in_progress", phase.Held, "c")
-		held.Hold = &record.Hold{From: phase.Implementing}
+		held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		if err := running(tx, held, true, true); err != nil {
 			return err
 		}

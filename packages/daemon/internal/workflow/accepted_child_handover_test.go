@@ -92,7 +92,7 @@ func TestTheChildHeldUnderAnAcceptedRootIsHandedOverWhenAPersonClosesItByHand(t 
 	t.Parallel()
 	for _, standing := range []record.Issue{
 		{Phase: phase.Retro},
-		{Phase: phase.Held, Hold: &record.Hold{From: phase.Retro}},
+		{Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldTaskStopped}},
 	} {
 		name := string(standing.Phase)
 		if standing.Hold != nil {

@@ -46,10 +46,11 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration and noRoundCountMigration: main holds none of them, the step-run fill reads
-// pull_requests.merged_as_own, which the rekey adds, the generation bounds check a column the step
-// runs add, the sign-off moment is a column of a table they make, and main's writers still name the
-// round counts. The daemon's boot applies all eight in version order, whose versions
+// signOffTimeMigration, noRoundCountMigration and failedClaimHoldsMigration: main holds none of
+// them, the step-run fill reads pull_requests.merged_as_own, which the rekey adds, the generation
+// bounds check a column the step runs add, the sign-off moment is a column of a table they make,
+// main's writers still name the round counts, and the release of failed claims' holds clears a
+// column the step runs add. The daemon's boot applies all nine in version order, whose versions
 // schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
@@ -66,7 +67,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	for _, migration := range all {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
-			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration:
+			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration, failedClaimHoldsMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

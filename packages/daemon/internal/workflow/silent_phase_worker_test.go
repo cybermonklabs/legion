@@ -96,7 +96,7 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			name: "the issue is held, so no worker of it is at work",
 			change: func(s *silentRun) {
 				s.issue.Phase = phase.Held
-				s.issue.Hold = &record.Hold{From: phase.Implementing}
+				s.issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 			},
 		},
 		{

@@ -2342,10 +2342,10 @@ test("an operator's claim carries what the daemon last saw its agent do", () => 
 // Contract 75: a claim the daemon holds a cause for says why it failed — the one word of
 // `supervise.FailureCause`, the sentence beside it, the moment and the counts it failed with —
 // and a held issue says which phase its hold stopped, beside the reason the hold may have. The
-// state golden carries LEGION-210, held from implementing after its implementer failed, and the
-// forget-session golden carries the operator's shape of the same record. A claim that never
-// failed carries no `failure`, a backfilled one carries no `at`, and a word the seven do not
-// name is refused rather than read.
+// state golden carries LEGION-210, held from implementing for its stopped task with its
+// implementer failed, and the forget-session golden carries the operator's shape of the same
+// record. A claim that never failed carries no `failure`, a backfilled one carries no `at`, and a
+// word the seven do not name is refused rather than read.
 test("a failed claim carries its cause", () => {
   const state = fixture("state.json") as {
     issues: Record<
@@ -2363,7 +2363,7 @@ test("a failed claim carries its cause", () => {
     throw new Error("state fixture lacks LEGION-210's implementer");
   }
   expect({ holdReason: held.holdReason, heldFrom: held.heldFrom }).toEqual({
-    holdReason: "escalated",
+    holdReason: "task-stopped",
     heldFrom: "implementing",
   });
   const record = {

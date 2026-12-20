@@ -759,7 +759,7 @@ func (r *podUpdateRig) movesTo(to phase.Phase) {
 	r.t.Helper()
 	issue := r.issue()
 	if to == phase.Held {
-		issue.Hold = &record.Hold{From: issue.Phase}
+		issue.Hold = &record.Hold{From: issue.Phase, Reason: record.HoldTaskStopped}
 	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, issue, to)

@@ -389,7 +389,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	// executor would retry it, but no rule queues that start.
 	retiredWorker := strandedClaim(t, "LEGION-13", "LEGION-13", claim.RoleTester, supervise.StateRetired)
 	// A retired worker whose issue a hold took from its phase: workingPhase gives reviewing, so
-	// the claim is named until its architect's retry_or_escalate queues that phase's start.
+	// the claim is named until a later version of its plan or a person's todo queues that phase's start.
 	retiredHeldWorker := strandedClaim(t, "LEGION-14", "LEGION-14", claim.RoleReviewer, supervise.StateRetired)
 	// The retired implementer's start for implementing is queued, and that start retries it.
 	retiredStartQueued := strandedClaim(t, "LEGION-15", "LEGION-15", claim.RoleImplementer, supervise.StateRetired)

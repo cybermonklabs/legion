@@ -469,16 +469,15 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
-	// no role works (record.Issue.RunWorkerAt names none). The claim asked with is that tester's: the
-	// harness applies the fact and does not fail the claim, so the answer is read through the
-	// record's hold alone (a failed claim is answered nothing before the record is read,
-	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
+	// The workflow holds the issue for its task, which its owner stopped, and held is a phase no
+	// role works (record.Issue.RunWorkerAt names none). The claim asked with is the tester's, whose
+	// step the stop ended, so the answer is read through the record's hold alone.
 	t.Run("a phase no role works", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		applyEntryFact(t, h, engine, "tester-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: "the process died"})
+		applyEntryFact(t, h, engine, "stop", intake.TaskStopped{Issue: "LEGION-208", Task: "default",
+			By: claim.Token("legion-legion-legion-208-architect"), Generation: 1})
 		assertIssuePhase(t, h, phase.Held)
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")

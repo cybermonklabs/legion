@@ -61,12 +61,13 @@ import (
 func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	opened := projectedAt.Add(-2 * time.Hour)
 	approved := 1
-	// The member its owner stopped at its retro, and the root a person parked. Neither
-	// field is lineIssue's to write: a hold names the phase the work stands at
-	// (record.StandsAt), and a linger is the deadline a root carries while the tree it closed
-	// may still be taken back (record.Issue.Lingers).
+	// The member the daemon holds from its retro for a reason no rule of the held list names, as an
+	// earlier release held one escalated, and the root a person parked. Neither field is
+	// lineIssue's to write: a hold names the phase the work stands at (record.StandsAt), and a
+	// linger is the deadline a root carries while the tree it closed may still be taken back
+	// (record.Issue.Lingers).
 	held := lineIssue("LEGION-703", "LEGION-700", "in_progress", phase.Held, "S")
-	held.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldTaskStopped}
+	held.Hold = &record.Hold{From: phase.Retro, Reason: "escalated"}
 	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Implementing, "U")
 	lingerUntil := projectedAt.Add(time.Hour)
 	parked.LingerUntil = &lingerUntil

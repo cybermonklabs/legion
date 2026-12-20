@@ -348,7 +348,8 @@ func seedTaskState(s *seeding) composition {
 		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
 			return err
 		}
-		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), "its owner stopped e", record.StopOwner); err != nil {
+		if _, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = 'children'
+			where issue = $1 and generation = $2 and task = 'e'`, key, generation); err != nil {
 			return err
 		}
 		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {

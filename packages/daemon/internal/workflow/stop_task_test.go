@@ -225,7 +225,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		// that merge (awaitsMerge), so the architect is told no "not merging".
 		unplanned := migratedPool(t)
 		held := stepRoot(t, unplanned, phase.Held)
-		held.Hold = &record.Hold{From: phase.Merging}
+		held.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 		seedAt(t, unplanned, held, phase.Held)
 		rollForwardWithoutPlan(t, unplanned, held.Key)
 

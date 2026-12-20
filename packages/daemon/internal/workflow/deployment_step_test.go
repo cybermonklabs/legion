@@ -1109,51 +1109,6 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	}
 }
 
-// A boot under a deployment that no longer defines the role of a step stops a task that a failed
-// claim holds at that step (record.TaskHeld), as it stops a running one: a held task still has
-// its step to run (Walk.lostStep). LEGION-208 stands at step 2 of `implementer checker`, and the
-// checker's claim fails under a deployment that defines it, which holds task a at step 2. After
-// the boot under a deployment that does not define the checker, task a is stopped naming step 2
-// and the checker, with no hold reason left, the issue is held from step for the stopped task, and
-// the owner is told once. A person's todo then starts no checker, and the task stays stopped.
-//
-// The fault it catches is a boot that passes over a held task at a lost step, so the todo's retry
-// starts the lost role (its control: lostStep answering false for a held task, under which task a
-// is still held after the boot).
-func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := lostChecker()
-	root := checkerAtStep2(t, pool)
-	mustTake(t, "the failure of the checker's claim", applyFacts(t, pool, deploymentEngine())("checker-failed", failedClaim(root.Key, deploymentChecker)))
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
-
-	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
-
-	const why = "step 2 names the role checker, which the deployment no longer defines"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole ||
-		task.HoldReason != "" || task.Place != stepPlace(2) {
-		t.Fatalf("task a after the boot = %s (%q by %q, hold reason %q) at %+v, want stopped at step 2 with %q by a lost role and no hold reason",
-			task.State, task.StoppedReason, task.StopCause, task.HoldReason, task.Place, why)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Step {
-		t.Fatalf("%s after the boot stands in %s with hold %+v, want held from step for its stopped task", root.Key, issue.Phase, issue.Hold)
-	}
-	if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); len(roles) != 1 || roles[0] != deploymentChecker {
-		t.Fatalf("the task-stopped notices name %v, want the checker once", roles)
-	}
-
-	if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-		t.Fatalf("the todo was refused: %+v", result.Refusal)
-	}
-	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
-		t.Fatalf("the todo started the checker %+v, want none: the deployment no longer defines it", starts)
-	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole {
-		t.Fatalf("task a after the todo = %s stopped with %q by %q, want stopped with %q by a lost role", task.State, task.StoppedReason, task.StopCause, why)
-	}
-}
-
 // A boot passes over a parent that waits on its open children while its task still has a step of
 // a role the deployment no longer defines to run: no hold is from awaiting_children, so the stop
 // cannot stand there (stopRefusal), and the boot applies. LEGION-208 waits holding the start of
