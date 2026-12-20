@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -265,6 +267,62 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 
 	appendUpdates(t, versioned, rebuilt, writer.write("Rebuilt.\n\nAgain.\n"))
 	requireOwed(t, database, "the rebuilt document once an append follows its seed", rebuilt)
+}
+
+// The sweep's pass deletes the rows a rebuild superseded, below the document's floor, whatever
+// process's rebuild set that floor, and no row at or above it: the seed at the floor and the row
+// appended after it stay as written, byte for byte, and the document reads as it did.
+func TestTheCompactionSweepDeletesOnlyTheRowsBelowAFloor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# Superseded\n")
+	versioned := NewPgVersioned(database)
+	margin := func(key string) []byte {
+		writer := crdt.New(forkOptions(crdt.NewClientID())...)
+		records := writer.GetMap(marksMapName)
+		writer.Transact(func(txn *crdt.Transaction) { records.Set(txn, key, "x") })
+		return crdt.EncodeStateAsUpdateV1(writer, nil)
+	}
+	appendUpdates(t, versioned, artifactID, margin("before-1"), margin("before-2"))
+	tree, err := pmdoc.Parse("# Rebuilt\n")
+	if err != nil {
+		t.Fatalf("parse the seed: %v", err)
+	}
+	seed, err := EncodeDocumentTree(tree)
+	if err != nil {
+		t.Fatalf("encode the seed: %v", err)
+	}
+	var floor int64
+	if err := database.Pool.QueryRow(ctx, `
+		with seeded as (
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select $1, max(version) + 1, $2, true from doc_updates where artifact_id = $1
+			returning version
+		)
+		insert into doc_history_floors (artifact_id, floor) select $1, version from seeded
+		returning floor`, artifactID, seed).Scan(&floor); err != nil {
+		t.Fatalf("store a rebuild's seed and floor: %v", err)
+	}
+	appendUpdates(t, versioned, artifactID, margin("after"))
+	standing := slices.DeleteFunc(storedRows(t, database, artifactID), func(row updateRow) bool { return row.version < floor })
+	reading := storedReading(t, versioned, artifactID)
+	if !strings.Contains(reading, "Rebuilt") || strings.Contains(reading, "Superseded") || len(standing) != 2 {
+		t.Fatalf("before the sweep the document reads %q from %d rows at or above its floor %d, want the seed and the row after it alone", reading, len(standing), floor)
+	}
+
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service.compactionSweepTick(ctx, excerptLeases(t, database))
+
+	var below int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1 and version < $2`, artifactID, floor).Scan(&below); err != nil || below != 0 {
+		t.Fatalf("after the sweep %d rows stand below the floor (%v), want none", below, err)
+	}
+	requireRowsAsStored(t, database, artifactID, standing)
+	if got := storedReading(t, versioned, artifactID); got != reading {
+		t.Fatalf("the swept document reads\n%s\nwant\n%s", got, reading)
+	}
 }
 
 // The sweep takes off its list a document that holds no row after its first - one a prune left a

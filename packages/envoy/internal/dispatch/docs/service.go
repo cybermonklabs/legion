@@ -180,7 +180,7 @@ type Deps struct {
 	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
 	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
 	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
-	// document it writes from the store (coldFork).
+	// document it writes from its read of the store before each transaction (adoptPrepared).
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
 }

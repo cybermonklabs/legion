@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -78,7 +79,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	if err := attemptUploadRebuild(service, artifactID, func() {}); err != nil {
 		t.Fatalf("with no room anywhere the rebuild answered %v, want it stored", err)
 	}
-	requireRebuiltAhead(t, service, artifactID, history, "the upload")
+	requireRebuiltInItsTransaction(t, service, artifactID, history, "the upload")
 	retired, err := readRetiredClients(ctx, service.store.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("read the document's retired clients: %v", err)
@@ -318,6 +319,29 @@ func historyCountOf(t *testing.T, service *Service, artifactID string) historyCo
 // it, the last row of a history read at or above the floor.
 func requireRebuiltAhead(t *testing.T, service *Service, artifactID string, before historyCount, what string) {
 	t.Helper()
+	floor, seed := floorOf(t, service, artifactID)
+	after := historyCountOf(t, service, artifactID)
+	if floor != before.head+1 || !seed || after.rows < 2 || after.head <= floor {
+		t.Fatalf("%s left the floor at %d (seed stored %t) and the history read above it %+v, want the seed at %d and %s stored after it",
+			what, floor, seed, after, before.head+1, what)
+	}
+}
+
+// requireRebuiltInItsTransaction fails unless what's write, one its route did not prepare,
+// rebuilt artifactID in its own transaction (rebuildUpload): its floor at the version after
+// before's head, and the seed there, which holds the write, the whole history read at or above it.
+func requireRebuiltInItsTransaction(t *testing.T, service *Service, artifactID string, before historyCount, what string) {
+	t.Helper()
+	floor, seed := floorOf(t, service, artifactID)
+	if after := historyCountOf(t, service, artifactID); floor != before.head+1 || !seed || after != (historyCount{rows: 1, head: floor}) {
+		t.Fatalf("%s left the floor at %d (seed stored %t) and the history read above it %+v, want the seed alone at %d, holding %s",
+			what, floor, seed, after, before.head+1, what)
+	}
+}
+
+// floorOf is artifactID's history floor and whether a row stands at it.
+func floorOf(t *testing.T, service *Service, artifactID string) (int64, bool) {
+	t.Helper()
 	var floor int64
 	var seed bool
 	if err := service.store.Pool.QueryRow(context.Background(), `
@@ -325,11 +349,134 @@ func requireRebuiltAhead(t *testing.T, service *Service, artifactID string, befo
 	`, artifactID).Scan(&floor, &seed); err != nil {
 		t.Fatalf("read the document's floor: %v", err)
 	}
-	after := historyCountOf(t, service, artifactID)
-	if floor != before.head+1 || !seed || after.rows < 2 || after.head <= floor {
-		t.Fatalf("%s left the floor at %d (seed stored %t) and the history read above it %+v, want the seed at %d and %s stored after it",
-			what, floor, seed, after, before.head+1, what)
+	return floor, seed
+}
+
+// historyRows is how many doc_updates rows a predicate selects and their bytes.
+type historyRows struct {
+	rows, bytes int64
+}
+
+// historyRowsWhere counts the doc_updates rows where holds, with args, whatever the floor.
+func historyRowsWhere(t *testing.T, service *Service, where string, args ...any) historyRows {
+	t.Helper()
+	var counted historyRows
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select count(*), coalesce(sum(octet_length(update)), 0)::bigint from doc_updates where `+where, args...).Scan(&counted.rows, &counted.bytes); err != nil {
+		t.Fatalf("count the doc_updates rows where %s: %v", where, err)
 	}
+	return counted
+}
+
+// Every reader of a rebuilt document's stored history reads it from its floor, with the history
+// the rebuild superseded standing below it: a load and ygo's Load, the stored tree, the document's
+// stamp, a replay of its rows, a cold edit's fork read and the version it writes, a prepared edit's
+// read and its catch-up, and a compaction of its aged rows, which folds the rows at and above the
+// floor and leaves the superseded ones to the deleter. The superseded history is a whole document
+// of its own text, which any reader that read below the floor would bring back.
+func TestEveryReaderReadsARebuiltDocumentFromItsFloor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	service.settle = time.Hour
+	service.holdSupersededDeletes = true
+	versioned := NewPgVersioned(service.store)
+	const superseded = "Superseded paragraph."
+	artifactID := createDocument(t, service.store, superseded+"\n")
+	other := createDocument(t, service.store, "Rebuilt paragraph.\n")
+	loaded, err := versioned.LoadDocument(ctx, other)
+	if err != nil {
+		t.Fatalf("load the document the seed is made of: %v", err)
+	}
+	seed, _, err := service.storedSeed(other, loaded)
+	if err != nil {
+		t.Fatalf("make the seed: %v", err)
+	}
+	var floor int64
+	if err := service.store.Pool.QueryRow(ctx, `
+		with seeded as (
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select $1, max(version) + 1, $2, true from doc_updates where artifact_id = $1
+			returning version
+		)
+		insert into doc_history_floors (artifact_id, floor) select $1, version from seeded
+		returning floor`, artifactID, seed).Scan(&floor); err != nil {
+		t.Fatalf("store a rebuild's seed and floor: %v", err)
+	}
+	below := historyRowsWhere(t, service, `artifact_id = $1 and version < $2`, artifactID, floor)
+	if below.rows == 0 {
+		t.Fatal("no superseded row stands below the floor")
+	}
+	reads := func(when, text string, version int64) {
+		t.Helper()
+		loaded := loadDocument(t, versioned, artifactID)
+		if got := docMarkdown(loaded.Doc); !strings.Contains(got, text) || strings.Contains(got, superseded) || loaded.Stamp.Version != version {
+			t.Fatalf("%s the document loads %q at version %d, want %q at version %d and none of the superseded history", when, got, loaded.Stamp.Version, text, version)
+		}
+		result, err := versioned.Load(ctx, artifactID)
+		if err != nil {
+			t.Fatalf("%s Load the document: %v", when, err)
+		}
+		doc, err := buildFork(crdt.NewClientID(), result.Update)
+		if got := docMarkdown(doc); err != nil || !strings.Contains(got, text) || strings.Contains(got, superseded) || int64(result.Version) != version {
+			t.Fatalf("%s Load answers %q at version %d (%v), want %q at version %d and none of the superseded history", when, got, result.Version, err, text, version)
+		}
+		tree, err := service.storedTree(ctx, artifactID)
+		if err != nil {
+			t.Fatalf("%s read the stored tree: %v", when, err)
+		}
+		if got, err := pmdoc.Render(tree); err != nil || !strings.Contains(got, text) || strings.Contains(got, superseded) {
+			t.Fatalf("%s the stored tree renders %q (%v), want %q and none of the superseded history", when, got, err, text)
+		}
+		if stamp, err := readDocumentStamp(ctx, service.store.Pool, artifactID); err != nil || stamp.Version != version {
+			t.Fatalf("%s the document's stamp is %+v (%v), want version %d", when, stamp, err, version)
+		}
+		if after := historyRowsWhere(t, service, `artifact_id = $1 and version < $2`, artifactID, floor); after != below {
+			t.Fatalf("%s %+v stands below the floor, want the superseded %+v", when, after, below)
+		}
+	}
+	reads("after the rebuild", "Rebuilt paragraph.", floor)
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the replay: %v", err)
+	}
+	var replayed []int64
+	err = replayStoredRange(ctx, tx, artifactID, 0, floor, nil, func(version int64, _, _ []byte) error {
+		replayed = append(replayed, version)
+		return nil
+	})
+	_ = tx.Rollback(ctx)
+	if err != nil || len(replayed) != 1 || replayed[0] != floor {
+		t.Fatalf("a replay of the stored rows reads versions %v (%v), want the seed's %d alone", replayed, err, floor)
+	}
+
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Rebuilt paragraph.", With: "Edited paragraph."}}, alice, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("edit the rebuilt document cold: %v", err)
+	}
+	reads("after a cold edit", "Edited paragraph.", floor+1)
+	if err := service.Evict(ctx, artifactID); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	if err := service.WithPrepared(ctx, []string{artifactID}, func(ctx context.Context) error {
+		return preparedWrite(ctx, service, func(ctx context.Context) error {
+			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Edited paragraph.", With: "Prepared paragraph."}}, alice, nil)
+			return err
+		})
+	}); err != nil {
+		t.Fatalf("edit the rebuilt document as its route prepares it: %v", err)
+	}
+	reads("after a prepared edit", "Prepared paragraph.", floor+2)
+	if err := service.Evict(ctx, artifactID); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	if result := compactAged(t, versioned, service.store, artifactID); result.outcome != compactCompacted {
+		t.Fatalf("the compaction of the aged rows answered %+v, want them compacted", result)
+	}
+	reads("after a compaction", "Prepared paragraph.", floor+2)
 }
 
 // holdsMark reports whether tree's text carries a mark of kind whose id is id.

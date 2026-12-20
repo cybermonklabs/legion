@@ -870,6 +870,9 @@ type Preparation struct {
 	// holds (admit), which it gives back before it waits for more (reserve) and once the
 	// transaction it serves ends (drop).
 	admitted int64
+	// dry says the preparation serves a dry run, which commits nothing, so a rebuild it readies is
+	// made but stored by no transaction of its own (readyRebuild, readyDryRebuild).
+	dry bool
 }
 
 // preparedDocument is one document of a Preparation. stored says doc, stamp and err hold a read
@@ -912,13 +915,15 @@ type preparedMark struct {
 // the answer of this process and of every other live one to whether a room of the document may be
 // open (cause, err), so the write's transaction waits for no process's answer, and, where none
 // may, the rebuild itself, committed before the write's next attempt begins (rebuildAhead), whose
-// report rebuilt holds. The rebuild that takes it up marks the document as rebuilding for its
-// transaction (adoptRebuild).
+// report rebuilt holds. A dry run's preparation makes the rebuild without storing it (dry), and
+// rebuilt holds the report of its attempt's write of it (writeDryRebuilds). The rebuild that takes
+// it up marks the document as rebuilding for its transaction (adoptRebuild).
 type preparedRebuild struct {
 	ready   bool
 	cause   string
 	err     error
 	rebuilt *RebuiltDocument
+	dry     *dryRebuild
 }
 
 type preparationContextKey struct{}
@@ -1064,10 +1069,10 @@ func (p *Preparation) Context(ctx context.Context) context.Context {
 // refuses a caller holding a transaction or a pooled connection (poolguard.ErrNestedAcquire), so none
 // of its waits holds any of them. For each document it then waits out a browser's marker the last
 // transaction's read missed (awaitMark) and readies a decode-cap rebuild a write of it found it
-// needs (readyRebuild); a document whose room stands ready (readyRoom) is read through it, unless
-// an earlier attempt asked for its stored document; every other is read from the store
-// (loadPrepared) under the process's admission of prepared documents (admit). Only
-// ctx's end stops it.
+// needs (readyRebuild), whose seed is a dry run's read of the document; a document whose room
+// stands ready (readyRoom) is read through it, unless an earlier attempt asked for its stored
+// document; every other is read from the store (loadPrepared) under the process's admission of
+// prepared documents (admit). Only ctx's end stops it.
 func (p *Preparation) Again(ctx context.Context) error {
 	if _, joined := txFromContext(ctx); joined || poolguard.HoldsPooledConnection(ctx) {
 		return poolguard.ErrNestedAcquire
@@ -1093,9 +1098,12 @@ func (p *Preparation) Again(ctx context.Context) error {
 			}
 		}
 		if d.rebuild != nil {
-			s.readyRebuild(ctx, d.rebuild, artifactID, true)
+			s.readyRebuild(ctx, d, p.dry)
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if d.rebuild.dry != nil {
+				continue
 			}
 		}
 		ready := false

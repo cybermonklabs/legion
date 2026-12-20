@@ -211,27 +211,25 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 // again outside every transaction, which asks the other processes and rebuilds the document as it
 // is stored (readyRebuild, rebuildAhead), and is made again, so the next attempt writes on the
 // rebuilt history. It prepares again before every next attempt, so no attempt takes up answers
-// read before a wait for a carry's lock. A dry run prepares nothing, since a rebuild ahead commits:
-// its attempts read inside, and a rebuild of one asks the other processes with no transaction open
-// (withStepRebuilds, readyStepRebuilds) and is made inside the attempt it rolls back.
+// read before a wait for a carry's lock. A dry run's preparation makes such a rebuild without
+// storing it (readyDryRebuild), and each attempt writes it first in its own transaction
+// (writeDryRebuilds), which the dry run rolls back.
 //
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	return store.RetryHeld(ctx, s.database.Pool, func() (DecisionIssue, error) {
-		prepared := &Preparation{service: s.documents}
-		if !dryRun {
-			documents, err := restoreDocuments(ctx, s.database.Pool, issue)
-			if err != nil {
-				return DecisionIssue{Issue: issue}, fmt.Errorf("read the documents of %s before its restore: %w", issue, err)
-			}
-			if prepared, err = s.documents.prepare(ctx, documents); err != nil {
-				return DecisionIssue{Issue: issue}, err
-			}
+		documents, err := restoreDocuments(ctx, s.database.Pool, issue)
+		if err != nil {
+			return DecisionIssue{Issue: issue}, fmt.Errorf("read the documents of %s before its restore: %w", issue, err)
 		}
+		prepared, err := s.documents.prepare(ctx, documents)
+		if err != nil {
+			return DecisionIssue{Issue: issue}, err
+		}
+		prepared.dry = dryRun
 		defer prepared.Release()
-		rebuilds := stepRebuilds{}
 		for {
-			result, err := s.restoreIssueOnce(prepared.Context(withStepRebuilds(WithCarryTry(ctx), rebuilds)), issue, work, convert, dryRun)
+			result, err := s.restoreIssueOnce(prepared.Context(WithCarryTry(ctx)), issue, work, convert, dryRun)
 			if errors.Is(err, ErrPreparationStale) && prepared.active() {
 				if err := prepared.Again(ctx); err != nil {
 					return DecisionIssue{Issue: issue}, err
@@ -239,11 +237,8 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 				continue
 			}
 			waited, waitErr := s.documents.waitForBusyCarry(ctx, err)
-			if !waited && !errors.Is(err, errStepRebuildUnasked) {
+			if !waited {
 				return result, err
-			}
-			if waitErr == nil {
-				waitErr = s.documents.readyStepRebuilds(ctx, rebuilds)
 			}
 			if waitErr == nil {
 				waitErr = prepared.Again(ctx)
@@ -271,6 +266,12 @@ func (s *DecisionStep) restoreIssueOnce(ctx context.Context, issue string, work 
 		}
 		return DecisionIssue{Issue: issue}, err
 	}
+	prepared, _ := ctx.Value(preparationContextKey{}).(*Preparation)
+	if prepared != nil {
+		if err := prepared.writeDryRebuilds(ctx, tx); err != nil {
+			return DecisionIssue{Issue: issue}, err
+		}
+	}
 	joined, ledger := s.documents.joinAtOnce(reserved.Context(ctx), tx)
 	defer ledger.Discard()
 	result, err := s.documents.restoreIssueDecisions(joined, tx, issue, work, convert)
@@ -282,7 +283,7 @@ func (s *DecisionStep) restoreIssueOnce(ctx context.Context, issue string, work 
 	if err == nil {
 		// Reported only now: until the commit, a later write of the pass could still roll a rebuild back.
 		result.Rebuilt = ledger.stepRebuilt
-		if prepared, _ := ctx.Value(preparationContextKey{}).(*Preparation); prepared != nil && prepared.active() {
+		if prepared != nil && prepared.active() {
 			for _, artifactID := range prepared.order {
 				if r := prepared.documents[artifactID].rebuild; r != nil && r.rebuilt != nil {
 					result.Rebuilt = append(result.Rebuilt, *r.rebuilt)
