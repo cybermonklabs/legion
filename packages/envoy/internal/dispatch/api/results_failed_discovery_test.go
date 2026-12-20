@@ -1184,10 +1184,11 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 // the failed discovery could add to reads unknown for read_failed, its subject keeping its runs'
 // answer, while one whose ci_repo names another repository keeps its answer; a branch check
 // scoped by ci_repo with no known merge reads unknown for read_failed when the discovery of a
-// repository that could hold its merge fails; a default_branch check scoped to the issue's own
-// repository keeps its answer when only a linked discovery fails; and a default_branch check scoped
-// to a linked repository keeps the check's spelling of that repository when the result's row spells
-// it in another case.
+// repository that could hold its merge fails, a result of a linked repository whose discovery
+// failed naming that repository; a default_branch check scoped to the issue's own repository keeps
+// its answer when only a linked discovery fails; and a default_branch check scoped to a linked
+// repository keeps the check's spelling of that repository when the result's row spells it in
+// another case.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -1266,6 +1267,27 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	t.Run("default_branch scoped to a linked repository with no known merge reads its result there unknown for read_failed naming that repository when that repository's discovery exhausts its 502 retries", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiscoveryRig(t, appKey, "FDLB")
+			rig.upload(t, parityBeforeMergeCheck+"\n"+ciCheckBlock("d1", ciCheckOrdinary+` when="default_branch" ci_repo="`+parityLinkedRepo+`"`))
+			rig.linksTools(t)
+			rig.recordLinked(t)
+			rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
+			// The linked main carries the commit, so only the merge the failed discovery may have
+			// missed leaves the result unknown.
+			rig.github.answer(parityLinkedCall(parityCompare), discoveryAnswered(`{"status":"behind"}`))
+			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+
+			read, asked := rig.read(t, caller, "the read whose failed linked discovery may hide the issue's first merge from a check scoped to that repository")
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+			wantComparedWith(t, read, "d1", "branch main of "+parityLinkedRepo)
+			rig.wantStands(t, read, "d1", linkedTrunkPass, notKnownResult+" of "+parityLinkedRepo)
+			wantPass(t, read, "d1", notKnownPass)
+		})
 	})
 
 	t.Run("default_branch scoped to the issue's own repository keeps its answer when only a linked discovery exhausts its 502 retries", func(t *testing.T) {
