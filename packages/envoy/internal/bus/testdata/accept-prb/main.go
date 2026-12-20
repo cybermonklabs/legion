@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -428,18 +429,61 @@ func tail(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// records are the listener's JSON log lines whose msg contains text.
-func (l *listener) records(text string) []map[string]any {
+// textLine is a line of Go's default slog handler, which writes through the log package:
+// `2006/01/02 15:04:05 LEVEL msg key=value ...`.
+var textLine = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? (DEBUG|INFO|WARN|ERROR)(?:[+-]\d+)? (.*)$`)
+
+// textAttr is the value of key in rest, a text line's message and attributes.
+func textAttr(rest, key string) string {
+	m := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(key) + `=("(?:[^"\\]|\\.)*"|\[[^\]]*\]|\S+)`).FindStringSubmatch(rest)
+	if m == nil {
+		return ""
+	}
+	if strings.HasPrefix(m[1], `"`) {
+		if v, err := strconv.Unquote(m[1]); err == nil {
+			return v
+		}
+	}
+	return m[1]
+}
+
+// logRecords are the listener's log lines, JSON or the default handler's text, each as a record
+// with its msg (for a text line, its message and attributes), level, durable and outside.
+func (l *listener) logRecords() []map[string]any {
 	var out []map[string]any
 	scanner := bufio.NewScanner(strings.NewReader(l.output()))
 	scanner.Buffer(make([]byte, 1<<20), 1<<24)
 	for scanner.Scan() {
 		var rec map[string]any
-		if json.Unmarshal(scanner.Bytes(), &rec) != nil {
+		if json.Unmarshal(scanner.Bytes(), &rec) == nil {
+			out = append(out, rec)
 			continue
 		}
+		if m := textLine.FindStringSubmatch(scanner.Text()); m != nil {
+			out = append(out, map[string]any{"msg": m[2], "level": m[1], "durable": textAttr(m[2], "durable"),
+				"outside": textAttr(m[2], "outside"), "text": true})
+		}
+	}
+	return out
+}
+
+// records are the listener's log lines whose msg contains text.
+func (l *listener) records(text string) []map[string]any {
+	var out []map[string]any
+	for _, rec := range l.logRecords() {
 		if msg, _ := rec["msg"].(string); strings.Contains(msg, text) {
 			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// lines are the listener's raw output lines that contain text, for a failure's evidence.
+func (l *listener) lines(text string) []string {
+	var out []string
+	for _, line := range strings.Split(l.output(), "\n") {
+		if strings.Contains(line, text) {
+			out = append(out, line)
 		}
 	}
 	return out
@@ -457,13 +501,7 @@ func level(rec map[string]any) string {
 // problems are the listener's WARN and ERROR lines, for the record.
 func (l *listener) problems() []string {
 	var out []string
-	scanner := bufio.NewScanner(strings.NewReader(l.output()))
-	scanner.Buffer(make([]byte, 1<<20), 1<<24)
-	for scanner.Scan() {
-		var rec map[string]any
-		if json.Unmarshal(scanner.Bytes(), &rec) != nil {
-			continue
-		}
+	for _, rec := range l.logRecords() {
 		switch level(rec) {
 		case "WARN", "WARNING", "ERROR", "CRITICAL":
 			msg, _ := rec["msg"].(string)
@@ -491,11 +529,25 @@ func (h *hub) consumer(name string) (*nats.ConsumerInfo, error) {
 
 func (h *hub) exists(scenario, name string) bool {
 	_, err := h.consumer(name)
-	if errors.Is(err, nats.ErrConsumerNotFound) {
+	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound) {
 		return false
 	}
 	must(scenario, err, "read the consumer "+name)
 	return true
+}
+
+// evidence prints, as notes, up to ten of l's raw output lines that contain each keyword.
+func evidence(scenario string, l *listener, keywords ...string) {
+	for _, keyword := range keywords {
+		lines := l.lines(keyword)
+		if len(lines) > 10 {
+			lines = lines[:10]
+		}
+		note(scenario, "%s: %d lines with %q", l.label, len(l.lines(keyword)), keyword)
+		for _, line := range lines {
+			note(scenario, "  %s", line)
+		}
+	}
 }
 
 // consumers lists every consumer of the stream with its filters: the census of the hub.
@@ -783,6 +835,7 @@ func scenarioDifferingKeeper(scenario string) {
 	check(scenario, h.stream(scenario).Config.Retention == nats.LimitsPolicy, "the stream stays limits while the keeper differs (%s)", h.stream(scenario).Config.Retention)
 	recs := l.records("retention durable differs from this build")
 	check(scenario, len(recs) == 1 && level(recs[0]) == "ERROR", "one ERROR names the differing keeper (%d lines)", len(recs))
+	evidence(scenario, l, "retention durable")
 }
 
 // (2) A start at N+1 on a stream whose keeper is gN creates gN+1, then deletes gN, and every message
@@ -832,6 +885,7 @@ func scenarioSupersetRetires(scenario string) {
 		deletedNames = append(deletedNames, d)
 	}
 	check(scenario, slices.Equal(sorted(deletedNames), sorted([]string{keeper(4), keeper(6)})), "the deletes logged are %s and %s (%v)", keeper(4), keeper(6), deletedNames)
+	evidence(scenario, l7, "older retention durable")
 	after := h.consumers(scenario)
 	var vanished []string
 	for name := range before {
@@ -889,6 +943,7 @@ func scenarioNarrowerWarns(scenario string) {
 		outside = warns[0]["outside"]
 	}
 	check(scenario, ok, "one WARN names %s (outside %v; %d lines)", keeper(6), outside, len(warns))
+	evidence(scenario, l7, "retention", "generation")
 	lost := h.allStored(scenario, seqs)
 	check(scenario, len(lost) == 0, "every message is still stored (lost %v)", lost)
 	note(scenario, "g7-narrower WARN/ERROR lines: %v", l7.problems())
@@ -947,6 +1002,7 @@ func scenarioRetention(scenario string, env []string, want nats.RetentionPolicy)
 	switched := l.records("envoy nats stream retention switched")
 	if want == nats.InterestPolicy {
 		check(scenario, len(switched) == 1, "the listener logged the switch once (%d)", len(switched))
+		evidence(scenario, l, "retention")
 	} else {
 		check(scenario, len(switched) == 0, "the listener logged no switch (%d)", len(switched))
 	}
@@ -1056,6 +1112,7 @@ func scenarioRollbackMain(scenario string) {
 	check(scenario, generation(info) == "6" && info.Config.Retention == nats.InterestPolicy && slices.Equal(sorted(info.Config.Subjects), subjects),
 		"main leaves the generation-6 interest stream's generation, retention and subjects as they are (%q %s)", generation(info), info.Config.Retention)
 	check(scenario, len(l5.records("belong to a newer build")) > 0, "main logs that the stream's settings belong to a newer build")
+	evidence(scenario, l5, "newer build", "generation")
 	g6after, err := h.consumer(keeper(6))
 	check(scenario, err == nil && g6 != nil && g6after.Created.Equal(g6.Created), "main leaves %s as it is (%v)", keeper(6), err)
 	check(scenario, len(h.allStored(scenario, seqs)) == 0, "every non-CI message stored before is still stored")

@@ -38,6 +38,12 @@ for variant in g7-superset g7-narrower; do
   (cd "$work/src-$variant/packages/envoy" && go build -o "$bin/listener-$variant" ./cmd/listener)
 done
 (cd "$RT_SECOND_ROOT/packages/envoy" && go build -o "$bin/listener-main" ./cmd/listener)
+rc=0
 "$bin/accept" -nats-server "$bin/nats-server" -nats-label "$label" \
   -g6 "$bin/listener-g6" -g7-superset "$bin/listener-g7-superset" -g7-narrower "$bin/listener-g7-narrower" \
-  -main "$bin/listener-main" -work "$work/run" "$@"
+  -main "$bin/listener-main" -work "$work/run" "$@" || rc=$?
+# Every member's and listener's log, under legion-remote-test's --artifacts /work/accept-out.
+if [[ -d /work/accept-out && -w /work/accept-out ]]; then
+  (cd "$work/run" && find . -name '*.log' -exec cp --parents {} /work/accept-out/ \;)
+fi
+exit "$rc"
