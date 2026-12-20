@@ -36,6 +36,10 @@ const removingBom = new TextDecoder("utf-8");
 const canonicalId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const idTemplate = "00000000-0000-0000-0000-000000000000";
 
+function isConflictSize(value: unknown): value is number | null {
+  return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+}
+
 class FrontDoorBackend {
   readonly scopeReads = "range" as const;
   readonly #client: FrontDoorClient;
@@ -46,13 +50,7 @@ class FrontDoorBackend {
 
   async init(): Promise<void> {}
 
-  async #call<T>(
-    op: string,
-    body: object,
-    path?: string,
-    existingPath = path,
-    expectedSize?: number | null
-  ): Promise<T> {
+  async #call<T>(op: string, body: object, path?: string, existingPath = path): Promise<T> {
     try {
       return await this.#client.json<T>(op, body);
     } catch (error) {
@@ -61,7 +59,12 @@ class FrontDoorBackend {
         if (error.status === 409 && error.code === "EEXIST")
           throw this.host.eexist(existingPath ?? path);
         if (error.status === 409 && error.code === "CONFLICT") {
-          throw new this.host.SessionWriteConflictError(path, expectedSize ?? null, null);
+          if (!isConflictSize(error.expectedSize) || !isConflictSize(error.actualSize)) {
+            throw new Error("CONFLICT response has invalid expectedSize or actualSize", {
+              cause: error,
+            });
+          }
+          throw new this.host.SessionWriteConflictError(path, error.expectedSize, error.actualSize);
         }
       }
       throw error;
@@ -130,13 +133,7 @@ class FrontDoorBackend {
     title?: Title,
     expectedSize?: number | null
   ): Promise<void> {
-    await this.#call(
-      "write",
-      { path, content, mtimeMs, title, expectedSize },
-      path,
-      path,
-      expectedSize
-    );
+    await this.#call("write", { path, content, mtimeMs, title, expectedSize }, path);
   }
 
   async append(path: string, line: string, mtimeMs: number, expectedSize?: number): Promise<void> {
@@ -149,7 +146,7 @@ class FrontDoorBackend {
     mtimeMs: number,
     expectedSize?: number
   ): Promise<void> {
-    await this.#call("append", { path, lines, mtimeMs, expectedSize }, path, path, expectedSize);
+    await this.#call("append", { path, lines, mtimeMs, expectedSize }, path);
   }
 
   async updateSessionTitle(path: string, title: Title, mtimeMs: number): Promise<void> {

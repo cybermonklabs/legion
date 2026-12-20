@@ -53,6 +53,17 @@ async function runImport(
   return { stdout, stderr, code };
 }
 
+/** A fake clock cannot unblock an OS process or a network request. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
+  try {
+    return await Promise.race([promise, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 describe("omp-session-import", () => {
@@ -133,6 +144,167 @@ describe("omp-session-import", () => {
     // The first file does not end in a newline: an inserted separator or final byte is observable.
     expect(request.body.subarray(newline + 1)).toEqual(Buffer.from("雪 A\nβ🙂end", "utf8"));
   }, 60_000);
+
+  test.each([
+    { name: "an empty FIFO", content: "" },
+    { name: "a FIFO with extra bytes", content: "late 雪 bytes\n" },
+  ])(
+    "starts uploading $name before the source reaches EOF",
+    async ({ content }) => {
+      const broker = stubBroker(600);
+      const file = join(tempDir(), "delayed.fifo");
+      expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
+      const answer = {
+        files: [{ path: "/sessions/delayed.jsonl", storedBytes: 0, sha256: sha256("") }],
+      };
+      const manifestSeen = Promise.withResolvers<Buffer>();
+      const chunkSeen = Promise.withResolvers<Buffer>();
+      const expectedBytes = Buffer.from(content, "utf8");
+      let uploaded: Buffer | undefined;
+      const door = frontDoor(broker, servers, async (request) => {
+        try {
+          if (!request.body) throw new Error("import request has no body");
+          const reader = request.body.getReader();
+          let prefix = Buffer.alloc(0);
+          while (true) {
+            const part = await reader.read();
+            if (part.done) throw new Error("import ended before its manifest newline");
+            prefix = Buffer.concat([prefix, part.value]);
+            const newline = prefix.indexOf(0x0a);
+            if (newline < 0) continue;
+            manifestSeen.resolve(prefix.subarray(0, newline));
+            const chunks = [prefix.subarray(newline + 1)];
+            while (true) {
+              const data = await reader.read();
+              if (data.done) break;
+              chunks.push(Buffer.from(data.value));
+              const received = Buffer.concat(chunks);
+              if (expectedBytes.length > 0 && received.length >= expectedBytes.length) {
+                chunkSeen.resolve(received);
+              }
+            }
+            uploaded = Buffer.concat(chunks);
+            // stat reports zero for a FIFO; bytes beyond that declared size are invalid.
+            if (uploaded.length > 0) {
+              return Response.json(
+                { code: "BAD_REQUEST", message: "bytes beyond the manifest size" },
+                { status: 400 }
+              );
+            }
+            return Response.json(answer);
+          }
+        } catch (error) {
+          manifestSeen.reject(error);
+          return Response.json({ code: "TEST_ERROR", message: String(error) }, { status: 500 });
+        }
+      });
+      const doorServer = servers[servers.length - 1];
+      const command = process.env.LEGION_TEST_OMP_SESSION_IMPORT;
+      const child = Bun.spawn(command ? [command] : [process.execPath, entry], {
+        env: {
+          PATH: process.env.PATH ?? "",
+          ...podEnvironment(broker.url),
+          ...bunCacheOff,
+          AGENT_SECRETS_SESSION: "ses-import-test",
+        },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+        signal: AbortSignal.timeout(70_000),
+      });
+      let writer: Pick<Bun.Subprocess, "exitCode" | "exited" | "kill"> | undefined;
+      const result = Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]).then(([stdout, stderr, code]) => ({ stdout, stderr, code }));
+      try {
+        child.stdin.write(
+          JSON.stringify({
+            url: door.url,
+            files: [{ path: "/sessions/delayed.jsonl", file, mtimeMs: 42 }],
+          })
+        );
+        child.stdin.end();
+        const line = await within(
+          Promise.race([
+            manifestSeen.promise,
+            result.then(({ code, stderr }) => {
+              throw new Error(`import exited before the manifest arrived (${code}): ${stderr}`);
+            }),
+          ]),
+          20_000,
+          "the front door to receive the manifest before the FIFO writer starts"
+        );
+        expect(JSON.parse(line.toString("utf8"))).toEqual({
+          files: [{ path: "/sessions/delayed.jsonl", size: 0, mtimeMs: 42 }],
+        });
+
+        // Keep the FIFO open until the stand-in observes the chunk, not just until it is written.
+        const source = Bun.spawn(
+          [
+            "sh",
+            "-c",
+            'set -e; exec 3>"$1"; printf %s "$2" >&3; IFS= read -r release; exec 3>&-',
+            "sh",
+            file,
+            content,
+          ],
+          {
+            stdin: "pipe",
+            stdout: "ignore",
+            stderr: "pipe",
+            signal: AbortSignal.timeout(50_000),
+          }
+        );
+        writer = source;
+        if (expectedBytes.length > 0) {
+          const received = await within(
+            Promise.race([
+              chunkSeen.promise,
+              result.then(({ code, stderr }) => {
+                throw new Error(`import exited before the chunk arrived (${code}): ${stderr}`);
+              }),
+            ]),
+            20_000,
+            "the front door to receive the FIFO bytes before its writer closes"
+          );
+          expect(received).toEqual(expectedBytes);
+          expect(source.exitCode).toBeNull();
+        }
+        source.stdin.write("\n");
+        source.stdin.end();
+        const [sourceResult, importResult] = await within(
+          Promise.all([Promise.all([new Response(source.stderr).text(), source.exited]), result]),
+          20_000,
+          "the FIFO writer and import to finish"
+        );
+        expect(sourceResult).toEqual(["", 0]);
+        expect(uploaded).toEqual(expectedBytes);
+        if (expectedBytes.length > 0) {
+          expect(importResult.code).not.toBe(0);
+          expect(importResult.stderr).toContain("BAD_REQUEST");
+          expect(importResult.stdout).toBe("");
+        } else {
+          expect(importResult.code).toBe(0);
+          expect(importResult.stderr).toBe("");
+          expect(JSON.parse(importResult.stdout)).toEqual(answer);
+        }
+      } finally {
+        if (writer?.exitCode === null) writer.kill("SIGKILL");
+        if (child.exitCode === null) child.kill("SIGKILL");
+        doorServer.stop(true);
+        const doorIndex = servers.indexOf(doorServer);
+        if (doorIndex >= 0) servers.splice(doorIndex, 1);
+        await within(
+          Promise.all([child.exited, ...(writer ? [writer.exited] : [])]),
+          5_000,
+          "the import and FIFO writer to stop"
+        );
+      }
+    },
+    85_000
+  );
 
   test("reports the front door's EEXIST refusal and exits nonzero", async () => {
     const broker = stubBroker(600);

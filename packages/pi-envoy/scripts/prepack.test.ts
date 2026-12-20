@@ -242,10 +242,16 @@ describe("the dispatch CLI the package ships", () => {
       expect(help.stdout.toString()).toStartWith("Usage: dispatch ");
     });
     test("the packed provider and npm-linked command reach the authenticated session store", async () => {
+      const packedManifest: { bin?: Record<string, string> } = JSON.parse(
+        await readFile(path.join(unpacked, "package.json"), "utf8")
+      );
+      const importBin = packedManifest.bin?.["omp-session-import"];
+      expect(importBin).toBe("bin/omp-session-import");
+      if (!importBin) throw new Error("packed package does not declare omp-session-import");
       const bin = path.join(work, "npm-bin");
       mkdirSync(bin);
       const command = path.join(bin, "omp-session-import");
-      symlinkSync(path.relative(bin, path.join(unpacked, "bin/omp-session-import")), command);
+      symlinkSync(path.relative(bin, path.join(unpacked, importBin)), command);
       const suite = Bun.spawn(
         [
           process.execPath,

@@ -6,7 +6,9 @@ export class FrontDoorError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    message: string
+    message: string,
+    readonly expectedSize?: unknown,
+    readonly actualSize?: unknown
   ) {
     super(`${code}: ${message}`);
     this.name = "FrontDoorError";
@@ -48,6 +50,8 @@ export class FrontDoorClient {
       const error = (await response.json().catch(() => ({}))) as {
         code?: unknown;
         message?: unknown;
+        expectedSize?: unknown;
+        actualSize?: unknown;
       };
       const code = typeof error.code === "string" ? error.code : `HTTP_${response.status}`;
       if (response.status === 401 && code === "TOKEN_NOT_ACTIVE") {
@@ -56,7 +60,9 @@ export class FrontDoorClient {
       throw new FrontDoorError(
         response.status,
         code,
-        typeof error.message === "string" ? error.message : response.statusText
+        typeof error.message === "string" ? error.message : response.statusText,
+        error.expectedSize,
+        error.actualSize
       );
     }
     try {

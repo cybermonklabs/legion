@@ -189,7 +189,18 @@ describe("front-door backend", () => {
       }
       if (op === "/v1/index")
         return Response.json({
-          entries: stored ? [{ path: stored.path, size: 7, mtimeMs: stored.mtimeMs }] : [],
+          entries: stored
+            ? [
+                {
+                  path: stored.path,
+                  size: 7,
+                  mtimeMs: stored.mtimeMs,
+                  title: "A session",
+                  titleSource: "user",
+                  titleUpdatedAt: "2026-01-02T03:04:05Z",
+                },
+              ]
+            : [],
         });
       throw new Error(`unexpected operation ${op}`);
     });
@@ -204,12 +215,18 @@ describe("front-door backend", () => {
       },
     ]);
     const read = await storage.readFull("/sessions/one.jsonl");
-    expect(read).toMatchObject({ text: "café!\n", title });
-    if (read?.mtimeMs !== undefined) expect(read.mtimeMs).toBe(1234);
+    expect(read).toMatchObject({ text: "café!\n", title, mtimeMs: 1234 });
     expect(await storage.readFull("/sessions/missing.jsonl")).toBeNull();
     const scope = { dirs: ["/sessions/"], paths: ["/elsewhere/a.jsonl"] };
     expect([...(await storage.loadIndex(scope))]).toEqual([
-      { path: "/sessions/one.jsonl", size: 7, mtimeMs: 1234 },
+      {
+        path: "/sessions/one.jsonl",
+        size: 7,
+        mtimeMs: 1234,
+        title: "A session",
+        titleSource: "user",
+        titleUpdatedAt: "2026-01-02T03:04:05Z",
+      },
     ]);
     expect(only(calls, "index").at(-1)).toEqual({ scope });
     const prefixScope = { dirs: ["/sessions/one"], paths: [] };
@@ -295,7 +312,28 @@ describe("front-door backend", () => {
     }
   });
 
-  test("appends a batch atomically, updates title metadata, and forwards moves and removals", async () => {
+  test("preserves a lone invalid UTF-8 byte in from and range reads", async () => {
+    const { calls, storage } = await client((op) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/from") return Response.json({ found: true, size: 2, text: "gA==" });
+      throw new Error(`unexpected operation ${op}`);
+    });
+    const from = await storage.readFrom("/s", 1, 1, { start: 1, maxBytes: 1 });
+    expect(from && { ...from, bytes: [...from.bytes] }).toEqual({
+      bytes: [128],
+      size: 2,
+      title: undefined,
+    });
+    if (!storage.backend.readRange) throw new Error("backend has no readRange");
+    const range = await storage.backend.readRange("/s", 1, 1);
+    expect(range && [...range]).toEqual([128]);
+    expect(only(calls, "from")).toEqual([
+      { path: "/s", offset: 1, maxBytes: 1, titled: { start: 1, maxBytes: 1 } },
+      { path: "/s", offset: 1, maxBytes: 1, titled: { start: 1, maxBytes: 1 } },
+    ]);
+  });
+
+  test("batches appends, updates title metadata, and forwards moves and removals", async () => {
     let content = "one\n";
     let metadata: Title | undefined;
     const { calls, storage } = await client((op, body) => {
@@ -345,9 +383,15 @@ describe("front-door backend", () => {
       { path: "/s", title: clear, mtimeMs: 901 },
     ]);
     await storage.move("/s", "/d", 901, true);
+    await storage.move("/s", "/d2", 903);
+    await storage.move("/s", "/d3", 904, false);
     await storage.truncate("/d", 902);
     await storage.remove(["/d"], "/old/");
-    expect(only(calls, "move")).toEqual([{ src: "/s", dst: "/d", mtimeMs: 901, noReplace: true }]);
+    expect(only(calls, "move")).toEqual([
+      { src: "/s", dst: "/d", mtimeMs: 901, noReplace: true },
+      { src: "/s", dst: "/d2", mtimeMs: 903 },
+      { src: "/s", dst: "/d3", mtimeMs: 904, noReplace: false },
+    ]);
     expect(only(calls, "truncate")).toEqual([{ path: "/d", mtimeMs: 902 }]);
     expect(only(calls, "remove")).toEqual([{ paths: ["/d"], dir: "/old/" }]);
   });
@@ -376,11 +420,16 @@ describe("front-door backend", () => {
   });
 
   test("maps missing, existing destination, and write conflicts to host errors", async () => {
-    const { calls, storage } = await client((op) => {
+    const { calls, storage } = await client((op, body) => {
       if (op === "/v1/index") return Response.json({ entries: [] });
       if (op === "/v1/title")
         return Response.json(
           { code: "ENOENT", message: "missing", path: "/lost" },
+          { status: 404 }
+        );
+      if (op === "/v1/move" && body.src === "/lost-src")
+        return Response.json(
+          { code: "ENOENT", message: "missing", path: "/lost-src" },
           { status: 404 }
         );
       if (op === "/v1/move")
@@ -389,7 +438,15 @@ describe("front-door backend", () => {
           { status: 409 }
         );
       if (op === "/v1/write")
-        return Response.json({ code: "CONFLICT", message: "changed" }, { status: 409 });
+        return Response.json(
+          {
+            code: "CONFLICT",
+            message: "changed",
+            expectedSize: 10,
+            actualSize: body.path === "/missing" ? null : 42,
+          },
+          { status: 409 }
+        );
       throw new Error(`unexpected operation ${op}`);
     });
     await expect(storage.updateSessionTitle("/lost", title, 4)).rejects.toMatchObject({
@@ -402,26 +459,155 @@ describe("front-door backend", () => {
       path: "/taken",
       fromHost: true,
     });
-    await expect(storage.writeFull("/src", "changed", 6, undefined, 10)).rejects.toBeInstanceOf(
-      SessionWriteConflictError
-    );
+    await expect(storage.move("/lost-src", "/destination", 5)).rejects.toMatchObject({
+      code: "ENOENT",
+      path: "/lost-src",
+      fromHost: true,
+    });
+    const conflict = await storage
+      .writeFull("/src", "changed", 6, undefined, 10)
+      .catch((error: unknown) => error);
+    expect(conflict).toBeInstanceOf(SessionWriteConflictError);
+    expect(conflict).toMatchObject({ path: "/src", expectedSize: 10, actualSize: 42 });
+    const missing = await storage
+      .writeFull("/missing", "changed", 6, undefined, 10)
+      .catch((error: unknown) => error);
+    expect(missing).toBeInstanceOf(SessionWriteConflictError);
+    expect(missing).toMatchObject({ path: "/missing", expectedSize: 10, actualSize: null });
     expect(only(calls, "write")).toEqual([
       { path: "/src", content: "changed", mtimeMs: 6, expectedSize: 10 },
+      { path: "/missing", content: "changed", mtimeMs: 6, expectedSize: 10 },
     ]);
+  });
+
+  test("forwards zero guards and preserves zero and null conflict sizes without retrying", async () => {
+    const sizes: Record<string, Body> = {
+      "/zero-write": { expectedSize: 0, actualSize: 3 },
+      "/zero-append": { expectedSize: 0, actualSize: 0 },
+      "/null-write": { expectedSize: null, actualSize: 0 },
+      "/null-append": { expectedSize: 0, actualSize: null },
+    };
+    const { calls, storage } = await client((op, body) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/write" || op === "/v1/append")
+        return Response.json(
+          { code: "CONFLICT", message: "changed", ...sizes[body.path as string] },
+          { status: 409 }
+        );
+      throw new Error(`unexpected operation ${op}`);
+    });
+    const write = await storage
+      .writeFull("/zero-write", "new", 10, undefined, 0)
+      .catch((error: unknown) => error);
+    expect(write).toBeInstanceOf(SessionWriteConflictError);
+    expect(write).toMatchObject({ path: "/zero-write", expectedSize: 0, actualSize: 3 });
+    const append = await storage
+      .append("/zero-append", "line\n", 11, 0)
+      .catch((error: unknown) => error);
+    expect(append).toBeInstanceOf(SessionWriteConflictError);
+    expect(append).toMatchObject({ path: "/zero-append", expectedSize: 0, actualSize: 0 });
+    const nullWrite = await storage
+      .writeFull("/null-write", "new", 12, undefined, null)
+      .catch((error: unknown) => error);
+    expect(nullWrite).toBeInstanceOf(SessionWriteConflictError);
+    expect(nullWrite).toMatchObject({ path: "/null-write", expectedSize: null, actualSize: 0 });
+    const nullAppend = await storage
+      .append("/null-append", "line\n", 13, 0)
+      .catch((error: unknown) => error);
+    expect(nullAppend).toBeInstanceOf(SessionWriteConflictError);
+    expect(nullAppend).toMatchObject({ path: "/null-append", expectedSize: 0, actualSize: null });
+    expect(only(calls, "write")).toEqual([
+      { path: "/zero-write", content: "new", mtimeMs: 10, expectedSize: 0 },
+      { path: "/null-write", content: "new", mtimeMs: 12, expectedSize: null },
+    ]);
+    expect(only(calls, "append")).toEqual([
+      { path: "/zero-append", lines: ["line\n"], mtimeMs: 11, expectedSize: 0 },
+      { path: "/null-append", lines: ["line\n"], mtimeMs: 13, expectedSize: 0 },
+    ]);
+    expect(calls.filter((call) => call.op !== "/v1/index")).toHaveLength(4);
+  });
+
+  test("rejects malformed conflict sizes rather than constructing host conflicts", async () => {
+    const sizes: Record<string, Body> = {
+      "/missing-expected": { actualSize: 4 },
+      "/missing-actual": { expectedSize: 0 },
+      "/nonnumeric-expected": { expectedSize: "0", actualSize: 4 },
+      "/nonnumeric-actual": { expectedSize: 0, actualSize: "4" },
+    };
+    const { calls, storage } = await client((op, body) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/write" || op === "/v1/append")
+        return Response.json(
+          { code: "CONFLICT", message: "changed", ...sizes[body.path as string] },
+          { status: 409 }
+        );
+      throw new Error(`unexpected operation ${op}`);
+    });
+    for (const path of Object.keys(sizes)) {
+      for (const operation of [
+        () => storage.writeFull(path, "new", 10, undefined, 0),
+        () => storage.append(path, "line\n", 10, 0),
+      ]) {
+        const error = await operation().catch((failure: unknown) => failure);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(SessionWriteConflictError);
+        expect((error as Error).message).toMatch(/invalid|omitted|missing/i);
+      }
+    }
+    expect(only(calls, "write")).toEqual([
+      { path: "/missing-expected", content: "new", mtimeMs: 10, expectedSize: 0 },
+      { path: "/missing-actual", content: "new", mtimeMs: 10, expectedSize: 0 },
+      { path: "/nonnumeric-expected", content: "new", mtimeMs: 10, expectedSize: 0 },
+      { path: "/nonnumeric-actual", content: "new", mtimeMs: 10, expectedSize: 0 },
+    ]);
+    expect(only(calls, "append")).toEqual([
+      { path: "/missing-expected", lines: ["line\n"], mtimeMs: 10, expectedSize: 0 },
+      { path: "/missing-actual", lines: ["line\n"], mtimeMs: 10, expectedSize: 0 },
+      { path: "/nonnumeric-expected", lines: ["line\n"], mtimeMs: 10, expectedSize: 0 },
+      { path: "/nonnumeric-actual", lines: ["line\n"], mtimeMs: 10, expectedSize: 0 },
+    ]);
+    expect(calls.filter((call) => call.op !== "/v1/index")).toHaveLength(8);
+  });
+
+  test("propagates store unavailability on reads and writes", async () => {
+    const { calls, storage } = await client((op) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/read" || op === "/v1/write")
+        return Response.json(
+          { code: "STORE_UNAVAILABLE", message: "store unavailable" },
+          { status: 503 }
+        );
+      throw new Error(`unexpected operation ${op}`);
+    });
+    await expect(storage.readFull("/s")).rejects.toMatchObject({
+      status: 503,
+      code: "STORE_UNAVAILABLE",
+    });
+    await expect(storage.writeFull("/s", "new", 10)).rejects.toMatchObject({
+      status: 503,
+      code: "STORE_UNAVAILABLE",
+    });
+    expect(only(calls, "read")).toEqual([{ path: "/s" }]);
+    expect(only(calls, "write")).toEqual([{ path: "/s", content: "new", mtimeMs: 10 }]);
   });
 
   test("does not retry a conflicted append batch as individual writes", async () => {
     const { calls, storage } = await client((op) => {
       if (op === "/v1/index") return Response.json({ entries: [] });
       if (op === "/v1/append")
-        return Response.json({ code: "CONFLICT", message: "changed" }, { status: 409 });
+        return Response.json(
+          { code: "CONFLICT", message: "changed", expectedSize: 4, actualSize: 9 },
+          { status: 409 }
+        );
       if (op === "/v1/read")
         return Response.json({ found: true, content: "old\n", size: 4, mtimeMs: 1 });
       throw new Error(`unexpected operation ${op}`);
     });
-    await expect(storage.appendBatch("/s", ["one\n", "two\n"], 2, 4)).rejects.toBeInstanceOf(
-      SessionWriteConflictError
-    );
+    const conflict = await storage
+      .appendBatch("/s", ["one\n", "two\n"], 2, 4)
+      .catch((error: unknown) => error);
+    expect(conflict).toBeInstanceOf(SessionWriteConflictError);
+    expect(conflict).toMatchObject({ path: "/s", expectedSize: 4, actualSize: 9 });
     expect(await storage.readFull("/s")).toMatchObject({ text: "old\n", title: undefined });
     expect(only(calls, "append")).toEqual([
       { path: "/s", lines: ["one\n", "two\n"], mtimeMs: 2, expectedSize: 4 },
