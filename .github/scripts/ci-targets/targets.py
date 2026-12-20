@@ -31,8 +31,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      prints from repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD
      files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
      reaches only the targets that declare it. So does a change that adds, removes or edits a line
-     of .bazelrc that sets an option, which can change what any test runs while no test's data
-     holds the file; a change to a comment or a blank line alone widens nothing.
+     of .bazelrc, or of an rc file under bazel/rc/ that it imports, that sets an option, which can
+     change what any test runs while no test's data holds the file; a change to a comment or a
+     blank line alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -460,18 +461,28 @@ def changed_files(base):
     return set(result.stdout.split())
 
 
+# The root rc file and the directory of the rc files it imports
+# (`import %workspace%/bazel/rc/<name>.bazelrc`, as the root rc file's header asks).
+BAZELRC_PATHS = (".bazelrc", "bazel/rc")
+
+
 def bazelrc_options_changed(base):
-    """Whether a line of .bazelrc that sets an option differs between base and HEAD: one added,
-    removed or edited. Such a line can change what any test runs, and no test's data holds the
-    file, so the graph reaches no test from it. A comment or a blank line sets nothing."""
-    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--unified=0", base, "HEAD", "--", ".bazelrc"],
-                            capture_output=True, text=True)
+    """Whether a line of .bazelrc, or of an rc file under bazel/rc/, that sets an option differs
+    between base and HEAD: one added, removed or edited. Such a line can change what any test
+    runs, and no test's data holds the file, so the graph reaches no test from it. A comment or a
+    blank line sets nothing."""
+    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--unified=0", base, "HEAD", "--",
+                             *BAZELRC_PATHS], capture_output=True, text=True)
     if result.returncode != 0:
-        raise Refusal(f"git diff {base} HEAD -- .bazelrc failed, so whether the change sets another option is "
-                      f"unknown: {one_line(result.stderr)}")
+        raise Refusal(f"git diff {base} HEAD -- {' '.join(BAZELRC_PATHS)} failed, so whether the change sets "
+                      f"another option is unknown: {one_line(result.stderr)}")
+    # Each file's header (its `---` and `+++` lines) comes before its first hunk, so it is never
+    # read as a changed line.
     in_hunk = False
     for line in result.stdout.splitlines():
-        if line.startswith("@@"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
             in_hunk = True
         elif in_hunk and line[:1] in ("+", "-") and line[1:].strip() and not line[1:].lstrip().startswith("#"):
             return True
@@ -675,8 +686,8 @@ def select(args):
                   file=sys.stderr)
             universe = None
         if universe is not None and bazelrc_options_changed(args.base):
-            print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
-                  "any test runs, so every test is selected", file=sys.stderr)
+            print("select: the change adds, removes or edits an option line of .bazelrc or of an rc file it imports "
+                  "(bazel/rc/), which can change what any test runs, so every test is selected", file=sys.stderr)
             universe = None
     else:
         # group (a merge group, the train or the merge bot's push) requests every required
