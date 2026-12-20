@@ -81,11 +81,9 @@ type serverSearchState struct {
 	meaningBound time.Duration
 	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
 	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
-	// Only a test sets it, in
-	// TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead: the
-	// control row sets it for the search it checks, whose read's backend it reads in
-	// pg_stat_activity, and both rows set it for their first search, so a read that search's hedge
-	// starts runs to its keyword statement, whose end the test waits for in the trace.
+	// Only a test sets it: it is the control of the test that reads the cancelled read's backend
+	// in pg_stat_activity
+	// (TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead).
 	keepLosingKeywordRead bool
 	// duplicateBound overrides the bound the near-copy gate's read runs under; zero, which every
 	// server the deployment builds leaves it, means duplicateGateTimeout. Only a test sets it: a
