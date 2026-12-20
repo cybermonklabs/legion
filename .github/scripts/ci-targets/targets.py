@@ -56,16 +56,21 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. The table's uncached_seconds estimates each test; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
-     seconds if there are none), and a notice names it. For packing, an unreached test costs a
-     cache check, an external or reached exclusive test its full estimate, and other reached tests
-     a quarter of it. A change to a CI runtime-option writer or identity producer prices every
-     selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
-     reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
-     count the full uncached work. Each class takes enough legs for its
-     expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
-     fit the existing family and hosted-runner time limits where possible. A test larger than
-     that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
-     external work, then the rest. The listener image's readers
+     seconds if there are none), and a notice names it. For packing, each test costs its
+     expected seconds: a test outside a known impacted set a cache check, a reached test (an
+     external one always is) its estimate. A leg's expected time is its exclusive tests one after
+     another, plus the rest side by side on the runner's four CPUs and never less than the
+     longest of them (leg_seconds). A pull request prices every selected test as reached:
+     without widening its selection is bazel-diff's answer, and a widening change touches what
+     CI executes, which can change the environment every test runs with. With unknown reach,
+     measured execution probabilities weight these estimates; fresh and daily-pair runs count
+     the full uncached work. Each class takes enough legs for its expected work and spreads
+     exclusive work, within JOBS' caps; it also spreads uncached work to fit the existing family
+     and hosted-runner time limits, and adds legs until no leg's expected time passes the larger
+     of ten minutes and its longest test, where the caps allow. A test larger than the uncached
+     budget goes first on a leg alone; otherwise exclusive work goes first, then the rest,
+     longest first, each onto the leg whose expected time it raises least. The listener image's
+     readers
      all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
      (ci-leg.sh prepare), and the class's other tests go to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
@@ -157,9 +162,10 @@ LEG_SECONDS = 600
 # Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
 # 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
 CACHE_SECONDS = 0.7
-# The hosted test runners have four CPUs. A test with the exclusive or external tag keeps its
-# whole cost; ordinary running work shares the runner. INFRA-6469 measured one-PR and window
-# execution rates for slow tests and exclusive browser shards; the event is a proxy for each.
+# The hosted test runners have four CPUs. A test with the exclusive tag runs alone, after the
+# leg's other tests; every other running test, an external one included, shares the CPUs.
+# INFRA-6469 measured one-PR and window execution rates for slow tests and exclusive browser
+# shards; the event is a proxy for each.
 TEST_PARALLELISM = 4
 RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
 EXCLUSIVE_TAG = "exclusive"
@@ -490,35 +496,6 @@ def bazelrc_options_changed(base):
     return False
 
 
-def runtime_key_options_changed(base, paths):
-    """Whether changed CI execution inputs can alter a leg's runtime Bazel options."""
-    identity_sources = ("tools/bazelci/cmd/runtime-inputs/", "tools/bazelci/runtimeinputs/",
-                        "tools/bazelci/inputidentity/")
-    if any(path.startswith(identity_sources) and not path.endswith("_test.go") for path in paths):
-        return True
-    if not paths:
-        return False
-    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--unified=0",
-                             base, "HEAD", "--", *paths], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise Refusal(f"git diff {base} HEAD for CI runtime options failed, so whether test cache keys change is "
-                      f"unknown: {one_line(result.stderr)}")
-    marker = re.compile(r"test:ci\s+--|--(?:test_env|action_env)(?:=|\s)|runtime\.bazelrc|"
-                        r"runtime-inputs|browser_identities|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
-                        r"\$\{?rc(?:_lines)?\b|\blines\+=")
-    in_hunk = False
-    for line in result.stdout.splitlines():
-        if line.startswith("diff --git "):
-            in_hunk = False
-        elif line.startswith("@@"):
-            in_hunk = True
-        elif in_hunk and line[:1] in ("+", "-"):
-            text = line[1:].lstrip()
-            if text and not text.startswith(("#", "//", "/*")) and marker.search(text):
-                return True
-    return False
-
-
 def class_of(tags):
     if "browser" in tags:
         return "browser"
@@ -606,65 +583,95 @@ def estimates(labels, table, job):
 
 
 def expected_costs(times, tests, reached, fresh):
-    """Expected work for packing; `reached=None` means the change's reach is unknown."""
+    """Each test's expected seconds of its own run, a cache check where it does not run, and the
+    exclusive ones among the tests that may run; `reached=None` means the change's reach is unknown."""
     event = os.environ.get("GITHUB_EVENT_NAME")
     other, browser = RUN_CHANCE["merge_group" if event == "merge_group" else "window"]
     costs, serial = {}, {}
     for label, seconds in times.items():
         tags = tests[label]["tags"]
-        is_serial = EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
-        run_cost = seconds if is_serial else seconds / TEST_PARALLELISM
         if fresh or EXTERNAL_TAG in tags or (reached is not None and label in reached):
-            cost = run_cost
+            cost = seconds
         elif reached is not None:
             cost = CACHE_SECONDS
         else:
             probability = browser if "browser" in tags and EXCLUSIVE_TAG in tags else other
-            cost = probability * run_cost + (1 - probability) * CACHE_SECONDS
+            cost = probability * seconds + (1 - probability) * CACHE_SECONDS
         costs[label] = cost
-        if is_serial and (fresh or EXTERNAL_TAG in tags or reached is None or label in reached):
+        if EXCLUSIVE_TAG in tags and (fresh or EXTERNAL_TAG in tags or reached is None or label in reached):
             serial[label] = cost
     return costs, serial
 
 
-def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """At most `most` legs; give expensive serial work room before packing it."""
+def leg_seconds(serial_seconds, parallel):
+    """A leg's expected test time: its exclusive tests one after another, and the rest side by side
+    on the runner's CPUs, where one test never runs on two, so the longest bounds them from below."""
+    return serial_seconds + max(math.fsum(parallel) / TEST_PARALLELISM, max(parallel, default=0))
+
+
+def leg_count(times, most, serial=None, cold=None, cold_limit=None):
+    """At most `most` legs; give expensive exclusive work room before packing it."""
     if not times:
         return 0
+    serial = serial or {}
+    work = leg_seconds(math.fsum(serial.values()), [cost for label, cost in times.items() if label not in serial])
     share = max(LEG_SECONDS, max(times.values()))
-    count = max(1, min(most, len(times), math.ceil(sum(times.values()) / share)))
+    count = max(1, min(most, len(times), math.ceil(work / share)))
     if serial:
         # A third of the ten-minute share is expensive enough to reserve a leg for when possible.
         count = min(most, len(times), max(count, sum(cost >= LEG_SECONDS / 3 for cost in serial.values())))
         while count < min(most, len(times)):
-            _, loads = pack(serial, count, serial, exclusive)
+            _, loads = pack(serial, count, serial)
             if max(loads) <= max(LEG_SECONDS / 3, max(serial.values())) + 1e-9:
                 break
             count += 1
     if cold:
         while count < min(most, len(times)):
-            parts, _ = pack(times, count, serial, exclusive, cold, cold_limit)
+            parts, _ = pack(times, count, serial, cold, cold_limit)
             if all(len(part) <= 1 or math.fsum(cold[label] for label in part) <= cold_limit for part in parts):
                 break
             count += 1
+    # Where legs allow, no leg's expected time passes the share, the larger of ten minutes and
+    # the longest test: a long test that shares a leg with exclusive work would.
+    while count < min(most, len(times)):
+        _, loads = pack(times, count, serial, cold, cold_limit)
+        if max(loads) <= share + 1e-9:
+            break
+        count += 1
     return count
 
 
-def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """LPT packing: exclusive, then other serial, then parallel work."""
-    parts, loads, cold_loads = [[] for _ in range(legs)], [0] * legs, [0] * legs
-    serial, exclusive = serial or {}, exclusive or set()
+def pack(times, legs, serial=None, cold=None, cold_limit=None):
+    """Longest first: tests over the cold budget, then exclusive work, then the rest, each onto the
+    leg whose expected time (leg_seconds) it raises least."""
+    serial = serial or {}
+    parts, cold_loads = [[] for _ in range(legs)], [0] * legs
+    serial_loads, parallel = [0] * legs, [[] for _ in range(legs)]
+
+    def load(leg, label=None):
+        extra = times[label] if label is not None else 0
+        if label is not None and label in serial:
+            return leg_seconds(serial_loads[leg] + extra, parallel[leg])
+        return leg_seconds(serial_loads[leg], parallel[leg] + ([extra] if label is not None else []))
+
+    def work(leg):
+        return serial_loads[leg] + math.fsum(parallel[leg]) / TEST_PARALLELISM
+
     for label in sorted(times, key=lambda label: (not (cold is not None and cold[label] > cold_limit),
-                                                   label not in exclusive, label not in serial, -times[label], label)):
+                                                   label not in serial, -times[label], label)):
         candidates = [leg for leg in range(legs) if cold is None or not parts[leg]
                       or math.fsum([cold[label], *(cold[item] for item in parts[leg])]) <= cold_limit]
-        leg = min(candidates, key=lambda leg: (loads[leg], bool(parts[leg]), leg)) if candidates else min(
-            range(legs), key=lambda leg: (cold_loads[leg], loads[leg], leg))
+        # Among legs it raises alike (short tests beside a long one raise none), the least worked.
+        leg = min(candidates, key=lambda leg: (load(leg, label), work(leg), bool(parts[leg]), leg)) if candidates else min(
+            range(legs), key=lambda leg: (cold_loads[leg], load(leg, label), leg))
         parts[leg].append(label)
-        loads[leg] += times[label]
+        if label in serial:
+            serial_loads[leg] += times[label]
+        else:
+            parallel[leg].append(times[label])
         if cold is not None:
             cold_loads[leg] += cold[label]
-    return [sorted(part) for part in parts], loads
+    return [sorted(part) for part in parts], [load(leg) for leg in range(legs)]
 
 
 def data_reach(labels, rules):
@@ -754,22 +761,19 @@ def select(args):
     for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh)):
         if value not in ("", "true", "false"):
             raise Refusal(f"{name} is {value!r}; want true, false or empty")
-    changed, impacted = set(), None
-    options_changed = runtime_keys_changed = False
+    changed = set()
     if args.route == "pull_request":
         if not args.impacted or not args.base:
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
-        universe = impacted = read_impacted(args.impacted)
+        universe = read_impacted(args.impacted)
         changed = changed_files(args.base)
         widening = sorted(changed & execution_inputs(args.execution))
-        runtime_keys_changed = runtime_key_options_changed(args.base, widening)
         if widening and universe is not None:
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
                   f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
                   file=sys.stderr)
             universe = None
-        options_changed = ".bazelrc" in changed and bazelrc_options_changed(args.base)
-        if universe is not None and options_changed:
+        if universe is not None and bazelrc_options_changed(args.base):
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
@@ -780,10 +784,11 @@ def select(args):
     tests = population(universe)
     steps = step_tests(universe)
     if args.route == "pull_request":
-        # A changed Bazel option, runtime key writer or //... can change every test's cache key.
-        # A widened selection over an empty answer for a nonempty change also has unknown reach.
-        reached_tests = set(tests) if impacted is None or options_changed or runtime_keys_changed or (not impacted and changed) else (
-            set(tests) if universe is not None else set(population(impacted)))
+        # Without widening the selection is bazel-diff's answer, all of it reached. A widening
+        # change touches what CI executes, which can change every test's environment (its PATH,
+        # Go caches, runtime identities, the browser container) and so every cache key beyond that
+        # answer: price every selected test as running.
+        reached_tests = set(tests)
     elif args.impacted:
         impacted = read_impacted(args.impacted)
         reached_tests = set(tests) if impacted is None else set(population(impacted))
@@ -856,12 +861,10 @@ def select(args):
         image = sorted(label for label in readers if label in times)
         others = {label: cost for label, cost in costs.items() if label not in image}
         other_serial = {label: cost for label, cost in serial.items() if label not in image}
-        exclusive = {label for label in other_serial if EXCLUSIVE_TAG in tests[label]["tags"]}
         cold = {label: times[label] for label in others}
         budget = cold_budget_seconds(limit, setup, pair)
-        capacity = budget
-        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity)
-        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity)
+        count = leg_count(others, most - 1 if image else most, other_serial, cold, budget)
+        parts, expected_loads = pack(others, count, other_serial, cold, budget)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)

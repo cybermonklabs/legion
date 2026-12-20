@@ -22,7 +22,8 @@ var (
 	repoPath      = regexp.MustCompile(`(?:\.github|bazel|scripts|tools|packages)/[\w./@-]*[\w-]`)
 	localUses     = regexp.MustCompile(`uses:\s*['"]?\./(\.github/[\w./-]+)`)
 	sibling       = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)*\.(?:sh|bash|py|js|mjs|ts)`)
-	variableEnd   = regexp.MustCompile(`(?:\$\{?\w+\}?|\}\})/$`)
+	siblingFile   = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*`)
+	variableEnd   = regexp.MustCompile(`(?:\$\{?\w+\}?|\}\}|\$\(dirname\s[^)]*\))/$`)
 	proseKey      = regexp.MustCompile(`^(\s*)(?:-\s+)?(?:description|name):\s*(.*)$`)
 	messageLine   = regexp.MustCompile(`^\s*(?:(?:\|\||&&|then|else|do)\s+)?(?:echo|printf|fail|die|error|warn|note|log)\b|::(?:error|warning|notice)`)
 	inlineComment = regexp.MustCompile(`\s#\s.*$`)
@@ -109,6 +110,26 @@ func ExecutedByCI(root string) (Execution, error) {
 				candidate := path.Join(here, line[loc[0]:loc[1]])
 				if isScript(candidate) {
 					queue = append(queue, candidate)
+				}
+			}
+			// A file beside a script that the script names by its own directory, as `$here/x` or
+			// `$(dirname ...)/x`, is data it reads (setup-bazel's sandbox-rc.sh reads sandbox.bazelrc
+			// beside it). A bare name ("BUILD.bazel") may name a file anywhere, so it is not one.
+			if !isYAML && strings.HasPrefix(here, ".github/") {
+				for _, loc := range siblingFile.FindAllStringIndex(line, -1) {
+					if !nameEnd(line, loc[1]) || loc[0] == 0 || !variableEnd.MatchString(line[:loc[0]]) {
+						continue
+					}
+					candidate := path.Join(here, line[loc[0]:loc[1]])
+					if isScript(candidate) || isTest(candidate) {
+						continue
+					}
+					info, err := os.Stat(filepath.Join(root, filepath.FromSlash(candidate)))
+					if err == nil && info.Mode().IsRegular() {
+						data[candidate] = true
+					} else if err != nil && !os.IsNotExist(err) {
+						return Execution{}, fmt.Errorf("stat %s: %w", candidate, err)
+					}
 				}
 			}
 			if ext == ".py" && strings.HasPrefix(line, "import ") {
