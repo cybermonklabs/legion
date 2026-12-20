@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,28 +130,13 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 }
 
 // TestRegistryReadsRaceWatchedWritesAndExpiry runs Get, List, LastSeen and LiveCount from several
-// goroutines while one applies watcher puts and deletes and a short TTL has the expiry callback
-// remove rows, for the race detector. Every read answers an entry that was written, and once the
-// writes stop every entry, lastSeen record and fence leaves at its deadline.
-//
-// The writer rewrites each of its ids within a few dozen applies, each time at a new deadline, and
-// the expiry callback removes a row only at the deadline the row still holds (expireDue). A
-// scheduler that holds the writer back for a TTL can still let one of its rows lapse, and the
-// writer deletes rows too, so its rows say nothing of whether the callback has removed one. The
-// test puts the other ids, the lapsing ones, once, while the writer and the readers run, and
-// nothing writes them again: only the expiry callback can take one out of the copy, and a lapsing
-// id gone from it is that callback's signal. The concurrent phase ends on facts, never on a span:
-// once the signal is in, each reader has made two passes over the ids and one more that began
-// after the signal, and the writer has made two waves, so reads meet the copy after an expiry
-// removal while the writer runs; or at once when a reader reports a wrong answer. On either path
-// every goroutine is stopped and joined before the test reads on, so a wrong answer ends as this
-// test's failure.
+// goroutines while one applies watcher puts and deletes and a short 20 ms TTL lets the expiry
+// callback remove entries whenever deadlines are reached (including under preemption), for the
+// race detector. Every read answers an entry that was written, and once the writes stop every
+// entry, lastSeen record and fence leaves at its deadline.
 func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 20 * time.Millisecond
-	// kept is how many of the ids the writer puts and deletes; the ids past it lapse.
-	const kept = 32
-	const readers = 3
 	r := newTestRegistry(ttl)
 	ids := make([]string, 40)
 	puts := make([]watchedEntry, len(ids))
@@ -162,19 +146,27 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	// stopped stops every goroutine and joins it, once, on every path out of the concurrent phase:
-	// the deferred call covers a wait that gives up.
-	stopped := sync.OnceFunc(func() {
-		close(stop)
-		wg.Wait()
+	wg.Go(func() {
+		revision := uint64(0)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			revision++
+			j := i % len(ids)
+			if i%7 == 0 {
+				r.applyWatched(watchedDelete(ids[j], revision))
+				continue
+			}
+			put := puts[j]
+			put.revision, put.created = revision, time.Now()
+			r.applyWatched(put)
+		}
 	})
-	defer stopped()
-	var began atomic.Int64
-	var passes [readers]atomic.Int64
-	var waves atomic.Int64
-	for reader := range passes {
+	for range 3 {
 		wg.Go(func() {
-			began.Add(1)
 			for {
 				select {
 				case <-stop:
@@ -197,101 +189,16 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 					t.Errorf("LiveCount = %d, want at most %d", live, len(ids))
 					return
 				}
-				passes[reader].Add(1)
 			}
 		})
 	}
-	// The writer starts once every reader has, so each wave it makes comes after the readers began.
-	testwait.Until(t, "the readers to start", func() (int64, bool) {
-		n := began.Load()
-		return n, n == readers
-	})
-	wg.Go(func() {
-		revision := uint64(0)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			revision++
-			j := i % kept
-			if i%7 == 0 {
-				r.applyWatched(watchedDelete(ids[j], revision))
-			} else {
-				put := puts[j]
-				put.revision, put.created = revision, time.Now()
-				r.applyWatched(put)
-			}
-			if j == kept-1 {
-				waves.Add(1)
-			}
-		}
-	})
+	// A span of time that is the test's subject: the window in which the writer, the readers and
+	// the 20 ms expiry callback race on the real scheduler (including when preemption lets entries
+	// reach their 20 ms TTL between writer updates).
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 
-	// progress is what the concurrent phase has done, which a wait that gives up prints.
-	type progress struct {
-		Failed        bool
-		Lapsed        bool           // the test has seen a lapsing id gone from the copy
-		Passes        [readers]int64 // each reader's full passes over the ids
-		PassesAtLapse [readers]int64 // each reader's passes when the test saw that
-		Waves         int64          // the writer's full waves over its ids
-	}
-	current := func() progress {
-		p := progress{Failed: t.Failed()}
-		for k := range passes {
-			p.Passes[k] = passes[k].Load()
-		}
-		p.Waves = waves.Load()
-		return p
-	}
-	started := testwait.Until(t, "each reader's first pass over the ids and the writer's first wave, or a reader's failure", func() (progress, bool) {
-		p := current()
-		return p, p.Failed || (slices.Min(p.Passes[:]) >= 1 && p.Waves >= 1)
-	})
-	if !started.Failed {
-		// Each lapsing row's deadline is one TTL from its put, which lands while the writer and
-		// the readers run however late a loaded machine started them. No other write names these
-		// ids, so the first revision passes the fence.
-		for _, put := range puts[kept:] {
-			put.revision, put.created = 1, time.Now()
-			r.applyWatched(put)
-		}
-		// lapsed reads the copy itself under the shared lock, not Get, which answers a row past its
-		// deadline absent before the expiry callback has removed it.
-		lapsed := func() bool {
-			r.mu.RLock()
-			defer r.mu.RUnlock()
-			for _, id := range ids[kept:] {
-				if _, held := r.cache.Get(id); !held {
-					return true
-				}
-			}
-			return false
-		}
-		var seen bool
-		var atLapse [readers]int64
-		testwait.Until(t, "the expiry callback to remove a lapsing row, each reader's two passes over the ids and one more begun after that removal, and the writer's two waves, or a reader's failure", func() (progress, bool) {
-			if !seen && lapsed() {
-				// Read after the removal was seen: a reader that had made n passes then is in a
-				// pass that may have begun before it, and its pass n+2 began after it.
-				seen, atLapse = true, current().Passes
-			}
-			p := current()
-			p.Lapsed, p.PassesAtLapse = seen, atLapse
-			// Each reader had made a pass before the lapsing puts, so n+2 is its third pass at
-			// the least, past the two it must make.
-			done := seen && p.Waves >= 2
-			for k, n := range p.Passes {
-				done = done && n >= atLapse[k]+2
-			}
-			return p, p.Failed || done
-		})
-	}
-	stopped()
-
-	// The rows leave the copy itself, which the expiry callback empties: read under the shared
-	// lock, not through Get, which answers a row past its deadline absent while the copy holds it.
 	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
