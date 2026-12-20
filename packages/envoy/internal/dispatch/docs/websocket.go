@@ -1195,7 +1195,7 @@ var errUnobservedCommit = errors.New("the document's room holds a commit no obse
 // origin's bytes are queued. A commit that only left bytes pending
 // is logged with an empty update (emptyUpdateV1), and ygo calls no OnUpdate for it, so no
 // persistence call will ever take a class for it: none is queued. A commit ygo logs unobserved
-// (crdt.LoggedUpdate.Unobserved) queues no class and no parked bytes: it marks the instance
+// (crdt.LoggedUpdate.Unobserved) queues no class and no pending bytes: it marks the instance
 // (roomCursor.dropRefused) and fails the room.
 //
 // The cursor is the instance's, taken here rather than looked up when the update reaches the

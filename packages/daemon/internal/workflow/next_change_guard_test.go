@@ -38,8 +38,8 @@ import (
 // caller.
 //
 // Against origin/main two of the three conditions are new: the read of the open runs, and the
-// out-of-workflow gate, where origin tests the phase alone (issue.Phase != phase.Verifying), so a
-// parked issue in verifying starts its change there. The lingering tree's return is origin's. The
+// out-of-workflow gate, where origin tests the phase alone (issue.Phase != phase.Verifying), so an
+// issue in backlog in verifying starts its change there. The lingering tree's return is origin's. The
 // baseline, with no condition holding, starts the change on every path, so a guard that held
 // everything fails it.
 func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
@@ -73,7 +73,7 @@ func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
 		}{
 			{name: "no condition holds", seed: func(*testing.T, *waitRig) {}},
 			{name: "a run of an older generation is open", seed: seedGoneTasksRun, holds: true, olderRun: true},
-			{name: "the issue is out of the workflow", seed: parkWaitRoot, holds: true},
+			{name: "the issue is out of the workflow", seed: moveWaitRootToBacklog, holds: true},
 			{name: "the tree lingers", seed: lingerTree, holds: true, lingers: true},
 		} {
 			if tc.lingers && !path.lingers || tc.olderRun && !path.olderRun {
@@ -108,9 +108,9 @@ func heldOrStarted(held bool) string {
 	return "started"
 }
 
-// parkWaitRoot parks the rig's root in backlog, a status a person or the controller takes an issue
+// moveWaitRootToBacklog moves the rig's root to backlog, a status a person or the controller takes an issue
 // out of the workflow with (record.OutOfWorkflow), while it still stands in verifying.
-func parkWaitRoot(t *testing.T, rig *waitRig) {
+func moveWaitRootToBacklog(t *testing.T, rig *waitRig) {
 	t.Helper()
 	root := rig.issue(waitRoot)
 	root.Status, root.DispatchStatus = "backlog", "backlog"
