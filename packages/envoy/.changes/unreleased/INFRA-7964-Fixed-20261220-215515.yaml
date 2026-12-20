@@ -9,9 +9,8 @@ body: |-
   conflicting lower-ranked pull request gets the verdict it would get without it. The holder's own
   verdict still names its unread fact. On cybermonklabs/legion, in a sample of 100 flips into Not
   judged that named another pull request's fact over 24 hours to 2026-12-20T18:36Z, 77 named a
-  holder that could not have turned ready whatever that fact said, 48 of them on a required check
-  the window had read; each review event on a pull request whose ci-ok had not passed turned every
-  lower-ranked conflicting pull request Not judged for about 78 seconds.
+  holder that could not have turned ready whatever that fact said, and in 47 of them a required
+  check at the holder's head that had not passed was already read, which is what this rule needs.
 time: 2026-12-20T21:55:15Z
 custom:
   Issue: INFRA-7964
