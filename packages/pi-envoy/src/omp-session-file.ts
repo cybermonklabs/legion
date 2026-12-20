@@ -2,7 +2,13 @@
 import { open } from "node:fs/promises";
 import path from "node:path";
 import type { AgentWork } from "@legion/pi-shared/agent-work";
-import { type BranchCall, BranchCalls, type ChildKeeper, type ChildTimes } from "./omp-jobs";
+import {
+  type BranchCall,
+  BranchCalls,
+  type ChildKeeper,
+  type ChildTimes,
+  entryTime,
+} from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The entries of an Oh My Pi session file a branch is made of, in file order: each with an id,
@@ -21,6 +27,22 @@ function journalEntries(jsonl: string): Record<string, unknown>[] {
     entries.push(entry);
   }
   return entries;
+}
+
+/** When the first record of `jsonl` that has a time was written: the file's header, else its
+ *  first entry. */
+function firstTime(jsonl: string): number | undefined {
+  for (const line of jsonl.split("\n")) {
+    if (line.trim() === "") continue;
+    let at: number | undefined;
+    try {
+      at = entryTime(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    if (at !== undefined) return at;
+  }
+  return undefined;
 }
 
 /** The active branch of `entries`, root first: the path from the last entry back through each
@@ -59,8 +81,10 @@ export function childSessionFile(sessionFile: string, id: string): string | unde
  * branch. An entry that starts another branch, or a file that shrank, has the whole file read
  * again, and the work the old branch recorded is forgotten first (`AgentWork.clear` of the file's
  * child). The file's records are events on `work` under `scope`, the file's own scope, root first
- * and the file's child last; each child they start is kept as `keeper` keeps it. Reads run one at
- * a time, in the order asked.
+ * and the file's child last; each child they start is kept as `keeper` keeps it. The file's first
+ * record is its child's start: a child still pending runs from that record's time, since Oh My
+ * Pi records a background child's start in no record of its parent's once the parent's `task`
+ * call has returned. Reads run one at a time, in the order asked.
  */
 export class SessionFileCalls<T extends ChildTimes> {
   readonly #file: string;
@@ -76,6 +100,8 @@ export class SessionFileCalls<T extends ChildTimes> {
   /** Whether the next read reads the whole file again: one doing so was cut off before it was
    *  done. */
   #readWhole = false;
+  /** When the file's first record was written. */
+  #startedAt: number | undefined;
   #reads: Promise<unknown> = Promise.resolve();
 
   constructor(file: string, work: AgentWork<T>, keeper: ChildKeeper<T>, scope: readonly string[]) {
@@ -99,6 +125,7 @@ export class SessionFileCalls<T extends ChildTimes> {
     count: number | undefined,
     current: () => boolean
   ): Promise<BranchCall[] | undefined> {
+    const child = this.#scope.at(-1);
     const offset = this.#offset;
     const rest = this.#rest;
     const gained = this.#readWhole ? undefined : await this.#gained();
@@ -107,20 +134,29 @@ export class SessionFileCalls<T extends ChildTimes> {
       this.#rest = rest;
       return undefined;
     }
+    if (gained !== undefined) this.#startedAt ??= firstTime(gained);
     if (gained === undefined || !this.#extend(journalEntries(gained))) {
       this.#readWhole = true;
       this.#offset = 0;
       this.#rest = Buffer.alloc(0);
-      const entries = journalEntries((await this.#gained()) ?? "");
+      const whole = (await this.#gained()) ?? "";
       if (!current()) return undefined;
       this.#readWhole = false;
+      this.#startedAt ??= firstTime(whole);
+      const entries = journalEntries(whole);
       this.#ids.clear();
-      const child = this.#scope.at(-1);
       if (child !== undefined) this.#work.clear(child);
       this.#walk = new BranchCalls(this.#work, this.#keeper, this.#scope);
       for (const entry of branchOf(entries)) this.#walk.add(entry);
       for (const entry of entries) this.#ids.add(text(entry.id) ?? "");
       this.#leaf = text(entries.at(-1)?.id);
+    }
+    if (
+      child !== undefined &&
+      this.#startedAt !== undefined &&
+      this.#work.state(child)?.state === "pending"
+    ) {
+      this.#work.running(child, this.#startedAt);
     }
     return this.#walk.calls(count);
   }

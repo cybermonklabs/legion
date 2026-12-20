@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
+import * as agentStreamTools from "../src/agent-stream-tools";
 import type { EnvoyModule } from "../test/envoy-module";
 import { createPi, sessionContext, useExtensionHarness } from "../test/extension-harness";
 import { natsState, responseWithRegistration } from "../test/listener-stand-in";
@@ -817,6 +818,51 @@ describe("envoy OMP extension", () => {
       expect(result).toMatchObject({ result: { status: "in_progress" } });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a session's stop leaves no child's file watched, one a tool event set during the stop's waits included", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-stop-watches"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_stop_watches";
+    const file = path.join(scratch(), "session.jsonl");
+    const childFile = (id: string) => path.join(path.dirname(file), "session", `${id}.jsonl`);
+    const base = managed(session, () => []);
+    const context = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getSessionFile: () => file },
+    };
+    const watched = new Set<string>();
+    const watch = spyOn(agentStreamTools, "watchChildFile").mockImplementation((child) => {
+      watched.add(child);
+      return () => watched.delete(child);
+    });
+    const update = (id: string) =>
+      fixture.handlers.get("tool_execution_update")?.(
+        {
+          args: {},
+          partialResult: { details: { progress: [{ assignment: id, id, status: "running" }] } },
+          toolCallId: `t-${id}`,
+          toolName: "task",
+        },
+        context
+      );
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await update("First");
+      expect([...watched]).toEqual([childFile("First")]);
+      const stopping = fixture.handlers.get("session_shutdown")?.({}, context);
+      await update("Late");
+      expect([...watched]).toEqual([childFile("First"), childFile("Late")]);
+      await stopping;
+      expect([...watched]).toEqual([]);
+    } finally {
+      watch.mockRestore();
     }
   });
 

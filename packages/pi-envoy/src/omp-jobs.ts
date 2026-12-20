@@ -99,7 +99,14 @@ export interface CallWork {
 export type WorkRecord =
   | { readonly kind: "exit"; readonly at: number | undefined }
   | { readonly kind: "jobs"; readonly jobs: unknown; readonly at: number | undefined }
-  | { readonly kind: "listed"; readonly jobs: readonly OmpJob[]; readonly at: number }
+  | {
+      readonly kind: "listed";
+      readonly jobs: readonly OmpJob[];
+      /** When the host listed them. */
+      readonly at: number;
+      /** When the host's process started. */
+      readonly processStart: number;
+    }
   | CallWork;
 
 /** What one journal entry records of that work (`jobRecord`), a call's result with its own error
@@ -140,6 +147,9 @@ export interface ChildTimes {
   readonly since: number | undefined;
   /** The last run time a record of it gave. */
   durationMs?: number;
+  /** Whether a record ran it again after it had ended, as a wake turn of a subagent Oh My Pi kept
+   *  alive does: only the end of the run its `task` call began is the end of the work it owns. */
+  revived?: boolean;
 }
 
 /** How the session keeps the children its records and its children's own files name. */
@@ -162,10 +172,17 @@ export interface ChildKeeper<T extends ChildTimes> {
  * it, root first, its own child last.
  * - the end of a process ends all the work it ran (`processGone`): the session's, or with a
  *   `scope` that of the child whose own file records it;
+ * - the end of the run a child's `task` call began, as any record of it gives it, also ends all
+ *   the work the child's own records start (`processGone` with the child's scope): Oh My Pi
+ *   cancels and reaps every job a subagent owns as that run ends, a `task` child it starts in
+ *   the background among them, and a later run of a subagent it keeps alive reaps none
+ *   (`task/executor.ts:5417`, `:5456` and `:5461` at 18.18.6-sami.20261216-034156, the release
+ *   `.omp-pin` names);
  * - a job snapshot ends the job it names, and gives the child a `task` job runs, which its
  *   `agentId` names, its state, run time, end and outcome;
- * - the jobs the host lists when it takes the session up at `at` give each of them its state,
- *   and end the session's own work the list leaves out (`AgentWork.reconcile`);
+ * - the jobs the host lists when it takes the session up give each of them its state, and end
+ *   the session's own work the list leaves out that ran before the host's process started
+ *   (`AgentWork.reconcile`);
  * - a `task` call's details make each child their `progress` and `results` name and give it its
  *   state, and start no job: the job its result names (`details.async`) is its first background
  *   child;
@@ -188,7 +205,7 @@ export function noteWork<T extends ChildTimes>(
     return false;
   }
   if (record.kind === "listed") {
-    noteListed(work, record.jobs, record.at, keeper);
+    noteListed(work, record, keeper);
     return false;
   }
   if (record.toolName === "task") {
@@ -241,7 +258,7 @@ function noteTask<T extends ChildTimes>(
     if (state === undefined) continue;
     const durationMs = runTime(progress.durationMs);
     if (agentStreamSubagentEnded(state)) {
-      noteEnd(work, id, state, { at, durationMs });
+      noteEnd(work, id, state, { at, durationMs, child: true });
     } else if (state === "running" && kept !== undefined) {
       work.running(id, kept.since);
     }
@@ -260,7 +277,7 @@ function noteTask<T extends ChildTimes>(
     const end = failed ? "failed" : "completed";
     const kept = child(id, result, end);
     if (
-      noteEnd(work, id, end, { at, durationMs: runTime(result.durationMs) }) &&
+      noteEnd(work, id, end, { at, child: true, durationMs: runTime(result.durationMs) }) &&
       kept !== undefined
     ) {
       keeper.heard?.(id, kept, {
@@ -272,7 +289,9 @@ function noteTask<T extends ChildTimes>(
 
 /** The jobs a `wait` result or an `async-result` message written at `at` reports (Oh My Pi's job
  *  snapshots): each task job's state, run time, end and outcome, for the child it runs, and each
- *  other job's end. */
+ *  other job's end. A task job runs its child from `at` less the run time it gives, so a job a
+ *  later run of a child Oh My Pi kept alive registers (`attachIrcWakeTurnMonitor`,
+ *  `task/executor.ts:3553-3581`) runs that child again after its end. */
 function noteSnapshots<T extends ChildTimes>(
   work: AgentWork<T>,
   jobs: unknown,
@@ -293,12 +312,17 @@ function noteSnapshots<T extends ChildTimes>(
     const child = work.facts(id);
     if (state === "running") {
       if (child === undefined) continue;
-      work.running(id, child.since);
-      if (work.state(id)?.state === "running") keeper.heard?.(id, child, {});
+      const ran = work.state(id)?.state;
+      const took = runTime(job.durationMs);
+      work.running(id, at !== undefined && took !== undefined ? at - took : child.since);
+      if (work.state(id)?.state !== "running") continue;
+      if (ran !== undefined && agentStreamSubagentEnded(ran)) child.revived = true;
+      keeper.heard?.(id, child, {});
       continue;
     }
     const ended = noteEnd(work, id, state, {
       at,
+      child: true,
       durationMs: runTime(job.durationMs),
       settledAt: isTime(job.settledAtMs) ? job.settledAtMs : undefined,
     });
@@ -312,17 +336,19 @@ function noteSnapshots<T extends ChildTimes>(
   }
 }
 
-/** The jobs the host lists when it takes a session up at `at`, which are the session's own (its
- *  owner filter, `asyncJobSnapshot` at the pinned release): each piece of work with no end they
- *  list takes the state they list it in, an end its `async-result` message has not recorded yet
- *  included, and the session's own work they leave out ends with all the work below it
- *  (`AgentWork.reconcile`). */
+/** The jobs the host lists when it takes a session up, which are the session's own (its owner
+ *  filter, `asyncJobSnapshot` in `session/async-job-views.ts:32-44` at the pinned release): each
+ *  piece of work with no end they list takes the state they list it in, an end its
+ *  `async-result` message has not recorded yet included, dated by the list where the job has no
+ *  end time yet, as one cancelled whose run has not settled (`async/job-manager.ts:700`, `:884`
+ *  and `:589`); and the session's own work they leave out that ran before the host's process
+ *  started ends with all the work below it (`AgentWork.reconcile`). */
 function noteListed<T extends ChildTimes>(
   work: AgentWork<T>,
-  jobs: readonly OmpJob[],
-  at: number,
+  record: Extract<WorkRecord, { readonly kind: "listed" }>,
   keeper: ChildKeeper<T>
 ): void {
+  const { at, jobs, processStart } = record;
   for (const id of work.open()) {
     const job = jobs.find((each) => each.agentId === id || each.id === id);
     if (job === undefined) continue;
@@ -331,13 +357,16 @@ function noteListed<T extends ChildTimes>(
     if (state === "running") {
       if (child !== undefined) work.running(id, child.since);
     } else if (state !== undefined) {
-      noteEnd(work, id, state, { settledAt: isTime(job.endTime) ? job.endTime : undefined });
+      noteEnd(work, id, state, {
+        child: job.agentId !== undefined,
+        settledAt: isTime(job.endTime) ? job.endTime : at,
+      });
     }
     if (child !== undefined && work.state(id)?.state === state) keeper.heard?.(id, child, {});
   }
   work.reconcile(
     jobs.flatMap((job) => (job.agentId === undefined ? [job.id] : [job.agentId, job.id])),
-    at
+    processStart
   );
 }
 
@@ -345,14 +374,20 @@ function noteListed<T extends ChildTimes>(
  * The child or job `id` ended as `end`, as a record written at `at` says: at `settledAt` where the
  * record says when it settled, else its run time (`durationMs`, else the last a record of it gave)
  * after its start, else at `at`. A child still pending ran first, from `settledAt - durationMs`
- * where the record gives both, else from its `since`. Whether it has that end now, so the rest of
- * the record is no older news.
+ * where the record gives both, else from its `since`. Where this ends a `child` that no record ran
+ * again after an end, it ends the work the child's own records start too, at the same time
+ * (`noteWork`). Whether it has that end now, so the rest of the record is no older news.
  */
 function noteEnd<T extends ChildTimes>(
   work: AgentWork<T>,
   id: string,
   end: AgentWorkEnd,
-  record: { readonly at?: number; readonly settledAt?: number; readonly durationMs?: number }
+  record: {
+    readonly at?: number;
+    readonly settledAt?: number;
+    readonly durationMs?: number;
+    readonly child: boolean;
+  }
 ): boolean {
   const known = work.state(id);
   if (known === undefined) return false;
@@ -363,13 +398,12 @@ function noteEnd<T extends ChildTimes>(
     known.startedAt ??
     (settledAt !== undefined && durationMs !== undefined ? settledAt - durationMs : child?.since);
   if (known.state === "pending" && startedAt !== undefined) work.running(id, startedAt);
-  work.ended(id, {
-    at:
-      settledAt ??
-      (startedAt !== undefined && durationMs !== undefined ? startedAt + durationMs : at),
-    state: end,
-  });
+  const endedAt =
+    settledAt ??
+    (startedAt !== undefined && durationMs !== undefined ? startedAt + durationMs : at);
+  const ended = work.ended(id, { at: endedAt, state: end });
   if (work.state(id)?.state !== end) return false;
+  if (ended && record.child && child?.revived !== true) work.processGone(endedAt, id);
   if (child !== undefined && record.durationMs !== undefined) child.durationMs = record.durationMs;
   return true;
 }
@@ -403,7 +437,7 @@ interface CallRecord {
  *  session's own rows give such a call, by the same events (`noteWork`) and rule
  *  (`AgentWork.result`). Each child the branch's calls start is kept as `keeper` keeps it. */
 export class BranchCalls<T extends ChildTimes> {
-  /** The work the branch's calls started. */
+  /** The session's one work, which the branch's records give the events of. */
   readonly #work: AgentWork<T>;
   readonly #keeper: ChildKeeper<T>;
   readonly #scope: readonly string[] | undefined;
@@ -446,11 +480,6 @@ export class BranchCalls<T extends ChildTimes> {
       call.toolName = name;
       call.intent = text(part.intent);
     }
-  }
-
-  /** What the branch's records say of the work its calls started. */
-  get work(): AgentWork<T> {
-    return this.#work;
   }
 
   /** The newest `count` calls, else all of them. */

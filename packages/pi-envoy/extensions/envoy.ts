@@ -4304,6 +4304,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         mint: (body) => created.mintCursor(body),
         sessionFile: () => served()?.getSessionFile(),
         watch: watchChildFile,
+        processStart: performance.timeOrigin,
       });
       const source = (answerSession: string): OmpCursorSource => ({
         branch: () => served()?.getBranch?.(),
@@ -7678,6 +7679,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // (its instance never ran restoreLocalSessionState, so its `sessionID` stayed empty).
       const liveSessionID = context.sessionManager.getSessionId();
       forgetAgentStreamContext();
+      // A tool event during the awaits above can have watched a child's file again.
+      for (const ring of agentStreams.values()) agentStreamTools.get(ring)?.stop();
       agentStreams.clear();
       restoredAgentStreams.clear();
       forgetShownPictures(sessionID);
