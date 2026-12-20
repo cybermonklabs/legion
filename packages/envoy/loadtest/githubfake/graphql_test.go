@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -38,6 +40,7 @@ var drivenQueries = map[string]string{
 	"internal/dispatch/delivery.WindowReconcile.readOpen":             "the merge window",
 	"internal/dispatch/delivery.WindowReconcile.readDirect":           "the merge window",
 	"internal/dispatch/delivery.WindowReconcile.readMergeableTargets": "the merge window",
+	"cmd/dispatch.appMergeStates.MergeStates":                         "the merge states",
 }
 
 // Each GraphQL query the server sends is one the fake answers: each query whose text the server's
@@ -45,8 +48,9 @@ var drivenQueries = map[string]string{
 // among them, is sent through the server's own client and read by the server's own decoder, which
 // finds in the answer what the fake holds: the copy's open heads as open pull requests at their
 // seeded heads, with the reviews each head draws, a head's rollup by its check runs, the copy's
-// merged heads as the merged pull requests a search of the backfill's window finds, a repository's
-// main and id as its REST reads answer them, and no merge queue or removal.
+// merged heads as the merged pull requests a search of the backfill's window finds, each head's
+// merge state, a repository's main and id as its REST reads answer them, and no merge queue or
+// removal.
 // The merge window's and the CI reconcile's passes write what they decoded to a Dispatch
 // database, so those two skip without DISPATCH_TEST_DATABASE_URL.
 func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
@@ -158,6 +162,30 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		event, found, err := mergebotgithub.New(client).RemovalEvent(t.Context(), repository, 7, githubfake.HeadSHA(repository, 7))
 		if err != nil || found {
 			t.Errorf("RemovalEvent over the fake read %+v, found %t, %v; want the whole timeline read, with no removal", event, found, err)
+		}
+	})
+
+	t.Run("the merge states", func(t *testing.T) {
+		defer answeredAll(t)()
+		want := map[string]string{strconv.Itoa(paged): "OPEN", strconv.Itoa(reviewed): "OPEN", "20001": "MERGED"}
+		numbers := slices.Sorted(maps.Keys(want))
+		if err := mergestate.CheckNumbers(numbers); err != nil {
+			t.Fatal(err)
+		}
+		body, status, _, err := client.GraphQL(t.Context(), token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": name})
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("the merge-state query over the fake answered %d %s, %v; want 200", status, body, err)
+		}
+		answers, err := mergestate.ParseAnswer(owner, name, numbers, body)
+		if err != nil {
+			t.Fatalf("the merge-state decoder read the fake's answer: %v", err)
+		}
+		for n, state := range want {
+			number, _ := strconv.Atoi(n)
+			got, ok := answers[n]
+			if !ok || got.State != state || got.Head != githubfake.HeadSHA(repository, number) || got.Base != "main" || got.Mergeable != "MERGEABLE" {
+				t.Errorf("pull request %s read as %+v (found %t); want %s at its seeded head on main, mergeable", n, got, ok, state)
+			}
 		}
 	})
 
