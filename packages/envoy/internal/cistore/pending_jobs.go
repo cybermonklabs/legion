@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // pendingJobsKind marks the entry of the CI bucket that holds, for one commit the store held no
@@ -128,31 +129,124 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 	return fmt.Errorf("cistore: the pending jobs of %s lost every race for the entry", key)
 }
 
-// takePendingJobs places, in st, a record the write is about to make, each job the pending entry of
-// its commit holds that st places in no attempt (notePending). An entry that is missing, cannot be
-// read or does not decode places nothing: the record is made as it would be without it, and a read
-// that failed is logged at WARN.
-func (s *Store) takePendingJobs(ctx context.Context, kv bus.KeyValue, st *State) {
-	key := pendingJobsKey(st.Owner, st.Repo, st.SHA)
-	entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return
-	}
-	var pending pendingJobs
-	if err == nil {
-		err = json.Unmarshal(entry.Value(), &pending)
-	}
+// takePendingJobs writes, onto the record of owner/repo#number at sha that this store's write has
+// just made, the attempts the commit's pending entry holds of jobs the record places in no attempt
+// (notePending), as a note: at the record's bound it gives way (atBounds). It reads the entry from
+// the stream's leader after the record exists, so an entry a NoteJobAttempt wrote while the write
+// ran is read too, and that NoteJobAttempt, finding the record on the leader, writes the note
+// itself where the entry was written after this read (recordsOnLeader). A read that fails is tried
+// again, pendingJobsAttempts times in all, and then logged at ERROR: the record stands without the
+// attempts, and its suite is held short until a repair answer places its runs.
+func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) {
+	pending, err := s.readPending(ctx, owner, repo, sha)
 	if err != nil {
-		s.logger.Warn("ci record made a record without its pending job attempts", slog.String("key", key), slog.String("error", err.Error()))
+		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+			slog.String("number", number), slog.String("error", err.Error()))
 		return
 	}
-	for _, id := range slices.Sorted(maps.Keys(pending.Jobs)) {
-		if _, placed := st.JobAttempts[id]; placed {
+	if len(pending.Jobs) == 0 {
+		return
+	}
+	mutate := func(st *State) bool {
+		changed := false
+		for _, id := range slices.Sorted(maps.Keys(pending.Jobs)) {
+			if _, placed := st.JobAttempts[id]; placed {
+				continue
+			}
+			if st.JobAttempts == nil {
+				st.JobAttempts = map[checkRunID]int{}
+			}
+			st.JobAttempts[id] = pending.Jobs[id]
+			changed = true
+		}
+		return changed
+	}
+	if _, err := s.updateWith(ctx, owner, repo, number, sha,
+		&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", heldOnly: true, done: make(chan combineOutcome, 1)}); err != nil {
+		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+			slog.String("number", number), slog.String("error", err.Error()))
+	}
+}
+
+// readPending is the pending entry of owner/repo's commit sha as the stream's leader holds it, and
+// an entry with no jobs where it holds none. A read that fails for another cause is tried again,
+// pendingJobsAttempts times in all, each after a CAS backoff.
+func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendingJobs, error) {
+	key := pendingJobsKey(owner, repo, sha)
+	var err error
+	for attempt := range pendingJobsAttempts {
+		if attempt > 0 {
+			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
+				return pendingJobs{}, err
+			}
+		}
+		kv := s.kv()
+		var entry nats.KeyValueEntry
+		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return pendingJobs{}, nil
+		}
+		if err != nil {
 			continue
 		}
-		if st.JobAttempts == nil {
-			st.JobAttempts = map[checkRunID]int{}
+		var pending pendingJobs
+		if err := json.Unmarshal(entry.Value(), &pending); err != nil {
+			return pendingJobs{}, fmt.Errorf("cistore: the pending jobs of %s do not decode: %w", key, err)
 		}
-		st.JobAttempts[id] = pending.Jobs[id]
+		return pending, nil
 	}
+	return pendingJobs{}, err
+}
+
+// recordsOnLeader is the head of every record of owner/repo's commit sha the stream's leader holds,
+// the repository matched as GitHub matches it, case folded: NoteJobAttempt writes its note onto
+// each once it has kept the note in the commit's pending entry, which closes the window where a
+// record made while it ran neither took the entry in (takePendingJobs) nor was in the store's copy.
+// A list from a copy behind the leader (bus.ErrKeyListBehind) is asked again, pendingJobsAttempts
+// times in all.
+func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
+	pattern := "*.*.*." + cievidence.Segment(sha)
+	var keys []string
+	for attempt := range pendingJobsAttempts {
+		if attempt > 0 {
+			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
+				return nil, err
+			}
+		}
+		kv := s.kv()
+		listed, err := kvCall(ctx, s.logger, s.nextRewatch(), func() ([]string, error) {
+			state, err := kv.ReadStreamState(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return kv.StoredKeys(ctx, pattern, state.LastSeq)
+		})
+		if err == nil {
+			keys = listed
+			break
+		}
+		if !errors.Is(err, bus.ErrKeyListBehind) || attempt == pendingJobsAttempts-1 {
+			return nil, err
+		}
+	}
+	var heads []contracts.CIHead
+	for _, key := range keys {
+		if tokens := strings.Split(key, "."); len(tokens) != 4 || !strings.HasPrefix(tokens[2], "pr") {
+			continue
+		}
+		kv := s.kv()
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		st, kept, err := DecodeState(kvwatch.Entry{Key: key, Value: entry.Value()})
+		if err != nil || !kept || !strings.EqualFold(st.Owner, owner) || !strings.EqualFold(st.Repo, repo) || st.SHA != sha {
+			continue
+		}
+		heads = append(heads, contracts.CIHead{Owner: st.Owner, Repo: st.Repo, Number: st.Number, SHA: st.SHA})
+	}
+	return heads, nil
 }

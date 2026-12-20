@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -124,4 +125,101 @@ func TestAPendingEntryIsNoRecord(t *testing.T) {
 	if _, kept, err := DecodeState(kvwatch.Entry{Key: pendingJobsKey("o", "r", "s"), Value: value}); kept || err != nil {
 		t.Fatalf("DecodeState of a pending entry kept %t, %v; want nothing kept and no error", kept, err)
 	}
+}
+
+// A re-run job's attempt that another listener notes while a write is making the record of its
+// commit, after that write read the bucket and before its create, is placed on the record: the
+// other listener finds no record anywhere and keeps the note in the pending entry, and the record,
+// once made, reads the entry from the leader and takes it in.
+func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	writer := openStore(t, conn)
+	other := openStore(t, conn)
+	h := head{"example-org", "example-repo", "63", fmt.Sprintf("%040x", 0x63)}
+	for _, s := range []*Store{writer, other} {
+		if err := s.WaitForCacheReady(t.Context()); err != nil {
+			t.Fatalf("cache: %v", err)
+		}
+	}
+	var once sync.Once
+	writer.casHook = func(key string) {
+		if key != h.key() {
+			return
+		}
+		once.Do(func() {
+			if err := other.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6302, Attempt: 2}); err != nil {
+				t.Errorf("note job 6302 while the record is made: %v", err)
+			}
+		})
+	}
+	if err := writer.Record(t.Context(), pendingRun(h, "b", 6302)); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6302]; got != 2 {
+		t.Fatalf("the record places job 6302 in attempt %d, want 2", got)
+	}
+}
+
+// A re-run job's attempt that a listener notes after another listener made the record of its
+// commit, while its own copy has not seen that record yet, is placed on the record: it finds the
+// record on the stream's leader once it kept the note in the pending entry. The noting store's copy
+// is stopped before the record is made, so it never sees it.
+func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	writer := openStore(t, conn)
+	lagging := openStore(t, conn)
+	h := head{"example-org", "example-repo", "65", fmt.Sprintf("%040x", 0x65)}
+	for _, s := range []*Store{writer, lagging} {
+		if err := s.WaitForCacheReady(t.Context()); err != nil {
+			t.Fatalf("cache: %v", err)
+		}
+	}
+	lagging.StopWatch()
+	if err := writer.Record(t.Context(), pendingRun(h, "b", 6502)); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	if heads := lagging.heldHeads(h.owner, h.repo, h.sha); len(heads) != 0 {
+		t.Fatalf("the stopped copy holds %v, want no record: the test needs a copy that has not seen it", heads)
+	}
+	if err := lagging.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6502, Attempt: 2}); err != nil {
+		t.Fatalf("note job 6502 from the lagging store: %v", err)
+	}
+	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6502]; got != 2 {
+		t.Fatalf("the record places job 6502 in attempt %d, want 2", got)
+	}
+}
+
+// Pending job attempts that would take a new record past its bound give way as a note does: the
+// record is made without them, not marked overflowed, and one WARN line names them.
+func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	var logs logtest.Buffer
+	s.logger = logging.NewWithWriter("test", &logs)
+	h := head{"example-org", "example-repo", "64", fmt.Sprintf("%040x", 0x64)}
+	huge := pendingJobs{Kind: pendingJobsKind, Owner: h.owner, Repo: h.repo, SHA: h.sha, Jobs: map[checkRunID]int{}}
+	for id := range 40_000 {
+		huge.Jobs[checkRunID(95_000_000_000+id)] = 2
+	}
+	buf, err := json.Marshal(huge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(buf) <= maxRecordBytes {
+		t.Fatalf("the pending entry is %d bytes, within the record's %d-byte bound; the test needs it past", len(buf), maxRecordBytes)
+	}
+	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), pendingJobsKey(h.owner, h.repo, h.sha), buf); err != nil {
+		t.Fatalf("fill the pending entry: %v", err)
+	}
+	if err := s.Record(t.Context(), pendingRun(h, "b", 6402)); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if st.Overflowed || len(st.JobAttempts) != 0 || len(st.Checks) != 1 {
+		t.Fatalf("the new record is overflowed %t with %d job attempts and %d checks, want it made whole without the attempts", st.Overflowed, len(st.JobAttempts), len(st.Checks))
+	}
+	assertWarning(t, &logs, "ci record refused a note past its bound", h, map[string]any{"note": "pending job attempts"})
 }

@@ -301,6 +301,40 @@ func TestVaryGivesCheckRunsPairsAndHeads(t *testing.T) {
 	}
 }
 
+// Each phase of a rates file that puts jobs on the heads sends heads, check runs, suites and jobs
+// of its own: a later phase's process starts its counts at 0, and without its own space it would
+// send the earlier phase's, whose job attempts the listener already holds. A rates file without
+// jobs_on_heads sends every phase in the first phase's space, as it did before.
+func TestEachPhaseWithJobsSendsIdentitiesOfItsOwn(t *testing.T) {
+	rates := ratesFile{JobsOnHeads: true, Phases: []phase{{Name: "1x"}, {Name: "10x"}}}
+	if a, b := phaseSpace(rates, rates.Phases[0]), phaseSpace(rates, rates.Phases[1]); a != 0 || b != 1 {
+		t.Fatalf("the phases' spaces are %d and %d, want 0 and 1", a, b)
+	}
+	rates.JobsOnHeads = false
+	if got := phaseSpace(rates, rates.Phases[1]); got != 0 {
+		t.Fatalf("without jobs_on_heads the second phase's space is %d, want 0", got)
+	}
+	identities := func(space int64) []string {
+		h := &heads{every: 2, jobs: true, space: space}
+		run, err := h.vary(delivery{Event: "check_run", Body: []byte(`{"action":"created","check_run":{"id":1,"head_sha":"old","check_suite":{"id":1}}}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := h.vary(delivery{Event: "workflow_job", Action: "completed", Body: []byte(`{"action":"completed","workflow_job":{"id":1,"head_sha":"old"}}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{jsonField(t, run.Body, "check_run", "id"), jsonField(t, run.Body, "check_run", "head_sha"),
+			jsonField(t, job.Body, "workflow_job", "id"), jsonField(t, job.Body, "workflow_job", "head_sha")}
+	}
+	first, second := identities(0), identities(1)
+	for i, what := range []string{"check run id", "check run head", "job id", "job head"} {
+		if first[i] == second[i] {
+			t.Errorf("the two phases sent the same %s, %s", what, first[i])
+		}
+	}
+}
+
 // With jobs_on_heads, a workflow_job body takes the head of the last check run sent, the id of its
 // job, 95,000,000,000 + the jobs completed before it, and the attempt 2: a queued or in-progress
 // body takes the id of the job its next completed body ends, and a completed body ends that job. At

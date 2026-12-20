@@ -238,10 +238,22 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	}
 	repo := st.Owner + "/" + st.Repo
 	owes := seen.see(entry.Key(), st, entry.Created())
-	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll) || owes, entry.Created()); err != nil {
+	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordMarks(st, w.markAll, owes), entry.Created()); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
 	}
 	return nil
+}
+
+// recordMarks is the mark a put of st owes: recordOwesMark's, or owes, what the watch saw the put
+// add to the record (recordFacts.see). With markAll false a record held only for its suites
+// (cistore.HeldOnlyForSuites) owes none either way: the listener's settlement, once its suites are
+// whole, marks it, and a mark before that would let Dispatch's check states say yes from its runs
+// while the listener holds the head.
+func recordMarks(st cistore.State, markAll, owes bool) bool {
+	if !markAll && cistore.HeldOnlyForSuites(st) {
+		return false
+	}
+	return recordOwesMark(st, markAll) || owes
 }
 
 // recordOwesMark reports whether a put of st marks the issues that hold its pull request. A

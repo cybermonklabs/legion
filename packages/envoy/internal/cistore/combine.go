@@ -114,7 +114,12 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 		}
 	}
 	// A record this write creates holds every run written to it, so it starts whole (State.RunsWhole).
-	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	// Once it exists, and the writer's role is handed on, it takes the commit's pending job attempts.
+	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	if created {
+		s.takePendingJobs(ctx, owner, repo, number, sha)
+	}
+	return changed, err
 }
 
 // leave ends the wait of a queued caller whose ctx ended, returning cause unless the write that
@@ -175,8 +180,9 @@ func (s *Store) queueChanged(key string) {
 // each queued caller the outcome, and hands the writer's role to the first caller that queued
 // since. It reports and hands over even when the write panics, so no queued caller waits forever.
 // ownChanged is own's own answer out of the batch's answers (batch.answer), and nothing when the
-// write failed; each queued caller is told its own in the same way.
-func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged bool, err error) {
+// write failed; each queued caller is told its own in the same way. created says the write made the
+// record.
+func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {
 	s.combineMu.Lock()
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
 	c.queue = nil
@@ -203,7 +209,8 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 		}
 	}()
 	written = s.write(ctx, identity, &b)
-	return b.answer(slices.Index(b.pending, own), written)
+	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
+	return ownChanged, b.created, err
 }
 
 // batch is the mutations one write carries, in arrival order, and each one's own answer.
@@ -217,6 +224,9 @@ type batch struct {
 	// writing the batch, which is the only one that may read or write them, so a caller that has
 	// left the queue races nobody for its own.
 	changed []bool
+	// created says the write made the record, which then takes the commit's pending job attempts
+	// (takePendingJobs).
+	created bool
 }
 
 // apply applies the batch's mutations to st in arrival order, one that gives way at the bounds

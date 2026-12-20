@@ -183,7 +183,7 @@ func replay(ctx context.Context, args []string) error {
 		url:    *url,
 		secret: string(secret),
 		client: &http.Client{Transport: transport, Timeout: requestTimeout},
-		heads:  &heads{every: rates.HeadsEvery, jobs: rates.JobsOnHeads},
+		heads:  &heads{every: rates.HeadsEvery, jobs: rates.JobsOnHeads, space: phaseSpace(rates, selected)},
 		badAt:  *badAt,
 		slots:  make(chan struct{}, concurrency),
 		out:    bufio.NewWriterSize(f, 1<<20),
@@ -439,9 +439,14 @@ func newPicker(class string, bodies []delivery, weights map[string]int) (func(in
 
 // heads gives check_run and check_suite bodies ids and head commits of their own (vary), and, with
 // jobs set (the rates file's jobs_on_heads), workflow_job bodies the current head and an id per job.
+// space is the phase's place in the rates file where jobs is set, and 0 otherwise: each process
+// sends one phase and starts its counts at 0, so without it a later phase would send the heads and
+// ids an earlier one sent, whose job attempts the listener already holds and writes again as no
+// change.
 type heads struct {
 	every         int64
 	jobs          bool
+	space         int64
 	checkRuns     atomic.Int64
 	completedJobs atomic.Int64
 }
@@ -473,12 +478,12 @@ func (h *heads) vary(d delivery) (delivery, error) {
 		n = h.checkRuns.Load()
 	}
 	head := n / h.every
-	sha := headSHA(head)
-	suiteID := json.Number(strconv.FormatInt(80_000_000_000+head, 10))
+	sha := headSHA(h.space, head)
+	suiteID := json.Number(strconv.FormatInt(80_000_000_000+h.space*spaceOffset+head, 10))
 	return rewriteObject(d, func(_, object map[string]any) {
 		object["head_sha"] = sha
 		if d.Event == "check_run" {
-			object["id"] = json.Number(strconv.FormatInt(90_000_000_000+n/2, 10))
+			object["id"] = json.Number(strconv.FormatInt(90_000_000_000+h.space*spaceOffset+n/2, 10))
 			if suite, ok := object["check_suite"].(map[string]any); ok {
 				suite["head_sha"] = sha
 				suite["id"] = suiteID
@@ -500,10 +505,28 @@ func (h *heads) vary(d delivery) (delivery, error) {
 	})
 }
 
-// headSHA is the head commit of the head-th group of check runs (vary).
-func headSHA(head int64) string {
-	sum := sha1.Sum([]byte("ci-webhook-replay-head-" + strconv.FormatInt(head, 10)))
+// headSHA is the head commit of the head-th group of check runs of the space-th phase (vary): the
+// first phase's heads are named as before spaces were, and each later phase's are its own.
+func headSHA(space, head int64) string {
+	seed := "ci-webhook-replay-head-" + strconv.FormatInt(head, 10)
+	if space > 0 {
+		seed = "ci-webhook-replay-head-" + strconv.FormatInt(space, 10) + "-" + strconv.FormatInt(head, 10)
+	}
+	sum := sha1.Sum([]byte(seed))
 	return hex.EncodeToString(sum[:])
+}
+
+// spaceOffset is the amount every id of the space-th phase is moved by (heads.space), past any id
+// an earlier phase could give.
+const spaceOffset = 1_000_000_000_000
+
+// phaseSpace is selected's place among rates' phases where rates puts jobs on the heads
+// (heads.space), and 0 otherwise, so a rates file without jobs_on_heads sends what it sent before.
+func phaseSpace(rates ratesFile, selected phase) int64 {
+	if !rates.JobsOnHeads {
+		return 0
+	}
+	return int64(max(slices.IndexFunc(rates.Phases, func(p phase) bool { return p.Name == selected.Name }), 0))
 }
 
 // varyJob gives a workflow_job body the head of the last check run sent, the id of its job, and the
@@ -514,8 +537,8 @@ func (h *heads) varyJob(d delivery) (delivery, error) {
 		if body["action"] == "completed" {
 			job = h.completedJobs.Add(1) - 1
 		}
-		object["head_sha"] = headSHA(max(h.checkRuns.Load()-1, 0) / h.every)
-		object["id"] = json.Number(strconv.FormatInt(95_000_000_000+job, 10))
+		object["head_sha"] = headSHA(h.space, max(h.checkRuns.Load()-1, 0)/h.every)
+		object["id"] = json.Number(strconv.FormatInt(95_000_000_000+h.space*spaceOffset+job, 10))
 		object["run_attempt"] = json.Number("2")
 	})
 }
