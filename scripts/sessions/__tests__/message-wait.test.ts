@@ -223,8 +223,9 @@ const REVISED: Fixture = {
 const REVISED_COPY: Fixture = { ...REVISED, lines: [REVISED_CARD, assistant(OLD + 31 * MINUTE)] };
 
 /** The window the archive runs ask for, which reaches back past the 14 days the store keeps
- *  (`reaches` in message-wait.ts). */
+ *  (`reaches` in message-wait.ts), and the scope line's spelling of it. */
 const ARCHIVE_WINDOW = "30d";
+const ARCHIVE_WINDOW_PRINTED = "720h00m00s";
 /** The host the archive's objects are named for. */
 const ARCHIVE_HOST = "legion-example";
 
@@ -410,11 +411,12 @@ let stderr = "";
 let printed: readonly string[] = [];
 /**
  * The runs over a window that reaches the archive: the store holding every archived session's
- * rows; and ARCHIVED's and ABSOLUTE's rows deleted and the archive read through the stand-in
- * bucket, which is the read a pod makes, with every proxy variable naming the canary, with the
- * requests the stand-in took and the connections the canary took.
+ * rows; ARCHIVED's and ABSOLUTE's rows deleted and the archive named as a directory; and the same
+ * read through the stand-in bucket, which is the read a pod makes, with every proxy variable
+ * naming the canary, with the requests the stand-in took and the connections the canary took.
  */
 let withRows: Run;
+let fromArchive: Run;
 let throughProxy: Run;
 let proxyRequests: readonly Requested[] = [];
 let canaryConnections = -1;
@@ -454,6 +456,7 @@ beforeAll(async () => {
     await store`delete from public.omp_session_files_parts where path = ${path}`;
     await store`delete from public.omp_session_files where path = ${path}`;
   }
+  fromArchive = await measured(ARCHIVE_WINDOW, `dir:${archive.root}`);
   const from = stand.requests.length;
   // Every name a runtime reads a proxy from, each naming the canary, and no host excepted.
   const proxied = Object.fromEntries(
@@ -532,6 +535,37 @@ const EXPECTED: string[] = [
 test("the run reports the fixture's waits, line by line", () => {
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
   expect(printed).toEqual(EXPECTED);
+});
+
+/** A 20-day-old session's wait line, in the shape `waitLine` gives one, at its own arrival. */
+const oldLine = (wait: string, state: string, session: Fixture): string =>
+  `  ${wait}  ${at(OLD + ARRIVED)}  ${NO_CALL}  hand-over: ${state}  ${labelOf(session)}`;
+const ARCHIVED_LINE = oldLine("16m00s", "idle", ARCHIVED);
+const ABSOLUTE_LINE = oldLine("19m00s", "startup", ABSOLUTE);
+/** The store's REVISED: the archive's copy would print 29m00s. */
+const REVISED_LINE = oldLine("17m00s", "idle", REVISED);
+/** The scope line of a run over the archive's window, for a count of sessions and of the ones
+ *  that took a message. */
+const scopeLine = (sessions: number, withArrivals: number): string =>
+  `${sessions} sessions launched within ${ARCHIVE_WINDOW_PRINTED} of now; ${withArrivals} of ` +
+  "them took an Envoy message";
+
+// A reader of rows over 14 days old reads the session archive too, and its output is the same once
+// those rows are deleted from the store. The runs measure one window that reaches past the 14
+// days the store keeps: the first with every archived session's rows in the store, the second
+// with ARCHIVED's and ABSOLUTE's deleted and the archive named as a directory. REVISED stays in
+// the store, whose row differs from the archive's copy, so a run that took the copy, or that
+// listed the path twice, would print another line or another count.
+test("a window past 14 days reads the archive, and reads the same with those rows deleted", () => {
+  ran(withRows);
+  ran(fromArchive);
+  // The run that read the store names each session, so what the comparison below holds equal is
+  // an output that measured them, not two outputs that both leave them out.
+  expect(withRows.printed[0]).toBe(scopeLine(FIXTURES.length + 3, WITH_ARRIVALS + 3));
+  for (const wanted of [ARCHIVED_LINE, ABSOLUTE_LINE, REVISED_LINE]) {
+    expect(withRows.printed).toContain(wanted);
+  }
+  expect(fromArchive.printed).toEqual(withRows.printed);
 });
 
 // The metadata server's answer is the pod's token, and every request to a loopback double carries
