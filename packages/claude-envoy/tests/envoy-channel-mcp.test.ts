@@ -3,7 +3,10 @@ import { rm, stat, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -24,7 +27,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-// Marks each row's start for the dial row's `untilTheGuard` waits (`./row-deadline.ts`).
+// Marks each row's start for the dial row's `untilTheGuard` MCP requests (`./row-deadline.ts`).
 beforeEach(rowStarted)
 
 /**
@@ -87,9 +90,9 @@ function observeServer(client: Client, transport: StdioClientTransport) {
 // Each row below starts a channel server of its own, with Bun's transpiler cache off
 // (`./transpiler-cache.ts`), and waits for what that server does: its answer to `initialize`
 // (`connectedBeforeTheDeadline`, or `connectedToServer` for the dial row), each later step and each
-// MCP request, until the row's deadline (`@legion/test-fixtures/wait`), or 5 s inside the dial
-// row's own 600 s (`untilTheGuard`, `./row-deadline.ts`), so a step that never comes fails naming
-// itself before Bun's line would.
+// MCP request, until the row's deadline (`@legion/test-fixtures/wait`; the dial row's own 600 s
+// through `useRowGuard`), and the dial row's MCP requests 5 s inside that 600 s (`untilTheGuard`,
+// `./row-deadline.ts`), so a step that never comes fails naming itself before Bun's line would.
 
 // What Claude Code sees over MCP, with Dispatch configured: the Envoy tools and nothing else, since
 // agents reach Dispatch through the `dispatch` command the plugin's bin/ puts on the Bash tool's
@@ -99,8 +102,13 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
   const ended = rowEnd.signal
   const broker = new FakeNatsServer()
   const dispatchRequests: string[] = []
+  // Every stand-in of this file listens at an address of its own, out of reach on Linux of a client
+  // of another test that still dials its port at 127.0.0.1 (`loopbackHost`), so what each records
+  // is what this case's server sent; each that reads a JSON body refuses by name a POST body that
+  // is no JSON object (`readStandinBody`).
   const dispatch = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       dispatchRequests.push(`${request.method} ${new URL(request.url).pathname}`)
       return Response.json({ error: "unexpected" }, { status: 500 })
@@ -109,10 +117,13 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
   const advertised: unknown[] = []
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
       const url = new URL(request.url)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const body = (await request.json()) as {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const body = read.body as {
           session_id: string
           topics: string[]
           capabilities?: unknown
@@ -141,7 +152,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       PATH: process.env["PATH"] ?? "",
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       // An hour between heartbeats, past the command's guard: no heartbeat registers within the
       // row, so only the registration the mod's hello makes can carry its modes, and a session
       // that advertises them only at its next heartbeat fails the wait for them by its name.
@@ -151,7 +162,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       // The socket the server binds for its mod, and the one the fake mod below connects to,
       // are both resolved from this base (`resolveModSocketPath`).
       XDG_RUNTIME_DIR: stateDirectory,
-      DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+      DISPATCH_URL: dispatch.url.origin,
       DISPATCH_TOKEN: dispatchToken,
       ...NO_TRANSPILER_CACHE,
     },
@@ -217,10 +228,13 @@ test("the session advertises its delivery modes for a mod that polls and never s
   const advertised: unknown[] = []
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
       const url = new URL(request.url)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const body = (await request.json()) as {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const body = read.body as {
           session_id: string
           topics: string[]
           capabilities?: unknown
@@ -248,7 +262,7 @@ test("the session advertises its delivery modes for a mod that polls and never s
       PATH: process.env["PATH"] ?? "",
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       // An hour between heartbeats, past the command's guard: no heartbeat registers within the
       // row, so only the registration the mod's poll makes can carry its modes, and a session
       // that advertises them only at its next heartbeat fails the wait for them by its name.
@@ -302,7 +316,7 @@ test("the session advertises its delivery modes for a mod that polls and never s
 test("a tool call while the start waits for its broker token says what the start waits on", async () => {
   const broker = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: async (request) => {
       await request.text()
       return new Response("the broker is away", { status: 503 })
@@ -325,7 +339,7 @@ test("a tool call while the start waits for its broker token says what the start
       CLAUDE_PLUGIN_DATA: stateDirectory,
       XDG_RUNTIME_DIR: stateDirectory,
       NATS_AUTH: "broker",
-      AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
+      AGENT_SECRETS_URL: broker.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
       ...NO_TRANSPILER_CACHE,
@@ -365,15 +379,19 @@ test("a tool call while the start waits for its broker token says what the start
 test(
   "an Envoy tool called while the start dials NATS again is told the dial's last failure, and not once the connection is up",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const broker = new FakeNatsServer()
     const gate = natsGate(broker.url)
     const held = Promise.withResolvers<void>()
     const listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: async (request) => {
         const url = new URL(request.url)
         if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-          const body = (await request.json()) as { session_id: string; topics: string[] }
+          const read = await readStandinBody(request)
+          if (read.refusal !== undefined) return read.refusal
+          const body = read.body as { session_id: string; topics: string[] }
           await held.promise
           return Response.json({
             session_id: body.session_id,
@@ -397,7 +415,7 @@ test(
         PATH: process.env["PATH"] ?? "",
         HOME: stateDirectory,
         ENVOY_NATS_URL: gate.url,
-        ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+        ENVOY_URL: listener.url.origin,
         CLAUDE_CODE_SESSION_ID: "ses_dialing",
         CLAUDE_PLUGIN_DATA: stateDirectory,
         XDG_RUNTIME_DIR: stateDirectory,
@@ -431,7 +449,6 @@ test(
         },
         "the tool to name the dial's last failure",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
       expect(answer).toContain("Envoy channel server is still starting: could not connect to NATS")
 
@@ -440,7 +457,6 @@ test(
         async () => broker.subscribed.length > 0,
         "the session's subscriptions to reach NATS",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
       expect(await whoami()).toContain("Envoy channel server is still starting")
       expect(await whoami()).not.toContain("could not connect")
@@ -453,7 +469,6 @@ test(
         },
         "the channel session to start",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
     } finally {
       held.resolve()
@@ -476,7 +491,7 @@ test("a broker token keeper's warning while the start registers leaves the tool 
   let trades = 0
   const tokens = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: async (request) => {
       await request.text()
       trades += 1
@@ -493,10 +508,13 @@ test("a broker token keeper's warning while the start registers leaves the tool 
   const held = Promise.withResolvers<void>()
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
       const url = new URL(request.url)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const body = (await request.json()) as { session_id: string; topics: string[] }
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const body = read.body as { session_id: string; topics: string[] }
         await held.promise
         return Response.json({
           session_id: body.session_id,
@@ -522,12 +540,12 @@ test("a broker token keeper's warning while the start registers leaves the tool 
       PATH: process.env["PATH"] ?? "",
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       CLAUDE_CODE_SESSION_ID: "ses_keeper_warns",
       CLAUDE_PLUGIN_DATA: stateDirectory,
       XDG_RUNTIME_DIR: stateDirectory,
       NATS_AUTH: "broker",
-      AGENT_SECRETS_URL: `http://127.0.0.1:${tokens.port}`,
+      AGENT_SECRETS_URL: tokens.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
       ...NO_TRANSPILER_CACHE,
