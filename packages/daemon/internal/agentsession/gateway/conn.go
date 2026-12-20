@@ -250,6 +250,8 @@ func (c *conn) promptStream(sid uuid.UUID, seq int64, dup bool) (*stream, error)
 // and waits for the same turn. The SDK ends this request's context on a session/cancel and when a
 // newer prompt of the session arrives, but neither ends the turn, and no input is dropped: the
 // prompt commits and waits on the connection's context, and a cancelled turn ends it cancelled.
+// A prompt always wakes its session, so no prompt waits on a quiet input: a quiet input goes
+// through MethodSubmit, which answers at once.
 func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (acp.PromptResponse, error) {
 	sid, err := sessionID(params.SessionId)
 	if err != nil {
@@ -259,7 +261,10 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (acp.PromptRe
 	if err := getMeta(params.Meta, &meta); err != nil {
 		return acp.PromptResponse{}, err
 	}
-	in, err := promptInput(params.Prompt, meta.DeliveryID, meta.Wake, meta.Source)
+	if meta.Wake != nil && !*meta.Wake {
+		return acp.PromptResponse{}, acp.NewInvalidParams(map[string]string{"error": "session/prompt always wakes its session; send a quiet input with " + MethodSubmit})
+	}
+	in, err := promptInput(params.Prompt, meta.DeliveryID, nil, meta.Source)
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
@@ -276,6 +281,9 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (acp.PromptRe
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	if end.ended {
+		return acp.PromptResponse{}, endedError(sid, fmt.Sprintf("the session ended at seq %d before a turn took input %d", end.seq, seq))
+	}
 	resp := acp.PromptResponse{StopReason: stopReason(end.body.Code), Usage: usage(end.body.Usage)}
 	note := turnEndedNote(sid, end.seq, end.body)
 	note.InputSeq = seq
@@ -285,8 +293,16 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (acp.PromptRe
 	return resp, nil
 }
 
-// appendInput commits in to sid's log as a gateway input.
+// appendInput commits in to sid's log as a gateway input, unless the session has ended: an ended
+// session starts no turn, so its prompt would wait for none.
 func (c *conn) appendInput(ctx context.Context, sid uuid.UUID, in event.Input) (int64, bool, error) {
+	snap, err := c.g.log.Load(ctx, sid)
+	if err != nil {
+		return 0, false, logError(sid, err)
+	}
+	if snap.Head.State == sessionlog.StateEnded {
+		return 0, false, endedError(sid, "the session has ended and takes no input")
+	}
 	ev, err := event.New(event.KindInput, event.AuthorGateway, in)
 	if err != nil {
 		return 0, false, err
@@ -296,6 +312,11 @@ func (c *conn) appendInput(ctx context.Context, sid uuid.UUID, in event.Input) (
 		return 0, false, logError(sid, err)
 	}
 	return seq, dup, nil
+}
+
+// endedError refuses a request on an ended session, naming the session and its state.
+func endedError(sid uuid.UUID, why string) error {
+	return acp.NewRequestError(-32600, "Invalid request", map[string]string{"sessionId": sid.String(), "state": string(sessionlog.StateEnded), "error": why})
 }
 
 // Cancel appends a cancel request, which the session's driver applies to the turn running when

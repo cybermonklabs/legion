@@ -58,7 +58,7 @@ func Extensions() ExtensionSet {
 		Prompt:        []string{"deliveryId", "wake", "source"},
 		NewSession:    []string{"agent", "tools"},
 		LoadSession:   []string{"afterSeq"},
-		Update:        []string{"seq", "delta", "turn", "step", "source", "deliveryId", "checkpoint"},
+		Update:        []string{"seq", "delta", "attemptFailed", "turn", "step", "source", "deliveryId", "checkpoint"},
 		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodSteering},
 		Notifications: []string{MethodTurnEnded},
 	}
@@ -106,9 +106,9 @@ func getMeta(meta acp.Meta, v any) error {
 }
 
 // PromptMeta is the Legion _meta of session/prompt. A prompt with no delivery id gets a new one,
-// so only a client that names one can repeat a delivery safely. Wake defaults to true: a quiet
-// input starts no turn, and its prompt answers at the end of the turn that next takes it. Source
-// is acp, envoy or dispatch, acp by default.
+// so only a client that names one can repeat a delivery safely. A prompt always wakes its
+// session, so Wake may only be true; a quiet input goes through MethodSubmit. Source is acp,
+// envoy or dispatch, acp by default.
 type PromptMeta struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 	Wake       *bool  `json:"wake,omitempty"`
@@ -135,15 +135,17 @@ type LoadSessionResult struct {
 }
 
 // UpdateMeta is the Legion _meta of each session/update. Seq is the event the update shows (the
-// checkpoint's for its window items); a token delta has none and says so.
+// checkpoint's for its window items); a token delta has none and says so. AttemptFailed marks the
+// notice that a model's attempt stopped part way, after the text it streamed.
 type UpdateMeta struct {
-	Seq        int64  `json:"seq,omitempty"`
-	Delta      bool   `json:"delta,omitempty"`
-	Turn       int    `json:"turn,omitempty"`
-	Step       int    `json:"step,omitempty"`
-	Source     string `json:"source,omitempty"`
-	DeliveryID string `json:"deliveryId,omitempty"`
-	Checkpoint bool   `json:"checkpoint,omitempty"`
+	Seq           int64  `json:"seq,omitempty"`
+	Delta         bool   `json:"delta,omitempty"`
+	AttemptFailed bool   `json:"attemptFailed,omitempty"`
+	Turn          int    `json:"turn,omitempty"`
+	Step          int    `json:"step,omitempty"`
+	Source        string `json:"source,omitempty"`
+	DeliveryID    string `json:"deliveryId,omitempty"`
+	Checkpoint    bool   `json:"checkpoint,omitempty"`
 }
 
 // TurnEnded is the params of MethodTurnEnded, and the Legion _meta of session/prompt's answer,

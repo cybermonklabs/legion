@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -243,7 +244,8 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 
 // The submit method answers once the input is committed, with the seq the log gave it, the first
 // seq for a repeat, and the turn running when it committed; _session/steering commits the same
-// way, or nothing when no turn runs and the client asked to send a prompt itself.
+// way, or nothing when no turn runs and the client asked to send a prompt itself. A quiet input
+// goes only through submit: a prompt always wakes.
 func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -324,11 +326,64 @@ func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
 	if in, err := event.Decode[event.Input](r.waitEvent(idle, event.KindInput, nil).Body); err != nil || !in.Wake {
 		t.Fatalf("the steer committed %+v (%v), want a wake input", in, err)
 	}
+
+	quiet := c.newSession()
+	wake := false
+	if _, err := c.conn.CallExtension(c.ctx, MethodSubmit, SubmitParams{SessionID: quiet.String(), DeliveryID: "q-1", Wake: &wake, Prompt: []acp.ContentBlock{acp.TextBlock("fyi")}}); err != nil {
+		t.Fatal(err)
+	}
+	if in, err := event.Decode[event.Input](r.waitEvent(quiet, event.KindInput, nil).Body); err != nil || in.Wake {
+		t.Fatalf("the quiet submit committed %+v (%v), want an input that does not wake", in, err)
+	}
+	req := acp.PromptRequest{SessionId: acp.SessionId(quiet.String()), Prompt: []acp.ContentBlock{acp.TextBlock("quiet prompt")}}
+	if err := setMeta(&req.Meta, PromptMeta{DeliveryID: "q-2", Wake: &wake}); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *acp.RequestError
+	if _, err := c.conn.Prompt(c.ctx, req); !errors.As(err, &refusal) || refusal.Code != -32602 || r.inputs(quiet, "q-2") != 0 {
+		t.Fatalf("a prompt that does not wake answered %v with %d inputs committed; want it refused and nothing committed", err, r.inputs(quiet, "q-2"))
+	}
+}
+
+// A prompt waiting when its session ends answers with an error naming the session's state, and an
+// ended session takes no further prompt or submit.
+func TestAnEndedSessionTakesNoInput(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+
+	p := c.prompt(sid, "last words", "d-1")
+	r.waitInput(sid, "d-1")
+	r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	ended := func(what string, err error) {
+		t.Helper()
+		var refusal *acp.RequestError
+		var data struct{ State string }
+		if !errors.As(err, &refusal) || json.Unmarshal(refusal.Data, &data) != nil || data.State != "ended" {
+			t.Fatalf("%s answered %v; want an error naming the state ended", what, err)
+		}
+	}
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prompt waiting on an ended session got no answer")
+	}
+	ended("the prompt waiting when the session ended", p.err)
+	_, err := c.conn.Prompt(c.ctx, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
+	ended("a prompt on the ended session", err)
+	_, err = c.conn.CallExtension(c.ctx, MethodSubmit, SubmitParams{SessionID: sid.String(), DeliveryID: "s-1", Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
+	ended("a submit on the ended session", err)
+	if n := r.inputs(sid, "s-1"); n != 0 {
+		t.Fatalf("the ended session's log took %d inputs of the refused submit", n)
+	}
 }
 
 // A driver in the same process streams token deltas before the reply commits, and the client
-// gets the reply's text once; the reply's tool calls show as the driver plans, starts and
-// finishes them.
+// gets the reply's text once. An attempt that failed part way is followed by a notice before the
+// next model's text, since the client keeps what it already shows. The reply's tool calls show as
+// the driver plans, starts and finishes them.
 func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -339,6 +394,8 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	p := c.prompt(sid, "list files", "d-1")
 	seq := r.waitInput(sid, "d-1")
 	r.startTurn(sid, 1, seq)
+	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Text: "I wi"})
+	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Failed: true, Text: "stream cut"})
 	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Text: "Let me "})
 	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Text: "look."})
 	r.reply(sid, 1, 1, "Let me look.")
@@ -358,8 +415,18 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 		}
 		return false
 	})
-	if got, want := c.texts(sid, "agent"), []string{"Let me ", "look."}; !slices.Equal(got, want) {
-		t.Fatalf("the client got the agent's text %q, want the two deltas %q and nothing more", got, want)
+	if got, want := c.texts(sid, "agent"), []string{"I wi", attemptFailedText("stream cut"), "Let me ", "look."}; !slices.Equal(got, want) {
+		t.Fatalf("the client got the agent's text %q, want the deltas %q and nothing more", got, want)
+	}
+	var notices int
+	for _, n := range c.notifications() {
+		var meta UpdateMeta
+		if getMeta(n.Meta, &meta) == nil && meta.AttemptFailed {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("the client got %d notices of a failed attempt, want 1", notices)
 	}
 	var kinds []string
 	for _, n := range c.notifications() {

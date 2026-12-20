@@ -125,15 +125,34 @@ func (s *stream) drainDeltas(ctx context.Context) {
 	}
 }
 
+// sendDelta sends d. A failed attempt's notice also forgets that the step streamed, so the
+// committed reply shows whole unless the next model's attempt streams its own deltas.
 func (s *stream) sendDelta(ctx context.Context, d Delta) {
+	key := step{d.Turn, d.Step}
+	if d.Failed {
+		s.mu.Lock()
+		delete(s.streamed, key)
+		s.mu.Unlock()
+		s.notify(ctx, acp.UpdateAgentMessageText(attemptFailedText(d.Text)), UpdateMeta{Delta: true, Turn: d.Turn, Step: d.Step, AttemptFailed: true})
+		return
+	}
 	s.mu.Lock()
-	s.streamed[step{d.Turn, d.Step}] = true
+	s.streamed[key] = true
 	s.mu.Unlock()
 	update := acp.UpdateAgentMessageText(d.Text)
 	if d.Thought {
 		update = acp.UpdateAgentThoughtText(d.Text)
 	}
 	s.notify(ctx, update, UpdateMeta{Delta: true, Turn: d.Turn, Step: d.Step})
+}
+
+// attemptFailedText is the notice a client shows after the text of a model's attempt that
+// failed part way.
+func attemptFailedText(why string) string {
+	if why == "" {
+		return "\n[This model's reply stopped part way; the next model answers.]\n"
+	}
+	return "\n[This model's reply stopped part way (" + why + "); the next model answers.]\n"
 }
 
 // send shows the client ev, answers the prompts a turn's end answers, and moves next past ev.
@@ -166,6 +185,9 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 			s.endTurn(ctx, ev.Seq, end)
 			return
 		}
+	case event.KindSessionEnded:
+		s.endSession(ev.Seq)
+		return
 	default:
 		if u, ok := callUpdate(ev); ok {
 			s.notify(ctx, u, UpdateMeta{Seq: ev.Seq})
@@ -209,16 +231,33 @@ func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
 	}
 }
 
+// endSession answers every prompt still waiting: no turn of an ended session takes its input.
+func (s *stream) endSession(seq int64) {
+	s.mu.Lock()
+	var done []*waiter
+	for in, ws := range s.waiters {
+		done = append(done, ws...)
+		delete(s.waiters, in)
+	}
+	s.next = seq + 1
+	s.mu.Unlock()
+	for _, w := range done {
+		w.resolve(turnEnd{seq: seq, ended: true})
+	}
+}
+
 func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta UpdateMeta) {
 	if err := s.c.sendUpdate(ctx, s.sid, update, meta); err != nil && ctx.Err() == nil {
 		s.c.g.opts.Logger.Warn("gateway: send a session update", "session", s.sid, "error", err)
 	}
 }
 
-// turnEnd is a turn_ended event: its seq and body.
+// turnEnd is what answers a prompt: a turn_ended event, its seq and body, or the session_ended
+// event that came first.
 type turnEnd struct {
-	seq  int64
-	body event.TurnEnded
+	seq   int64
+	body  event.TurnEnded
+	ended bool
 }
 
 // waiter is a prompt waiting for the end of the turn that takes its input.
@@ -235,9 +274,10 @@ func (w *waiter) resolve(end turnEnd) {
 	})
 }
 
-// waitTurn waits for the turn_ended that lists input seq. It registers with the pump first, so
-// the pump answers it from every event it sends from then on, then reads itself the events after
-// seq that the pump had already sent, so an end that came before the registration is found too.
+// waitTurn waits for the turn_ended that lists input seq, or the session's end. It registers with
+// the pump first, so the pump answers it from every event it sends from then on, then reads itself
+// the events after seq that the pump had already sent, so an end that came before the
+// registration is found too.
 func (s *stream) waitTurn(ctx context.Context, seq int64) (turnEnd, error) {
 	w := &waiter{done: make(chan struct{})}
 	s.mu.Lock()
@@ -263,8 +303,8 @@ func (s *stream) waitTurn(ctx context.Context, seq int64) (turnEnd, error) {
 	}
 }
 
-// findEnd reads the events after seq and before until for a turn_ended that lists seq, and
-// resolves w with it.
+// findEnd reads the events after seq and before until for a turn_ended that lists seq, or a
+// session_ended, and resolves w with it.
 func (s *stream) findEnd(ctx context.Context, w *waiter, seq, until int64) error {
 	for from := seq + 1; from < until; {
 		evs, err := s.c.g.log.Range(ctx, s.sid, from, min(from+pageSize, until)-1)
@@ -275,13 +315,16 @@ func (s *stream) findEnd(ctx context.Context, w *waiter, seq, until int64) error
 			return nil
 		}
 		for _, ev := range evs {
-			if ev.Kind != event.KindTurnEnded {
-				continue
-			}
-			end, err := event.Decode[event.TurnEnded](ev.Body)
-			if err == nil && slices.Contains(end.InputSeqs, seq) {
-				w.resolve(turnEnd{seq: ev.Seq, body: end})
+			switch ev.Kind {
+			case event.KindSessionEnded:
+				w.resolve(turnEnd{seq: ev.Seq, ended: true})
 				return nil
+			case event.KindTurnEnded:
+				end, err := event.Decode[event.TurnEnded](ev.Body)
+				if err == nil && slices.Contains(end.InputSeqs, seq) {
+					w.resolve(turnEnd{seq: ev.Seq, body: end})
+					return nil
+				}
 			}
 		}
 		from = evs[len(evs)-1].Seq + 1

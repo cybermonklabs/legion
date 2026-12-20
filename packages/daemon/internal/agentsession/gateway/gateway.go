@@ -128,6 +128,10 @@ type Delta struct {
 	// Thought marks reasoning text rather than the reply's message.
 	Thought bool
 	Text    string
+	// Failed says the model's attempt at this step stopped part way and the next listed model
+	// answers instead; Text, if any, says why. ACP cannot take back text a client already shows,
+	// so the client is told in the stream, before the next model's text.
+	Failed bool
 }
 
 // Delta hands d to every connection streaming its session. It never blocks the caller: a stream
