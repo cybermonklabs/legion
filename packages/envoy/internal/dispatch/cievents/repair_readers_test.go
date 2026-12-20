@@ -126,103 +126,69 @@ func TestEachRepairReaderReadsItsOneObject(t *testing.T) {
 	}
 }
 
-// listedStatus is a status of context as a commit's status list lists it, by the creator whose id
-// is creator (null for 0), with blanks GitHub's encoder never writes.
-func listedStatus(id int, context string, creator int) string {
-	by := "null"
-	if creator != 0 {
-		by = fmt.Sprintf(`{"login":"app-%d[bot]",  "id" : %d,"type":"Bot"}`, creator, creator)
+// statusContextAnswer is GitHub's GraphQL answer naming context's newest status at the head, by
+// creator (JSON), or naming none where context is null.
+func statusContextAnswer(context, creator string) string {
+	if context == "" {
+		return `{"data":{"repository":{"object":{"status":{"context":null}}}}}`
 	}
-	return fmt.Sprintf(`{"id":%d,  "context" : %q,"state":"success","created_at":"2026-12-19T10:00:00Z","creator":%s}`, id, context, by)
+	return `{"data":{"repository":{"object":{"status":{"context":{"context":"` + context + `","state":"FAILURE",` +
+		`"description":"2 failed","targetUrl":"https://ci.example/1","createdAt":"2026-12-19T10:00:00Z","creator":` + creator + `}}}}}}`
 }
 
-// statusPages answers page n of the status list with pages[n-1], a 404 past them.
-func statusPages(pages ...[]string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		if page < 1 || page > len(pages) {
-			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-			return
-		}
-		if pages[page-1] == nil {
-			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
-			return
-		}
-		fmt.Fprintf(w, "[%s]", strings.Join(pages[page-1], ","))
-	}
-}
-
-// statusAnswerIDs reads a status read's one answer: its statuses' ids in order and whether the read
-// reached the list's end.
-func statusAnswerIDs(t *testing.T, answers []lanerepair.Answer) ([]string, bool) {
-	t.Helper()
-	if len(answers) != 1 || answers[0].Kind != contracts.GithubStatusKind || answers[0].Status != http.StatusOK || answers[0].ID != 0 {
-		t.Fatalf("the read answered %+v, want one 200 status answer under id 0", answers)
-	}
-	answer, err := contracts.DecodeStatusListAnswer(answers[0].Body)
-	if err != nil {
-		t.Fatalf("decode the answer: %v", err)
-	}
-	ids := []string{}
-	for _, status := range answer.Statuses {
-		ids = append(ids, status.ID+"/"+status.CreatorID)
-	}
-	return ids, answer.Complete
-}
-
-// A status read lists the commit's statuses, 100 to a page, newest first, to the list's end, and
-// answers one status answer holding each creator's newest status of the context: on a list of 120
-// statuses, creator 77's newest of ci/marked on page 1 (not its older one), creator 5's on page 2,
-// and the one with no creator, complete. A list holding no status of the context answers none,
-// complete; a failed second page ends the read with creator 77's status, not complete. Mutants: the
-// context's newest status alone, as GraphQL's status.context(name:) gives it (creator 5's and the
-// unknown creator's statuses lost; fails); the first page alone (fails).
-func TestTheStatusReadAnswersEachCreatorsNewestStatusOfTheContext(t *testing.T) {
-	var first, second []string
-	first = append(first, listedStatus(300, "ci/marked", 77), listedStatus(299, "ci/other", 5), listedStatus(298, "ci/marked", 77))
-	for id := 297; len(first) < 100; id-- {
-		first = append(first, listedStatus(id, "ci/other", 77))
-	}
-	second = append(second, listedStatus(150, "ci/marked", 5), listedStatus(149, "ci/marked", 0), listedStatus(148, "ci/marked", 5))
-	for id := 147; len(second) < 20; id-- {
-		second = append(second, listedStatus(id, "ci/other", 5))
-	}
+// A status read is one GraphQL query of the context's newest status at the head, with the owner,
+// name, commit and context as its variables, answered as one status answer: that status, its state
+// lower-cased, a Bot creator's login with "[bot]" and its databaseId as its id, complete. A creator
+// with no databaseId, or a null one, is unknown; a context GitHub names none of is no status.
+// Mutants: "[bot]" dropped; a creator with no databaseId kept (each fails).
+func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 	object := lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: testRepo, HeadSHA: readerSHA, Name: "ci/marked"}
-	rig := newReaderRig(t, statusPages(first, second))
-	answers, err := rig.read(t, object)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if ids, complete := statusAnswerIDs(t, answers); !slices.Equal(ids, []string{"300/77", "150/5", "149/"}) || !complete {
-		t.Errorf("the read answered statuses %v, complete %t; want each creator's newest of ci/marked, 300/77, 150/5 and 149/, complete",
-			ids, complete)
-	}
-	sent := rig.requests()
-	if len(sent) != 2 {
-		t.Fatalf("the read sent %d requests, want the list's two pages", len(sent))
-	}
-	for i, request := range sent {
-		if request.method != http.MethodGet || request.path != "/repos/octo-org/octo-repo/commits/"+readerSHA+"/statuses" ||
-			request.query != fmt.Sprintf("per_page=100&page=%d", i+1) {
-			t.Errorf("request %d is %+v, want page %d of the commit's status list", i+1, request, i+1)
-		}
-	}
-
-	none := newReaderRig(t, statusPages([]string{listedStatus(1, "ci/other", 77)}))
-	answers, err = none.read(t, object)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if ids, complete := statusAnswerIDs(t, answers); len(ids) != 0 || !complete {
-		t.Errorf("a list with no status of the context answered %v, complete %t; want none, complete", ids, complete)
-	}
-	failed := newReaderRig(t, statusPages(first, nil))
-	answers, err = failed.read(t, object)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if ids, complete := statusAnswerIDs(t, answers); !slices.Equal(ids, []string{"300/77"}) || complete {
-		t.Errorf("a list whose second page failed answered %v, complete %t; want creator 77's status, not complete", ids, complete)
+	for _, row := range []struct {
+		name, answer string
+		statuses     []string
+	}{
+		{"a bot", statusContextAnswer("ci/marked", `{"__typename":"Bot","login":"legion-bot","databaseId":77}`), []string{"failure legion-bot[bot] 77"}},
+		{"a user", statusContextAnswer("ci/marked", `{"__typename":"User","login":"alice","databaseId":5}`), []string{"failure alice 5"}},
+		{"no database id", statusContextAnswer("ci/marked", `{"__typename":"Bot","login":"legion-bot"}`), []string{"failure  "}},
+		{"a null creator", statusContextAnswer("ci/marked", `null`), []string{"failure  "}},
+		{"no such context", statusContextAnswer("", ""), nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newReaderRig(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, row.answer) })
+			answers, err := rig.read(t, object)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if len(answers) != 1 || answers[0].Kind != contracts.GithubStatusKind || answers[0].Status != http.StatusOK {
+				t.Fatalf("the read answered %+v, want one 200 status answer", answers)
+			}
+			answer, err := contracts.DecodeStatusListAnswer(answers[0].Body)
+			if err != nil {
+				t.Fatalf("decode the answer: %v", err)
+			}
+			var got []string
+			for _, status := range answer.Statuses {
+				got = append(got, status.State+" "+status.CreatorLogin+" "+status.CreatorID)
+			}
+			if !slices.Equal(got, row.statuses) || !answer.Complete {
+				t.Errorf("the answer holds %v, complete %t; want %v, complete", got, answer.Complete, row.statuses)
+			}
+			sent := rig.requests()
+			if len(sent) != 1 || sent[0].method != http.MethodPost || sent[0].path != "/graphql" {
+				t.Fatalf("the read sent %+v, want one POST /graphql", sent)
+			}
+			var request struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			if err := json.Unmarshal(sent[0].body, &request); err != nil {
+				t.Fatalf("decode the GraphQL request: %v", err)
+			}
+			want := map[string]any{"owner": "octo-org", "name": "octo-repo", "oid": readerSHA, "context": "ci/marked"}
+			if !strings.Contains(request.Query, "context(name:") || !reflect.DeepEqual(request.Variables, want) {
+				t.Fatalf("the GraphQL request asked %q with %v, want a context(name:) query with %v", request.Query, request.Variables, want)
+			}
+		})
 	}
 }
 
@@ -246,7 +212,7 @@ func TestARepairReadOfAnotherStatusOrTooLargeIsAnAnswerWithNoBody(t *testing.T) 
 			})
 		}
 		if kind == contracts.GithubStatusKind {
-			continue // a status list page is read up to PollResponseLimit, as a suite's runs page is
+			continue // TestTheStatusReadAsksForOneContextInOneGraphQLQuery holds the status read's answers
 		}
 		t.Run(kind+"/too large", func(t *testing.T) {
 			rig := newReaderRig(t, func(w http.ResponseWriter, _ *http.Request) {
