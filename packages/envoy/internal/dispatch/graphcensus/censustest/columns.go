@@ -1,11 +1,13 @@
 // Package censustest holds the columns of each table that projects the node and tuple store that
-// the store states (ProjectedColumns). Two tests read it: api's scan of the projected tables'
-// writers (TestNoProjectionRowIsWrittenWithoutTheStore) holds every write that makes or unmakes a
-// row of one of those tables or sets one of those columns to the store writer's call path, and
-// graphcensus's own test (TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds) holds the
-// list to the census, so a column the census compares cannot be left out of it. It is an ordinary
-// package rather than a _test.go file because Go cannot share test-only code across packages, and
-// it imports nothing of graphcensus, so graphcensus's own tests can import it.
+// the store states (ProjectedColumns). Three readers read it: the code-rule analyzer
+// projectionwrites (internal/lint/projectionwrites) holds every write of the module's Go code
+// that makes or unmakes a row of one of those tables or sets one of those columns to the store
+// writer's call path, api's TestNoProjectionRowIsWrittenWithoutTheStore holds the migrations and
+// the schema's stored functions and triggers to write no such row or column, and graphcensus's
+// own test (TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds) holds the list to the
+// census, so a column the census compares cannot be left out of it. It is an ordinary package
+// rather than a _test.go file because Go cannot share test-only code across packages, and it
+// imports nothing of graphcensus, so graphcensus's own tests can import it.
 package censustest
 
 // ProjectedColumns are the columns of each projected table that the store states, each with

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A migration marked `-- pgmigrate:non-transactional` can now build a unique index with
+  `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, so a unique key on a large table no longer
+  holds off the table's writes while it builds. Where two rows share a key the build fails, the
+  error names the key, the version is not recorded, and the next attempt drops the INVALID index
+  the build left before it builds again. A valid index of the migration's name that is not unique
+  is refused by name instead of being taken for the unique index.
+time: 2026-12-18T01:47:13Z
+custom:
+  Issue: INFRA-6168

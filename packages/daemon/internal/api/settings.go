@@ -21,14 +21,14 @@ import (
 )
 
 // Settings is the daemon's resolved legion.yaml as `GET /legion/v1/state` carries it (contract
-// 35): the values the daemon runs on, defaults included (a file that omits `review_round_cap`
-// answers 3), keyed as the file is. The route answers only a credential of the daemon (contract
-// entry 20261130025255), but every registered role's own secret is one, beside the operator's
-// bearer and the read-only bearer Dispatch presents and keeps what it reads with, so the audience
-// is every pod of the project and Dispatch; the block therefore leaves out every credential, every
-// source of one (a secretsd or Secret key, a key command) and every path of a file holding one,
-// and carries only what every pod may already know. Of the strings it carries, the four address
-// keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
+// 35): the values the daemon runs on, defaults included (a file that omits
+// `worker_boot_timeout_seconds` answers 120), keyed as the file is. The route answers only a
+// credential of the daemon (contract entry 20261130025255), but every registered role's own secret
+// is one, beside the operator's bearer and the read-only bearer Dispatch presents and keeps what it
+// reads with, so the audience is every pod of the project and Dispatch; the block therefore leaves
+// out every credential, every source of one (a secretsd or Secret key, a key command) and every
+// path of a file holding one, and carries only what every pod may already know. Of the strings it
+// carries, the four address keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
 // endpointOf, which shows one with userinfo by its scheme and `[a URL with credentials]`; a
 // URL form rides it too (PluginSourceOf), losing its userinfo, query and fragment; and
 // `runtime.kubernetes.agent_secrets.url` rides as written, since the loader refuses userinfo, a
@@ -136,7 +136,6 @@ type Settings struct {
 	// the deployment caps nothing.
 	PodUpdateMaxOpenRounds   *int                    `json:"pod_update_max_open_rounds"`
 	PodUpdateRoundsPerMinute *int                    `json:"pod_update_rounds_per_minute"`
-	ReviewRoundCap           int                     `json:"review_round_cap"`
 	Controller               config.ControllerLaunch `json:"controller"`
 	// ControllerTurnBoundMinutes is `controller_turn_bound_minutes` and
 	// ControllerSessionMaxAgeHours `controller_session_max_age_hours`, decimals as the file takes
@@ -188,22 +187,33 @@ type Settings struct {
 	// stand-in is what it reads there. It is a flag of the block's own and the stand-in is a
 	// constant, as PullRequestView.fixAttemptsShown is.
 	maxFixAttemptsShown bool
+	// reviewRoundCapShown is set on the copy the state route serves a caller below the contract
+	// that removed `review_round_cap` from this block (api's withReviewRoundCap, below
+	// noRoundCountContract). Such a reader types `review_round_cap` as a positive integer
+	// (answers.go's typedSettings), and the stand-in is what it reads there, a constant as
+	// maxFixAttemptsShown's is.
+	reviewRoundCapShown bool
 }
 
-// MarshalJSON writes the stand-in on the one body that carries it and leaves the key off every
-// other, as PullRequestView.MarshalJSON writes `fixAttempts`: the key is written by a pointer of
-// the outer value rather than by a field of the block, so no body this contract writes can carry
-// it.
+// MarshalJSON writes the stand-ins on the one body that carries them and leaves the keys off
+// every other, as PullRequestView.MarshalJSON writes `fixAttempts`: each key is written by a
+// pointer of the outer value rather than by a field of the block, so no body this contract writes
+// can carry it.
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
 		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
+		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
 	if s.maxFixAttemptsShown {
 		maxFixAttempts := maxFixAttemptsStandIn
 		out.MaxFixAttempts = &maxFixAttempts
+	}
+	if s.reviewRoundCapShown {
+		reviewRoundCap := reviewRoundCapStandIn
+		out.ReviewRoundCap = &reviewRoundCap
 	}
 	return json.Marshal(out)
 }
@@ -648,7 +658,6 @@ func SettingsOf(cfg config.Config) Settings {
 		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
-		ReviewRoundCap:                          cfg.ReviewRoundCap,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerTurnBoundMinutes:              cfg.ControllerTurnBound.Minutes(),
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),

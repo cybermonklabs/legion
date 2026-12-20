@@ -39,7 +39,7 @@ type countedServiceVerifier struct {
 	calls atomic.Int64
 }
 
-func (v *countedServiceVerifier) Verify(ctx context.Context, raw string) (oidc.Claims, error) {
+func (v *countedServiceVerifier) Verify(ctx context.Context, raw string) (string, oidc.Claims, error) {
 	v.calls.Add(1)
 	return v.ServiceTokenVerifier.Verify(ctx, raw)
 }

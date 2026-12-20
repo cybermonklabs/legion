@@ -1,0 +1,15 @@
+{
+  "route": "dispatch-outbox",
+  "event": {
+    "id": 101,
+    "issue_key": "TT-1",
+    "artifact_id": null,
+    "project": "TT",
+    "seq": 4,
+    "type": "issue.updated",
+    "actor": { "kind": "session", "id": "ses_writer" },
+    "notify": true,
+    "created_at": "2026-12-16T06:21:39.228716Z",
+    "payload": { "changed": ["status"], "status": "in_progress" }
+  }
+}

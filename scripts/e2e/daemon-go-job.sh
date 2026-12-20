@@ -41,13 +41,14 @@ for pair in "${envs[@]}"; do
   esac
 done
 root=$(cd "$here/../.." && pwd)
-# daemon_go_tools_tar <tar>: the Job's tools.tar: the runner, the port reporter it sources, and the
-# nats-server fetch it runs beside itself. The Job checks out REF, which may predate
-# .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from REF. The three fetch
-# files keep their layout from the root, so ci-tools.sh's default manifest, ../ci-tools.yaml from
-# its own directory, resolves. lib/daemon-go-job.test.ts stages its runner with this function.
+# daemon_go_tools_tar <tar>: the Job's tools.tar: the checkout that makes REF's tree, the runner,
+# the port reporter it sources, and the nats-server fetch it runs beside itself. The Job checks out
+# REF, which may predate .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from
+# REF. The three fetch files keep their layout from the root, so ci-tools.sh's default manifest,
+# ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
+# and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-run.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
@@ -62,7 +63,9 @@ for step in "${steps[@]}"; do
   for name in "${package_list[@]}"; do [[ $name =~ ^[A-Za-z0-9_./-]+$ && $name != -* ]] || refuse "invalid package: $name"; done
   IFS=, read -r -a test_list <<< "$tests"
   for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
-  step_json=$(jq -cn --argjson list "$step_json" --arg dir "$dir" --arg pkgs "$pkgs" --arg tests "$tests" '$list + [{dir:$dir, packages:($pkgs|split(",")), tests:($tests|split(","))}]')
+  # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
+  # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --slurpfile list <(printf '%s' "$step_json") '$list[0] + [{dir:$dir, packages:($pkgs|split(",")), tests:split(",")}]')
 done
 settings=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
@@ -133,7 +136,10 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-bundle_gen=none bundle_sha=none patch_gen=none tools_gen=none tools_sha=none
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats}' <<<"$step_json" > "$work/config.json"
+cp "$work/config.json" "$out/config.json"
+config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
+bundle_gen=none bundle_sha=none patch_gen=none tools_gen=none tools_sha=none config_gen=none
 if [ "$dry" = false ]; then
   if ! git -C "$root" merge-base --is-ancestor "$ref" origin/main; then
     # A bundle needs a named ref; a raw commit id alone creates no bundle head.
@@ -161,11 +167,12 @@ if [ "$dry" = false ]; then
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
   gcloud storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
   tools_gen=$(gcloud storage objects describe "$input/tools.tar" --format='value(generation)')
+  gcloud storage cp --if-generation-match=0 "$work/config.json" "$input/config.json"
+  config_gen=$(gcloud storage objects describe "$input/config.json" --format='value(generation)')
 fi
-config=$(jq -cn --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson steps "$step_json" --argjson race "$race" --argjson nats "$nats" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:$steps,timeout:$timeout,race:$race,nats:$nats}' | base64 -w0)
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
 CALLER_ENV_JSON="$env_json"
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" BUNDLE_GENERATION="$bundle_gen" BUNDLE_SHA256="$bundle_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG="$config" CPU="$cpu" MEMORY="$memory" CALLER_ENV_JSON
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" BUNDLE_GENERATION="$bundle_gen" BUNDLE_SHA256="$bundle_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" CALLER_ENV_JSON
 python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
 cp "$work/job.yaml" "$out/job.yaml"
 managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
@@ -232,14 +239,25 @@ jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and len
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
-result=0
+result=0 skipped=()
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
   printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
-  [ "$job_verdict" = PASS ] || result=1
+  case "$job_verdict" in
+    PASS) ;;
+    SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    *) result=1 ;;
+  esac
 done < "$out/verdict.tsv"
-if [ "$result" = 0 ]; then echo 'VERDICT pass'; else echo 'VERDICT fail'; fi
+# A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
+# verdict names it apart, with an exit of its own.
+if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
+case "$result" in
+  0) echo 'VERDICT pass' ;;
+  4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;
+  *) echo 'VERDICT fail' ;;
+esac
 finished=true
 exit "$result"

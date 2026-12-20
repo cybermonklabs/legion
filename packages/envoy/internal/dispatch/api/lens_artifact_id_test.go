@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestALensMovedOntoADocumentRecordsThatDocumentsRow: every write that puts a lens on a document
@@ -243,12 +244,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	if err := owner.Tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal of %s: %v", d.RefKey, err)
 	}
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-answered:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the lens write on %s did not answer within 30s of the removal", dAddress)
-	}
+	response := testwait.Receive(t, "the lens write on "+dAddress+" to answer after the removal", answered)
 	want := nodeGone(graphstore.KindArtifact, d.RefKey).(*apiError)
 	refusal := decodeBody[refusalAnswer](t, response)
 	if response.Code != want.code.V1Status() || refusal.Code != want.code.V1Name() || refusal.Error != want.message {

@@ -15,19 +15,22 @@ const (
 	RunRed        RunState = "red"
 )
 
-const (
-	StagingCIOKCheck         = "ci-ok (staging)"
-	StagingPrivateNamesCheck = "private-names (staging)"
-)
+const StagingRunEvent = "push"
 
-// judgeRun permits a pass only with the complete jobs listing and both mandatory
-// gates. Missing gates and unknown conclusions are never a green result.
-func judgeRun(jobs []RunJob) RunState {
-	ci, private := false, false
-	red := false
+// judgeRun reads a staging run's verdict as main's ruleset reads a merge group's: ci-ok, once, at
+// the staging head, once every job of the run completed. It skips the run's own private-names job:
+// ci-ok needs it and, on the staging push, fails unless it ran and succeeded, so ci-ok carries it;
+// its failure also ends the run failed, and a run GitHub ended failed is red (the staging step's run
+// conclusion), as the queue's merge group run would be. A missing verdict and unknown conclusions
+// are never a green result.
+func judgeRun(jobs []RunJob, head string) RunState {
+	ci, red := false, false
 	for _, job := range jobs {
 		if job.Status != "completed" {
 			return RunIncomplete
+		}
+		if job.Name == PrivateNamesCheck {
+			continue
 		}
 		class := cievidence.Conclusion(job.Conclusion).Class()
 		switch class {
@@ -35,46 +38,19 @@ func judgeRun(jobs []RunJob) RunState {
 		default:
 			red = true
 		}
-		if job.Name == StagingCIOKCheck || job.Name == StagingPrivateNamesCheck {
-			if class == cievidence.ClassNoResult || job.Conclusion == "" {
+		if job.Name == CIOKCheck {
+			// ci-ok judges the run it ran in, so it must have run at the tree staged.
+			if class == cievidence.ClassNoResult || job.Conclusion == "" || ci || head == "" || job.HeadSHA != head {
 				return RunIncomplete
 			}
-			if job.Name == StagingCIOKCheck {
-				ci = true
-			} else {
-				private = true
-			}
+			ci = true
 		}
 	}
-	if !ci || !private {
+	if !ci {
 		return RunIncomplete
 	}
 	if red {
 		return RunRed
-	}
-	return RunGreen
-}
-
-func judgeDispatchRun(jobs []RunJob, head string) RunState {
-	found := false
-	for _, job := range jobs {
-		if job.Name != "ci-ok (dispatch)" {
-			continue
-		}
-		if found || job.Status != "completed" || head == "" || job.HeadSHA != head {
-			return RunIncomplete
-		}
-		found = true
-		switch cievidence.Conclusion(job.Conclusion).Class() {
-		case cievidence.ClassPass:
-		case cievidence.ClassFail:
-			return RunRed
-		default:
-			return RunIncomplete
-		}
-	}
-	if !found {
-		return RunIncomplete
 	}
 	return RunGreen
 }

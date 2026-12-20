@@ -1,8 +1,19 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdirSync, readdirSync } from "node:fs"
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled as settledBeforeDeadline } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
+import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
   codexInboxDirectory,
@@ -243,6 +254,69 @@ describe("createCodexDelivery", () => {
     await delivery.deliver({ content: "hello" })
     expect(queued).toEqual(["hello"])
     delivery.stop()
+  })
+
+  // A copy of the rollout put back at its path, made before Codex wrote the start of its next
+  // line, holds the turn that already ended. The turn state comes from the rollout as the server
+  // follows it (`followRollout`), and the message's turn is what Codex then writes at the path.
+  test("an idle session whose rollout was put back at its path handles no turn twice and takes a line as a new turn", async () => {
+    const transcript = join(root, `transcript-${count++}.jsonl`)
+    const row = (type: string, turn: string): string =>
+      `${JSON.stringify({ payload: { turn_id: turn, type }, timestamp: "2026-12-19T00:00:00.000Z", type: "event_msg" })}\n`
+    writeFileSync(transcript, row("task_started", "t1"))
+    const writer = openSync(transcript, "a")
+    const directory = inbox()
+    const queued: string[] = []
+    const turns: string[] = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 10,
+      synchronize: async () => {
+        await follower.read()
+        return () => true
+      },
+      queue: async ({ content }) => {
+        queued.push(content)
+        appendFileSync(transcript, row("task_started", "t2"))
+      },
+      warn: () => undefined,
+    })
+    const follower = followRollout({
+      inboxDirectory: directory,
+      onEvent: (event) => {
+        if (event.kind === "turn-started") {
+          turns.push(`started ${event.turnId}`)
+          delivery.turnStarted()
+        } else if (event.kind === "turn-ended") {
+          turns.push(`ended ${event.turnId}`)
+          void delivery.turnEnded()
+        }
+      },
+      path: transcript,
+      pollMs: 20,
+      stream: undefined,
+      warn: () => undefined,
+    })
+    try {
+      await follower.read()
+      rmSync(transcript)
+      writeSync(writer, row("task_complete", "t1"))
+      await follower.read()
+      writeSync(writer, '{"timestamp":')
+      await follower.read()
+      writeFileSync(transcript, row("task_started", "t1") + row("task_complete", "t1"))
+      const written = delivery.deliver({ content: "after the copy" })
+      written.catch(() => undefined)
+      await settledBeforeDeadline("the write after the copy came back", written)
+      await follower.read()
+      expect(queued).toEqual(["after the copy"])
+      expect(turns).toEqual(["started t1", "ended t1", "started t2"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+      await delivery.stop()
+    }
   })
 
   test("during a turn the line waits until the hook takes it, and is never queued as well", async () => {

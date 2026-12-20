@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestAFirstMessageStartRechecksTheTaskAndRole(t *testing.T) {
@@ -24,7 +25,7 @@ func TestAFirstMessageStartRechecksTheTaskAndRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newAgentStartRig(t, false)
 			putTwoStepPlan(t, rig)
-			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger())
+			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 			token := mustClaimToken(t, rig.issue.Key, claim.RoleReviewer)
 			row := firstMessageRow(t, rig, token, time.Now())
 			if err := store.Transact(context.Background(), rig.runner.pool, func(ctx context.Context, tx pgx.Tx) error {

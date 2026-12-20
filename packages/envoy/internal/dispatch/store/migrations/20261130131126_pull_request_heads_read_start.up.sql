@@ -21,10 +21,11 @@
 -- first, and an update it skips fires no trigger after it.
 --
 -- `create or replace function` locks no table: it takes the function's own catalogue row, and the
--- trigger that calls it runs the new body from its next statement. It reads no row, so the census
--- admits it as a catalog-only statement. Rolling back past this migration is an image rollback
+-- trigger that calls it runs the new body from its next statement. It reads no row.
+-- Rolling back past this migration is an image rollback
 -- alone: the release before this migration writes no github_read_at, so the skip never takes its
 -- writes.
+-- replaces: 20261130131126_pull_request_heads_read_start.up.sql sha256:b6972e093a86bc9babd0055257a44b004fb2dc21c0b3532de0bc7dc6364225d0
 create or replace function pull_request_heads_older_read() returns trigger language plpgsql as $$
 begin
   if (new.github_read_at is not null and old.github_read_at is null and old.event_at > new.event_at)

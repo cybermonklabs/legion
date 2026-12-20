@@ -927,13 +927,10 @@ wait
       if (ending === "abort") {
         // After the trap and the fork, which the stand-in records last: an abort sent earlier
         // would reach a ps that still dies on TERM and has no descendant holding its pipe. In the
-        // leader rows that comes after the fixture's start and the 3 s ids answer, so the wait
-        // has 15 s, not waitFor's 5.
+        // leader rows that comes after the fixture's start and the 3 s ids answer.
         await waitFor(
           async () => existsSync(descendant),
           "the uncooperative ps to start its descendant",
-          undefined,
-          15_000,
         )
         child.stdin.write("abort")
       }

@@ -615,7 +615,7 @@ func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
 	conn.SetStartAtBranch(answer)
 
 	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
-	if started, err := conn.StartAtBranch(context.Background(), good, runtime.StartAtBranchTimeout); err != nil || started != answer {
+	if started, err := conn.StartAtBranch(context.Background(), good, time.Minute); err != nil || started != answer {
 		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
 	}
 
@@ -623,7 +623,7 @@ func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
 		{Bookmark: "legion/ACME-1", Base: "main"},
 		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
 	} {
-		if _, err := conn.StartAtBranch(context.Background(), bad, runtime.StartAtBranchTimeout); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		if _, err := conn.StartAtBranch(context.Background(), bad, time.Minute); !errors.Is(err, shimwire.ErrMalformedFrame) {
 			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
 		}
 	}
