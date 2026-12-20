@@ -38,6 +38,7 @@ func censusMetric(body, name string) (float64, bool) {
 // surviving process takes over after the owner stops, reads the records through its existing
 // known-session watcher and keeps the count; a restarted listener exports no second aggregate.
 func TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart(t *testing.T) {
+	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
 		Flags: []string{"-ldflags", "-X main.absenceCensusTickBuild=500ms"},
