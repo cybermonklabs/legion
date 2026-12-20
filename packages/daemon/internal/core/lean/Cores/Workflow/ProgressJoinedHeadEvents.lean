@@ -650,7 +650,7 @@ theorem kept_of_parts {s s' : State} (hK : Progress.JoinedHead.JoinedHeadKept s)
     rw [(shape_eq (hT i).1).2.2]
     exact hK.2.2.2.2.1 _ (hmem i hi')
   · obtain ⟨i, hi', rfl⟩ := hat u hu
-    unfold Progress.JoinedHead.AttestsAtSteps
+    unfold Progress.Heads.AttestsAtSteps
     rw [(shape_eq (hT i).1).2.2]
     exact hK.2.2.2.2.2 _ (hmem i hi')
 

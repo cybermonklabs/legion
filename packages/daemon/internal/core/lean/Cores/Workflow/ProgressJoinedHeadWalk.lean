@@ -1810,7 +1810,7 @@ theorem KeepsJH.stepTaken {a : Stepping} {s : State} {t : Core.Time} {r : Report
 runs at a step the report is current at (`standing_run`), where the task has a joined head (`hasHead_report`), which
 the taking keeps (`hHb`). -/
 theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progress.JoinedHead.JoinedHeadKept s)
-    (hT : Taken s r) (hR : SelfCovStep.ReportOK s r) (hNb : ((Workflow.takenSt s t r).s.tasks.map (·.id)).Nodup)
+    (hT : Taken s r) (_hR : SelfCovStep.ReportOK s r) (hNb : ((Workflow.takenSt s t r).s.tasks.map (·.id)).Nodup)
     (hSb : StartsJH (Workflow.takenSt s t r)) (hlen : (Workflow.takenSt s t r).s.tasks.length = s.tasks.length)
     (hHb : HasHead s (Case.index s r) → HasHead (Workflow.takenSt s t r).s (Case.index s r)) :
     KeepsJH (Workflow.takenSt s t r) (Workflow.afterTaken s t r) := by

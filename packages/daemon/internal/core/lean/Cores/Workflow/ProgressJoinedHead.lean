@@ -137,14 +137,18 @@ def JGt (s : State) (u : Task) : Prop :=
     (u.wait = WaitAttestation ∧ u.state = TaskRunning ∧ firstAttesting u ≤ u.«at» ∧
       attestedInputs s u u.«at» ≠ []) ∨ Unstarted u ∨ u.state = TaskDone ∨ u.state = TaskVerifying
 
-/-- An attesting step stands at a step place: it is neither the retro nor the merge. **Plan contract (kind L)**: Go's
+/-- **The plan contract `Progress.AttestsAtSteps`** (`Fact.lean`, which the writes that write lines carry, as they
+carry `ImplementingImplements`) **in the step-place form the heads' invariant reads** (`Heads.AttestsAtSteps`): Go's
 line puts the retro and the merge after the step places and gives neither an attesting type (`plan.Line`,
 `packages/daemon/internal/plan/plan.go:657-670`; `record.Line`, `record/plan.go:731-741`), and only a version writes a
-line, so the writes that write lines carry it as a premise, as they carry `ImplementingImplements`. The field reads it
-where a task attests an input at its place: the step there is then a step place, so rule 14c judges the report
-(`AttestRules.attestCode`) rather than returning before it. -/
-def AttestsAtSteps (u : Task) : Prop :=
-  ∀ step ∈ u.line, step.attests = true → Heads.stepPlaced step = true
+line. The field reads it where a task attests an input at its place: the step there is then a step place, so rule 14c
+judges the report (`AttestRules.attestCode`) rather than returning before it. -/
+theorem attestsAtSteps_of_phases {u : Task} (h : Progress.AttestsAtSteps u) : Heads.AttestsAtSteps u := by
+  intro step hs ha
+  obtain ⟨h1, h2⟩ := h step hs ha
+  unfold Heads.stepPlaced
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
+  exact ⟨h1, h2⟩
 
 /-- A task the field reads with no joined head has no joined inputs: only a join's answer writes them, with its head
 (`EngineWrite.joinAnswer`; the core's report writes the report's commit with its read's inputs, `keepAttestations`, a
@@ -170,7 +174,7 @@ the field under their remaining premises alone. -/
 def JoinedHeadKept (s : State) : Prop :=
   (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ (∀ u ∈ s.tasks, JGt s u) ∧
     InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ (∀ u ∈ s.tasks, Rows.ImplementsAtSteps u) ∧
-    (∀ u ∈ s.tasks, AttestsAtSteps u)
+    (∀ u ∈ s.tasks, Heads.AttestsAtSteps u)
 
 /-! The invariant decides on a concrete state (`LastAccept` by its index form), so a witness or a planted fault decides
 it with `decide +kernel`. -/
@@ -178,7 +182,6 @@ it with `decide +kernel`. -/
 noncomputable instance (a : Bool) (u : Task) : Decidable (Reads a u) := by unfold Reads; infer_instance
 noncomputable instance (s : State) (u : Task) : Decidable (JGt s u) := by unfold JGt Unstarted; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (InputsJ a s) := by unfold InputsJ; infer_instance
-instance (u : Task) : Decidable (AttestsAtSteps u) := by unfold AttestsAtSteps; infer_instance
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 noncomputable instance (s : State) : Decidable (JoinedHeadKept s) := by unfold JoinedHeadKept; infer_instance
 

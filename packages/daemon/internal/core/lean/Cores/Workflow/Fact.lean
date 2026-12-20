@@ -1169,8 +1169,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`admit/admit.go:5663`, in `:5658-5684`). The state is kernel-checked in `Witnesses.HeadsRoutes.keptRequest_stalls`
   (`keptChild`, `keptState`: `Inv`, in the workflow, the request kept), and `keptChange_moves` is its release: the
   judge's change marks the carried needs, the added task's join answers and it starts. **Plan contract (L)**, as on
-  `versionChange`, and no task the version adds or keeps waiting at no act has a run of its id at its place (as
-  `replan`'s run clause: runs hang off the stored task's identity, `record/step_starts.go:574-575`). -/
+  `versionChange`: a task with no implementer needs a task, each step of an implementing phase implements and each
+  attesting step stands at a step place (`AttestsAtSteps`). The run clause this write carried is dropped with
+  `JoinedHeadKept`'s (ProgressProof 2026-12-20, after LEGION's rule 9a), so this statement is stronger. -/
   | versionKept (s : State) (v : VersionRules.Version) : s.lingers = false → VersionKeptPlace s →
       VersionRules.verifying s = true →
       (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true ∨ Unstarted t) ∧ t.wait = "") →
