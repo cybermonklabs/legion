@@ -1503,7 +1503,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its heartbeat resolves that same credential again (callerStillResolves).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
+	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, nil, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
 			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger)
 }
@@ -1521,7 +1521,7 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 // (documentSocketStillResolves).
 func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	pattern := documentSocketRoute.Pattern
-	return accesslog.HandlerOn(pattern, recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, s.decideBrokerToken(
+	return accesslog.HandlerOn(pattern, recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, socketAdmissionRecorded, s.decideBrokerToken(
 		s.refuseLimitedToken(documentSocketRoute,
 			trackTransactions(s.refuseUnstorableParameters(pattern, s.admitDocumentSocket(socket))))))), s.clock(), s.deps.Logger)
 }
@@ -1581,11 +1581,13 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // one that did had ended. The check runs beside the handler, which holds pooled connections of its
 // own while it admits the socket, so it marks a context of its own for the pool
 // (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
-// which names the caller the socket was admitted as (accesslog.Detached). A document socket's
-// heartbeat starts only once its admission has recorded what admitted it (recordSocketAdmission,
-// admitDocumentSocket): before that there is nothing to hold the socket to, and an admission that
-// takes longer than a heartbeat, a project read slowed by load say, is still being decided rather
-// than refused; one that refuses the socket ends the request, and the heartbeat with it.
+// which names the caller the socket was admitted as (accesslog.Detached). The heartbeat starts once
+// the channel startsAfter answers for the request is closed, at once where startsAfter is nil or
+// answers nil: the document socket's is socketAdmissionRecorded, closed once its admission has
+// recorded what admitted it (admitDocumentSocket). Before that there is nothing to hold the socket
+// to, and an admission that takes longer than a heartbeat, a project read slowed by load say, is
+// still being decided rather than refused; one that refuses the socket ends the request, and the
+// heartbeat with it.
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -1612,17 +1614,21 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // Any other refusal at a heartbeat closes the live socket with 1008 and the document socket with
 // no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
 // no longer verify (a key IAP withdrew) or whose person is no longer admitted.
-func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, startsAfter func(*http.Request) <-chan struct{}, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
+		var started <-chan struct{}
+		if startsAfter != nil {
+			started = startsAfter(r)
+		}
 		go func() {
-			if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
+			if started != nil {
 				select {
 				case <-ctx.Done():
 					return
-				case <-record.recorded:
+				case <-started:
 				}
 			}
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides

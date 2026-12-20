@@ -469,7 +469,7 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 			_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 			served := directServer(deps)
 			cause := make(chan error, 1)
-			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, func(w http.ResponseWriter, r *http.Request) {
+			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, nil, func(w http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
 				cause <- context.Cause(r.Context())
 			})

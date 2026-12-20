@@ -256,13 +256,23 @@ type socketAdmissionRecord struct {
 }
 
 // recordSocketAdmission gives a document socket's request the place its admission records what
-// admitted it (socketAdmissionRecord), outside whileCallerResolves, so the heartbeat's copy of the
-// request reads it too, and waits for it before it starts.
+// admitted it (socketAdmissionRecord), outside whileCallerResolves, so the heartbeat reads it too
+// and waits for it before it starts (socketAdmissionRecorded).
 func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record := &socketAdmissionRecord{recorded: make(chan struct{})}
 		next(w, r.WithContext(context.WithValue(r.Context(), socketAdmissionKey{}, record)))
 	}
+}
+
+// socketAdmissionRecorded is the document socket's heartbeat start (whileCallerResolves): the
+// channel r's admission closes once it has recorded what admitted it, nil for a request
+// recordSocketAdmission did not give a record.
+func socketAdmissionRecorded(r *http.Request) <-chan struct{} {
+	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
+		return record.recorded
+	}
+	return nil
 }
 
 // presentsAuthorization reports whether r presents a credential in its Authorization header, which
