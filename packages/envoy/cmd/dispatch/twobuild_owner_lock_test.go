@@ -281,7 +281,7 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 
 // protocolZeroRefusal is what both refusal triggers say after the table's name (migration
 // 20261218025416_owner_lock_gate_retired).
-const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)"
+const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 
 // requireOwnerLockRefusal fails the test unless p, a boot the database refused, exited 1 without
 // serving and logged each of want.
