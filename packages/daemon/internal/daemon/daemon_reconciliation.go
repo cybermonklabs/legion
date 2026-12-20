@@ -429,9 +429,10 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 
 // reconcileOrphans starts a pass each sweep interval when the preceding pass has finished.
 // It reaps runtime orphans, releases each hold a pod replacement put on a claim's process whose
-// act the runtime reads as not made (reconcilePodReplacementHolds), retries stale-plugin
-// refreshes, backstops stalled turns and tells the workflow of silent phase workers, over one
-// list of claims. A slow step drops ticker opportunities rather than overlapping passes.
+// act the runtime reads as not made (reconcilePodReplacementHolds), re-posts StalePlugin to every
+// stale claim the lane relaunches without a task (refreshStalePlugins), backstops stalled turns
+// and tells the workflow of silent phase workers, over one list of claims. A slow step drops
+// ticker opportunities rather than overlapping passes.
 // Pod-update asks and decisions have their own scheduler (schedulePodUpdates), so none waits for
 // this pass or its runtime calls.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
