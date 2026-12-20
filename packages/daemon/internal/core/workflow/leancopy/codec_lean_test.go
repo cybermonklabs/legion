@@ -229,8 +229,9 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
+// pullRequestEvent leaves Own zero: the copy's wire carries no Own (INFRA-6532 S1).
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Own: g.flag(), Tells: g.flag()}
+	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
 }
 
 func (g *codecGen) report() workflow.Report {

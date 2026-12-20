@@ -547,6 +547,7 @@ MODULES = {
         "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
+        "Cores.Workflow.Faults.PullRequestTrustsOwn",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
@@ -605,6 +606,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.PullRequestOwn",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
         "Cores.Workflow.RevokeRules",
@@ -981,6 +983,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.Faults.PullRequestTrustsOwn": [
+        "Cores.Workflow.PullRequestOwn",
     ],
     "Cores.Workflow.Faults.QueueReversed": [
         "Cores.Workflow.C5Points",
@@ -1410,6 +1415,9 @@ MODULES = {
     ],
     "Cores.Workflow.PullRequestMergeWitness": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.PullRequestOwn": [
+        "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",

@@ -27,6 +27,15 @@ def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (commit : String) (p
 def letsImplementationMove (pr : PullRequest) : Bool :=
   (pr.state == PullRequestOpen || pr.state == PullRequestMerged) && !pr.mergedIntoIssueBase
 
+/-- `ownPullRequest` (`held.go`): `pr`, the pull request of a pull request event, is the task's own pull request, the one
+the loader read into `State.PullRequest` (the pull request of the task's applicable run, else the task's own row, as the
+engine's `scopePullRequestRow` reads it): the state holds one (its State is not empty), and `pr` has its Repo and its
+Number. The comparison is identity: the loader writes the event's pull request and `State.PullRequest` under one
+spelling of the repository wherever the configured renames name them one repository (`samePullRequest`), so no other
+field (head, base, branch, state) takes part. -/
+def ownPullRequest (s : State) (pr : PullRequest) : Bool :=
+  s.pullRequest.state != "" && pr.repo == s.pullRequest.repo && pr.number == s.pullRequest.number
+
 /-- A completion at the head `pr` stands at applies: `pr` lets an implementation move, or it is merged, into any branch
 (LEGION's ruling of 2026-12-18 15:40Z: a pull request that can change no more holds no completion; one at its merged
 head applies, one at another head is refused, `implementsOnSettledPullRequest`). -/

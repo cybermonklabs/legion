@@ -470,13 +470,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, err
 		}
 	}
-	if s.at() != phase.Implementing {
-		// A reopen lands under whatever phase the task stands in, a reviewing round with an
-		// approval standing among them, and GitHub recomputes the merge state of a pull request
-		// it reopens; the read for it is asked for once, after this handler (Apply's
-		// askMergeState).
-		return intake.Result{}, nil
-	}
 	kind := "opened"
 	if reopened {
 		kind = "reopened"
@@ -508,18 +501,15 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 	return nil
 }
 
-// ownPullRequestReady raises the workflow core's pull_request event of pr for s's task, which
-// stands in implementing, under the key of kind's observation of pr at at, GitHub's clock of the
-// fact (pullRequestEventKey), which is also the event's source time: the core moves the task on its
-// implementer's held completion where pr is that task's own pull request (ownOfTask) at that
-// completion's commit, and tells the architect of another head where tells. Another pull request on
-// the branch, and a linked pull request, move nothing.
+// ownPullRequestReady raises the workflow core's pull_request event of pr for s's task, wherever it
+// stands, under the key of kind's observation of pr at at, GitHub's clock of the fact
+// (pullRequestEventKey), which is also the event's source time. The core alone decides: it moves
+// the task on its implementer's held completion only where the task stands in implementing and pr
+// is the task's own pull request, the one its State holds, at that completion's commit, and tells
+// the architect of another head where tells. Another pull request on the branch, and a linked pull
+// request, move nothing.
 func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
-	own, err := e.ownOfTask(ctx, tx, s, pr)
-	if err != nil {
-		return err
-	}
-	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at)
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, at)
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's
@@ -549,9 +539,10 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // the branch to the recorded head, still names the push its move took, by its sender, while a head
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
-// implementing the head is the workflow core's pull_request event (ownPullRequestReady): at the
-// commit the implementer's held completion reports it moves the task on, and a head it moves to at
-// any other commit moves nothing and is told to the architect.
+// every phase the head is then the workflow core's pull_request event (ownPullRequestReady), which
+// moves the task on only where it stands in implementing: at the commit the implementer's held
+// completion reports it moves the task on, and a head it moves to at any other commit moves nothing
+// and is told to the architect.
 //
 // A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
 // (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
@@ -619,20 +610,20 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	switch {
-	case s.reviewRoundOpen():
+	if s.reviewRoundOpen() {
 		// One re-ask covers both a head move and a draft flag change, including at a join.
 		switch {
 		case moved:
-			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
+			if err := e.reaskRound(ctx, tx, s, pr, prior, byPush); err != nil {
+				return intake.Result{}, err
+			}
 		case draftMoves:
-			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byDraft)
+			if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
+				return intake.Result{}, err
+			}
 		}
-		return intake.Result{}, nil
-	case s.at() == phase.Implementing:
-		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 	}
-	return intake.Result{}, nil
+	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the

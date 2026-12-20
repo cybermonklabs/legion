@@ -183,6 +183,73 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 	})
 }
 
+// A pull request event of a task that has left implementing moves nothing and tells nothing: only
+// a task that stands in implementing on its implementer's held completion moves on its own pull
+// request at that completion's commit, and only there is a pull request at another head told. The
+// workflow core's pull_request rule decides both from where the task stands, for every phase the
+// event comes in, so a synchronize to another head, one back to the completion's commit and a reopen
+// at that commit, each while the task stands in testing, leave it in testing and tell the architect
+// nothing.
+func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
+	t.Parallel()
+	const handoff, later = "handoff", "later"
+	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	told := func() []string {
+		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
+	}
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+		Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1},
+		intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: handoff, UpdatedAt: opened})
+	assertPhase(t, pool, phase.Testing)
+	before := told()
+	for _, step := range []struct {
+		name string
+		fact intake.Fact
+	}{
+		{"a synchronize to another head", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+			Before: handoff, HeadSHA: later, UpdatedAt: opened.Add(time.Minute)}},
+		{"a synchronize back to the completion's commit", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+			Base: "main", Before: later, HeadSHA: handoff, UpdatedAt: opened.Add(2 * time.Minute)}},
+		{"a reopen at the completion's commit", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+			HeadSHA: handoff, UpdatedAt: opened.Add(3 * time.Minute), Reopened: true}},
+	} {
+		applyRefusingNothing(t, pool, engine, step.fact)
+		assertPhase(t, pool, phase.Testing)
+		if after := told(); !slices.Equal(after, before) {
+			t.Fatalf("after %s in testing the architect was told pull-request-missing %q, want only the %q told before", step.name, after, before)
+		}
+	}
+}
+
+// A pull request opened under the name a transfer moved the issue's repository to is the task's own:
+// the issue's record keeps sjawhar/legion, the record stores the pull request's row in that spelling
+// (issueSpelling), and the opened fact names cybermonklabs/legion, the other name of a configured pair.
+// The workflow core decides Own by identity against the pull request its State holds, so the loader
+// spells that pull request as the event spells it where the renames make the two one; at the
+// completion's commit the held implementation then moves on to testing.
+func TestAPullRequestOpenedUnderTheRenamedRepositoryMovesTheHeldCompletionOn(t *testing.T) {
+	t.Parallel()
+	const handoff = "handoff"
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
+	engine := renamedEngine(renamedLegion)
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+		Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1})
+	assertPhase(t, pool, phase.Implementing)
+	applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "cybermonklabs/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+		HeadSHA: handoff, UpdatedAt: time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)})
+	assertPhase(t, pool, phase.Testing)
+}
+
 // The notice names the topic of the implementer to tell: the claim that works the implementer's
 // step, here `…-checker`, which the open run of the implementer's step names, and not a topic
 // spelled from the role, which reaches the implementer's own claim. An implementer whose step's

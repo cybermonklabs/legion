@@ -35,11 +35,11 @@ def guarded (s : State) (e : Event) : State × List Effect :=
 theorem guarded_at : guarded onMainHeld event = guardedOut := by
   simp only [guarded, and_self, ↓reduceIte]
 
-/-- The facts the refutations read: the event is own and names task `a`, at index 0, which does not stand as on main
-and is held at `h2`; the tree does not linger; the pull request merged at `h7`, settled against `h2`; `a`'s work is on
-main; the plant's answer is not the end as work on main. -/
+/-- The facts the refutations read: the event is own at `onMainHeld` (which holds #42, INFRA-6532's slice S1) and
+names task `a`, at index 0, which does not stand as on main and is held at `h2`; the tree does not linger; the pull
+request merged at `h7`, settled against `h2`; `a`'s work is on main; the plant's answer is not the end as work on main. -/
 theorem facts :
-    event.pullRequest.own = true ∧ PullRequestRules.namedTask onMainHeld event.pullRequest = some 0 ∧
+    PullRequestRules.Own onMainHeld event.pullRequest ∧ PullRequestRules.namedTask onMainHeld event.pullRequest = some 0 ∧
       ¬ PullRequestRules.StandsOnMain (onMainHeld.tasks.getD 0 default) ∧
       PullRequestRules.Judged (onMainHeld.tasks.getD 0 default)
         (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) ∧

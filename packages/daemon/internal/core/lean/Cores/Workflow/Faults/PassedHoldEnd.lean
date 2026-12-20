@@ -50,8 +50,8 @@ def passedCase : State :=
     pullRequest := { (default : PullRequest) with state := PullRequestClosed, head := "a1" },
     tasks := [passedTask], rows := [passedRow], runs := [passedRun] }
 
-/-- The webhook of `a`'s own pull request, closed at `a1`. -/
-def event : Event := NewPullRequest 5 { task := "a", pullRequest := passedCase.pullRequest, own := true, tells := true }
+/-- The webhook of `a`'s own pull request, closed at `a1`: the one `passedCase` holds (INFRA-6532's slice S1). -/
+def event : Event := NewPullRequest 5 { task := "a", pullRequest := passedCase.pullRequest, tells := true }
 
 /-- f38f8114's answer there: the hold ended as the close's refusal. -/
 def refusedOut : State × List Effect :=
@@ -64,12 +64,12 @@ def endsPassed (s : State) (e : Event) : State × List Effect :=
 theorem endsPassed_at : endsPassed passedCase event = refusedOut := by
   simp only [endsPassed, and_self, ↓reduceIte]
 
-/-- The facts the refutations read: the event is own and names task `a`, at index 0, which does not stand as on main,
-is judged held by its implementer's row, and whose steps passed; the tree does not linger; the pull request is closed,
-and settled against `a1`; and f38f8114's answer leaves `a` passed with its implementer's start owed, which is neither
-the rule's answer there nor Guarantee 1's shape. -/
+/-- The facts the refutations read: the event is own at `passedCase` and names task `a`, at index 0, which does not
+stand as on main, is judged held by its implementer's row, and whose steps passed; the tree does not linger; the pull
+request is closed, and settled against `a1`; and f38f8114's answer leaves `a` passed with its implementer's start owed,
+which is neither the rule's answer there nor Guarantee 1's shape. -/
 theorem facts :
-    event.pullRequest.own = true ∧ PullRequestRules.namedTask passedCase event.pullRequest = some 0 ∧
+    PullRequestRules.Own passedCase event.pullRequest ∧ PullRequestRules.namedTask passedCase event.pullRequest = some 0 ∧
       ¬ PullRequestRules.StandsOnMain (passedCase.tasks.getD 0 default) ∧
       PullRequestRules.Judged (passedCase.tasks.getD 0 default)
         (PullRequestRules.implementerRow passedCase (passedCase.tasks.getD 0 default)) ∧
@@ -113,9 +113,11 @@ theorem controls :
       (step passedCase event).1.owed = passedCase.owed ∧
       ((step passedCase event).1.tasks.map fun u => (u.«at», u.state, u.pass)) =
         passedCase.tasks.map (fun u => (u.«at», u.state, u.pass)) ∧
-      ((step held (closed "h7")).2.map (·.kind)) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-      ((step held (closed "h7")).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedAt "h7") ∧
-      ((step held (closed "h7")).2.getD 0 default).owe.place = 2 := by
+      ((step (atPullRequest held (closedAt "h7")) (closed "h7")).2.map (·.kind)) =
+        [EffectOweTask, EffectOpen, EffectEndStep] ∧
+      ((step (atPullRequest held (closedAt "h7")) (closed "h7")).2.getD 0 default).owe.reason =
+        closedPullRequestWords "a" (closedAt "h7") ∧
+      ((step (atPullRequest held (closedAt "h7")) (closed "h7")).2.getD 0 default).owe.place = 2 := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.PassedHoldEnd.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

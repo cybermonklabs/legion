@@ -106,8 +106,9 @@ def passedBefore (pull : String) : State :=
     rows := [
       { (default : Row) with task := "b", place := 1, role := Implementer, claim := "i", commit := "b1", completed := 50 }] }
 
+/-- Task `b`'s own pull request event: the pull request `passedBefore` holds (INFRA-6532's slice S1). -/
 def prEvent : Event :=
-  NewPullRequest 200 { task := "b", pullRequest := (passedBefore PullRequestMerged).pullRequest, own := true, tells := false }
+  NewPullRequest 200 { task := "b", pullRequest := (passedBefore PullRequestMerged).pullRequest, tells := false }
 
 /-- `s` with task `b`'s own pull request merged. -/
 def markMerged (s : State) : State :=

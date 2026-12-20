@@ -205,12 +205,13 @@ theorem merged_head_passing {s : State} {t : Core.Time} {r : Report} (hI : Case.
 /-! ## The release at the completion's own head -/
 
 /-- The held completion applies once a pull request stands at its own head, over a step function: where `T`, the
-task an own pull request event names, does not stand as on main, stands at implementing with its implementer's row
-holding a completion at the event's head, the tree does not linger and the pull request applies it (open, or merged,
-into any branch), `T` moves on as a report's move does, carrying that row's report, telling the owner phase-finished
-and ending the row's run (`PullRequestRules.moved`). -/
+task an own pull request event names (`PullRequestRules.Own`: its pull request is the one the state holds, INFRA-6532's
+slice S1), does not stand as on main, stands at implementing with its implementer's row holding a completion at the
+event's head, the tree does not linger and the pull request applies it (open, or merged, into any branch), `T` moves
+on as a report's move does, carrying that row's report, telling the owner phase-finished and ending the row's run
+(`PullRequestRules.moved`). -/
 def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), p.own = true →
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
     PullRequestRules.namedTask s p = some ti →
     ¬ PullRequestRules.StandsOnMain (s.tasks.getD ti default) →
     PullRequestRules.Judged (s.tasks.getD ti default)
@@ -227,7 +228,7 @@ theorem applies_at_own_head : AppliesAtOwnHead step := by
   rw [pull_request_event_rule s (NewPullRequest t p) rfl]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
-  have hown : ¬ (p.own = false) := by rw [ho]; decide
+  have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
   have hm : s.lingers = false ∧ PullRequestRules.Applies p.pullRequest := ⟨hl, hL⟩
   have hS : ¬ PullRequestRules.SettledAt p.pullRequest
       (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit := by
@@ -257,7 +258,7 @@ or naming the merged head; `T` enters its place again moved back, its start owed
 ends failed); otherwise, merged at the row's commit, `T` moves on as a report's move does
 (`PullRequestRules.moved`). -/
 def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), p.own = true →
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
     PullRequestRules.namedTask s p = some ti →
     ¬ PullRequestRules.StandsOnMain (s.tasks.getD ti default) →
     PullRequestRules.Judged (s.tasks.getD ti default)
@@ -282,7 +283,7 @@ theorem hold_ends_rule : HoldEndsRule step := by
   rw [pull_request_event_rule s (NewPullRequest t p) rfl]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
-  have hown : ¬ (p.own = false) := by rw [ho]; decide
+  have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
   rw [RoundRules.ite_f hown]
   simp only [hn]
   rw [RoundRules.ite_f hM, RoundRules.ite_t hJ]
@@ -513,7 +514,7 @@ the tree not lingering, `T`'s steps not passed (a passed task holds no completio
 task whose work is on main moves on instead), `T`'s start at its place is owed after the event, or held for its
 agent. -/
 def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), p.own = true →
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
     PullRequestRules.namedTask s p = some ti → ¬ PullRequestRules.StandsOnMain (s.tasks.getD ti default) →
     PullRequestRules.Judged (s.tasks.getD ti default)
       (PullRequestRules.implementerRow s (s.tasks.getD ti default)) →
@@ -596,20 +597,26 @@ def openAt (head : String) : PullRequest :=
 def mergedAt (head : String) (intoIssue : Bool) : PullRequest :=
   { openAt head with state := PullRequestMerged, mergedIntoIssueBase := intoIssue }
 
-/-- The webhook of `a`'s own pull request #42, open at `head`. -/
+/-- The webhook of `a`'s pull request #42, open at `head`. -/
 def opened (head : String) : Event :=
-  NewPullRequest 300 { task := "a", own := true, tells := true, pullRequest := openAt head }
+  NewPullRequest 300 { task := "a", tells := true, pullRequest := openAt head }
 
-/-- The webhook of `a`'s own pull request #42, merged at `head`. -/
+/-- The webhook of `a`'s pull request #42, merged at `head`. -/
 def merged (head : String) (intoIssue : Bool) : Event :=
-  NewPullRequest 300 { task := "a", own := true, tells := true, pullRequest := mergedAt head intoIssue }
+  NewPullRequest 300 { task := "a", tells := true, pullRequest := mergedAt head intoIssue }
 
 /-- `a`'s own pull request #42, closed without merging at `head`. -/
 def closedAt (head : String) : PullRequest := { openAt head with state := PullRequestClosed }
 
-/-- The webhook of `a`'s own pull request #42, closed without merging at `head`. -/
+/-- The webhook of `a`'s pull request #42, closed without merging at `head`. -/
 def closed (head : String) : Event :=
-  NewPullRequest 300 { task := "a", own := true, tells := true, pullRequest := closedAt head }
+  NewPullRequest 300 { task := "a", tells := true, pullRequest := closedAt head }
+
+/-- `s` as the loader reads it at the webhook of `pr`, a pull request of task `a`: the webhook's handler wrote `pr`, and
+the loader reads the task's pull request into State.PullRequest, so the core derives that the webhook's pull request
+is `a`'s own (`PullRequestRules.Own`, INFRA-6532's slice S1). Each webhook above is `a`'s own only at such a state:
+where the state holds no pull request (`noPull`, `held`), it changes nothing (`held_then_applied`'s last conjunct). -/
+def atPullRequest (s : State) (pr : PullRequest) : State := { s with pullRequest := pr }
 
 /-- `owe_task` effects of the answer `out`, as task and place. -/
 def owedPlaces (out : State × List Effect) : List (String × Int64) :=
@@ -617,14 +624,18 @@ def owedPlaces (out : State × List Effect) : List (String × Int64) :=
 
 /-- No pull request known yet (main's `TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder`,
 the completion first): the completion is taken with no refusal, the implementer's row holds it at `h2`, and task `a`
-stays at its implementing step with nothing owed; the pull request's webhook at `h2` then moves `a` to testing and owes
-its tester. The same report with the pull request opened first moves `a` at once. -/
+stays at its implementing step with nothing owed; the pull request's webhook at `h2`, which the loader reads as `a`'s
+pull request, then moves `a` to testing and owes its tester. The same report with the pull request opened first moves
+`a` at once. The webhook at a state that holds no pull request is no task's own and changes nothing (S1). -/
 theorem held_then_applied :
     ((step noPull (NewReport 200 implementer)).2.all fun f => f.kind != EffectRefuse) = true ∧
     held.tasks.map (·.«at») = [2] ∧ owedPlaces (step noPull (NewReport 200 implementer)) = [] ∧
     (rowAt held.rows "a" 2 Implementer).commit = "h2" ∧ (rowAt held.rows "a" 2 Implementer).completed = 200 ∧
-    (step held (opened "h2")).1.tasks.map (·.«at») = [3] ∧ owedPlaces (step held (opened "h2")) = [("a", 3)] ∧
-    (step (step noPull (opened "h2")).1 (NewReport 400 implementer)).1.tasks.map (·.«at») = [3] := by
+    (step (atPullRequest held (openAt "h2")) (opened "h2")).1.tasks.map (·.«at») = [3] ∧
+    owedPlaces (step (atPullRequest held (openAt "h2")) (opened "h2")) = [("a", 3)] ∧
+    (step (step (atPullRequest noPull (openAt "h2")) (opened "h2")).1 (NewReport 400 implementer)).1.tasks.map
+      (·.«at») = [3] ∧
+    step held (opened "h2") = (held, []) := by
   decide +kernel
 
 /-- `pull-request-missing` notices of the answer `out`. -/
@@ -632,16 +643,21 @@ def missingTold (out : State × List Effect) : Nat :=
   (out.2.filter fun f => f.kind == EffectNotice && f.notice.kind == NoticePullRequestMissing).length
 
 /-- A pull request at another head (main's `TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead`): the
-held completion at `h2` stays held while #42 opens at `h7` and moves to `h8`, the owner told each time with both heads
-named; #42's move to `h2` moves `a` to testing and tells nothing more. A completion the route applied with GitHub unread
-while the record holds the pull request open at another head is held and told too. -/
+held completion at `h2` stays held while #42 opens at `h7` (which the loader reads as `a`'s pull request) and moves to
+`h8`, the owner told each time with both heads named; #42's move to `h2` moves `a` to testing and tells nothing more.
+A completion the route applied with GitHub unread while the record holds the pull request open at another head is held
+and told too. -/
 theorem another_head_held_and_told :
-    missingTold (step held (opened "h7")) = 1 ∧ (step held (opened "h7")).1.tasks.map (·.«at») = [2] ∧
-    ((step held (opened "h7")).2.map (·.notice.why)) = [pullRequestAtAnotherHeadWords "L-7" "h2" (openAt "h7") ""] ∧
-    missingTold (step (step held (opened "h7")).1 (opened "h8")) = 1 ∧
-    (step (step held (opened "h7")).1 (opened "h8")).1.tasks.map (·.«at») = [2] ∧
-    missingTold (step (step (step held (opened "h7")).1 (opened "h8")).1 (opened "h2")) = 0 ∧
-    (step (step (step held (opened "h7")).1 (opened "h8")).1 (opened "h2")).1.tasks.map (·.«at») = [3] ∧
+    missingTold (step (atPullRequest held (openAt "h7")) (opened "h7")) = 1 ∧
+    (step (atPullRequest held (openAt "h7")) (opened "h7")).1.tasks.map (·.«at») = [2] ∧
+    ((step (atPullRequest held (openAt "h7")) (opened "h7")).2.map (·.notice.why)) =
+      [pullRequestAtAnotherHeadWords "L-7" "h2" (openAt "h7") ""] ∧
+    missingTold (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")) = 1 ∧
+    (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")).1.tasks.map (·.«at») = [2] ∧
+    missingTold
+      (step (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")).1 (opened "h2")) = 0 ∧
+    (step (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")).1 (opened "h2")).1.tasks.map
+      (·.«at») = [3] ∧
     missingTold (step (at_ 2) (NewReport 200 { implementer with gitHubUnread := true, commit := "h9" })) = 1 ∧
     (step (at_ 2) (NewReport 200 { implementer with gitHubUnread := true, commit := "h9" })).1.tasks.map (·.«at») =
       [2] := by
@@ -669,13 +685,15 @@ def mergedPull (head : String) (intoIssue : Bool) : State := { at_ 2 with pullRe
 
 /-- Merged at the completion's own head (LEGION 2026-12-18 15:40Z): into the issue's base or into another issue's
 branch, the completion at `h2` applies, moving `a` to testing and owing its tester; and a completion held with no pull
-request known yet applies when #42 merges at its commit into another issue's branch. -/
+request known yet applies when #42 merges at its commit into another issue's branch (which the loader reads as `a`'s
+pull request). -/
 theorem merged_own_head_applies :
     (step (mergedPull "h2" false) (NewReport 200 implementer)).1.tasks.map (·.«at») = [3] ∧
     owedPlaces (step (mergedPull "h2" false) (NewReport 200 implementer)) = [("a", 3)] ∧
     (step (mergedPull "h2" true) (NewReport 200 implementer)).1.tasks.map (·.«at») = [3] ∧
     owedPlaces (step (mergedPull "h2" true) (NewReport 200 implementer)) = [("a", 3)] ∧
-    (step held (merged "h2" true)).1.tasks.map (·.«at») = [3] ∧ owedPlaces (step held (merged "h2" true)) = [("a", 3)] := by
+    (step (atPullRequest held (mergedAt "h2" true)) (merged "h2" true)).1.tasks.map (·.«at») = [3] ∧
+    owedPlaces (step (atPullRequest held (mergedAt "h2" true)) (merged "h2" true)) = [("a", 3)] := by
   decide +kernel
 
 /-- The refusal's words at a pull request merged at `h7`: they name the merged head. -/
@@ -701,46 +719,55 @@ theorem merged_other_head_refused :
   decide +kernel
 
 /-- Merged into another issue's branch at another head while held (LEGION 2026-12-18 16:29Z): the completion held at
-`h2` with no pull request known yet; #42 merges at `h7` into another issue's branch. The hold ends as the refusal the
-completion would have had (`mergedWords`, naming `h7`): the implementer is owed again at place 2 with those words, its
-start opened; the held run ends failed, returned to place 2; `a` stays at place 2, its pass count raised; and its
-implementer's row no longer holds the completion. `a` has a next move at place 2. (Merged to main at `h7`, the hold
-ends as work on main instead: `merged_to_main_applies`.) -/
+`h2` with no pull request known yet; #42 merges at `h7` into another issue's branch (which the loader reads as `a`'s
+pull request). The hold ends as the refusal the completion would have had (`mergedWords`, naming `h7`): the
+implementer is owed again at place 2 with those words, its start opened; the held run ends failed, returned to place
+2; `a` stays at place 2, its pass count raised; and its implementer's row no longer holds the completion. `a` has a
+next move at place 2. (Merged to main at `h7`, the hold ends as work on main instead: `merged_to_main_applies`.) -/
 theorem merged_other_head_ends_hold :
-    ((step held (merged "h7" true)).2.map (·.kind)) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    owedPlaces (step held (merged "h7" true)) = [("a", 2)] ∧
-    ((step held (merged "h7" true)).2.getD 0 default).owe.role = Implementer ∧
-    ((step held (merged "h7" true)).2.getD 0 default).owe.reason = mergedWords ∧
-    ((step held (merged "h7" true)).2.getD 2 default).step.result = ResultFailed ∧
-    ((step held (merged "h7" true)).2.getD 2 default).step.returnedTo = 2 ∧
-    (step held (merged "h7" true)).1.tasks.map (fun u => (u.«at», u.pass)) =
+    ((step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).2.map (·.kind)) =
+      [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    owedPlaces (step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)) = [("a", 2)] ∧
+    ((step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).2.getD 0 default).owe.role = Implementer ∧
+    ((step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).2.getD 0 default).owe.reason = mergedWords ∧
+    ((step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).2.getD 2 default).step.result =
+      ResultFailed ∧
+    ((step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).2.getD 2 default).step.returnedTo = 2 ∧
+    (step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).1.tasks.map (fun u => (u.«at», u.pass)) =
       held.tasks.map (fun u => (u.«at», u.pass + 1)) ∧
-    (rowAt (step held (merged "h7" true)).1.rows "a" 2 Implementer).commit = "" ∧
-    HasNextMove (step held (merged "h7" true)).1 "a" 2 ∧ ¬ HasNextMove held "a" 2 := by
+    (rowAt (step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).1.rows "a" 2 Implementer).commit =
+      "" ∧
+    HasNextMove (step (atPullRequest held (mergedAt "h7" true)) (merged "h7" true)).1 "a" 2 ∧
+    ¬ HasNextMove held "a" 2 := by
   decide +kernel
 
 /-- Task `a` held at `h2` as `held` holds it, its own pull request #42 recorded merged to main at `h7`: a person merged
-it outside Legion's merge, so `a` is on main (`onMain`, LEGION 2026-12-18 00:51Z) while it stands at implementing. -/
+it outside Legion's merge, so `a` is on main (`onMain`, LEGION 2026-12-18 00:51Z) while it stands at implementing. The
+loader reads #42 as `a`'s pull request (State.PullRequest, INFRA-6532's slice S1). -/
 def onMainHeld : State :=
-  { held with tasks := held.tasks.map fun u => { u with pullState := PullRequestMerged, pullHead := "h7" } }
+  { held with pullRequest := mergedAt "h7" false,
+              tasks := held.tasks.map fun u => { u with pullState := PullRequestMerged, pullHead := "h7" } }
 
-/-- Merged to main at another head while held (LEGION 2026-12-18 20:12Z): #42 merges to main at `h7`, which is not the
-completion's commit `h2`. The hold ends by applying `a`'s step as work on main: `a` moves on to place 3, its tester owed
-there, its pass count kept and its passed head `h7`; the run ends passed; no refusal; and the implementer's row still
-holds the completion at `h2`, the commit no merged head holds, which the close's unmerged heads read. The same where
-the record already holds `a` on main (`onMainHeld`, CutoverCopy's conflict). While the tree lingers, nothing more
-changes. -/
+/-- Merged to main at another head while held (LEGION 2026-12-18 20:12Z): #42 merges to main at `h7` (which the loader
+reads as `a`'s pull request), which is not the completion's commit `h2`. The hold ends by applying `a`'s step as work
+on main: `a` moves on to place 3, its tester owed there, its pass count kept and its passed head `h7`; the run ends
+passed; no refusal; and the implementer's row still holds the completion at `h2`, the commit no merged head holds,
+which the close's unmerged heads read. The same where the record already holds `a` on main (`onMainHeld`,
+CutoverCopy's conflict). While the tree lingers, nothing more changes. -/
 theorem merged_to_main_applies :
-    (step held (merged "h7" false)).1.tasks.map (fun u => (u.«at», u.pass, u.passedHead)) =
+    (step (atPullRequest held (mergedAt "h7" false)) (merged "h7" false)).1.tasks.map
+        (fun u => (u.«at», u.pass, u.passedHead)) =
       held.tasks.map (fun u => (u.«at» + 1, u.pass, "h7")) ∧
-    owedPlaces (step held (merged "h7" false)) = [("a", 3)] ∧
-    ((step held (merged "h7" false)).2.all fun f => f.kind != EffectRefuse) = true ∧
-    (rowAt (step held (merged "h7" false)).1.rows "a" 2 Implementer).commit = "h2" ∧
+    owedPlaces (step (atPullRequest held (mergedAt "h7" false)) (merged "h7" false)) = [("a", 3)] ∧
+    ((step (atPullRequest held (mergedAt "h7" false)) (merged "h7" false)).2.all fun f => f.kind != EffectRefuse) =
+      true ∧
+    (rowAt (step (atPullRequest held (mergedAt "h7" false)) (merged "h7" false)).1.rows "a" 2 Implementer).commit =
+      "h2" ∧
     (step onMainHeld (merged "h7" false)).1.tasks.map (fun u => (u.«at», u.pass, u.passedHead)) =
       held.tasks.map (fun u => (u.«at» + 1, u.pass, "h7")) ∧
     owedPlaces (step onMainHeld (merged "h7" false)) = [("a", 3)] ∧
     (rowAt (step onMainHeld (merged "h7" false)).1.rows "a" 2 Implementer).commit = "h2" ∧
-    (step { held with lingers := true } (merged "h7" false)).2 = [] := by
+    (step { atPullRequest held (mergedAt "h7" false) with lingers := true } (merged "h7" false)).2 = [] := by
   decide +kernel
 
 /-- Closed without merging while held, the record already holding the task on main (LEGION 2026-12-18 20:12Z): a task
@@ -753,20 +780,24 @@ theorem closed_on_main_applies :
   decide +kernel
 
 /-- Closed without merging while held (LEGION 2026-12-18 17:48Z): the completion held at `h2` with no pull request known
-yet; #42 closes without merging, at another head (`h7`) or at the completion's own (`h2`). The hold ends as the refusal
-the completion would have had, closed without merging: the implementer is owed again at place 2 with those words, its
-start opened; the held run ends failed, returned to place 2; and `a` has a next move at place 2. While the tree
-lingers, the close ends nothing. -/
+yet; #42 closes without merging (which the loader reads as `a`'s pull request), at another head (`h7`) or at the
+completion's own (`h2`). The hold ends as the refusal the completion would have had, closed without merging: the
+implementer is owed again at place 2 with those words, its start opened; the held run ends failed, returned to place
+2; and `a` has a next move at place 2. While the tree lingers, the close ends nothing. -/
 theorem closed_after_hold_ends_hold :
-    ((step held (closed "h7")).2.map (·.kind)) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    owedPlaces (step held (closed "h7")) = [("a", 2)] ∧
-    ((step held (closed "h7")).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedAt "h7") ∧
-    ((step held (closed "h7")).2.getD 2 default).step.result = ResultFailed ∧
-    ((step held (closed "h7")).2.getD 2 default).step.returnedTo = 2 ∧
-    HasNextMove (step held (closed "h7")).1 "a" 2 ∧
-    ((step held (closed "h2")).2.map (·.kind)) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    ((step held (closed "h2")).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedAt "h2") ∧
-    (step { held with lingers := true } (closed "h7")).2 = [] := by
+    ((step (atPullRequest held (closedAt "h7")) (closed "h7")).2.map (·.kind)) =
+      [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    owedPlaces (step (atPullRequest held (closedAt "h7")) (closed "h7")) = [("a", 2)] ∧
+    ((step (atPullRequest held (closedAt "h7")) (closed "h7")).2.getD 0 default).owe.reason =
+      closedPullRequestWords "a" (closedAt "h7") ∧
+    ((step (atPullRequest held (closedAt "h7")) (closed "h7")).2.getD 2 default).step.result = ResultFailed ∧
+    ((step (atPullRequest held (closedAt "h7")) (closed "h7")).2.getD 2 default).step.returnedTo = 2 ∧
+    HasNextMove (step (atPullRequest held (closedAt "h7")) (closed "h7")).1 "a" 2 ∧
+    ((step (atPullRequest held (closedAt "h2")) (closed "h2")).2.map (·.kind)) =
+      [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    ((step (atPullRequest held (closedAt "h2")) (closed "h2")).2.getD 0 default).owe.reason =
+      closedPullRequestWords "a" (closedAt "h2") ∧
+    (step { atPullRequest held (closedAt "h7") with lingers := true } (closed "h7")).2 = [] := by
   decide +kernel
 
 end Cases

@@ -13,7 +13,7 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
 // on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if !p.Own {
+	if !ownPullRequest(s, p.PullRequest) {
 		return s, nil
 	}
 	st := &stepping{s: s, at: at}
@@ -119,6 +119,13 @@ func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Not
 func (st *stepping) tellPullRequestAtAnotherHead(t Task, commit string, pr PullRequest) {
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At,
 		Why: pullRequestAtAnotherHeadWords(st.s.Issue, commit, pr, st.s.Implementer)}})
+}
+
+// ownPullRequest says whether pr, a pull request event's, is the task's own pull request: the one
+// the loader read into s.PullRequest (State "" is none), by Repo and Number. The loader spells the
+// two alike where the configured renames name one repository, so this is identity.
+func ownPullRequest(s State, pr PullRequest) bool {
+	return s.PullRequest.State != "" && pr.Repo == s.PullRequest.Repo && pr.Number == s.PullRequest.Number
 }
 
 // letsImplementationMove is record.LetsImplementationMove: a pull request merged into another
