@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  An issue write no longer enters its spec's words in the issues search index inside the request's
+  transaction. Every write of an issues row that was not HOT (a title, a status, an assignee, a rank)
+  carried the whole spec vector into its new row, and the index took one entry for each word of the
+  spec: on a cold cache a title write of a large issue took 5.7 s and a status write 3.9 to 4.3 s.
+  Migration `20261220105300_issue_spec_search` keeps each issue's spec words in
+  `issue_spec_search` under an index of its own. A version of an issue's spec now writes no issues
+  row: it records what it owes the issue in `issue_search_owed`, and a background worker writes it in
+  bounded transactions of its own, from the issue's current title and newest spec, so keyword
+  readers see a new spec about a second later. Once the fill of the spec rows is done and no process
+  of an earlier release serves, a pass sets the cutover; from then on an issue's row holds its key
+  and title alone, a pass narrows each stored row, and every keyword reader reads the row joined
+  with its spec row, which answers byte for byte what it answered before. A title write no longer
+  rewrites an embeddings row that holds a vector: it records the issue in `embeddings_issue_owed`,
+  as a spec version does, and meaning search keeps the old vector until the queue writes the new one.

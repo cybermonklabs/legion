@@ -670,6 +670,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the full rollback procedure.
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
+- **An issue's spec words.**
+  Each process registers how it reads an issue's keyword vector in `server_process_issue_spec_search`, keyed by its instance (migration `20261220105300_issue_spec_search`):
+  this build registers 1 (`processes.IssueSpecSearch`), a build that reads the issue's row joined with its spec row (`issue_search_effective`).
+  A build with no row reads `issues.search` alone, so the issue spec pass sets its cutover, after which an issue's row holds its key and title alone, only while no such process has heartbeated within the owner lock's legacy window (`processes.EarlierIssueSpecSearch`).
+
 - **Board moves between equal neighbours.**
   Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):
   this build registers 1 (`processes.RankLockOrder`).
