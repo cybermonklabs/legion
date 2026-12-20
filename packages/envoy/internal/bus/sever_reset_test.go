@@ -49,6 +49,7 @@ func awaitWritten(t *testing.T, conn *nats.Conn, what string) {
 // own kernel send queue, where nothing in user space has read them.
 func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, subject string, marker []byte) {
 	t.Helper()
+	t.Logf("diag: before the stall the client sent %d bytes in %d messages", conn.Stats().OutBytes, conn.Stats().OutMsgs)
 	relay.Stall()
 	if err := conn.Publish("testbus.stall.filler", make([]byte, 512<<10)); err != nil {
 		t.Fatalf("publish the filler: %v", err)
@@ -59,7 +60,9 @@ func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, 
 		t.Fatalf("publish the marker: %v", err)
 	}
 	awaitWritten(t, conn, "the marker")
-	if bytes.Contains(relay.ReadByRelay(t), marker) {
+	read := relay.ReadByRelay(t)
+	t.Logf("diag: relay holds %d bytes, marker at %d", len(read), bytes.Index(read, marker))
+	if bytes.Contains(read, marker) {
 		t.Fatal("control: the marker reached the relay before its window filled, so it left the socket")
 	}
 }

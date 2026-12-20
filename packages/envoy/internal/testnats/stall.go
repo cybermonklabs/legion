@@ -156,6 +156,7 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 	for _, c := range r.stalledConns() {
 		r.mu.Lock()
 		read.Write(c.readSince.Bytes())
+		t.Logf("diag: relay read %d bytes since the stall", c.readSince.Len())
 		r.mu.Unlock()
 		raw, err := c.client.(*net.TCPConn).SyscallConn()
 		if err != nil {
@@ -164,8 +165,10 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 		peek := make([]byte, 1<<20)
 		var n int
 		var peekErr error
+		var rcvbuf int
 		if err := raw.Control(func(fd uintptr) {
 			n, _, peekErr = syscall.Recvfrom(int(fd), peek, syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+			rcvbuf, _ = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF)
 		}); err != nil {
 			t.Fatalf("peek a stalled connection's socket: %v", err)
 		}
@@ -173,6 +176,7 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 		if peekErr != nil && !errors.Is(peekErr, syscall.EAGAIN) && !errors.Is(peekErr, syscall.ECONNRESET) {
 			t.Fatalf("peek a stalled connection's socket: %v", peekErr)
 		}
+		t.Logf("diag: socket queue holds %d bytes, SO_RCVBUF %d", n, rcvbuf)
 		if n > 0 {
 			read.Write(peek[:n])
 		}
