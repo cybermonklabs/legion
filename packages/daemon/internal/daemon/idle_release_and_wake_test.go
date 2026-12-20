@@ -55,6 +55,8 @@ const (
 	idleRigRetroAfterClose = "retro-after-close"
 	idleRigClosedTree      = "closed-tree"
 	idleRigExpiredTree     = "expired-tree"
+	// The root whose architect's own exit suspends it, and a message to its role topic wakes it.
+	idleRigExitedArchitect = "exited-architect"
 	// The tree of two pods whose linger's end comes while the retro after the close of its child
 	// is open (INFRA-5602's s27): the root, and the child in its tree (idleRigChildOf).
 	idleRigPastLinger      = "past-linger"
@@ -112,7 +114,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigRestart, idleRigLapsed, idleRigFreed,
 		idleRigJustReleasedAgent, idleRigJustReleasedRole, idleRigJustReleasedRouted, idleRigJustReleasedOutbox,
 		idleRigHeldStop, idleRigRetroAfterClose, idleRigClosedTree, idleRigExpiredTree, idleRigPastLinger,
-		idleRigPastLingerChild, idleRigStopped)
+		idleRigPastLingerChild, idleRigStopped, idleRigExitedArchitect)
 
 	held := rig.issue(idleRigHeldStop)
 	rig.quiet()
@@ -458,6 +460,14 @@ func TestIdleReleaseAndWake(t *testing.T) {
 					wake.issue.name, len(frames), frames)
 			}
 		}
+	})
+
+	// A tree root's architect reports its own exit, which suspends its
+	// claim. A message to its role topic, which no live session holds, is kept and its wake
+	// reported, the daemon starts the architect again in the session it kept, and the woken
+	// process gets the message once, through the real listener.
+	t.Run("AMessageToARootArchitectItsOwnExitSuspendedWakesItAndReachesIt", func(t *testing.T) {
+		idleRigExitedArchitectWoken(t, rig)
 	})
 
 	// Last, because it restarts the daemon: the worker stream binds a port of its own on every
@@ -1361,6 +1371,82 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 		t.Errorf("the relaunched root architect of %s runs session %q, want the session it kept, %q", issue.key, got, kept)
 	}
 	idleRigDeliveredOnce(t, rig, architect, finding)
+}
+
+// idleRigExitedArchitectWoken is the exited-architect pod's case: its root
+// architect runs, and its process reports its own exit (POST /legion/v1/claims/exit, as pi-legion
+// reports it with the registration's secret), which suspends the claim of a tree's root rather than
+// retiring it. A message published to the root architect's role topic, which no live session holds,
+// is kept and its wake reported: the daemon starts the architect again in the session it kept, and
+// the woken process gets the message once, through the real listener.
+//
+// The exit is posted once the daemon has applied the launch's ready and the outbox holds nothing
+// for the architect (idleRigAwaitNothingHeld). That ready queues a catch-up (workflow's
+// claimReady), and a notice still queued for a root architect its own exit suspended resumes it at
+// the notice's next attempt (the outbox's exitWake). An exit posted before that attempt can be
+// followed by the resume before the exit's answer reaches the rig, so that no read finds the claim
+// suspended and the wait for it runs to the test binary's deadline.
+func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
+	t.Helper()
+	issue := rig.issue(idleRigExitedArchitect)
+	architect := rig.startArchitect(issue)
+	token := rig.token(architect)
+	held := rig.api.claim(token)
+	idleRigAwaitNothingHeld(t, rig, architect, held.Generation)
+	process := rig.agents.role(architect.key, string(claim.RoleArchitect))
+	exit := claim.ExitRequest{ClaimToken: token, SessionID: process.Session, Secret: process.Secret,
+		Generation: held.Generation, Reason: "the agent ended its session"}
+	if status, answer := rig.api.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
+		t.Fatalf("the architect's exit answered %d %s, want 204", status, answer)
+	}
+	idleRigEventually(t, "the root architect of "+issue.key+" suspended by its own exit", func() bool {
+		c := rig.api.claim(token)
+		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByExit)
+	})
+
+	message := "a decision for the root architect its own exit stopped"
+	status, published := rig.listener.publish(map[string]any{
+		"topic": notify.RoleTopicPrefix + string(token), "message": message,
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": "exited-architect-1",
+	})
+	// The exit ended the process, so the role's claim on the listener names a lapsed holder, or none
+	// once the listener's reaper freed it; either way the message is kept.
+	if answer := idleRigRoleAnswerOf(t, published); status != http.StatusAccepted || !answer.Kept ||
+		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
+		t.Fatalf("the message's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",
+			status, published, idleRigRoleLapsed, idleRigRoleUnclaimed)
+	}
+	rig.awaitResumed(architect, 2)
+	if got := rig.api.claim(token).Session; got != held.Session {
+		t.Errorf("the woken root architect of %s runs session %q, want the session it kept, %q", issue.key, got, held.Session)
+	}
+	idleRigDeliveredOnce(t, rig, architect, message)
+}
+
+// idleRigAwaitNothingHeld waits until the daemon has applied the ready of architect's launch, a
+// tree root's architect, and the outbox holds nothing that starts it again by rule once its own
+// exit has suspended it (supervise.Claim.ExitSuspended): no notice queued on its issue, since a
+// notice's attempt resumes such a claim (the outbox's exitWake), and no start of its role, since
+// the start resumes it when it runs. The ready's fact queues the launch's catch-up in the
+// transaction that marks the fact processed, and the claim reads ready before that fact is
+// applied (supervise's durableWrite publishes the claim, then reports the ready), so one statement
+// reads the mark and the rows: a read that finds the mark finds the catch-up too.
+func idleRigAwaitNothingHeld(t *testing.T, rig *idleWakeRig, architect idleRigIssue, launch uint64) {
+	t.Helper()
+	ready := terminalEventID(supervise.Claim{Token: rig.token(architect), Generation: launch}, supervise.StateReady)
+	idleRigEventually(t, fmt.Sprintf("the ready of launch %d of the root architect of %s applied, and no notice or start of it queued", launch, architect.key), func() bool {
+		var applied bool
+		var held int
+		if err := rig.pool.QueryRow(context.Background(), `select
+			exists(select 1 from processed_events where source = $1 and event_id = $2),
+			(select count(*) from outbox where issue = $3
+				and (kind = $4 or (kind = $5 and payload->>'op' = 'start' and payload->>'role' = $6)))`,
+			terminalSource, ready, architect.key, string(record.OutboxKindNotice), string(record.OutboxKindSupervise),
+			string(claim.RoleArchitect)).Scan(&applied, &held); err != nil {
+			t.Fatalf("read the ready of %s and the outbox rows held for its root architect: %v", architect.key, err)
+		}
+		return applied && held == 0
+	})
 }
 
 // markRunStarted records the run issue stands on as started, as the workflow records it when an

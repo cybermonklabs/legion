@@ -69,6 +69,14 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		{"WIDGETS_DSN_EMPTY_SSLPASSWORD", "postgres://db.internal.example/widgets?sslpassword=&sslmode=verify-full", ""},
 		{"WIDGETS_DSN_UPPER", "postgres://db.internal.example/widgets?PASSWORD=" + password, ""},
 		{"WIDGETS_ONLY_PASSWORD", "redis://:" + password + "@cache.internal.example:6379", withSecret},
+		// The secrets broker's airlock proxy, as `agent-secrets NAME -- command` sets it, carries
+		// the grant as its password, and is refused as any other URL with a password is: a pane's
+		// agent is given it as a file (runtime.AirlockProxy). So is another proxy's URL with a
+		// password, and the airlock's URL under a name that is no proxy variable.
+		{"HTTPS_PROXY", "http://agent-secrets:" + password + "@127.0.0.1:43821", withSecret},
+		{"https_proxy", "http://agent-secrets:" + password + "@127.0.0.1:43821", withSecret},
+		{"HTTPS_PROXY", "http://acme:" + password + "@proxy.internal.example:3128", withSecret},
+		{"WIDGETS_PROXY_URL", "http://agent-secrets:" + password + "@127.0.0.1:43821", withSecret},
 		// pgx cuts a URL's user info at the first "@" ahead of the first "/", and its password at the
 		// user info's first ":", so a "#" or a "?" in the password, a space before it and a "#" in
 		// the user name each leave a password pgx reads.

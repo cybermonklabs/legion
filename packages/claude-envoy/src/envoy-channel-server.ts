@@ -405,7 +405,8 @@ export interface ChannelDelivery {
    * is posted), and `true` without a write for an event whose card the session already has.
    * A returned slash command gives the relay a separate promise for its Dispatch settlement.
    * `late` is a relay frame delivered before or stored before the current epoch
-   * (`ConsumerFrame.late`): a late BTW is suppressed.
+   * (`ConsumerFrame.late`): a late BTW is suppressed, and resolves `"passed over"`, so the relay
+   * settles its claim and no later copy of it runs.
    * A relay supplies its lifetime and tracks when each frame starts handoff.
    */
   enqueue(
@@ -424,7 +425,7 @@ interface ChannelDeliveryFrame {
   readonly deliveryKey?: string | undefined
 }
 
-type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
+type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
 /**
  * The delivery path of a running session, which also shows Envoy's own notices on the same
@@ -1125,7 +1126,7 @@ export function createChannelDelivery(input: {
         )
         return tail.then(() => false)
       }
-      if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
+      if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
       const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
@@ -1905,8 +1906,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     } finally {
       owner.handoffs.delete(handoff)
     }
-    if (outcome === "withdrawn" || outcome === "refused") {
-      // A lost `done` can bring the frame back, but it never becomes a card or ledger entry.
+    if (outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+      // A lost `done` can bring the frame back, or a restart at the ack floor can send again one
+      // acked out of order, but it never becomes a card or ledger entry: the settled claim answers
+      // that copy `done`.
       claim.settle()
       frame.done()
       owner.delivery.persist()
@@ -3685,16 +3688,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
       const legionRuntime: LegionToolRuntime = {
         daemon,
         claim: () => claim?.capability(),
-        // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
-        // names, which the pane's `dispatch handoff-write` wrote the record to.
+        // The pane's own environment and PATH's jj: the report the call gives goes to the daemon,
+        // which writes the handoff record.
         env: process.env,
-        handoffReport: paneHandoffReport(
-          configFile,
-          process.env,
-          directory,
-          identity.id,
-          CLAUDE_ENVOY_USER_AGENT,
-        ),
+        handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
@@ -3778,7 +3775,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // The token keeper stops before the session drains its connection: a renewal it ran on a
     // draining connection would be refused and warned about as a failure, at an ordinary stop.
     stopNatsKeeper()
-    // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
+    // An armed reminder timer holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
     if (agentStream === undefined) paneCards?.move(undefined)

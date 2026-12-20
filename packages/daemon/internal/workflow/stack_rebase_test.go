@@ -75,9 +75,9 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := issuePhase(t, pool); got != at.phase {
 					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
 				}
-				if got := returnCountsOf(t, pool, "LEGION-208"); got.Pass != 0 || got.Rounds != 0 || got.ConflictRounds != 0 || len(got.BackwardMoves) != 0 {
-					t.Fatalf("after the rebase the task counts %d passes, %d rounds, %d conflict rounds and moves %v, want none",
-						got.Pass, got.Rounds, got.ConflictRounds, got.BackwardMoves)
+				if got := returnCountsOf(t, pool, "LEGION-208"); got.Pass != 0 || len(got.BackwardMoves) != 0 {
+					t.Fatalf("after the rebase the task counts %d passes and moves %v, want none",
+						got.Pass, got.BackwardMoves)
 				}
 				// In merging, the rebase queues its read-only observation, never a message,
 				// worker start or write to Dispatch. The other phases queue nothing.

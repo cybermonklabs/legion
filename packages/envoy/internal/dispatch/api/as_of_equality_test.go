@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1341,7 +1342,7 @@ func withoutElement(value any, id string) (any, int) {
 }
 
 // eachPost calls post with each comment or message object of value, and event with each event of
-// a kind that carries a post's body (postBodyEventKinds) with its payload and the post it names,
+// a kind that carries a post's body (refs.EventPostKinds) with its payload and the post it names,
 // each with its concrete pointer. An event's payload is the event's copy of the post as it was
 // written: it is read as the event, never as a post.
 func eachPost(value any, path string, post func(path string, object map[string]any), event func(path string, payload map[string]any, id string)) {
@@ -1368,10 +1369,10 @@ func eachPost(value any, path string, post func(path string, object map[string]a
 }
 
 // eventPayload is object's payload and the post it names when object is an event of a kind that
-// carries a post's body (postBodyEventKinds), and nil otherwise.
+// carries a post's body (refs.EventPostKinds), and nil otherwise.
 func eventPayload(object map[string]any) (map[string]any, string) {
 	kind, _ := object["type"].(string)
-	if _, carries := postBodyEventKinds[kind]; !carries {
+	if _, carries := refs.EventPostKinds[kind]; !carries {
 		return nil, ""
 	}
 	payload, _ := object["payload"].(map[string]any)

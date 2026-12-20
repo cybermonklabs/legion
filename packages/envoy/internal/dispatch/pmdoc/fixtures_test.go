@@ -101,8 +101,9 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 	t.Parallel()
 	fixtures := loadFixtures(t)
 	wantNames := []string{
-		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-opening-with-a-list",
-		"ask-taking-several-answers", "ask",
+		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-in-list-nested-33-deep",
+		"ask-in-list-nested-8-deep", "ask-in-quotes-nested-16-deep", "ask-in-quotes-nested-60-deep",
+		"ask-opening-with-a-list", "ask-taking-several-answers", "ask",
 		"bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
 		"bare-addresses-the-tokenizer-reads-inside-an-address", "bare-person-address-holding-a-dot",
 		"bare-person-address-holding-a-hyphen", "bare-url-trailing-punctuation",
@@ -173,7 +174,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"links", "list-item-code-blank-lines",
 		"list-item-headings-with-hard-breaks", "list-item-opening-with-a-code-block-after-words",
 		"list-item-opening-with-a-quote-after-words", "list-item-with-lazy-lines-and-brackets",
-		"list-items-chained-50-deep", "list-nested-33-deep", "list-nested-49-deep-with-blank-lines",
+		"list-items-chained-50-deep", "list-nested-33-deep-with-headings", "list-nested-33-deep",
+		"list-nested-49-deep-with-blank-lines",
 		"list-spacing-in-containers", "lists-after-code-after-a-list", "lists-after-code-after-a-quote",
 		"lists-opening-in-a-container-after-code", "lists-spaced-by-indented-code-whitespace-lines", "lists", "long",
 		"markdown-surfaces-fixture", "marks-on-addresses-before-inline-html", "marks-on-footnote-references",
@@ -198,7 +200,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"quoted-star-item-definition-unspaced-callout-unclosed-fence-then-blank-lines",
 		"quoted-star-item-unspaced-definition-callout-unclosed-fence-then-blank-lines",
 		"quoted-typed-block-ending-with-no-line-feed", "quoted-typed-block-inner-list-ends",
-		"quoted-typed-block-list-ends", "quoted-unclosed-fence-at-the-document-end", "quotes-nested-100-deep",
+		"quoted-typed-block-list-ends", "quoted-unclosed-fence-at-the-document-end",
+		"quotes-nested-100-deep-with-headings", "quotes-nested-100-deep",
 		"reply-quoting-a-block", "requirements-tasks-and-checks", "setext-underlines-after-delimiter-like-lines",
 		"softbreak", "strikethrough-run-lengths", "sublists-under-words-opening-with-a-block",
 		"tab-indented-list-markers", "table-cell-pipes", "table-header-only",

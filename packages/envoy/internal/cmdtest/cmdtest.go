@@ -395,7 +395,10 @@ type Process struct {
 }
 
 // Start starts cmd, which failures call name, with its standard output and error captured in
-// Output, and kills it when the test ends if it is still running. It closes every file in
+// Output, and kills it when the test ends if it is still running. A process that leads a process
+// group of its own (procgroup.Leads) ends with what is left in its group, such as a child a killed
+// parent left writing into the test's directories, when it exits and at the test's end, and it ends
+// with the test process however that ends (procgroup.EndWithParent). It closes every file in
 // cmd.ExtraFiles once cmd.Start returns, whether the process started or not (CloseExtraFiles).
 func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 	t.Helper()
@@ -410,19 +413,55 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
-	err := cmd.Start()
-	CloseExtraFiles(cmd)
-	if err != nil {
-		t.Fatalf("start %s: %v", name, err)
+	// A process that leads a group of its own (procgroup.Leads) ends with that group, whose id is
+	// its pid, which names nothing else until the process is reaped. So the group is killed only
+	// under mu while the leader is not released, and the waiter releases it under mu before its
+	// wait reaps it: on Linux it first holds the exited leader unreaped (procgroup.HoldExit) and
+	// kills the group then, which ends what the leader left in it. Where a wait cannot hold the
+	// leader, the waiter releases it at once. The leader's parent-death signal follows the thread
+	// that started it, so the waiter starts it and keeps that thread until it has reaped it.
+	leads := procgroup.Leads(cmd)
+	if leads {
+		procgroup.EndWithParent(cmd)
 	}
+	var mu sync.Mutex
+	released := !leads
+	started := make(chan error, 1)
 	go func() {
+		if leads {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+		}
+		err := cmd.Start()
+		CloseExtraFiles(cmd)
+		started <- err
+		if err != nil {
+			return
+		}
+		if leads {
+			held := procgroup.HoldExit(cmd.Process.Pid)
+			mu.Lock()
+			released = true
+			if held {
+				procgroup.Kill(cmd.Process.Pid)
+			}
+			mu.Unlock()
+		}
 		_ = cmd.Wait()
 		if afterExit != nil {
 			afterExit()
 		}
 		close(exited)
 	}()
+	if err := <-started; err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
 	t.Cleanup(func() {
+		mu.Lock()
+		if !released {
+			procgroup.Kill(cmd.Process.Pid)
+		}
+		mu.Unlock()
 		_ = cmd.Process.Kill()
 		<-exited
 	})

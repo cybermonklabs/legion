@@ -13,6 +13,7 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
         # The Go corpora its tests hold the client to, read by relative path.
+        "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
         "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
@@ -66,13 +67,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

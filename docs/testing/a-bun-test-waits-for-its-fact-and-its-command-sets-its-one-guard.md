@@ -13,6 +13,8 @@
   For a race of a fact's outcomes, race them against `realTimeDeadline` (`@legion/test-fixtures/deadline`), which reads the row's deadline in real time.
   Neither path may take a duration of its own.
   A wait for a fact moves no fake time: keep an advance of the clock only where the test's scenario needs it.
+  `turnsUntil` also serves under real timers, through its `turn` option, where a wait must read its fact after each turn rather than poll it on an interval: `settleReads` (`packages/dispatch/web/src/features/issue-page/shared-controls-fixture.tsx`, through `onRealTurns`) turns the event loop one turn at a time.
+  A wait for a paint the page builds over zero-delay tasks steps those tasks instead (`stepPageTasks`, `packages/dispatch/web/src/__tests__/page-tasks.ts`), so the wait takes the paint's own time and not one timer turn of the machine for each task.
 
 - On either clock path, for a fact a promise carries, observe its fulfilment and its rejection immediately, and track completion separately from its value.
   A falsy value or a rejection must not leave the wait pending.
@@ -38,6 +40,7 @@
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
   each moves to its command's guard as it is carried to the shared wait, unless the migration must preserve its existing guard.
   A preserved guard is declared with `useRowGuard` and kept unchanged in the native row or hook timeout.
+  A hook with a native timeout of its own whose work waits through the shared wait, such as an `afterEach` whose stops wait for a server's processes to end, calls `useRowGuard` with that timeout as its first statement: the preload's mark at the end of the row's body forgets the row's guard, so without it the hook's waits end by the command's guard, after Bun's kill of the hook, and name nothing (`packages/claude-envoy/tests/codex-shared.test.ts`).
 
 - The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a whole non-parallel run.
   It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout` from a preload holds only for the first file of a non-parallel (shared-process) `bun test`:

@@ -184,7 +184,7 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	if cfg.LeakCheck, err = liveLeakCheckSetting(); err != nil {
 		return nil, sandbox.Options{}, err
 	}
-	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), log)
+	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
 		return nil, sandbox.Options{}, fmt.Errorf("sandboxOptions: %w", err)
 	}
@@ -309,7 +309,7 @@ func liveProvidersSecret(cfg config.Config, log *slog.Logger) (*corev1.Secret, e
 	if err != nil {
 		return nil, err
 	}
-	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), log)
+	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}

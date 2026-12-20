@@ -42,9 +42,10 @@
 -- to that: a document already marked - by a write since the column arrived, or by a run of this
 -- statement - keeps the moment it carries, so running this twice marks no row a second time, and
 -- a marker is read as a time, so re-stamping it would be a rewrite. The rows it does mark carry
--- null and are work owed rather than a rewrite, so its census answers 0. Its own lock waits are
+-- null and are new work owed rather than a rewrite. Its own lock waits are
 -- bounded as every migration's are (pgmigrate.LockTimeout): a writer holding a row it wants for
--- five seconds fails that attempt, which the runner then makes again.
+-- longer than that fails that attempt, which the runner then makes again.
+-- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:9062e77a827597bfd645104bd9d3794823936c75360786cf31adc6344d7b280d
 --
 -- This file was edited after it had been applied, which a runner never re-reads (it records a
 -- migration by its version, store.Migrate), so an edit reaches only databases that have not

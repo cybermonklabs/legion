@@ -502,6 +502,61 @@ test("the rig keeps a world's own routes and records unmatched calls as unrouted
   expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
 });
 
+// Catches: the read of the run token's own login that pi-legion's capability report makes at each
+// session's start (capability-report.ts, `gh api graphql -f query={viewer{login}}`) answered as the
+// rig's gap (exit 97, no-route.log) in a world that names no route for it, so every owner-cases run
+// records it under `noRoute` and its report's GitHub row fails; a query that reads more than the
+// login answered as that read; and a world's own route for the read passed over.
+test("the stand-in answers the run token's own login read with the world's login, and logs no route", () => {
+  const read = ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
+  const answered = (run: string, args: readonly string[]) => {
+    const { code, stdout, stderr, call } = ask(run, ...args);
+    return {
+      code,
+      stdout,
+      stderr,
+      noRoute: call.no_route === true,
+      log: existsSync(path.join(run, "no-route.log")),
+    };
+  };
+  // The rig world's login, the review App's (rig-world.json), where the world names none.
+  expect(answered(runWith([]), read)).toEqual({
+    code: 0,
+    stdout: "legion-reviewer[bot]\n",
+    stderr: "",
+    noRoute: false,
+    log: false,
+  });
+  // The world's own login, by each spelling of the read, filtered or whole.
+  for (const query of ["{viewer{login}}", "query { viewer { login } }"]) {
+    expect(
+      answered(runWith([], { login: "legion-review[bot]" }), [
+        "api",
+        "graphql",
+        "-f",
+        `query=${query}`,
+      ])
+    ).toEqual({
+      code: 0,
+      stdout: '{"data":{"viewer":{"login":"legion-review[bot]"}}}\n',
+      stderr: "",
+      noRoute: false,
+      log: false,
+    });
+  }
+  // A world's own route for the read answers it.
+  expect(
+    answered(
+      runWith([{ match: "viewer", stdout: { data: { viewer: { login: "other[bot]" } } } }]),
+      read
+    )
+  ).toMatchObject({ code: 0, stdout: "other[bot]\n", noRoute: false, log: false });
+  // A query that reads more than the login is no such read.
+  expect(
+    answered(runWith([]), ["api", "graphql", "-f", "query={viewer{login name}}"])
+  ).toMatchObject({ code: 97, noRoute: true, log: true });
+});
+
 // Catches: a route that names a method and answers a call of another method as the read it
 // serves, so a write (`-X PATCH`, `--method=POST`, `-XPUT`, or a field or an `--input` body, which
 // gh sends as a POST) reads as GitHub having answered it; a GET route that answers a GET whose

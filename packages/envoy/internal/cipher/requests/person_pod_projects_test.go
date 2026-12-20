@@ -22,7 +22,7 @@ import (
 func personPodNaming(t *testing.T, podUID string, projects ...string) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	m.PodOperators = map[string]string{samisPod.account: samisPod.person}
+	m.Persons.PodOperators = map[string]string{samisPod.account: samisPod.person}
 	pod, key := samisPod.enroll(t, m.Store, podUID)
 	nameProjects(t, m, pod, projects...)
 	return m, pod, key
@@ -65,7 +65,7 @@ func TestAnUnmappedPersonsPodNamesNoListOfItsOwn(t *testing.T) {
 	t.Parallel()
 	m, pod, key := personPodNaming(t, "pod-sami-unmapped", privProject)
 	_, grantID := grantOf(t, m, pod, key, "read it", "PRIV_KEY")
-	delete(m.PodOperators, samisPod.account)
+	delete(m.Persons.PodOperators, samisPod.account)
 	if release, err := m.Values(t.Context(), grantID, pod, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || release.Values != nil {
 		t.Fatalf("Values of grant %s once the setting drops %s = %v, %v; want ErrGrantNotLive", grantID, samisPod.account, release.Values, err)
 	}

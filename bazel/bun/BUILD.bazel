@@ -4,6 +4,7 @@ exports_files(
     [
         "build.sh",
         "finalize-cyclic-bins.mjs",
+        "install-key.ts",
         "output.sh",
         "runner.sh",
     ],
@@ -68,6 +69,17 @@ bun_test(
     name = "runner_test",
     srcs = ["runner.test.ts"],
     data = ["runner.sh"],
+    install = False,
+    script = None,
+)
+
+# The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a
+# manifest edit the install does not read leaves it as it was, each input the install reads changes
+# it, and a read of an undeclared file fails.
+bun_test(
+    name = "install_key_test",
+    srcs = ["install-key.test.ts"],
+    data = ["install-key.ts"],
     install = False,
     script = None,
 )

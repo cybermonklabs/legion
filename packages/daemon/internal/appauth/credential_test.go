@@ -1368,9 +1368,10 @@ func TestGitHubsTroubleThatReadsAsARefusalFailsTheBundleAndLeavesNothingOut(t *t
 
 // GitHubDirs answers from the record the last bundle of each App wrote, never from GitHub: the
 // drift check reads it on every evaluation of every pod, so a call of its own would be one per
-// pod per sweep. A pod's projection is its roles' bundles intersected, so an owner one of its
-// Apps is not installed on is in no answer for it, and an App no bundle has been built for
-// leaves the answer unknown — no set at all, which leaves every pod where it is. The controller's
+// pod per sweep. The set every role of a pod is read against is the one all of its roles' Apps'
+// bundles hold, so an owner one of its Apps is not installed on is in no answer for it, and an
+// App no bundle has been built for leaves the answer unknown — no set at all, which leaves every
+// pod where it is. The controller's
 // pod, asked with no repository, is named the owners of the project's repositories.
 func TestGitHubDirsAnswersFromWhatTheLastBundleOfEachAppRead(t *testing.T) {
 	served := servesOneOf("sjawhar/legion", "acme/widgets")

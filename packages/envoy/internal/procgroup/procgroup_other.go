@@ -17,6 +17,9 @@ func Kill(pid int) {
 	}
 }
 
+// Leads is false: a platform that is not Unix has no process group for cmd to lead.
+func Leads(*exec.Cmd) bool { return false }
+
 // KillLeft does nothing: there is no group, and once the child has been waited for its pid may
 // name another process.
 func KillLeft(int) {}

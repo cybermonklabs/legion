@@ -2677,6 +2677,52 @@ func withMaxFixAttempts(state State) State {
 	return state
 }
 
+// roundsStandIn is the `rounds` a caller below noRoundCountContract is served on every worker's
+// phase view and every task's counts: zero. Nothing counts review rounds from that contract on,
+// and the plugin reads the key as optional and acts on none of it, so the stand-in gives that
+// contract's reader the key its record holds and reports nothing. One value stands for every view
+// of every body, so it is a constant and each view carries a flag rather than a number
+// (PhaseView.roundsShown, TaskCountsView.roundsShown).
+const roundsStandIn = 0
+
+// reviewRoundCapStandIn is the `review_round_cap` a caller below noRoundCountContract is served
+// in the settings block: three, the setting's default before that contract removed it from
+// legion.yaml. Such a reader types the key as a positive integer, and reads no value from it that
+// moves anything; it is a constant for the reason roundsStandIn is (Settings.reviewRoundCapShown).
+const reviewRoundCapStandIn = 3
+
+// withRounds is the issue whose workers' phase views and tasks' counts carry `rounds`, the key
+// noRoundCountContract took off this route, as the stand-in a reader below that contract is
+// served. The worker map and the task list are copied, so the state the source answered is left
+// as it was.
+func withRounds(issue Issue) Issue {
+	if len(issue.Workers) > 0 {
+		workers := make(map[claim.Role]PhaseView, len(issue.Workers))
+		for role, worker := range issue.Workers {
+			worker.roundsShown = true
+			workers[role] = worker
+		}
+		issue.Workers = workers
+	}
+	if len(issue.Tasks) > 0 {
+		tasks := slices.Clone(issue.Tasks)
+		for place := range tasks {
+			tasks[place].Counts.roundsShown = true
+		}
+		issue.Tasks = tasks
+	}
+	return issue
+}
+
+// withReviewRoundCap is state whose settings block carries `review_round_cap`, the key
+// noRoundCountContract took off the settings, as the stand-in a reader below that contract is
+// served beside `rounds`. The block is a value of the state's own, so the state the source
+// answered is left as it was.
+func withReviewRoundCap(state State) State {
+	state.Settings.reviewRoundCapShown = true
+	return state
+}
+
 // withoutStateMachineFields is the issue with no `pullRequest.mergeState`, no `pass` on any
 // worker's phase view, and no claim view carrying `lastTurnStart`, `lastTurnEnd`,
 // `lastDeathCause`, `lastStartFailure` or `lastReady`: every key stateMachineContract added to an

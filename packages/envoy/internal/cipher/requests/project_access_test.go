@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -162,6 +163,7 @@ func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest
 	}
 	m = &Machine{
 		Store:             st,
+		Persons:           &enroll.Service{},
 		Policy:            current,
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,

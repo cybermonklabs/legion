@@ -107,7 +107,6 @@ func (h *harness) wantAgentCopy(want, when string) {
 // of one task does, and goes at that turn's end. The copy is the task's branch, and the issue's
 // own branch named is the copy no branch names (Delivery.BranchOf).
 func TestAPhaseTaskOfAnotherWorkingCopyGoesWhileAClaimOfItsIssueWorks(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		branch string
@@ -171,7 +170,6 @@ func TestAPhaseTaskOfAnotherWorkingCopyGoesWhileAClaimOfItsIssueWorks(t *testing
 // claim whose copy its machine does not know, as one that has taken no phase task, holds every
 // copy.
 func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		branch  string
@@ -222,7 +220,6 @@ func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testi
 // agent acknowledged and then answered busy. A daemon start reads the copy off an acknowledged
 // task the claim holds, and the let-go of the claim's process forgets it.
 func TestTheWorkingCopyAClaimsAgentWorksInIsThatOfThePhaseTaskItLastTook(t *testing.T) {
-	t.Parallel()
 	h := adoptingHarness(t)
 	h.wantAgentCopy("", "before any phase task")
 
@@ -262,7 +259,6 @@ func TestTheWorkingCopyAClaimsAgentWorksInIsThatOfThePhaseTaskItLastTook(t *test
 // confirmed it before the send answered. Retiring the last taken task also leaves no durable
 // copy fact: an idle rebuilt claim holds nothing, but its jobs must hold every possible copy.
 func TestAnUnknownWorkingCopyAfterARebuildBroadensOnlyExistingWorkHolds(t *testing.T) {
-	t.Parallel()
 	t.Run("a lost cross-copy prompt", func(t *testing.T) {
 		h := adoptingHarness(t)
 		h.must(RequestDeliver{Claim: testToken, Task: "task a", Phase: phase.Implementing})
@@ -313,7 +309,6 @@ func TestAnUnknownWorkingCopyAfterARebuildBroadensOnlyExistingWorkHolds(t *testi
 
 // A worker's own active turn still holds adoption even when its new task names another copy.
 func TestAReceivingAgentsTurnHoldsAPhaseTaskOfAnotherCopy(t *testing.T) {
-	t.Parallel()
 	h := adoptingHarness(t)
 	h.must(RequestDeliver{Claim: testToken, Task: "task a", Phase: phase.Implementing})
 	h.must(StreamTurnStart{Claim: testToken})
@@ -344,7 +339,6 @@ func (c adoptionStateConn) GetState(ctx context.Context) (runtime.ConnState, err
 // The final in-memory check closes the slow get_state window as well as the report-scan
 // window: a turn that starts during that request must hold the same copy, not a different one.
 func TestAPhaseTaskRechecksItsWorkingCopyAfterAskingItsAgent(t *testing.T) {
-	t.Parallel()
 	for _, branch := range []string{"", taskBCopy} {
 		t.Run("branch="+branch, func(t *testing.T) {
 			r := newCopyRig(t)

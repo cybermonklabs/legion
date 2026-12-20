@@ -24,6 +24,7 @@ go_test(
         "bare_test.go",
         "chips_test.go",
         "keep_test.go",
+        "links_test.go",
         "render_test.go",
     ],
     data = [

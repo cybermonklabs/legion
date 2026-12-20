@@ -73,10 +73,12 @@ func startPprof(ctx context.Context, addr string) (net.Addr, error) {
 		return nil, fmt.Errorf("DISPATCH_PPROF_PORT: listen on %s: %w", addr, err)
 	}
 	server := &http.Server{Handler: pprofHandler(), ReadHeaderTimeout: 10 * time.Second}
+	// Per-process worker.
 	go func() {
 		<-ctx.Done()
 		_ = server.Close()
 	}()
+	// Per-process worker.
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			slog.Error("dispatch: pprof listener stopped", "addr", addr, "error", err)

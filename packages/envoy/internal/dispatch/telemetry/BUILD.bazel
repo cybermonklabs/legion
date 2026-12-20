@@ -1,0 +1,131 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
+
+go_library(
+    name = "telemetry",
+    srcs = [
+        "client.go",
+        "migrate.go",
+        "reader.go",
+        "run.go",
+    ],
+    # The schema by the package's own //go:embed pattern (schema/*.up.sql), so a new migration
+    # needs no line here, and the reader's configuration. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/pgmigrate",
+    ],
+)
+
+# The cases that run the event store, a ClickHouse and a NATS server in containers of their own
+# (telemetrytest): telemetry_containers_test. Every test of the package that starts the store
+# (migratedStore, telemetrytest.Start) is one, so telemetry_test, which loads no image, runs none.
+# keep
+CONTAINERS = [
+    "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
+    "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+    "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
+    "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
+    "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
+    "TestGithubUseViewsCountACopiedMessageOnce",
+    "TestGithubUseViewsGiveTheHandCount",
+    "TestGithubUseViewsKeepPrivateStopsOutOfIncomplete",
+    "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
+    "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
+    "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
+    "TestGithubUseViewsTimeoutBoundary",
+    "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
+    "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
+    "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
+    "TestOneRecord",
+    "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
+    "TestTheMigrationsApplyBeforeTheCIStreamExists",
+    "TestTheReaderRolesReadTheStoreUnderTheirLimits",
+    "TestTheReferencePageListsEveryColumn",
+    "TestTheRunnerRecordsWhenItAppliedEachVersion",
+    "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
+    "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
+    "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+]
+
+go_test(
+    name = "telemetry_test",
+    srcs = [
+        "export_test.go",
+        "github_rate_example_test.go",
+        "github_rate_test.go",
+        "github_use_test.go",
+        "store_schema_test.go",
+        "store_test.go",
+        "telemetry_test.go",
+    ],
+    # The container cases are telemetry_containers_test's.
+    args = [
+        "-test.skip",
+        anchored(CONTAINERS),
+    ],  # keep
+    # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
+    data = ["REFERENCE.md"],  # keep
+    embed = [":telemetry"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# The cases' recorded events, for the tests of the routes that publish them (cmd/dispatch's boot
+# test and cmd/listener's route test).
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**"]),
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# The container cases: each starts the ClickHouse copy, the NATS hub's copy and the Redpanda
+# Connect copy (the reader) of .github/ci-images.yaml, loaded from the oci_load its images name
+# under the tags bazel/images/tags.bzl gives them, through telemetrytest's image helper
+# (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names). Its timeout is long
+# (900 s): on the test-arm64 leg of CI run 50456071127 (job 155685838104) the twelve store tests
+# took 4 min 50 s one after another, 18 to 36 s each, and TestOneRecord, which takes about 2 min
+# more, was killed 4 s in by the moderate size's 300 s.
+# keep
+go_test_part(
+    name = "telemetry_containers_test",
+    timeout = "long",
+    of = "telemetry_test",
+    args = [
+        "-test.run",
+        anchored(CONTAINERS),
+    ],
+    data = [
+        "REFERENCE.md",
+        "//packages/envoy/internal/eventstoreimage",
+    ],
+    env = {
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_redpanda_connect",
+    ],
+    tags = ["requires-docker"],
+)

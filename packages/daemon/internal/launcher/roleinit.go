@@ -65,7 +65,7 @@ type RoleCover struct {
 // roleCoverFlags is the one table that carries a cover on a command line: the flag each directory
 // is named by, what an error calls it, the help the flag prints, the default the worker image
 // lays out, and where the directory sits in the value. `legion launcher role-init`,
-// `volume-trim-delete`, `workspace-read` and `pack-refs` register their cover from it
+// `volume-trim-delete`, `workspace-read`, `pack-refs` and `watchman` register their cover from it
 // (RoleCoverFlags) and the command line of each is written from it (RoleCover.flags), so a
 // directory one is told and another is not is a directory none of them can be given.
 var roleCoverFlags = []struct {
@@ -322,12 +322,13 @@ type RoleInitConfig struct {
 }
 
 // MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init`, `legion launcher
-// volume-trim-delete`, `legion launcher workspace-read` and `legion launcher pack-refs` are each
-// told a microVM pod by: the pod builder renders it on a microVM pod's launcher (runtime/sandbox's
-// microVMLauncher), the launcher writes it on each of its subcommands' command lines from
-// Config.MicroVM (roleInitLaunch, trimDeleteLaunch, workspaceReadLaunch, packLaunch), and all five
-// commands register it under this name with MicroVMFlagUsage, the subcommands beside their cover
-// (RoleCoverFlags). It is a bool, which CoverFlagSet, a table of directories, does not register.
+// volume-trim-delete`, `legion launcher workspace-read`, `legion launcher pack-refs` and `legion
+// launcher watchman` are each told a microVM pod by: the pod builder renders it on a microVM pod's
+// launcher (runtime/sandbox's microVMLauncher), the launcher writes it on each of its subcommands'
+// command lines from Config.MicroVM (roleInitLaunch, trimDeleteLaunch, workspaceReadLaunch,
+// packLaunch, watchmanLaunch), and all six commands register it under this name with
+// MicroVMFlagUsage, the subcommands beside their cover (RoleCoverFlags). It is a bool, which
+// CoverFlagSet, a table of directories, does not register.
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
@@ -376,11 +377,12 @@ func requireLauncherNamespace(command string) error {
 }
 
 // requireLaunched refuses, naming command, a process run anywhere but where the launcher starts
-// it: role-init, the cache trimmer's deleter, the launcher's workspace read and the init of the git
-// lock sweep's pack each make this check before they mount anything, so none run by hand mounts
-// anything or starts anything. Told it runs in a microVM pod (microVM, MicroVMFlag), where it is
-// no init, it refuses unless it runs in the one-uid user namespace the launcher's clone makes
-// (requireLauncherNamespace); otherwise unless it is the init of a PID namespace of its own.
+// it: role-init, the cache trimmer's deleter, the launcher's workspace read, the init of the git
+// lock sweep's pack and the init of the pod's watchman each make this check before they mount
+// anything, so none run by hand mounts anything or starts anything. Told it runs in a microVM pod
+// (microVM, MicroVMFlag), where it is no init, it refuses unless it runs in the one-uid user
+// namespace the launcher's clone makes (requireLauncherNamespace); otherwise unless it is the init
+// of a PID namespace of its own.
 func requireLaunched(command string, microVM bool) error {
 	if microVM {
 		return requireLauncherNamespace(command)

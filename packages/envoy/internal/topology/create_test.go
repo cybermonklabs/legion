@@ -100,6 +100,51 @@ func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) 
 	}
 }
 
+// A consumer's limit of deliveries not yet acknowledged is compared with its row: one declared at
+// 10,000 that CreateOnly made reads as no difference, and one the hub holds at nats-server's
+// default of 1,000 against a declared 10,000 is a max_ack_pending difference.
+func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testing.T) {
+	t.Parallel()
+	row := createOnlyRow()
+	row.Consumers[0].Config.MaxAckPending = 10_000
+	t.Run("made as declared", func(t *testing.T) {
+		t.Parallel()
+		_, url := testnats.Start(t)
+		conn := testnats.Connect(t, url)
+		t.Cleanup(conn.Close)
+		if _, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row); err != nil || len(differences) != 0 {
+			t.Fatalf("CreateOnly found %v (%v), want nothing", differences, err)
+		}
+		if found, _, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil || len(found) != 0 {
+			t.Fatalf("Check finds %v (%v) on a consumer made at its declared 10,000, want nothing", found, err)
+		}
+	})
+	t.Run("held at the server's default", func(t *testing.T) {
+		t.Parallel()
+		_, url := testnats.Start(t)
+		conn := testnats.Connect(t, url)
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := row.Config()
+		if _, err := js.AddStream(&config, testnats.MaxWait(t)); err != nil {
+			t.Fatal(err)
+		}
+		held := row.Consumers[0].Config
+		held.MaxAckPending = 0
+		if _, err := js.AddConsumer(config.Name, &held, testnats.MaxWait(t)); err != nil {
+			t.Fatal(err)
+		}
+		found, _, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames)
+		want := reconcile.Difference{Stream: config.Name, Consumer: held.Durable, Field: "max_ack_pending", Declared: "10000", Deployed: "1000"}
+		if err != nil || len(found) != 1 || found[0] != want {
+			t.Fatalf("Check finds %v (%v), want exactly %v", found, err, want)
+		}
+	})
+}
+
 // laggingMember answers the first info request of each subject in missing with the "not found"
 // error of its kind, as a member that has not applied the store's create does, and passes every
 // other request to the hub.

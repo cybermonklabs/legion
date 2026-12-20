@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -128,18 +129,26 @@ func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 
 // bootEnviron gives o the environment a boot of a tmux daemon on cfg needs where the test set
 // none (tmuxBootEnviron), and answers it: every run of a tmux daemon passes its overrides through
-// here, whether a test calls run or prepare itself or boots through startDaemonLogging.
+// here, whether a test calls run or prepare itself or boots through startDaemonLogging. A daemon
+// on dispatch_token_broker whose environment names no broker of the test's own (AGENT_SECRETS_URL)
+// is given the machine identity it trades at the package's broker (sharedScratchBroker), which
+// every Dispatch of the package's tests reads its token back from.
 func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
+	}
+	// A nil environment is the test process's own, whose AGENT_SECRETS_URL, on a dev box, names
+	// the production broker.
+	if cfg.DispatchTokenBroker && (o.environ == nil || !slices.ContainsFunc(o.environ, func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_URL=") })) {
+		o.environ = sharedScratchBroker().withDaemonIdentity(o.environment())
 	}
 	return o
 }
 
 // testConfig is a daemon of its own: its project name is unique, so the boots and claims it
 // records are its own, its port is one nothing else holds, and its state directory is its alone.
-// Every limit and timeout is the shipped default, `review_round_cap` among them: a pane's `legion`
-// tool reads GET /legion/v1/state through the daemon API contract, which takes a positive cap alone.
+// Every limit and timeout is the shipped default: a pane's `legion` tool reads
+// GET /legion/v1/state through the daemon API contract.
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
 	stateDir := shortTempDir(t)
@@ -165,7 +174,6 @@ func testConfig(t *testing.T) config.Config {
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
-		ReviewRoundCap:                          config.DefaultReviewRoundCap,
 		DaemonURL:                               "http://127.0.0.1:" + strconv.Itoa(port),
 		WorkerStreamPort:                        0,
 		WorkerBootTimeout:                       120 * time.Second,
@@ -1036,7 +1044,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	t.Parallel()
 	const privateKey = "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
 	cfg := testConfig(t)
-	cfg.ReviewRoundCap = 5
+	cfg.AdmissionCap = 5
 	cfg.GitHubApps = config.GitHubApps{
 		Implement: config.GitHubApp{AppID: "1001", PrivateKey: privateKey, Installations: map[string]string{"sjawhar": "2001"}},
 		Review:    config.GitHubApp{AppID: "1002", PrivateKey: privateKey, Installations: map[string]string{"sjawhar": "2002"}},
@@ -1052,9 +1060,9 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
 	settings := state.Settings
-	if settings.ReviewRoundCap != 5 || settings.WorkerBootTimeoutSeconds != 120 || settings.Runtime.Name != "tmux" {
-		t.Errorf("settings review_round_cap %d, worker_boot_timeout_seconds %d, runtime.name %q; want the configured 5, 120, tmux",
-			settings.ReviewRoundCap, settings.WorkerBootTimeoutSeconds, settings.Runtime.Name)
+	if settings.AdmissionCap != 5 || settings.WorkerBootTimeoutSeconds != 120 || settings.Runtime.Name != "tmux" {
+		t.Errorf("settings admission_cap %d, worker_boot_timeout_seconds %d, runtime.name %q; want the configured 5, 120, tmux",
+			settings.AdmissionCap, settings.WorkerBootTimeoutSeconds, settings.Runtime.Name)
 	}
 	if settings.GitHubApps == nil || settings.GitHubApps.Implement.AppID != "1001" || settings.GitHubApps.Review.AppID != "1002" {
 		t.Errorf("settings.github_apps = %+v, want both configured Apps by id", settings.GitHubApps)
@@ -1112,7 +1120,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
@@ -2721,7 +2729,8 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 	}
 }
 
-// workflowDispatchToken is the bearer the daemon of workflowConfig presents to Dispatch.
+// workflowDispatchToken is the bearer the panes of workflowConfig's daemon present to Dispatch
+// (dispatch_token_file): the daemon's own calls present the token it trades at the package's broker.
 const workflowDispatchToken = "dispatch-test-token"
 
 // workflowConfig is a Stage 3 configuration over natsURL and a Dispatch that lists no issues
@@ -2733,13 +2742,15 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 
 // workflowConfigOn is workflowConfig over the Dispatch board that board starts for the
 // configuration's project, in place of workflowConfig's own: a test that passes its own board here
-// starts no second one.
+// starts no second one. The daemon is on dispatch_token_broker, as every daemon that writes
+// Dispatch is: it trades its machine identity at the package's broker (bootEnviron), and its panes
+// present workflowDispatchToken.
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
 	// tmuxBootEnviron keeps the real gh TestMain names once for every test (LEGION_GH_PATH):
 	// the first gh on a machine's PATH may be a script, which boot refuses (RefuseScriptGH).
-	cfg.DispatchURL = board(t, cfg.Project)
+	cfg.DispatchURL, cfg.DispatchTokenBroker = board(t, cfg.Project), true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch token: %v", err)
@@ -2870,6 +2881,11 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
+	// The boot's whoami and controller publication of a daemon on dispatch_token_broker, which every
+	// daemon that writes Dispatch is (servesBrokerDaemon).
+	if sharedScratchBroker().servesBrokerDaemon(w, r) {
+		return true
+	}
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}

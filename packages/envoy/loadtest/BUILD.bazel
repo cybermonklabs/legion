@@ -114,6 +114,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
@@ -158,7 +159,9 @@ go_test(
         "delivery_test.go",
         "editors_test.go",
         "events_test.go",
+        "fence_cases_test.go",
         "guard_test.go",
+        "key_cases_test.go",
         "live_test.go",
         "lockprobe_test.go",
         "locksampler_test.go",
@@ -233,6 +236,9 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
+        # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
     # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
@@ -257,6 +263,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/shellword",

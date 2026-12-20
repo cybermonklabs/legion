@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -202,23 +203,11 @@ const (
 	// session again after relayPauseFirst, or until a registration of the session heard after that
 	// frame went out ends the pause (relayRun.waitPause).
 	relayReceiptWait = 3 * time.Second
-	// relayPauseFirst and relayPauseMax bound the wait before a paused relay restarts at the ack
-	// floor and sends the session its unanswered messages again; it doubles from the first to the
-	// max while the session answers none of them, and a frame the session answers puts it back to
-	// the first (sessionRelays.relay).
-	//
-	// The first wait is a little under the receipt wait, so a session that was merely slow -- on the
-	// 2-CPU load-test box a receipt took 2.1 s at the 99th percentile, late but alive -- has its
-	// messages again about 5 s after the frame it missed, and a session that is truly gone costs one
-	// restart of its consumer every 5 s at first. The max is relayRetryMax, so a relay's longest
-	// idle wait is the same whatever stopped it, and it is three times under the 90 s heartbeat
-	// whose registration used to be the only resume: a session that comes back has its messages
-	// within 33 s of the probe that found it silent, against 85 s measured before (the waits run
-	// 2, 4, 8, 16, then 30 s, each after a 3 s receipt wait, so the fifth probe is 42 s in). A
-	// registration of the session does not wait for the backoff: one heard after the frame the
-	// relay paused on went out ends that pause at once, and one heard while a probe waits for its
-	// receipt ends the pause after that probe (relayRun.waitPause), so a session that registers once
-	// its relay subject is open has its messages within a receipt wait of that registration.
+	// relayPauseFirst and relayPauseMax bound the wait before a paused relay probes its oldest
+	// unanswered frame. The wait doubles while the session stays silent and resets after a reply.
+	// A probe neither pulls later messages nor restarts the consumer, and a registration heard
+	// after that frame went out sends it at once rather than after the wait. A reply to the probe
+	// restarts at the ack floor before later delivery.
 	relayPauseFirst = 2 * time.Second
 	relayPauseMax   = 30 * time.Second
 	// relayNakDelay is how long the server waits to deliver a message a session refused (nak)
@@ -284,8 +273,8 @@ const (
 	// relayCheck: the session's entry changed; start or stop its relay to match it.
 	relayCheck relayEvent = 0
 	// relayResume: the session registered, or at the edge claimed a role through this listener; a
-	// relay that ended starts again, and one that waits to retry, or paused on a frame sent before
-	// the registration, starts again at once (relayRun.wake).
+	// relay that ended starts again, one that waits to retry starts again at once, and one paused
+	// on a frame sent before the registration probes that frame at once (relayRun.wake).
 	relayResume relayEvent = 1 << iota
 	// relayRestart: the session registered with a new epoch; its relay restarts at the ack floor.
 	relayRestart
@@ -332,12 +321,64 @@ const (
 	// until a restart starts its next pull or the run returns (relayRun.lost), so a run that loses
 	// its session meanwhile still hands them over.
 	relayReconnected
-	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
-	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
-	// role claim, heard after the frame it paused on went out (relayRun.waitPause), whichever is
-	// first.
+	// relayPaused: the oldest unanswered frame reached its receipt wait, or a probe could not read
+	// whether its delivery still stands (probeUnknown, or its stored filter unread). The relay
+	// probes only that frame after the backoff, or at once at a later registration or role claim.
 	relayPaused
+	// relayRewind: a paused session answered, its remembered delivery is no longer valid, or the
+	// filter changed since the run last restarted. The normal restart must precede every further
+	// pull, including unseen prefetched messages.
+	relayRewind
 )
+
+// relayRewindCause is why a paused run leaves its probe for the full restart at the ack floor
+// (relayRewind). The one line the run writes for it names the cause (sessionRelays.logRewind),
+// so a reader counts those restarts by cause. It is an unsigned integer over named constants, as
+// this file names its other small sets (relayCancelReason).
+type relayRewindCause uint8
+
+const (
+	// relayRewindReply: the session answered the frame the run paused on.
+	relayRewindReply relayRewindCause = iota
+	// relayRewindMismatch: a read answered that the consumer, the stream or the stored message is
+	// gone or another than the one the probe's frame was pulled from (probeMismatch).
+	relayRewindMismatch
+	// relayRewindFilterChanged: the stored filter, or the consumer's, is no longer the filter the
+	// run last restarted on (relayRun.filter), found by a probe the backoff sent.
+	relayRewindFilterChanged
+	// relayRewindWakeFilterChanged: the same, found by a probe that a registration or role claim
+	// heard after the paused frame went out sent at once.
+	relayRewindWakeFilterChanged
+	// relayRewindEdgeWithheld: the edge withholds the probe's message from the session now.
+	relayRewindEdgeWithheld
+	// relayRewindRoleTakenOver: the probe's message is a role message another session, or none,
+	// holds the role of, which the relay copied or gave back rather than sent (takeOverFrame).
+	relayRewindRoleTakenOver
+	// relayRewindSendFailed: the probe's frame could not be published.
+	relayRewindSendFailed
+)
+
+// String is the word the rewind line carries for the cause.
+func (c relayRewindCause) String() string {
+	switch c {
+	case relayRewindReply:
+		return "reply"
+	case relayRewindMismatch:
+		return "definite_mismatch"
+	case relayRewindFilterChanged:
+		return "filter_changed"
+	case relayRewindWakeFilterChanged:
+		return "wake_filter_changed"
+	case relayRewindEdgeWithheld:
+		return "edge_withheld"
+	case relayRewindRoleTakenOver:
+		return "role_taken_over"
+	case relayRewindSendFailed:
+		return "send_failed"
+	default:
+		return "unknown"
+	}
+}
 
 // sessionRelays relays the session consumers this listener owns (sessionRelays.wanted): one relay
 // per session, which restarts the session's consumer at its ack floor whenever it starts, then pulls
@@ -354,10 +395,9 @@ const (
 // listener the session moved to is delivered them at once rather than after the consumer's ack
 // wait, and writes one line saying it has.
 //
-// The relay judges no frame by the listener's caches, with one exception: a frame that is a role
-// message is read against the role's claim, and one whose role another session holds, or none
-// does, is copied to the role's kept lane and acknowledged rather than delivered (takeOverFrame).
-// Every other frame it pulls is published whatever the caches hold.
+// Each paused probe rechecks the stored filter, stream, consumer, ownership and edge permissions.
+// A role message whose role another session holds, or none does, is copied to the role's kept
+// lane and acknowledged rather than delivered (takeOverFrame).
 //
 // One loop goroutine owns the set of relays (relays) and applies the events it is sent in order;
 // each relay runs on a goroutine of its own.
@@ -1044,9 +1084,24 @@ type relayRun struct {
 	// (sessionRelays.apply, relayRun.waitRetry, relayRun.waitPause).
 	resume chan uint64
 	// pausedOn is the mark (relayFrame.sentMark) of the frame the run last paused on: the oldest
-	// one the session had not answered when its receipt wait passed (relayNATS). Only the run's own
-	// goroutine reads or writes it.
+	// one the session had not answered when its receipt wait passed (relayNATS), moved to that
+	// frame's new mark each time a probe sends it again (probeNATS). Only the run's own goroutine
+	// reads or writes it.
 	pausedOn uint64
+	// probe retains only the oldest unanswered frame after a pause, under framesMu; the old
+	// pull and every other frame are dropped. replied wakes its pause after a valid reply.
+	probe   *relayFrame
+	replied chan struct{}
+	// The consumer identity was read before this pull started, or came from the binding's list.
+	// A missing or replaced consumer cannot be probed with the original delivery's acker.
+	consumerName    string
+	consumerCreated time.Time
+	// filter is the filter the run's last restart started its pull on, as it read the session's
+	// stored row under the session's lock (sessionRelays.restart). A probe that reads another
+	// takes the full restart: the messages between the ack floor and the probe's are then others,
+	// and one the new filter adds below the probe's would reach the session after it (probeNATS).
+	// Only the run's own goroutine reads or writes it.
+	filter []string
 	// answered is set whenever the session answers a frame of the run and cleared each time the run
 	// pauses, so the pause reads whether the session answered anything since the last one: the
 	// backoff starts again from the first wait and the pause is logged as a new episode.
@@ -1098,16 +1153,16 @@ type relayRun struct {
 	exiting bool
 }
 
-// wake has a run waiting to retry, or one paused on a frame sent before heard, restart at once: the
-// session registered, or at the edge claimed a role, at heard, that registration's or claim's mark
-// (sessionDelivery.mark). The run holds the highest mark of the wakes it has not taken yet
-// (relayRun.resume), and its pause takes a wake only for a registration heard after the frame it
-// paused on went out (waitPause), so a wake sent while the run relays ends the next pause only
-// when the frame that pause is about went out before it. A wake sent before a restart that starts
-// the run's pull is dropped (dropWake); one sent after that restart is kept, and ends the retry
-// wait of a failure after it at once when its registration came after that restart (waitRetry).
-// It reports false, sending nothing, once the run is returning: the caller then starts a run in
-// its place.
+// wake has a run waiting to retry restart at once, and one paused on a frame sent before heard
+// probe that frame at once (sessionRelays.relay): the session registered, or at the edge claimed
+// a role, at heard, that registration's or claim's mark (sessionDelivery.mark). The run holds the
+// highest mark of the wakes it has not taken yet (relayRun.resume), and its pause takes a wake
+// only for a registration heard after the frame it paused on went out (waitPause), so a wake sent
+// while the run relays ends the next pause only when the frame that pause is about went out
+// before it. A wake sent before a restart that starts the run's pull is dropped (dropWake); one
+// sent after that restart is kept, and ends the retry wait of a failure after it at once when its
+// registration came after that restart (waitRetry). It reports false, sending nothing, once the
+// run is returning: the caller then starts a run in its place.
 func (r *relayRun) wake(heard uint64) bool {
 	r.exitMu.Lock()
 	defer r.exitMu.Unlock()
@@ -1182,16 +1237,18 @@ func (r *relayRun) dropWake() {
 }
 
 // waitPause waits out a paused run's backoff, d, a wake whose mark is above from, the mark of the
-// frame the run paused on (relayRun.pausedOn), or the end of the run. It reports whether the run
-// goes on, and whether a wake ended the wait.
+// frame the run paused on (relayRun.pausedOn), a reply to its retained probe, or the end of the run.
+// It reports whether the run goes on, and whether a registration or claim ended the wait.
 //
 // A wake above from ends the pause at once, whether the loop sent it before the pause began, while
 // the probe that paused waited for its receipt, or during the pause: the registration, or at the
 // edge the role claim, came after that frame went out, which may have been before the session
-// opened the relay subject the registration holds. A wake at or below from is taken and dropped:
-// its registration came before the frame went out, so the frame went to the relay subject that
-// registration holds and the session left it unanswered. That registration has had its probe, and a
-// session that registers and never answers costs no restart of its consumer every receipt wait.
+// opened the relay subject the registration holds, so the relay sends that frame again at once
+// (sessionRelays.relay). A wake at or below from is taken and dropped: its registration came
+// before the frame went out, so the frame went to the relay subject that registration holds and
+// the session left it unanswered. That registration has had its probe, and a session that
+// registers and never answers is sent its oldest frame once per registration, not every receipt
+// wait.
 func (r *relayRun) waitPause(ctx context.Context, c clock.Clock, d time.Duration, from uint64) (goesOn, woken bool) {
 	timer := c.NewTimer(d)
 	defer timer.Stop()
@@ -1203,6 +1260,8 @@ func (r *relayRun) waitPause(ctx context.Context, c clock.Clock, d time.Duration
 			if heard > from {
 				return true, true
 			}
+		case <-r.replied:
+			return true, false
 		case <-timer.C():
 			return true, false
 		}
@@ -1281,7 +1340,17 @@ type relayFrame struct {
 	// when it publishes the frame; a nak means the session did not take it (a slow consumer, or the
 	// socket withholding it on a replica with no fresh answer), so onReply re-marks the session by
 	// this, and the mark is not lost to a frame that never reached the client.
-	gapMark string
+	gapMark        string
+	reply, subject string
+	storedAt       time.Time
+	gap            bool
+	gapReason      string
+	// probed marks a frame retained across a pause (rememberProbe), under framesMu:
+	// onReply never calls its acker directly; settleProbeBeforeRewind fences Ack and honors
+	// nakUntil before the full rewind.
+	probed     bool
+	probeReply string
+	nakUntil   time.Time
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -1371,9 +1440,9 @@ func (m *sessionRelays) setOwned(owned bool) {
 
 // registered implements sessionRelay: the session registered, or at the edge claimed a role through
 // this listener, at heard, that registration's or claim's mark (sessionDelivery.mark). A relay that
-// ended starts again; one that waits to retry, or paused on a frame sent before heard, starts again
-// at once (relayRun.wake); and a new epoch restarts it at the ack floor, unless it restarted after
-// heard (relayRun.restartedBefore).
+// ended starts again; one that waits to retry starts again at once, and one paused on a frame sent
+// before heard probes that frame at once (relayRun.wake); and a new epoch restarts it at the ack
+// floor, unless it restarted after heard (relayRun.restartedBefore).
 func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard uint64) {
 	event := relayResume
 	if epochChanged {
@@ -1513,9 +1582,9 @@ func (m *sessionRelays) loop() {
 // here and the run ended or is returning on its own (relayRun.wake), restarted at the ack floor on
 // a new epoch registered after the run's last restart (relayRun.restartedBefore), and otherwise
 // woken with the mark of that registration or claim (relayNotice.woke), which restarts at once a
-// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause). A run
-// that ended or is returning is started again only for a registration or claim its last restart
-// did not read (relayRun.owes).
+// run waiting out a retry, and has a run paused on a frame sent before that mark probe that frame
+// at once (relayRun.waitPause). A run that ended or is returning is started again only for a
+// registration or claim its last restart did not read (relayRun.owes).
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
@@ -1627,7 +1696,7 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, startID: m.runStarts}
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
@@ -1648,7 +1717,9 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // floor after a failed call or pull, with a wait that doubles from relayRetryFirst to relayRetryMax.
 // A registration or an edge role claim through this listener can cut that wait short.
 // After a pause, the wait doubles from pauseFirst to pauseMax. Only a registration or claim heard
-// after the frame it paused on went out can cut that wait short (relayRun.waitPause).
+// after the frame it paused on went out can cut that wait short (relayRun.waitPause), and the
+// relay then probes that frame at once, as the backoff would have: it keeps the consumer unless
+// the probe finds the filter changed since the run's last restart (probeNATS).
 //
 // A run whose pull went on hearing the server, a message or a status such as a heartbeat
 // (bus.SessionPull.HeardServer), until at least relayRetryMax after its restart took the session's
@@ -1693,7 +1764,8 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 //
 // The pause is logged once an episode: the line is written for the first pause since the session
 // last answered a frame, not for each probe that found it silent again. A pause a registration
-// cut short is logged once an episode too, with the backoff it cut short.
+// cut short is logged once an episode too, with the backoff it cut short. Each time a paused run
+// leaves its probe for the full restart it writes one line naming why (logRewind).
 func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 	// sessionLost is set, with the reason, once the run's own lookup finds its session no longer
 	// this listener's (wanted, below). The deferred settle runs after the hand-over deferred below
@@ -1702,6 +1774,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 	defer func() { m.settleRefusals(ctx, run, sessionLost, sessionLostFor) }()
 	defer func() {
 		if run.lost == nil {
+			m.forget(run)
 			return
 		}
 		if ctx.Err() != nil {
@@ -1717,9 +1790,19 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 	// connection as the first: the main and session-consumer connections reconnect apart, so moving
 	// from one outage to the other starts no failure backoff.
 	afterLoss, lastLossOnMain := false, false
+	probeNext, probeWoken := false, false
 	for {
 		run.heardAt = time.Time{}
-		outcome := m.relayNATS(ctx, run)
+		var outcome relayOutcome
+		if probeNext {
+			outcome = m.probeNATS(ctx, run, probeWoken)
+		} else {
+			if !m.settleProbeBeforeRewind(ctx, run) {
+				return
+			}
+			outcome = m.relayNATS(ctx, run)
+		}
+		probeNext, probeWoken = false, false
 		if !run.heardAt.IsZero() && run.heardAt.Sub(run.lockedAt) >= relayRetryMax {
 			retry = relayRetryFirst
 		}
@@ -1780,6 +1863,14 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 					slog.String("backoff", pause.String()))
 			}
 			pause = min(pause*2, m.pauseMax)
+			// A registration heard after the paused frame went out earns the probe at once, not
+			// a restart: the restart would send the session the frames after the probe's again
+			// before it answered any, and create the consumer again at its ack floor.
+			if probeNext = !m.probeAnswered(run); probeNext {
+				probeWoken = woken
+			} else {
+				m.logRewind(run.sessionID, relayRewindReply)
+			}
 		case relayRetry:
 			if !run.waitRetry(ctx, m.clk(), retry) {
 				return
@@ -1882,6 +1973,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 		unlock()
 		if err == nil && kept {
+			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 			var pull *bus.SessionPull
 			if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
 				// Once the pull has started, an earlier registration is already reflected: it
@@ -1945,6 +2037,14 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
 	run.lockedAt, run.sentFrame = m.clk().Now(), false
+	// A create of the session's consumer in flight (consumerCreate) is the one create the session
+	// gets: this restart would find no consumer, or create one beside it at a start a restart left
+	// pending. The relay pauses, and the create's landing starts it (sessionDelivery.land).
+	if m.delivery.inFlight(sessionID) != nil {
+		unlock()
+		m.logger.Info("session relay paused: the session's consumer create is in flight; its landing starts the relay", slog.String("session_id", sessionID))
+		return bus.SessionConsumerStart{}, nil, relayEnded
+	}
 	at := m.delivery.mark()
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
@@ -1986,6 +2086,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
 	if err == nil {
+		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 		var pull *bus.SessionPull
 		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
 			// Once the pull has started, an earlier registration is already reflected, as after
@@ -2162,15 +2263,317 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 	}
 }
 
-// relayNATS restarts a NATS session's consumer at its ack floor and publishes each message it pulls
-// as a frame on the session's relay subject, in stream order, with up to the consumer's
-// MaxAckPending in flight. It pauses, sending nothing more, once the oldest frame the session has
-// not answered has waited the receipt wait (receiptWait), and records that frame's mark as the one
-// the run paused on (relayRun.pausedOn): the frames in flight are left to their ack wait, and the
-// relay starts again at the ack floor after its pause backoff, or at a registration of the session
-// heard after that frame went out, whichever comes first (sessionRelays.relay, relayRun.waitPause),
-// so the messages it was sending reach a session that was only slow without waiting for a
-// registration.
+// rememberProbe orders the pause transition with replies. A reply that already answered the
+// selected frame leaves the normal loop running; one after the transition wakes the pause.
+func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if len(run.unanswered) == 0 {
+		return false
+	}
+	frame := run.unanswered[0]
+	if frame.answered || frame.sentMark != sent {
+		return false
+	}
+	for token, held := range run.outstanding {
+		if held != frame {
+			delete(m.frames, token)
+			delete(run.outstanding, token)
+		}
+	}
+	run.unanswered = nil
+	frame.probed = true
+	run.probe, run.pausedOn = frame, frame.sentMark
+	return true
+}
+
+func (m *sessionRelays) probeAnswered(run *relayRun) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	return run.probe == nil || run.probe.answered
+}
+
+// retireProbe atomically retires the retained probe token and detaches run.probe under framesMu.
+// Any reply arriving after this commit point is ignored as stale.
+func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Time) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	frame := run.probe
+	if frame == nil {
+		return nil, "", time.Time{}
+	}
+	for token := range run.outstanding {
+		delete(m.frames, token)
+	}
+	run.outstanding = nil
+	run.unanswered = nil
+	run.probe = nil
+	select {
+	case <-run.replied:
+	default:
+	}
+	return frame, frame.probeReply, frame.nakUntil
+}
+
+// probeIncarnation is what a probe's reads say of the delivery its frame was pulled from
+// (probeIncarnationMatches).
+type probeIncarnation uint8
+
+const (
+	// probeMatches: the consumer, the stream and the stored message at the frame's sequence are
+	// the ones the frame was pulled from, so the frame's acker still answers that delivery.
+	probeMatches probeIncarnation = iota
+	// probeMismatch: a read answered that one of them is gone or another: the consumer is not
+	// found or has another name or creation time, the stream carries another identity or none,
+	// or the message is not found or is another. Only a full restart delivers from there.
+	probeMismatch
+	// probeUnknown: a read failed without such an answer, as one the hub did not answer within
+	// the call budget or one lost with its connection does. Nothing is known to have changed.
+	probeUnknown
+)
+
+// probeIncarnationMatches reads whether the consumer incarnation, the stream identity and the
+// exact stored message at frame's sequence still match what was originally pulled, and returns
+// the consumer and the message it read when they do. A read that failed without answering is
+// logged. Caller holds the session lock.
+func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation) {
+	if run.consumerCreated.IsZero() {
+		return nil, nil, probeMismatch
+	}
+	unread := func(read string, err error) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation) {
+		m.logger.Warn("session relay could not read whether the delivery of the frame it paused on still stands",
+			slog.String("session_id", run.sessionID), slog.String("read", read), slog.String("error", err.Error()))
+		return nil, nil, probeUnknown
+	}
+	info, err := m.delivery.consumers.Info(ctx, run.sessionID)
+	switch {
+	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
+		return nil, nil, probeMismatch
+	case err != nil:
+		return unread("consumer", err)
+	case info.Name != run.consumerName || !info.Created.Equal(run.consumerCreated):
+		return nil, nil, probeMismatch
+	}
+	streamID, err := m.cfg.client.StreamID(ctx)
+	switch {
+	case errors.Is(err, bus.ErrNoStreamID):
+		return nil, nil, probeMismatch
+	case err != nil:
+		return unread("stream", err)
+	case streamID != frame.streamID:
+		return nil, nil, probeMismatch
+	}
+	stored, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
+		return m.cfg.client.JS().GetMsg(bus.Stream, frame.streamSeq, nats.Context(ctx))
+	})
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		return nil, nil, probeMismatch
+	case err != nil:
+		return unread("message", err)
+	case stored.Sequence != frame.streamSeq || stored.Subject != frame.subject || !stored.Time.Equal(frame.storedAt):
+		return nil, nil, probeMismatch
+	}
+	return info, stored, probeMatches
+}
+
+// logRewind writes the one line of a paused run of sessionID that leaves its probe for the full
+// restart at the ack floor (relayRewind), naming why (relayRewindCause).
+func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
+	m.logger.Info("session relay ends its pause probe and restarts at the ack floor",
+		slog.String("session_id", sessionID),
+		slog.String("cause", cause.String()))
+}
+
+// settleProbeBeforeRewind commits a transition out of pause/probe into full rewind: it retires
+// the probe token, honors any recorded NAK backpressure delay on the relay clock, and sends Ack
+// for a recorded done reply only when the consumer, stream and stored message incarnation still match.
+func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayRun) bool {
+	frame, reply, nakUntil := m.retireProbe(run)
+	if frame == nil {
+		return true
+	}
+	if !nakUntil.IsZero() {
+		if remaining := nakUntil.Sub(m.clk().Now()); remaining > 0 {
+			timer := m.clk().NewTimer(remaining)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return false
+			case <-timer.C():
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if ours, _ := m.wanted(run.sessionID); !ours {
+		return false
+	}
+	if reply != relayReplyDone {
+		return true
+	}
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(run.sessionID); !admitted {
+			return true
+		}
+	}
+	unlock := m.delivery.locks.lock(run.sessionID)
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	if _, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame); incarnation == probeMatches {
+		if err := frame.acker.Ack(); err != nil {
+			m.logger.Warn("session relay could not answer the consumer for a frame",
+				slog.String("session_id", run.sessionID),
+				slog.String("reply", relayReplyDone),
+				slog.String("error", err.Error()))
+		}
+	}
+	cancel()
+	unlock()
+	return ctx.Err() == nil
+}
+
+// probeNATS resends the exact stored message, never the old acker's memory copy. A valid silent
+// probe changes no consumer delivery state. Role handling keeps its copy/ACK/NAK rules, and a
+// refusal's NAK deadline survives the full rewind that restores unseen discarded messages.
+//
+// woken is whether a registration, or at the edge a role claim, heard after the paused frame went
+// out sent this probe at once (waitPause); a wake above pausedOn still queued counts the same.
+// Neither restarts the consumer: the frame's new mark moves pausedOn above that registration, so
+// this probe is the one it earns. The probe takes the full restart, and writes the line naming
+// why (logRewind), only when the session answered, a read answers that the delivery no longer
+// stands (probeMismatch), the consumer's or the stored filter is no longer the one the run last
+// restarted on (relayRun.filter), the edge withholds the message, a role takeover handles it, or
+// its frame cannot be published. A read that fails without answering (probeUnknown), and a stored
+// filter that cannot be read, send nothing and pause again: the backoff, or the next
+// registration, probes again.
+func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool) relayOutcome {
+	rewind := func(cause relayRewindCause) relayOutcome {
+		m.logRewind(run.sessionID, cause)
+		return relayRewind
+	}
+	if ctx.Err() != nil {
+		return relayEnded
+	}
+	if ours, _ := m.wanted(run.sessionID); !ours {
+		m.forget(run)
+		return relayEnded
+	}
+	if m.probeAnswered(run) {
+		return rewind(relayRewindReply)
+	}
+	if run.consumerCreated.IsZero() {
+		return rewind(relayRewindMismatch)
+	}
+	select {
+	case heard := <-run.resume:
+		woken = woken || heard > run.pausedOn
+	default:
+	}
+	filterChanged := relayRewindFilterChanged
+	if woken {
+		filterChanged = relayRewindWakeFilterChanged
+	}
+	frame := run.probe
+	unlock := m.delivery.locks.lock(run.sessionID)
+	defer func() { unlock() }()
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	defer cancel()
+	// The reads below are made under the session's lock, so one made while its connection is down
+	// answers the loss at once (bus.WithLockHeld), and the probe stays paused (probeUnknown).
+	locked := bus.WithLockHeld(callCtx)
+	subject := strings.Split(frame.subject, ".")
+	matches := func(pattern string) bool { return routing.MatchTokens(pattern, subject) }
+	info, stored, incarnation := m.probeIncarnationMatches(locked, run, frame)
+	switch incarnation {
+	case probeMismatch:
+		return rewind(relayRewindMismatch)
+	case probeUnknown:
+		return relayPaused
+	}
+	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
+		return rewind(filterChanged)
+	}
+	filter, _, err := m.storedFilter(locked, run.sessionID)
+	if err != nil {
+		return relayPaused
+	}
+	// A filter changed since the run's restart changes the messages between the ack floor and
+	// the probe's: one the new filter adds below the probe's would reach the session after it.
+	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) {
+		return rewind(filterChanged)
+	}
+	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
+		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
+	verdict := m.edgeWithholds(run.sessionID, msg)
+	if verdict.action != framePass {
+		return rewind(relayRewindEdgeWithheld)
+	}
+	if taken := m.takeOverFrame(callCtx, run.sessionID, msg); taken.handled {
+		if taken.ended {
+			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
+		}
+		m.framesMu.Lock()
+		if taken.nakUntil.After(frame.nakUntil) {
+			frame.nakUntil = taken.nakUntil
+		}
+		m.framesMu.Unlock()
+		return rewind(relayRewindRoleTakenOver)
+	}
+	if ctx.Err() != nil {
+		return relayEnded
+	}
+	if ours, _ := m.wanted(run.sessionID); !ours {
+		m.forget(run)
+		return relayEnded
+	}
+	owed := m.owedRepositoryGap(run.sessionID)
+	m.framesMu.Lock()
+	if frame.answered {
+		m.framesMu.Unlock()
+		return rewind(relayRewindReply)
+	}
+	if owed != "" {
+		if !frame.gap {
+			frame.gap, frame.gapReason = true, relayGapRepositoryWithheld
+		}
+		frame.gapMark = owed
+	}
+	frame.sentAt, frame.sentMark = m.clk().Now(), m.delivery.mark()
+	run.pausedOn = frame.sentMark
+	deadline := frame.sentAt.Add(m.receiptWait)
+	m.framesMu.Unlock()
+	m.endGiveBacks(run.sessionID, verdict)
+	if err := m.sendFrame(callCtx, run, msg, frame.streamID, frame.gap, frame.gapReason, frame.reply); err != nil {
+		return rewind(relayRewindSendFailed)
+	}
+	if owed != "" {
+		m.repositoryGapSent(ctx, run.sessionID, owed)
+	}
+	// A registration heard during the receipt wait does not cut the wait short: once it passes,
+	// the pause takes that registration's wake and probes again at once (waitPause).
+	unlock()
+	unlock = func() {}
+	wait, endWait := m.clk().WithDeadline(ctx, deadline)
+	defer endWait()
+	select {
+	case <-ctx.Done():
+		return relayEnded
+	case <-run.replied:
+		return rewind(relayRewindReply)
+	case <-wait.Done():
+		if m.probeAnswered(run) {
+			return rewind(relayRewindReply)
+		}
+		return relayPaused
+	}
+}
+
+// relayNATS restarts a session's consumer at its ack floor and sends its messages in stream
+// order. At the oldest unanswered frame's receipt deadline it keeps that frame alone as a probe,
+// drops the rest of the pull, and pauses. Silence then costs only a revalidated resend of that
+// frame, and so does a later registration; a reply takes the normal full restart before any later
+// delivery.
 //
 // A pull lost with its connection (bus.ErrSessionPullReconnected) ends at that connection event,
 // without waiting for a pull stall, and returns relayReconnected, after which the relay waits for
@@ -2221,10 +2624,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// is stopping, or a new epoch replaced the run. Such a run returns everything it holds
 	// (handOver). One whose pull itself ended (endedByPull), lost with its connection or failed,
 	// keeps the pull and its frames, since the run can still lose its session before its next
-	// restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any other
-	// reason of its own - a pause, the session having answered no frame within the receipt wait,
-	// the stream's identity unread, a frame it could not publish, a message too large to relay
-	// that it could not acknowledge - leaves them where they are.
+	// restart starts a pull (relayRun.lost, sessionRelays.relay). A pause keeps only its probe;
+	// other failures of the run leave every message to its ack wait.
 	endedByPull := false
 	defer func() {
 		// When the pull last heard the server is read before anything below detaches or stops
@@ -2280,7 +2681,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				run.lost = pull
 				return
 			}
-			m.forget(run)
+			if run.probe == nil {
+				m.forget(run)
+			}
 			pull.Stop()
 			return
 		}
@@ -2312,8 +2715,10 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				run.pausedOn = sent
-				return relayPaused
+				if m.rememberProbe(run, sent) {
+					return relayPaused
+				}
+				continue
 			}
 			next, cancelNext = c.WithDeadline(ctx, deadline)
 		}
@@ -2368,8 +2773,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
 		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
 		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
-		if taken, ended := m.takeOverFrame(ctx, sessionID, msg); taken {
-			if ended {
+		if taken := m.takeOverFrame(ctx, sessionID, msg); taken.handled {
+			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 			}
 			continue
@@ -2712,7 +3117,8 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
-	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed, streamID: streamID, streamSeq: msg.StreamSeq}
+	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
+		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq
@@ -2723,6 +3129,19 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	run.unanswered = append(run.unanswered, frame)
 	m.frames[token] = frame
 	m.framesMu.Unlock()
+	err := m.sendFrame(ctx, run, msg, streamID, gap, gapReason, reply)
+	if errors.Is(err, bus.ErrTooLarge) {
+		m.framesMu.Lock()
+		frame.answered = true
+		delete(m.frames, token)
+		delete(run.outstanding, token)
+		m.framesMu.Unlock()
+	}
+	return err
+}
+
+// sendFrame is the shared wire path for a pulled frame and its revalidated pause probes.
+func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, reply string) error {
 	header := nats.Header{}
 	header.Set(relayHeaderSubject, msg.Subject)
 	header.Set(relayHeaderStreamSeq, strconv.FormatUint(msg.StreamSeq, 10))
@@ -2735,20 +3154,12 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 			header.Set(relayHeaderGapReason, gapReason)
 		}
 	}
-	err := m.delivery.consumers.Publish(ctx, &nats.Msg{
+	return m.delivery.consumers.Publish(ctx, &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   reply,
 		Header:  header,
 		Data:    msg.Data,
 	})
-	if errors.Is(err, bus.ErrTooLarge) {
-		m.framesMu.Lock()
-		frame.answered = true
-		delete(m.frames, token)
-		delete(run.outstanding, token)
-		m.framesMu.Unlock()
-	}
-	return err
 }
 
 // passTooLarge acknowledges msg, whose frame NATS refused as past the server's max payload
@@ -2828,6 +3239,11 @@ func (m *sessionRelays) forget(run *relayRun) map[string]*relayFrame {
 	}
 	run.outstanding = nil
 	run.unanswered = nil
+	run.probe = nil
+	select {
+	case <-run.replied:
+	default:
+	}
 	return dropped
 }
 
@@ -3014,14 +3430,32 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		delete(frame.run.outstanding, token)
 	}
 	frame.run.answered.Store(true)
+	// A retained probe's acker is answered only by settleProbeBeforeRewind (relayFrame.probed):
+	// the reply is recorded for it, and the refusal lines decided above are still written below.
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		if reply == relayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == relayReplyNak && frame.gapMark != ""
+	}
 	m.framesMu.Unlock()
 	var err error
-	switch reply {
-	case relayReplyProgress:
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == relayReplyProgress:
 		err = frame.acker.InProgress()
-	case relayReplyDone:
+	case reply == relayReplyDone:
 		err = frame.acker.Ack()
-	case relayReplyNak:
+	case reply == relayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
 		if frame.gapMark != "" {
 			// onReply is the one callback for every session's receipts on this connection's core

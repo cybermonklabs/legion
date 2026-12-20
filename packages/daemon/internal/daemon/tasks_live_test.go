@@ -110,7 +110,7 @@ var tasksControls = map[string]string{
 	// behind for (the outbox's prepareClaimForStep, supervise's revive).
 	"joined-tester-new-session": "joined-tester-session",
 	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them moves
-	// on to its next step as a pass would, with no test again (workflow's settleAttestations), so
+	// on to its next step as a pass would, with no test again (the workflow core's attestation settle), so
 	// c's reviewer starts before a corrected test passed.
 	"joined-review-early": "joined-review-sequence",
 	// the driver writes the first attempt's failing verdict on c's tester's row once it re-sends

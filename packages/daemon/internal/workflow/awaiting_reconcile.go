@@ -797,8 +797,7 @@ func designApprovedAt(gate *record.DesignGate) bool {
 // Every sentence about the gate names step's own document (record.DesignStep.Document), which is
 // the document gate holds and the one whose version it prints: under a deployment that gates the
 // criteria step first, the step in question is not the spec, and a task saying "your spec" would
-// send the architect to the wrong document. The READY refusal names a step's document the same
-// way (Engine.handoff). The sentence about the act that answered — a person's review, or a newer
+// send the architect to the wrong document. The sentence about the act that answered — a person's review, or a newer
 // version — names the document that act was of, which need not be step's (answeredStep below).
 // gates are the root's rows by step, and step the step in question (stepInQuestion).
 func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate,

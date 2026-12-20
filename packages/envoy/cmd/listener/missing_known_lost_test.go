@@ -50,7 +50,7 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 				t.Fatal("control: the store never opened its bucket, so this test says nothing about a bucket lost under an open store")
 			}
 			operator := testnats.Connect(t, uri)
-			js, err := operator.JetStream()
+			js, err := operator.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("jetstream: %v", err)
 			}

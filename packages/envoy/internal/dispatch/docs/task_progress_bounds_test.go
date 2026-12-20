@@ -65,6 +65,13 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		database := storetest.Open(t)
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree, noneOfOne)
 		rig := newLifetimeRig(t, database)
+		// The idle bound is off, so the lock bound alone ends the publish. At its 500 ms, a worker
+		// the runner stalls between the publish's begin and its statements has its session ended
+		// idle in transaction (25P03) before the statement meets the lock, as the statement-bound
+		// row's run did (#10311's merge-group run 50305104428).
+		bounds := taskProgressLimits
+		bounds.idle = 0
+		rig.test.bounds = &bounds
 		count := newParkOnce(t)
 		rig.test.inCount = func(context.Context, []string) { count.park(0) }
 		returned := reconcileInTheBackground(t, rig.service)
@@ -104,6 +111,10 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		held := lockstep.HoldRow(t, database, &lockstep.Hold{Name: keys[0] + "'s row"},
 			`select 1 from issues where key = $1 for update`, keys[0])
 		rig := newLifetimeRig(t, database)
+		// The idle bound is off, as in the row above, so the lock bound alone ends the publish.
+		bounds := taskProgressLimits
+		bounds.idle = 0
+		rig.test.bounds = &bounds
 		if !reconcilePass(t, rig.service) {
 			t.Fatal("the pass found no drift left, with a row held")
 		}
@@ -183,6 +194,12 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.statement = time.Millisecond
+		// The idle bound is off, so the statement bound alone ends each attempt. At its 500 ms, a
+		// worker the runner stalls between its begin and its snapshot's statement has its session
+		// ended idle in transaction (25P03) before the statement is sent, as #10311's merge-group
+		// run 50305104428 did at page 25. The idle bound's own row is the one parked between two
+		// statements.
+		bounds.idle = 0
 		rig.test.bounds = &bounds
 		// A statement the server finishes within the millisecond would pass the bound, so each
 		// snapshot waits behind a lock past it: the statement bound, at 1 ms, ends the wait

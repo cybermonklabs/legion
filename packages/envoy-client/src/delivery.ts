@@ -1063,6 +1063,11 @@ const DISPATCH_BOOKKEEPING: ReadonlySet<string> = new Set([
  * `reply_to` names, and `answers` names it on a reply to a thread's root.
  *
  * A `target` that names this session on a card with no `to:` reads `you (<target>)`.
+ *
+ * A `check.state_changed` that names one check leaves out `checks`, the head's whole set of
+ * checks, which the Legion daemon keeps each head's set from: printed, it repeats every check name
+ * of the issue on the card of each one check's state. The set form names no check, and its
+ * `checks` is all it says, so it keeps them.
  */
 function dispatchPayloadForReader(
   event: DispatchEvent,
@@ -1081,7 +1086,7 @@ function dispatchPayloadForReader(
       ((key === "suggestion" || key === "forced") && item !== null && item !== undefined)
   );
   if (!isObject(payload) || Array.isArray(payload)) return payload;
-  const { reply_to: replyTo } = payload;
+  const { reply_to: replyTo, check } = payload;
   const actor: Readonly<Record<string, unknown>> = event.actor;
   const repeatsTheCard = (key: string, value: unknown): boolean => {
     switch (key) {
@@ -1103,6 +1108,8 @@ function dispatchPayloadForReader(
         return typeof replyTo === "string" && value === replyTo;
       case "target":
         return toReader && value === `session:${sessionID}`;
+      case "checks":
+        return event.type === "check.state_changed" && typeof check === "string";
       default:
         return DISPATCH_BOOKKEEPING.has(key);
     }

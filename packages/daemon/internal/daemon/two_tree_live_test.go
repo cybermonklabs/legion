@@ -358,6 +358,12 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if block := h.cfg.Runtime.Tmux; block != nil {
 		value["runtime"] = map[string]any{"tmux": map[string]any{"pane_env": block.PaneEnv, "pi_config_files": block.PiConfigFiles}}
 	}
+	// The daemon writes Dispatch on dispatch_token_broker, as workflowConfig gives it: it trades the
+	// machine identity of the package's broker (sharedScratchBroker), which its scratch Dispatch reads
+	// the token back at, and its panes keep dispatch_token_file.
+	if h.cfg.DispatchTokenBroker {
+		value["dispatch_token_broker"] = true
+	}
 	body, err := json.Marshal(value)
 	if err != nil {
 		h.t.Fatal(err)
@@ -379,6 +385,9 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.environment = extraEnvironment
 	}
 	env = append(env, h.environment...)
+	if h.cfg.DispatchTokenBroker {
+		env = sharedScratchBroker().withDaemonIdentity(env)
+	}
 	env = append(env, "LEGION_LISTEN_FD=3", toolEnv("gh")+"="+gh)
 	if h.claude.Binary != "" {
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,

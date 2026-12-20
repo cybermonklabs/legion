@@ -8,7 +8,7 @@ package api
 // key the type does not declare is refused 400 QUERY_KEY_UNKNOWN before any lookup or write, and a
 // body member it does not declare is ignored, as decodeJSON ignores one. The handler takes what
 // was read from the request's context, v2Query[T](r) and v2Body[T](r), and reads no r.URL.Query(),
-// no r.FormValue and no r.Form (TestNoV2HandlerReadsTheRawQuery).
+// no r.FormValue and no r.Form (the code-rule analyzer v2rawquery, internal/lint/v2rawquery).
 //
 // register reads a request in places of a route's chain (routeHandler):
 //

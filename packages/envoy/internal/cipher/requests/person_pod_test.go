@@ -1,5 +1,5 @@
 // person_pod_test.go drives a pod whose Kubernetes account BROKER_POD_OPERATORS maps to a person
-// (Machine.PodOperators). Such a pod asks for secrets as that person asks from the person's dev
+// (Machine.Persons, the enroll service's PodOperators). Such a pod asks for secrets as that person asks from the person's dev
 // box. It acts for that person only while the setting still maps its account to that person.
 // The grant log keeps that recorded person; the grant list uses who the session acts for now.
 package requests
@@ -76,13 +76,13 @@ func (p personPod) enroll(t *testing.T, st *store.Store, podUID string) (string,
 	return id, key
 }
 
-// newPersonPodFixture is newFixture with samisPod and alicesPod mapped in m.PodOperators and the
+// newPersonPodFixture is newFixture with samisPod and alicesPod mapped in m.Persons.PodOperators and the
 // secrets above added to the policy. It enrols one pod of samisPod's account and answers the
 // Machine, that pod's enrollment id and its signing key.
 func newPersonPodFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, _, _, _ := newFixture(t)
-	m.PodOperators = map[string]string{samisPod.account: samisPod.person, alicesPod.account: alicesPod.person}
+	m.Persons.PodOperators = map[string]string{samisPod.account: samisPod.person, alicesPod.account: alicesPod.person}
 	retag(t, m,
 		policytest.Secret(personPodShared, policy.OwnerShared, policy.TierAgent, personPodSharedValue),
 		listedSecret(personPodListed, fixtureOperator, policy.TierAgent, fixtureOperator),
@@ -254,7 +254,7 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 			}
 			version := m.Policy.Get().Version
 
-			tc.change(m.PodOperators)
+			tc.change(m.Persons.PodOperators)
 			if now := m.Policy.Get().Version; now != version {
 				t.Fatalf("the policy moved from version %s to %s; this case turns on the version standing still, so that the setting alone opens the re-check", version, now)
 			}
@@ -310,7 +310,7 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 				}
 			}
 
-			m.PodOperators[samisPod.account] = samisPod.person
+			m.Persons.PodOperators[samisPod.account] = samisPod.person
 			if released, err := m.Values(ctx, autoGrant, pod, ReleaseCall{}); err != nil || released.Values["AUTO_TOKEN"] != "auto-v1" {
 				t.Fatalf("Values(automatic grant %s of AUTO_TOKEN) once the entry is back = %v, %v; want auto-v1", autoGrant, released.Values, err)
 			}
@@ -359,7 +359,7 @@ func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
 		}
 	}
 
-	delete(m.PodOperators, samisPod.account)
+	delete(m.Persons.PodOperators, samisPod.account)
 	after, err := m.Create(ctx, pod, signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "")
 	if err != nil || after.State != "pending" || after.ID == auto.ID || after.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) after the setting drops the account = %+v, %v; want a new request pending for %s, not request %s reused", after, err, samisPod.person, auto.ID)

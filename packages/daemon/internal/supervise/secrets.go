@@ -27,11 +27,13 @@ type Enrollment struct {
 // PodEnrollment is what the machine hands the broker for one process generation: the pod UID the
 // runtime recorded as the locator's incarnation, the identity the shim's hello carried, the
 // agent's session id, and the claim's token. The real pod UID stays the verified runtime identity,
-// while Slot is a daemon-derived role/generation label for several private enrollments in one pod;
-// tmux leaves Slot empty. Claim is what the broker files the process's requests under, so the next
-// process of the claim, in this pod or a replacement, reads and cancels them and takes what this
-// one leaves. It names no approver: each secret's owner and tier tags pick a request's approver at
-// request time, never at enrollment.
+// while Slot is the daemon's `<agent>-g<generation>` for one of several private enrollments in
+// one pod: the slot its claim's process runs in (Claim.Slot), so several claims of one role in one
+// pod each hold a slot of their own, and the claim's generation; tmux leaves Slot empty. Claim is
+// what the broker files the process's requests under, so the next process of the claim, in this
+// pod or a replacement, reads and cancels them and takes what this one leaves. It names no
+// approver: each secret's owner and tier tags pick a request's approver at request time, never at
+// enrollment.
 type PodEnrollment struct {
 	PodUID, Slot, Thumbprint, PodToken, Session, Claim string
 }
@@ -143,10 +145,9 @@ type helloKey struct {
 }
 
 // registers is whether this claim's processes are registered at the secrets broker
-// (ensureRegistered): under Deps.ControllerOnlyExchange only the controller's pod carries the
-// exchange identity, so another claim's machine registers nothing, as one with no Registrar.
+// (ensureRegistered): a machine with no Registrar registers nothing.
 func (m *Machine) registers() bool {
-	return m.deps.Registrar != nil && (!m.deps.ControllerOnlyExchange || m.claim.Role == claim.RoleController)
+	return m.deps.Registrar != nil
 }
 
 // pinHelloKey pins the thumbprint a hello of incarnation names, if it is the first of that
@@ -209,7 +210,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	podUID, slot := incarnation, ""
 	if loc := m.claim.Locator; loc.Runtime == runtime.RuntimeSandbox && loc.Sandbox != nil {
 		podUID = loc.Sandbox.PodUID
-		slot = fmt.Sprintf("%s-g%d", m.claim.Role, loc.Sandbox.Generation)
+		slot = fmt.Sprintf("%s-g%d", m.claim.Slot(), loc.Sandbox.Generation)
 	}
 	if m.claim.Enrollment == nil || m.claim.Enrollment.Incarnation != incarnation {
 		if m.identity == nil || m.identity.incarnation != incarnation || m.claim.Session == "" {
