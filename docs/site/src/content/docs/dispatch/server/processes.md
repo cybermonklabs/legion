@@ -204,6 +204,7 @@ What the two processes share, and what each keeps to itself:
   The [search items fill](/legion/dispatch/server/search/) (lease `search-items-fill`, `api.RunSearchItemsFill`) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
   Once that fill's pass returns, the same goroutine makes the search items refresh's pass (`api.RunSearchItemsRefresh`, migration `20261217015906_search_items_slash_words`) under the same lease and reservation, so at most one process makes either pass at a time: it writes every row again after a change to what a row holds, over its own record `search_items_refresh`, and writes only the rows whose form changed.
   The refresh waits until the process serves, since its pause before each batch reads the answers reads this process serves, and a search never waits for it; it logs `dispatch: the search items refresh began`, `is writing` and `finished` as the fill logs its three lines.
+  A refresh whose record already reads done takes no lease and logs nothing.
   Each row it rewrites stays counted twice in the `bm25` statistics until `search_items` is repacked after it; the [store contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) gives the order, the refresh then the repack.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.

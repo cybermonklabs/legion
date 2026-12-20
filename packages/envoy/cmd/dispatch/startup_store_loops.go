@@ -103,13 +103,13 @@ func (startup *startupState) startStoreLoops() {
 	// the other tries again every five minutes until the fill's record reads done. A database
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
-	// Boot fill.
 	//
 	// Once that fill's pass returns, the same goroutine makes the search items refresh's pass, which
 	// writes every row again after a change to what a row holds, under the same lease and the same
 	// reservation, so at most one process makes either pass at a time (api.RunSearchItemsRefresh).
 	// The refresh waits for serving first, as the keyword fill does, since its pause reads the
 	// answers reads this process serves, and a search never waits for it.
+	// Boot fill.
 	go func() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunSearchItemsRefresh(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)

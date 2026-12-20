@@ -24,6 +24,25 @@
 -- holds reopens it with `update search_items_refresh set kind = '', id = '', done = false,
 -- completed_at = null`.
 --
+-- During a roll the release before keeps `/` in a typed name, so its title list misses a name with
+-- a `/` that the trigger split; this build splits `/` in a typed name from the moment it serves, so
+-- its title list misses a row written before this migration until the refresh reaches it. In both
+-- the body list still finds the row by the whole token.
+--
+-- The trigger parses each inserted text that holds a `/`, on every write, a row the upsert then
+-- leaves as it is included. On the CI image, over legion's own markdown (2,893 documents and
+-- 23,805 of their paragraphs as comments), a worker batch of 500 rows that all changed took 0.77 to
+-- 0.87 s at the median with the trigger and 0.60 to 0.69 s without it, 1.25 to 1.28 s at p95, and a
+-- batch of 500 unchanged rows 0.19 s against 0.06 s: about 0.2 to 0.4 ms a row, so a write's way to
+-- its row (bounded at 2 s at p95, the worker's one-second tick inside it) grows by about that much.
+--
+-- The rows the refresh rewrites stay counted twice in the bm25 indexes' statistics until a
+-- pg_repack of search_items copies them to a new heap; the order is the refresh done
+-- (search_items_refresh.done), then the deployment's repack, and a repack begun before the record
+-- reads done leaves the rows the refresh rewrites after it counted twice again. No REINDEX stands
+-- in: a bm25 build over a heap with HOT chains drops terms from pg_textsearch 1.5.1's multi-term
+-- scores, and a REINDEX reads the same heap. store/README.md holds this order.
+--
 -- The trigger takes SHARE ROW EXCLUSIVE on search_items, which waits for the table's open writers
 -- (the worker's and the fill's batches, the release before's included) and holds new ones while
 -- this transaction runs; searches read on. No search_items row is read but by the probe of the
