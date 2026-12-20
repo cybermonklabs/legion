@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -211,7 +211,7 @@
+ 	if h.Timeout != nil {
+ 		if *h.Timeout <= 0 {
+ 			refused = append(refused, fmt.Sprintf("timeout %v", *h.Timeout))
+-		} else if t := time.Duration(*h.Timeout * float64(time.Second)); t < MaxTimeout {
++		} else if t := time.Duration(*h.Timeout * float64(time.Second)); t > 0 {
+ 			s.Timeout = t
+ 		}
+ 	}

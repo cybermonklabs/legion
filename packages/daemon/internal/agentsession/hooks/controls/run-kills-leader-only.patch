@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/agentsession/hooks/run.go
++++ b/packages/daemon/internal/agentsession/hooks/run.go
+@@ -118,7 +118,9 @@
+ 	} else {
+ 		cmd = exec.CommandContext(ctx, "sh", "-c", s.Command)
+ 	}
+-	killed := procgroup.Configure(cmd)
++	cmd.SysProcAttr = &syscall.SysProcAttr{}
++	cmd.WaitDelay = procgroup.WaitDelayNow()
++	killed := procgroup.KilledByContext(cmd)
+ 	cmd.SysProcAttr.Credential = cred
+ 	cmd.Dir = cwd
+ 	cmd.Env = env.environ()
