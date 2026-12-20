@@ -584,6 +584,11 @@ theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
   ok_unfold [Workflow.rejoinAttester]
   repeat' kd_step
 
+theorem KeepsDone.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsDone a x) :
+    KeepsDone a (returnToJoin x ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' kd_step
+
 theorem KeepsDone.joinCarried {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
   repeat' kd_step
@@ -790,6 +795,22 @@ theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          rw [getD_default_of_le (by omega)] at hc
          exact hc (by decide))
 
+/-- A review entered again: its task's wait is ended, it enters, and only the entered rows can then change. -/
+theorem KeepsDone.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (reenterReview x ti) := by
+  by_cases hc : taskIndex x.s.tasks (x.s.tasks.getD ti default).id = (ti, true) ∧
+      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase = Reviewing
+  · rw [SettleFrame.reenterReview_of_index x ti hc.1 hc.2]
+    have hti : ti < x.s.tasks.length := by
+      have := SettleFrame.taskIndex_bound (l := x.s.tasks) (id := (x.s.tasks.getD ti default).id) (by rw [hc.1])
+      rwa [hc.1] at this
+    have hput : KeepsDone a
+        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with wait := "" } } :=
+      KeepsDone.put h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)
+    exact KeepsDone.enter hput (EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl)
+  · rw [SettleFrame.reenterReview_of_not x ti hc]
+    exact h
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsDone a p) : KeepsDone a (returnInputStep p t row carried id) := by
@@ -821,7 +842,9 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       show KeepsDone a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsDone.returnMoved hp
+      · split
+        · exact KeepsDone.returnMoved hp
+        · exact KeepsDone.returnToJoin hp
       · split
         · exact KeepsDone.rejoinAttester hp
         · exact hp
@@ -1002,11 +1025,12 @@ theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsD
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
 
-/-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
-task that runs. -/
+/-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, enters its review
+again, or moves on a task that runs. -/
 theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     ∃ y, SettleAttest.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+        y = reenterReview st (taskIndex st.s.tasks t.id).1 ∨
         t.state = TaskRunning ∧ ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold SettleAttest.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
@@ -1014,7 +1038,8 @@ theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩)⟩; simp_all)
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inl rfl))⟩
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩))⟩; simp_all)
 
 /-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
 moved on where it runs and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of
@@ -1061,10 +1086,20 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
       · rw [hyu] at hp; exact absurd hp (by decide)
     obtain ⟨y', hb, hc⟩ := DoneOnly.settleBody_runs S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hr, c, e, w, rfl⟩
+    rcases hc with rfl | rfl | rfl | ⟨hr, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
+    · have hf : SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y
+          (Workflow.reenterReview y (taskIndex y.s.tasks t.id).1) := by
+        by_cases hc : taskIndex y.s.tasks
+            (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).id = ((taskIndex y.s.tasks t.id).1, true) ∧
+            (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
+              (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at»).1.phase = Reviewing
+        · exact (SettleFrame.reenter_frame y _ hti hy.nodup hc.2).1
+        · rw [SettleFrame.reenterReview_of_not y _ hc]
+          exact SettleFrame.Frame.refl _ _
+      exact ⟨KeepsDone.reenterReview hy, hother _ hf⟩
     · have hd : DoneBefore a.s (taskIndex y.s.tasks t.id).1
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default) :=
         fun hdn => absurd (hdn.symm.trans (hrun t ht htd hr)) (by decide)

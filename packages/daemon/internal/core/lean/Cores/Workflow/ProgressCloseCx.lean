@@ -25,10 +25,10 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
   (the gate-unreadable rejoin of the merge task), and `pullMoved_answer_refused` (E1's guard refuses a read answer at a
   head the task's pull request has left).
 
-Dropped from b66fed97, each a control of a SHARED fix #10082 lacks, whose state now stalls and is that stall's control
-in `ProgressStalls.lean`: `pullMoved_control` (`Stalls.pullMoved_stalls`), `approvalBehind_control`
-(`Stalls.approvalNotAtHead_stalls`), `workUnstood_control` (`Stalls.workNotStanding_stalls`) and `gate_rerun_control`
-(`Stalls.staleEvidence_stalls`). `fact_mergeAtClosedPull` is `Stalls.mergeAtClosedPull_stalls`. `closeProgress_false`
+Dropped from b66fed97, the controls of fixes #10082 lacked: `workUnstood_control`
+(the stall `Stalls.workNotStanding_stalls`) and `gate_rerun_control` (`Stalls.staleEvidence_stalls`).
+The pull-moved and approval-behind cases now move by the settle rules rather than stalling.
+`fact_mergeAtClosedPull` is `Stalls.mergeAtClosedPull_stalls`. `closeProgress_false`
 read `ProgressWhole.CloseProgress`, which the close's guarantee no longer is (`ProgressCloseWhole.lean` states it over
 `Kept`); `factKeepsProgress_false` refutes the guarantee itself.
 -/
@@ -140,8 +140,8 @@ def pullMovedUnread : State :=
 /-- **E1's guard refuses an answer at a head the pull request left.** The answer of the read of `a`'s head at `h1`,
 while `a`'s own pull request stands at `h2`, is outside the engine's guard (`ReadAnswerOK`, `Fact.lean`: a task with a
 pull request is read at its pull request's head, `workflow/attestation.go:669-676` at 0d2156a2), so
-`EngineWrite.readAnswer` does not take it. `Stalls.pullMoved_stalls` (`PullMovedAfterPass`) is reached the other way:
-the read answered at `h1` while the pull request stood there, then a push the engine's GitHub write records. -/
+`EngineWrite.readAnswer` does not take it. A read answered at `h1` before the push is a distinct case: the last pass
+returns or rejoins the task after the pull request moves. -/
 theorem pullMoved_answer_refused : ¬ ReadAnswerOK pullMovedUnread 0 [{ key := "head:a", head := "h1" }] := by
   decide +kernel
 

@@ -155,14 +155,15 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
-/-- `SettleStep` before the restatement. -/
+/-- `SettleStep` before the restatement, read with the decided rule's review entered again (R13's stale-pass rerun,
+LEGION 2026-12-18 08:34Z), which it leaves free. -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   ((RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) →
     ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
     ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
-  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
+  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → ¬ ReentersReview st.s T → Y = X)
 
 /-- `AttestRule` before the restatement. -/
 def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
@@ -185,7 +186,7 @@ def OldSettleChain (st A : Stepping) : Prop :=
     X (finishedTasks st.s).length = A ∧
     (∀ k, k < (finishedTasks st.s).length → OldSettleStep st k (X k) (X (k + 1))) ∧ RoundsFrame st (X 0)
 
-/-- `settle_moves`' relation before the restatement. -/
+/-- `settle_moves`' relation before the restatement, its frame read with the start of a review entered again. -/
 def OldMovesBody (st out : Stepping) : Prop :=
     ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
@@ -195,7 +196,9 @@ def OldMovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                      ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                        f.owe.task = (st.s.tasks.getD j default).id)))) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
@@ -252,7 +255,7 @@ theorem oldSettleStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleS
   unfold SettleStep at h
   unfold OldSettleStep
   dsimp only at h ⊢
-  exact ⟨h.1, fun hm => oldMovedStep_of (h.2.1 hm) hX, h.2.2⟩
+  exact ⟨h.1, fun hm => oldMovedStep_of (h.2.1 hm) hX, h.2.2.2⟩
 
 /-- An entry keeps whether the plan attests. -/
 theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -315,9 +318,14 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
         have e : Y = waitAttestation (gateRead X k) k := (hM.2 hg1 hg2).2.2.2
         subst e
         exact (waitAttestation_attests _ k).trans (keeps4_attests (roundsFrame_gateRead X k).1.1)
-    · have e := h.2.2 hr hm
-      subst e
-      rfl
+    · by_cases he : ReentersReview st.s (st.s.tasks.getD k default)
+      · obtain ⟨-, entered, hE, hstate⟩ := h.2.2.1 he
+        rw [hstate]
+        have ha := entry_attests hE
+        exact ha
+      · have e := h.2.2.2 hr hm he
+        subst e
+        rfl
 
 theorem oldChain_of {st A : Stepping} (h : SettleChain st A) : OldSettleChain st A := by
   obtain ⟨X, hK, hAF, ht, hend, hs, hR⟩ := h
@@ -336,7 +344,7 @@ theorem oldMovedOn_of {st : Stepping} {k : Nat} {outT : Task} {effs : List Effec
 
 theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : AttestRule st j outT m) :
     OldAttestRule st j outT m := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
   exact ⟨h1, h2, fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7⟩
 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/

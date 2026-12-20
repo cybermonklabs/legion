@@ -10,6 +10,11 @@ effect of this step for it (`AddsOwes`). The clause (`SettleRunEndOwes`, `settle
 task owed for a run the run-end pass ended is one an owe effect of this step opened after that run's end, at an entry
 the release pass made. `Faults/ReleaseKeepsOwed.lean` refutes it with a release pass that leaves the withdrawn task
 owed without an owe.
+
+It also proves C5's join-wait cause exact (`JoinWaitMootExact`, `joinWait_moot_exact`; LEGION 2026-12-20 01:54:16Z):
+no pass before the settle's last emits a join of the join-wait reason (`WaitJoinEffect`, carried by `AddsOwes`), and
+the last pass emits one only where it returns a task through a join wait (`returnToJoin`), which it leaves running
+and waiting for that join at its last implementation step.
 -/
 
 namespace Workflow
@@ -18,10 +23,19 @@ set_option linter.unusedSimpArgs false
 
 /-! ## A pass that owes a task only by an owe -/
 
-/-- `b` is `a` and then effects `l`, none a run-end effect, and every task `b` owes is one `a` owes or one an owe in
-`l` opened. -/
+/-- A join of the return through a join wait (`returnToJoin`, LEGION 2026-12-20 01:54:16Z): a `join` whose reason is
+the join-wait reason (`movedHeadJoinReason`). -/
+def WaitJoinEffect (f : Effect) : Prop := f.kind = EffectJoin ∧ f.join.reason = movedHeadJoinReason
+
+theorem rejoinReason_ne : rejoinReason ≠ movedHeadJoinReason := by decide
+
+theorem defaultJoinReason_ne : (default : Join).reason ≠ movedHeadJoinReason := by decide
+
+/-- `b` is `a` and then effects `l`, none a run-end effect and none a join of the join-wait reason, and every task `b`
+owes is one `a` owes or one an owe in `l` opened. -/
 def AddsOwes (a b : Stepping) : Prop :=
-  ∃ l, b.effects = a.effects ++ l ∧ (∀ f ∈ l, ¬ RunEndEffect f) ∧ ∀ o ∈ b.s.owed, o ∈ a.s.owed ∨ OwedBy l o
+  ∃ l, b.effects = a.effects ++ l ∧ (∀ f ∈ l, ¬ RunEndEffect f ∧ ¬ WaitJoinEffect f) ∧
+    ∀ o ∈ b.s.owed, o ∈ a.s.owed ∨ OwedBy l o
 
 theorem OwedBy.sub {l l' : List Effect} {o : Owed} (h : OwedBy l o) (hs : ∀ g ∈ l, g ∈ l') : OwedBy l' o := by
   obtain ⟨g, hg, rest⟩ := h
@@ -71,18 +85,26 @@ macro "not_run_end_step" : tactic => `(tactic| first
 no `end_step` or one whose result is a literal other than `stopped` or is known not `stopped`. -/
 macro "not_run_end" : tactic => `(tactic| exact not_runEnd (by not_run_end_moot) (by not_run_end_step))
 
+/-- Closes `¬ WaitJoinEffect f` for an effect the copy builds: its kind is a literal other than `join`, or its reason is
+a literal other than the join-wait reason (the rejoin's, or none). -/
+macro "not_wait_join" : tactic => `(tactic| first
+  | exact fun hw => absurd hw.1 (by (try dsimp only); decide)
+  | exact fun hw => rejoinReason_ne hw.2
+  | exact fun hw => defaultJoinReason_ne hw.2
+  | exact fun hw => absurd hw.2 (by (try dsimp only); decide))
+
 /-- A record update that keeps the owed tasks and the effects. -/
 theorem AddsOwes.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : AddsOwes a x)
     (he : E = x.effects) (ho : S.owed = x.s.owed) : AddsOwes a { s := S, effects := E, «at» := t } :=
   h.trans ⟨[], by rw [he, List.append_nil], by simp, fun o hoo => Or.inl (ho ▸ hoo)⟩
 
-theorem AddsOwes.emit {a x : Stepping} {f : Effect} (hf : ¬ RunEndEffect f) (h : AddsOwes a x) :
-    AddsOwes a (emit x f).2 :=
+theorem AddsOwes.emit {a x : Stepping} {f : Effect} (hf : ¬ RunEndEffect f) (hw : ¬ WaitJoinEffect f)
+    (h : AddsOwes a x) : AddsOwes a (emit x f).2 :=
   h.trans ⟨[{ f with id := x.s.lastEffect + 1 }], by rw [emit_eq], by
     intro g hg
     rw [List.mem_singleton] at hg
     subst hg
-    exact hf, fun o ho => Or.inl ho⟩
+    exact ⟨hf, hw⟩, fun o ho => Or.inl ho⟩
 
 theorem AddsOwes.keeps {a x y : Stepping} (hk : Keeps x y) (h : AddsOwes a x) : AddsOwes a y :=
   h.trans ⟨[], by rw [hk.effects, List.append_nil], by simp, fun o ho => Or.inl (hk.owed ▸ ho)⟩
@@ -103,7 +125,8 @@ theorem AddsOwes.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withd
     (h : AddsOwes a x) : AddsOwes a (mootOwed x m by_) := by
   refine h.trans ⟨_, by rw [mootOwed_eq], fun f hf => ?_, fun o ho => ?_⟩
   · obtain ⟨hk, hb⟩ := mem_emitted_moot hf
-    exact not_runEnd (Or.inr (Or.inr (by rw [hb]; exact hby))) (Or.inl (by rw [hk]; decide))
+    exact ⟨not_runEnd (Or.inr (Or.inr (by rw [hb]; exact hby))) (Or.inl (by rw [hk]; decide)),
+      fun hw => absurd (hk.symm.trans hw.1) (by decide)⟩
   · rw [mootOwed_eq] at ho
     exact Or.inl (List.mem_filter.mp ho).1
 
@@ -113,8 +136,8 @@ theorem AddsOwes.owe {a x : Stepping} {kind : EffectKind} {o : Owe} (hk : kind =
   refine h.trans ⟨_, by rw [owe_eq], fun f hf => ?_, fun o' ho => ?_⟩
   · simp only [owedEffects, List.mem_cons, List.mem_nil_iff, or_false] at hf
     rcases hf with rfl | rfl
-    · not_run_end
-    · not_run_end
+    · exact ⟨by not_run_end, by not_wait_join⟩
+    · exact ⟨by not_run_end, by not_wait_join⟩
   · rw [owe_eq] at ho
     rcases List.mem_append.mp ho with ho | ho
     · exact Or.inl ho
@@ -125,7 +148,7 @@ theorem AddsOwes.owe {a x : Stepping} {kind : EffectKind} {o : Owe} (hk : kind =
 theorem AddsOwes.tellEnded {a x : Stepping} {n : Notice} (h : AddsOwes a x) : AddsOwes a (tellEnded x n) := by
   unfold Workflow.tellEnded
   split
-  · exact AddsOwes.emit (by not_run_end) h
+  · exact AddsOwes.emit (by not_run_end) (by not_wait_join) h
   · exact h
 
 theorem AddsOwes.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : AddsOwes a x) :
@@ -134,7 +157,8 @@ theorem AddsOwes.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.With
   obtain ⟨l, hl, hlk⟩ := hs.effects
   refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
   obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
-  exact not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide))
+  exact ⟨not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide)),
+    fun hw => absurd (hk.symm.trans hw.1) (by decide)⟩
 
 /-! ### Through the copy's `do` blocks: the steps `ok_step` takes for `Ok` (`C5.lean`), for `AddsOwes` -/
 
@@ -370,7 +394,7 @@ elab "adds_step" : tactic => withMainContext do
           | .proj _ _ e => e
           | _ => x.appArg!
         match inner.getAppFn.constName? with
-        | some ``Workflow.emit => `(tactic| refine AddsOwes.emit (by not_run_end) ?_)
+        | some ``Workflow.emit => `(tactic| refine AddsOwes.emit (by not_run_end) (by not_wait_join) ?_)
         | some c' =>
           let lemma := mkIdent (Name.str `Workflow.AddsOwes c'.componentsRev.head!.toString)
           `(tactic| (show AddsP _ _; apply $lemma))
@@ -484,6 +508,11 @@ theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
+theorem AddsOwes.reenterReview {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
+    AddsOwes a (reenterReview x ti) := by
+  ok_unfold [Workflow.reenterReview]
+  repeat' adds_step
+
 /-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/
 theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
     (endingOf s t stands row entry).2.result ≠ ResultStopped := by
@@ -541,12 +570,12 @@ theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : F
     · by_cases hk : i - a.effects.length < l.length
       · have hm := nl _ (List.getElem_mem hk)
         rw [← hget hk] at hm
-        exact fun hr => hm hr
+        exact ⟨fun hr => hm.1 hr, fun hw => hm.2 hw⟩
       · have hg : x.effects.getD i default = default := by
           rw [el, List.getD_eq_getElem?_getD, List.getElem?_append_right hai,
             List.getElem?_eq_none (Nat.le_of_not_gt hk), Option.getD_none]
         rw [hg]
-        not_run_end
+        exact ⟨by not_run_end, by not_wait_join⟩
   · rcases ol o ho with h1 | ⟨g0, hg0, hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
     · exact Or.inl h1
     · right
@@ -594,18 +623,61 @@ theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} 
     AddsOwes.mk hq rfl rfl
   exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
 
-/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
-theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by
+/-- `AddsOwes` with the joins of the join-wait reason allowed: what the settle's last pass (`returnLacking`) adds, whose
+return through a join wait (`returnToJoin`, LEGION 2026-12-20 01:54:16Z) emits them. -/
+def AddsOwesLast (a b : Stepping) : Prop :=
+  ∃ l, b.effects = a.effects ++ l ∧ (∀ f ∈ l, ¬ RunEndEffect f) ∧ ∀ o ∈ b.s.owed, o ∈ a.s.owed ∨ OwedBy l o
+
+theorem AddsOwes.last {a b : Stepping} (h : AddsOwes a b) : AddsOwesLast a b := by
+  obtain ⟨l, el, nl, ol⟩ := h
+  exact ⟨l, el, fun f hf => (nl f hf).1, ol⟩
+
+theorem AddsOwesLast.trans {a b c : Stepping} (h1 : AddsOwesLast a b) (h2 : AddsOwesLast b c) :
+    AddsOwesLast a c := by
+  obtain ⟨l1, e1, n1, o1⟩ := h1
+  obtain ⟨l2, e2, n2, o2⟩ := h2
+  refine ⟨l1 ++ l2, by rw [e2, e1, List.append_assoc], fun f hf => (List.mem_append.mp hf).elim (n1 f) (n2 f),
+    fun o ho => ?_⟩
+  rcases o2 o ho with h | h
+  · rcases o1 o h with h' | h'
+    · exact Or.inl h'
+    · exact Or.inr (h'.sub fun g hg => List.mem_append_left _ hg)
+  · exact Or.inr (h.sub fun g hg => List.mem_append_right _ hg)
+
+theorem AddsOwesLast.emit {a x : Stepping} {f : Effect} (hf : ¬ RunEndEffect f) (h : AddsOwesLast a x) :
+    AddsOwesLast a (emit x f).2 :=
+  h.trans ⟨[{ f with id := x.s.lastEffect + 1 }], by rw [emit_eq], by
+    intro g hg
+    rw [List.mem_singleton] at hg
+    subst hg
+    exact hf, fun o ho => Or.inl ho⟩
+
+/-- The return through a join wait (`returnToJoin`): the moots of its task's owed work, entry superseded, and its join
+of the join-wait reason; it owes nothing. It is the rejoin's walk without the clear of the rejoined round. -/
+theorem AddsOwesLast.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : AddsOwesLast a x) :
+    AddsOwesLast a (returnToJoin x ti place) := by
+  unfold Workflow.returnToJoin
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
+  split
+  · exact h
+  · exact AddsOwesLast.emit (by not_run_end)
+      (h.trans (AddsOwes.mk (AddsOwes.mootOwed (by decide) (AddsOwes.refl x)) rfl rfl).last)
+
+/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin and its return
+through a join wait owe none. -/
+theorem AddsOwesLast.returnLacking {a x : Stepping} (h : AddsOwesLast a x) : AddsOwesLast a (returnLacking x) := by
   rw [returnLacking_eq]
   split
   · exact h
-  · refine forIn_inv (AddsOwes a) h fun t _ p hp => ?_
-    show AddsOwes a (lackingStep x.s t p)
+  · refine forIn_inv (AddsOwesLast a) h fun t _ p hp => ?_
+    show AddsOwesLast a (lackingStep x.s t p)
     unfold lackingStep
     split
-    · exact AddsOwes.returnMoved hp
     · split
-      · exact AddsOwes.rejoinAttester hp
+      · exact hp.trans (AddsOwes.returnMoved (AddsOwes.refl p)).last
+      · exact AddsOwesLast.returnToJoin hp
+    · split
+      · exact hp.trans (AddsOwes.rejoinAttester (AddsOwes.refl p)).last
       · exact hp
 
 /-! ## The clause -/
@@ -624,7 +696,7 @@ theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : ste
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`, `AddsOwesLast`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
@@ -633,7 +705,7 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
+  have hF := AddsOwesLast.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))).last
   generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
@@ -644,7 +716,7 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   by_cases hi0 : i < l0.length
   · exfalso
     rw [List.append_assoc, List.getElem?_append_left hi0] at hg
-    exact n0 g (List.mem_of_getElem? hg) hre
+    exact (n0 g (List.mem_of_getElem? hg)).1 hre
   by_cases hi1 : i < l0.length + m.length
   · rw [List.getElem?_append_left (by rw [List.length_append]; exact hi1),
       List.getElem?_append_right (Nat.le_of_not_gt hi0)] at hg
@@ -669,6 +741,235 @@ theorem settle_run_end_coverage :
     (step C5Witness.overRun (NewSettle 300)).1.owed = [] := by
   decide +kernel
 
+/-! ## The join-wait cause is exact
+
+C5's `StepMootOK` lets a join of the join-wait reason at a `Settle` answer for a moot of its task's owed work
+(`JoinWaitByEvent`, LEGION 2026-12-20 01:54:16Z). `joinWait_moot_exact` states what that join stands for: the step
+leaves its task running and waiting for its join (`WaitJoin`) at the join's place, its last implementation step, so its
+next move is that join (`Progress.NextMove.join`). No pass before the last emits such a join (`AddsOwes`); the last
+emits one only by `returnToJoin`, which writes its task so, and no later read of the pass writes that task again, its
+ids distinct (`lacking_loop`). -/
+
+/-- `T` stands returned through a join wait to the place of the join `g`: running, waiting for its join at `g`'s place,
+its last implementation step. -/
+def JoinWaitsAt (T : Task) (g : Effect) : Prop :=
+  T.state = TaskRunning ∧ T.wait = WaitJoin ∧ T.«at» = g.join.place ∧ g.join.place = lastImplementation T
+
+/-- The settle's return of a task (`returnMoved`) writes at most the task at its id's index. -/
+theorem returnMoved_frame (p : Stepping) (id : String) (why : FailedInput)
+    (hk : (taskIndex p.s.tasks id).1 < p.s.tasks.length) :
+    (returnMoved p id why).s.tasks.map (·.id) = p.s.tasks.map (·.id) ∧
+      ∀ j, j ≠ (taskIndex p.s.tasks id).1 →
+        (returnMoved p id why).s.tasks.getD j default = p.s.tasks.getD j default := by
+  have hmw : ∀ (Y : Stepping) (n : Nat), (markAgentWait Y n id why).s.tasks = Y.s.tasks := fun Y n => by
+    obtain ⟨ws, hw⟩ := markAgentWait_eq Y n id why
+    rw [hw]
+  have hself := Rows.taskIndex_getD_self p.s.tasks id
+  unfold Workflow.returnMoved
+  dsimp only
+  rw [hmw]
+  dsimp only
+  have hq := C5Reach.leftFrom_tasks p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+  generalize Workflow.leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hq ⊢
+  have hmid : (returnedInput p.s id).id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id := rfl
+  generalize returnedInput p.s id = moved at hmid ⊢
+  generalize hk' : (taskIndex p.s.tasks id).1 = k at hk hmid hself ⊢
+  have hids : (putTask q.s.tasks k moved).map (·.id) = p.s.tasks.map (·.id) := by
+    rw [hq]; exact SettleFrame.map_id_set hmid.symm
+  have hget : (putTask q.s.tasks k moved).getD k default = moved := by
+    rw [hq]; exact SettleFrame.getD_set_self hk
+  have hidx : (taskIndex (putTask q.s.tasks k moved) moved.id).1 = k := by
+    rw [Rows.taskIndex_of_ids _ hids, hmid]; exact hself
+  have hkey : Rows.key moved = Rows.key ((putTask q.s.tasks k moved).getD
+      (taskIndex (putTask q.s.tasks k moved) moved.id).1 default) := by
+    rw [hidx, hget]
+  have hframe := Rows.enter_frame { q with s.tasks := putTask q.s.tasks k moved } moved true default "" default hkey
+  dsimp only at hframe
+  rw [hidx] at hframe
+  refine ⟨hframe.ids.trans hids, fun j hj => ?_⟩
+  rw [hframe.2.1 j hj, hq]
+  exact SettleFrame.getD_set_ne hj
+
+/-- The return through a join wait (`returnToJoin`) writes at most its task, at `ti`, and each join of the join-wait
+reason it emits is of that task at `place`, which it writes running and waiting for its join there, on its line. -/
+theorem returnToJoin_frame (x : Stepping) (ti : Nat) (place : Int64) (hti : ti < x.s.tasks.length) :
+    (returnToJoin x ti place).s.tasks.map (·.id) = x.s.tasks.map (·.id) ∧
+      (∀ j, j ≠ ti → (returnToJoin x ti place).s.tasks.getD j default = x.s.tasks.getD j default) ∧
+      ∃ l, (returnToJoin x ti place).effects = x.effects ++ l ∧ ∀ g ∈ l, WaitJoinEffect g →
+        g.join.task = (x.s.tasks.getD ti default).id ∧ g.join.place = place ∧
+        ((returnToJoin x ti place).s.tasks.getD ti default).state = TaskRunning ∧
+        ((returnToJoin x ti place).s.tasks.getD ti default).wait = WaitJoin ∧
+        ((returnToJoin x ti place).s.tasks.getD ti default).«at» = place ∧
+        ((returnToJoin x ti place).s.tasks.getD ti default).line = (x.s.tasks.getD ti default).line := by
+  unfold Workflow.returnToJoin
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
+  split
+  · exact ⟨rfl, fun _ _ => rfl, [], by simp, by simp⟩
+  · simp only [emit_eq, mootOwed_eq, putTask]
+    refine ⟨SettleFrame.map_id_set rfl, fun j hj => SettleFrame.getD_set_ne hj, _, List.append_assoc _ _ _,
+      fun g hg hw => ?_⟩
+    rcases List.mem_append.mp hg with hg | hg
+    · exact absurd ((mem_emitted_moot hg).1.symm.trans hw.1) (by decide)
+    · rw [List.mem_singleton] at hg
+      subst hg
+      rw [SettleFrame.getD_set_self hti]
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The rejoin (`rejoinAttester`) writes at most the task at `ti`. -/
+theorem rejoinAttester_frame' (x : Stepping) (ti : Nat) :
+    (rejoinAttester x ti).s.tasks.map (·.id) = x.s.tasks.map (·.id) ∧
+      ∀ j, j ≠ ti → (rejoinAttester x ti).s.tasks.getD j default = x.s.tasks.getD j default := by
+  unfold Workflow.rejoinAttester
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
+  split
+  · exact ⟨rfl, fun _ _ => rfl⟩
+  · simp only [emit_eq, mootOwed_eq, putTask]
+    exact ⟨SettleFrame.map_id_set rfl, fun j hj => SettleFrame.getD_set_ne hj⟩
+
+/-- One read of the settle's last pass (`lackingStep`) of a task `t` the stepping holds: it writes at most `t`'s index,
+and each join of the join-wait reason it emits is of `t`, which it leaves waiting for that join (`JoinWaitsAt`). -/
+theorem lackingStep_frame (s0 : State) (t : Task) (p : Stepping) (hf : t.id ∈ p.s.tasks.map (·.id)) :
+    (lackingStep s0 t p).s.tasks.map (·.id) = p.s.tasks.map (·.id) ∧
+      (∀ j, j ≠ (taskIndex p.s.tasks t.id).1 →
+        (lackingStep s0 t p).s.tasks.getD j default = p.s.tasks.getD j default) ∧
+      ∃ l, (lackingStep s0 t p).effects = p.effects ++ l ∧ ∀ g ∈ l, WaitJoinEffect g → g.join.task = t.id ∧
+        JoinWaitsAt ((lackingStep s0 t p).s.tasks.getD (taskIndex p.s.tasks t.id).1 default) g := by
+  obtain ⟨hk, hid⟩ := Rows.taskIndex_mem hf
+  have hno : ∀ {y : Stepping}, AddsOwes p y → ∃ l, y.effects = p.effects ++ l ∧ ∀ g ∈ l, ¬ WaitJoinEffect g := by
+    intro y hy
+    obtain ⟨l, el, nl, -⟩ := hy
+    exact ⟨l, el, fun g hg => (nl g hg).2⟩
+  unfold lackingStep
+  split
+  · split
+    · obtain ⟨h1, h2⟩ := returnMoved_frame p t.id (lackingWhy s0 t (lackingTask p t)) hk
+      obtain ⟨l, el, nl⟩ := hno (AddsOwes.returnMoved (AddsOwes.refl p))
+      exact ⟨h1, h2, l, el, fun g hg hw => absurd hw (nl g hg)⟩
+    · obtain ⟨h1, h2, l, el, hl⟩ := returnToJoin_frame p _ (lastImplementation (lackingTask p t)) hk
+      refine ⟨h1, h2, l, el, fun g hg hw => ?_⟩
+      obtain ⟨ht, hpl, hst, hwt, hat, hline⟩ := hl g hg hw
+      refine ⟨ht.trans hid, hst, hwt, hat.trans hpl.symm, ?_⟩
+      rw [hpl, lastImplementation_line hline]
+  · split
+    · obtain ⟨h1, h2⟩ := rejoinAttester_frame' p (taskIndex p.s.tasks t.id).1
+      obtain ⟨l, el, nl⟩ := hno (AddsOwes.rejoinAttester (AddsOwes.refl p))
+      exact ⟨h1, h2, l, el, fun g hg hw => absurd hw (nl g hg)⟩
+    · exact ⟨rfl, fun _ _ => rfl, [], by simp, by simp⟩
+
+/-- The body of the settle's last pass's loop (`returnLacking_eq`). -/
+abbrev lackingBody (s0 : State) (t : Task) (p : Stepping) : Id (ForInStep Stepping) :=
+  pure (ForInStep.yield (lackingStep s0 t p))
+
+/-- What the settle's last pass, from `D`, leaves of each join of the join-wait reason before it reads the tasks `l`:
+a join `D` held, or one of a task none of `l` names, which stands returned through a join wait to it. -/
+def LackInv (D : Stepping) (l : List Task) (p : Stepping) : Prop :=
+  ∀ g ∈ p.effects, WaitJoinEffect g → g ∈ D.effects ∨ g.join.task ∉ l.map (·.id) ∧
+    ∃ k < p.s.tasks.length, (p.s.tasks.getD k default).id = g.join.task ∧ JoinWaitsAt (p.s.tasks.getD k default) g
+
+/-- The loop of the settle's last pass over tasks of distinct ids, each held by the stepping: it keeps the ids, and
+leaves each join of the join-wait reason it emits standing (`LackInv`). -/
+theorem lacking_loop (D : Stepping) (l : List Task) : ∀ p : Stepping, (l.map (·.id)).Nodup →
+    (∀ t ∈ l, t.id ∈ p.s.tasks.map (·.id)) → LackInv D l p →
+    (Id.run (forIn l p (lackingBody D.s))).s.tasks.map (·.id) = p.s.tasks.map (·.id) ∧
+      LackInv D [] (Id.run (forIn l p (lackingBody D.s))) := by
+  induction l with
+  | nil => exact fun p _ _ h => ⟨rfl, h⟩
+  | cons t l ih =>
+    intro p hN hm h
+    have hcons : Id.run (forIn (t :: l) p (lackingBody D.s)) =
+        Id.run (forIn l (lackingStep D.s t p) (lackingBody D.s)) := by
+      rw [List.forIn_cons]; rfl
+    rw [hcons]
+    obtain ⟨hnot, hNl⟩ := List.nodup_cons.mp (by simpa only [List.map_cons] using hN)
+    have hm0 := hm t List.mem_cons_self
+    obtain ⟨hk, hid⟩ := Rows.taskIndex_mem hm0
+    obtain ⟨hids, hfr, l', hl', hnew⟩ := lackingStep_frame D.s t p hm0
+    have hlen := SettleFrame.length_of_ids hids
+    have hinv : LackInv D l (lackingStep D.s t p) := by
+      intro g hg hw
+      rw [hl'] at hg
+      rcases List.mem_append.mp hg with hg | hg
+      · rcases h g hg hw with hD | ⟨hX, k, hkl, hkid, hJ⟩
+        · exact Or.inl hD
+        · have hne : k ≠ (taskIndex p.s.tasks t.id).1 := by
+            rintro rfl
+            apply hX
+            rw [← hkid, hid]
+            simp
+          refine Or.inr ⟨fun hl => hX (by simp only [List.map_cons]; exact List.mem_cons_of_mem _ hl), k,
+            by rw [hlen]; exact hkl, ?_, ?_⟩
+          · rw [hfr k hne]; exact hkid
+          · rw [hfr k hne]; exact hJ
+      · obtain ⟨htask, hJ⟩ := hnew g hg hw
+        refine Or.inr ⟨by rw [htask]; exact hnot, (taskIndex p.s.tasks t.id).1, by rw [hlen]; exact hk, ?_, hJ⟩
+        rw [getD_id_of_ids hids, hid, htask]
+    have hm' : ∀ u ∈ l, u.id ∈ (lackingStep D.s t p).s.tasks.map (·.id) := fun u hu => by
+      rw [hids]; exact hm u (List.mem_cons_of_mem _ hu)
+    obtain ⟨h1, h2⟩ := ih (lackingStep D.s t p) hNl hm' hinv
+    exact ⟨h1.trans hids, h2⟩
+
+/-- The settle's last pass from a stepping of distinct task ids: each join of the join-wait reason among its effects
+is one the stepping held, or one of a task it leaves standing returned through a join wait to that join. -/
+theorem returnLacking_waitJoin (D : Stepping) (hN : (D.s.tasks.map (·.id)).Nodup) :
+    ∀ g ∈ (returnLacking D).effects, WaitJoinEffect g → g ∈ D.effects ∨
+      ∃ k < (returnLacking D).s.tasks.length, ((returnLacking D).s.tasks.getD k default).id = g.join.task ∧
+        JoinWaitsAt ((returnLacking D).s.tasks.getD k default) g := by
+  rw [returnLacking_eq]
+  split
+  · exact fun g hg _ => Or.inl hg
+  · intro g hg hw
+    rcases (lacking_loop D D.s.tasks D hN (fun t ht => List.mem_map_of_mem ht)
+        (fun g hg _ => Or.inl hg)).2 g hg hw with h | ⟨-, h⟩
+    · exact Or.inl h
+    · exact Or.inr h
+
+/-- **C5's join-wait cause is exact** (`JoinWaitByEvent`, LEGION 2026-12-20 01:54:16Z), over a step function: at a
+state whose task ids are distinct (`C5Frames.DistinctTasks`, the workflow State's input contract), a step moot by
+`EntrySuperseded` of an owed task `o` that a `join` of the step answers for by the join-wait cause (of `o`'s task, of
+the join-wait reason, at the place `JoinWaitByEvent` names) is answered by that task's return through a join wait: the
+step leaves the task of `o`'s id running and waiting for its join (`WaitJoin`), so its next move is that join
+(`Progress.NextMove.join`), at the join's place, its last implementation step. -/
+def JoinWaitMootExact (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), C5Frames.DistinctTasks s →
+    ∀ f ∈ (stepFn s e).2, f.kind = EffectMoot → ∀ (o : Owed) (g : Effect),
+      f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
+                 episode := o.effect, by_ := Core.EntrySuperseded } →
+      g ∈ (stepFn s e).2 → g.kind = EffectJoin → g.join.task = o.task → g.join.reason = movedHeadJoinReason →
+      JoinWaitByEvent s e o.task g.join.place →
+      ∃ t ∈ (stepFn s e).1.tasks, t.id = o.task ∧ t.state = TaskRunning ∧ t.wait = WaitJoin ∧
+        t.«at» = g.join.place ∧ g.join.place = lastImplementation t
+
+/-- The copy's `step` meets `JoinWaitMootExact`. -/
+theorem joinWait_moot_exact : JoinWaitMootExact step := by
+  intro s e hN f _ _ o g _ hg hk ht hr hj
+  rw [step_settle_eq hj.1] at hg ⊢
+  simp only [settle] at hg ⊢
+  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
+  have hAi := (settle_moves_frame { s := s, effects := [], «at» := e.«at» } hN).2.2.2.1
+  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hAi hg ⊢
+  have hR := endOverRuns_pass sa none
+  have hRt := endOverRuns_tasks sa none
+  generalize endOverRuns sa none = mid at hR hRt hg ⊢
+  have hNm : (mid.s.tasks.map (·.id)).Nodup := by rw [hRt, hAi]; exact hN
+  have hB := AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))
+  have hBi := (SettleFrame.joinCarried_ids (releaseHeldRetro mid)).trans (SettleFrame.releaseHeldRetro_ids mid hNm)
+  generalize joinCarried (releaseHeldRetro mid) = D at hB hBi hg ⊢
+  have hND : (D.s.tasks.map (·.id)).Nodup := by rw [hBi]; exact hNm
+  rcases returnLacking_waitJoin D hND g hg ⟨hk, hr⟩ with hgD | ⟨k, hkl, hkid, hs, hw, hat, hpl⟩
+  · exfalso
+    obtain ⟨l0, e0, n0, -⟩ := hA
+    obtain ⟨m, em, hm, -, -⟩ := hR
+    obtain ⟨l1, e1, n1, -⟩ := hB
+    rw [e1, em, e0, List.nil_append] at hgD
+    rcases List.mem_append.mp hgD with hgD | hgD
+    · rcases List.mem_append.mp hgD with hgD | hgD
+      · exact (n0 g hgD).2 ⟨hk, hr⟩
+      · rcases hm g hgD with ⟨hk', -⟩ | ⟨hk', -⟩ <;> exact absurd (hk'.symm.trans hk) (by decide)
+    · exact (n1 g hgD).2 ⟨hk, hr⟩
+  · exact ⟨_, by simp [List.getD_eq_getElem?_getD, hkl], hkid.trans ht, hs, hw, hat, hpl⟩
+
 /-! ## The axioms check -/
 
 /-- info: 'Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -681,5 +982,7 @@ theorem settle_run_end_coverage :
 #guard_msgs in #print axioms settle_run_end_owes
 /-- info: 'Workflow.settle_run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_run_end_coverage
+/-- info: 'Workflow.joinWait_moot_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms joinWait_moot_exact
 
 end Workflow

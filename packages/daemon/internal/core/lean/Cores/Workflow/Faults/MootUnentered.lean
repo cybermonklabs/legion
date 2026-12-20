@@ -167,8 +167,9 @@ theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed 
 /-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
 theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
     (place : Int64 := 1) : ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
-  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact hb h.symm
+  · rw [ha] at h; contradiction
   · rw [ha] at h; contradiction
   · rw [ha] at h; contradiction
   · exact absurd hk (by decide)
@@ -193,7 +194,8 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
       · exact absurd (hid.trans hoe) (hown g hg hk)
     subst ho'
     rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
-    · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
+    · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩)
+        (fun h => h.elim (fun h => ⟨h.1, h.2.1⟩) (fun h => ⟨h.1, h.2.1⟩)))
     · exact not_entered st ha hb _ (hen hd)
     · exact not_entered st ha hb _ (hen hd)
     · exact not_entered st ha hb _ (hen hd)

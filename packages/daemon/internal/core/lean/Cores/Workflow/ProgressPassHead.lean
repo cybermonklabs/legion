@@ -898,6 +898,10 @@ theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAtt
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step
 
+theorem Ph.returnToJoin {st : Stepping} {ti : Nat} {place : Int64} (h : Ph st) : Ph (returnToJoin st ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' ph_step
+
 theorem Ph.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ph st) : Ph (takeMerge st t line claim n) := by
   ok_unfold [Workflow.takeMerge]
@@ -913,6 +917,23 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
     (h : Ph st) : Ph (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
   repeat' ph_step
+
+section
+
+attribute [local irreducible] Workflow.enter
+
+/-- Re-entering a review changes no evidence, including when the person's held approval is restored. -/
+theorem Ph.reenterReview {st : Stepping} {ti : Nat} (h : Ph st) : Ph (reenterReview st ti) := by
+  unfold Workflow.reenterReview
+  dsimp only
+  split
+  · change Ph (Workflow.enter
+      { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } }
+      ({ st.s.tasks.getD ti default with wait := "" } : Task) false default "" default)
+    exact Ph.enter h
+  · exact h
+
+end
 
 theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
     Ph (moveOn st ti c n w) := by
@@ -958,8 +979,7 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
-/-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of
-each task. -/
+/-- One pass of the settle: the finish, then a rejoin, review re-entry or move-on of each task. -/
 theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' ph_step
@@ -983,7 +1003,8 @@ theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`. -/
+/-- The settle's last pass returns tasks through `returnInput` or, where their join is not ready, through a join wait
+(`returnToJoin`), and rejoins them through `rejoinAttester`. -/
 theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -991,8 +1012,10 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
   · refine ph_run (ph_forIn h fun t _ y hy => phStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Ph.returnInput hy
+    · split
+      · rw [← returnInput_moved]
+        exact Ph.returnInput hy
+      · exact Ph.returnToJoin hy
     · split
       · exact Ph.rejoinAttester hy
       · exact hy

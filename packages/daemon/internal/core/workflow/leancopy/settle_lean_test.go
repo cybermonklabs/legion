@@ -269,7 +269,45 @@ func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
 
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
 	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
-	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried")
+	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried", "Workflow.joinWait_moot_exact")
+
+func TestLean_joinWait_moot_exact(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.joinWait_moot_exact")
+}
+
+var joinWaitMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinWaitMove",
+	"Workflow.join_wait_moot_next_move")
+
+func TestLean_join_wait_moot_next_move(t *testing.T) {
+	joinWaitMove.Check(t, "Workflow.join_wait_moot_next_move")
+}
+
+var faultsJoinWaitMootDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.JoinWaitMootDropped",
+	"Workflow.Faults.JoinWaitMootDropped.refutes", "Workflow.Faults.JoinWaitMootDropped.control",
+	"Workflow.Faults.JoinWaitMootDropped.control_ok")
+
+func TestLean_Faults_JoinWaitMootDropped_refutes(t *testing.T) {
+	faultsJoinWaitMootDropped.Check(t, "Workflow.Faults.JoinWaitMootDropped.refutes")
+}
+
+func TestLean_Faults_JoinWaitMootDropped_control(t *testing.T) {
+	faultsJoinWaitMootDropped.Check(t, "Workflow.Faults.JoinWaitMootDropped.control")
+}
+
+func TestLean_Faults_JoinWaitMootDropped_control_ok(t *testing.T) {
+	faultsJoinWaitMootDropped.Check(t, "Workflow.Faults.JoinWaitMootDropped.control_ok")
+}
+
+var faultsJoinWaitMootOther = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.JoinWaitMootOther",
+	"Workflow.Faults.JoinWaitMootOther.refutes", "Workflow.Faults.JoinWaitMootOther.control")
+
+func TestLean_Faults_JoinWaitMootOther_refutes(t *testing.T) {
+	faultsJoinWaitMootOther.Check(t, "Workflow.Faults.JoinWaitMootOther.refutes")
+}
+
+func TestLean_Faults_JoinWaitMootOther_control(t *testing.T) {
+	faultsJoinWaitMootOther.Check(t, "Workflow.Faults.JoinWaitMootOther.control")
+}
 
 func TestLean_settle_run_end_owes(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.settle_run_end_owes")
@@ -321,7 +359,8 @@ func TestLean_Faults_AwaitAgentRetakes_refutes(t *testing.T) {
 var settleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAttest",
 	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage", "Workflow.SettleAttest.settle_chain",
 	"Workflow.SettleAttest.chain_left", "Workflow.SettleAttest.gateOpensAt_iff", "Workflow.SettleAttest.moveOn_other",
-	"Workflow.SettleAttest.before_first_step_not_rejoined", "Workflow.SettleAttest.step_before_first_step")
+	"Workflow.SettleAttest.before_first_step_not_rejoined", "Workflow.SettleAttest.step_before_first_step",
+	"Workflow.SettleAttest.reenters_after_pass")
 
 func TestLean_SettleAttest_settle_chain(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.settle_chain")
@@ -354,6 +393,9 @@ func TestLean_Faults_FirstStartRejoin_refutes(t *testing.T) {
 }
 func TestLean_Faults_FirstStartRejoin_control(t *testing.T) {
 	firstStartRejoin.Check(t, "Workflow.Faults.FirstStartRejoin.control")
+}
+func TestLean_SettleAttest_reenters_after_pass(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.reenters_after_pass")
 }
 
 func TestLean_settle_moves(t *testing.T) { settleAttest.Check(t, "Workflow.settle_moves") }
@@ -811,10 +853,14 @@ func TestLean_Faults_OnMainStaleJoinSkips_refutes_fields(t *testing.T) {
 
 var saOnMainWaitingPasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainWaitingPasses",
 	"Workflow.Faults.OnMainWaitingPasses.facts", "Workflow.Faults.OnMainWaitingPasses.controls",
+	"Workflow.Faults.OnMainWaitingPasses.current_join_control",
 	"Workflow.Faults.OnMainWaitingPasses.plant_stalls", "Workflow.Faults.OnMainWaitingPasses.refutes_guard")
 
 func TestLean_Faults_OnMainWaitingPasses_facts(t *testing.T) {
 	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.facts")
+}
+func TestLean_Faults_OnMainWaitingPasses_current_join_control(t *testing.T) {
+	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.current_join_control")
 }
 func TestLean_Faults_OnMainWaitingPasses_controls(t *testing.T) {
 	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.controls")

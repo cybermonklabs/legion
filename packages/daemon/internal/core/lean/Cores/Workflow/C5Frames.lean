@@ -164,6 +164,15 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       target.wait = WaitAttestation ∧ place = target.«at» + 1
 
+/-- A `Settle`, or a taken report's settle, enters a task that waits for its attestation again at its own place: R13's
+stale-pass rerun of a review whose approval is not of its pull request's head (`reenterReview`, LEGION's decision of
+2026-12-18 08:34Z on #10082). It reads no phase, row or pull request, so it is exact only together with the settle
+statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the whole answer. -/
+def WaitingAttestationAgainCandidate (s : State) (task : String) (place : Int64) : Prop :=
+  s.attests = true ∧ s.lingers = false ∧
+    ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
+      target.wait = WaitAttestation ∧ place = target.«at»
+
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 
 /-- A taken report moves its own task on (rule 17), returns it to the report's `returnTo` or, where
@@ -205,20 +214,19 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
-report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
-`AwaitAgent` hands over; and a
-`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input. -/
+report's own moves and returns, its returned inputs, the tasks its settle moves on and the reviews it enters again; a
+pull request event's move of the task it reaches, or a merge's entry of it again at its place; a held start started;
+the start an `AwaitAgent` hands over; and a `Settle`'s moves of the tasks waiting for attestation, its releases of
+held tasks, its returns of passed tasks whose own head's read lacks an input, and its reviews entered again. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
-        WaitingAttestationPlaceCandidate s task place) ∨
+        WaitingAttestationPlaceCandidate s task place ∨ WaitingAttestationAgainCandidate s task place) ∨
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
-      InputReturnEntry s task place)
+      InputReturnEntry s task place ∨ WaitingAttestationAgainCandidate s task place)
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task

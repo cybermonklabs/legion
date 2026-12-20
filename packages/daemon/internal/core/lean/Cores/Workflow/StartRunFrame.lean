@@ -487,6 +487,11 @@ theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (r
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
 
+theorem Rf.returnToJoin {st : Stepping} {ti : Nat} {place : Int64} (h : Rf X G st) :
+    Rf X G (returnToJoin st ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' rf_step
+
 theorem Rf.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Rf X G st) : Rf X G (takeMerge st t line claim n) := by
   ok_unfold [Workflow.takeMerge]
@@ -506,6 +511,10 @@ theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
 theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
     Rf X G (moveOn st ti c n w) := by
   ok_unfold [Workflow.moveOn]
+  repeat' rf_step
+
+theorem Rf.reenterReview {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (reenterReview st ti) := by
+  ok_unfold [Workflow.reenterReview]
   repeat' rf_step
 
 theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
@@ -567,8 +576,8 @@ theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st)
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
-no open run. -/
+/-- The settle's last pass returns tasks through `returnInput` or, where their join is not ready, through a join wait
+(`returnToJoin`), and rejoins them through `rejoinAttester`, and writes no open run. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -576,8 +585,10 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
   · refine rf_run (rf_forIn h fun t _ y hy => rfStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Rf.returnInput hy
+    · split
+      · rw [← returnInput_moved]
+        exact Rf.returnInput hy
+      · exact Rf.returnToJoin hy
     · split
       · exact Rf.rejoinAttester hy
       · exact hy

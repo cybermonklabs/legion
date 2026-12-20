@@ -20,12 +20,15 @@ function of the copy, so a planted function can be refuted; row 10 is in `Unread
 - Row 15 (`record/attestations.go:121`): `completion_reads_no_digest`: a completion's inputs are the same with or
   without the read's digest `read:<task>` among the task's joined inputs. Fault: `Faults/ReadDigestStale.lean`.
 - Row 8b (`workflow/attestation.go:1045-1047`): `unread_waits_for_join`: the settle's last pass leaves as it was each
-  task whose join is not ready (an input it reads through an attester still runs). Fault:
-  `Faults/UnreadJoinUnready.lean`.
+  task whose join is not ready (an input it reads through an attester still runs) and whose pull request did not move
+  after its pass; `unready_cases` says what the pass does to every such task, moved or not; `moved_waits_for_join`
+  (LEGION 2026-12-20 01:54:16Z): one whose pull request moved, returned or rejoined, waits for its join, owed nothing
+  and no start of it emitted. Faults: `Faults/UnreadJoinUnready.lean`, `Faults/MovedStartsUnready.lean`.
 - Row 5 (`workflow/attestation.go:787-808`, `lackingInputs` `:830-840`): `start_names_lacking`: the start of a task the
   settle returns names, where its read lacks inputs, its joined head and each input it lacks (`lackingInputs`, each an
-  input the read compared that the head does not contain, `lackingInputs_mem`); else its passed head and that it has no
-  run. Fault: `Faults/LackingNamesNothing.lean`.
+  input the read compared that the head does not contain, `lackingInputs_mem`); where its pull request moved after its
+  pass, its passed head and that the head moved (`movedHead`); else its passed head and that it has no run. Fault:
+  `Faults/LackingNamesNothing.lean`.
 - Row 7b (`workflow/attestation.go:867-871`, read through `onMain`): `merged_gate_asks_no_read`: the merge's gate asks
   no read of a task whose work is on main: its stepping is the rounds alone. Fault: `Faults/MergedGateReads.lean`.
 - Row 12 (`workflow/attestation.go:427-436`): `revoke_tells_off_main`: a revoke waits, tells the failed head of each
@@ -131,35 +134,95 @@ theorem completion_reads_no_digest : CompletionReadsNoDigest completionInputs :=
 
 /-- Main's rule over a settle pass (`workflow/attestation.go:1045-1047` at 22fa0ba1): from every stepping whose tasks
 keep the rows' contract, each task whose join is not ready (an input it reads, directly or through a task that
-implements nothing, is not passed) is left as it was: no read of it can be asked yet, so it is neither returned nor
-rejoined. -/
+implements nothing, is not passed) and whose pull request did not move is left as it was: no read of it can be asked
+yet, so it is neither returned nor rejoined. The exception is a task whose pull request moved after its pass
+(`pullMovedAfterPass`): its return does not depend on the join's readiness. -/
 def WaitsWhileJoinUnready (pass : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, (readInputs st.s (st.s.tasks.getD j default)).2 = false →
+  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length,
+    (readInputs st.s (st.s.tasks.getD j default)).2 = false →
+    pullMovedAfterPass (st.s.tasks.getD j default) = false →
     (pass st).s.tasks.getD j default = st.s.tasks.getD j default
 
-/-- A task whose join is not ready is neither returned nor rejoined by the settle's last pass. -/
-theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = false) :
-    returnsLacking s t = false ∧ rejoinsUnread s t = false := by
-  have hs : readStands s t = false := by
-    unfold readStands
-    simp [hr]
-  have hu : unreadable s t = false := by
-    unfold unreadable
-    simp [hr]
-  have hl : readLacksInput s t = false := by
-    unfold readLacksInput
-    simp [hs]
-  constructor
-  · unfold returnsLacking
-    simp [hl, hu]
-  · unfold rejoinsUnread
-    simp [hu]
-
-/-- The copy's settle waits for a task's join. -/
+/-- The copy's settle waits for a task's join (unless its pull request moved). -/
 theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by
-  intro st hc j hj hr
-  obtain ⟨hrl, hru⟩ := unready_not_returned hr
-  exact ((returnLacking_spec st hc).2.1 j hj).2.2 hrl hru
+  intro st hc j hj hr hm
+  have hs : readStands st.s (st.s.tasks.getD j default) = false := by
+    unfold readStands; generalize (readInputs st.s (st.s.tasks.getD j default)) = ri at hr ⊢; simp [hr]
+  have hu : unreadable st.s (st.s.tasks.getD j default) = false := by
+    unfold unreadable; generalize (readInputs st.s (st.s.tasks.getD j default)) = ri at hr ⊢; simp [hr]
+  have hl : readLacksInput st.s (st.s.tasks.getD j default) = false := by
+    unfold readLacksInput; rw [hs]; simp
+  have hrl : returnsLacking st.s (st.s.tasks.getD j default) = false := by
+    unfold returnsLacking; rw [hl, hu, hm]; simp
+  have hru : rejoinsUnread st.s (st.s.tasks.getD j default) = false := by
+    unfold rejoinsUnread; rw [hu, hm]; simp
+  exact ((returnLacking_spec st hc).2.1 j hj).2.2.1 hrl hru
+
+/-- Every task whose join is not ready, moved or not: the last pass returns it exactly when it implements and its pull
+request moved after its pass (`movedCase`), and rejoins it exactly when it implements nothing and its pull request moved
+(`movedRejoins`). Where its pull request did not move it is neither returned nor rejoined, as main's rule says. -/
+theorem unready_cases {s : State} {t : Task} (hr : (readInputs s t).2 = false) :
+    returnsLacking s t = movedCase s t ∧ rejoinsUnread s t = movedRejoins s t := by
+  have hs : readStands s t = false := by
+    unfold readStands; generalize (readInputs s t) = ri at hr ⊢; simp [hr]
+  have hu : unreadable s t = false := by
+    unfold unreadable; generalize (readInputs s t) = ri at hr ⊢; simp [hr]
+  have hl : readLacksInput s t = false := by unfold readLacksInput; rw [hs]; simp
+  constructor
+  · unfold returnsLacking movedCase; rw [hl, hu]
+    generalize s.attests = a; generalize s.lingers = l; generalize onMain t = m
+    generalize (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
+    generalize implements t = i; generalize pullMovedAfterPass t = v
+    revert a l m g i v; decide
+  · unfold rejoinsUnread movedRejoins; rw [hu]
+    generalize s.attests = a; generalize s.lingers = l; generalize onMain t = m
+    generalize (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
+    generalize implements t = i; generalize pullMovedAfterPass t = v
+    revert a l m g i v; decide
+
+/-- LEGION 2026-12-20 01:54:16Z: a task whose join is not ready and whose own pull request moved after its pass is
+returned (it implements and has an implementation step) or rejoined (it implements nothing and its first attesting place
+is a step of its line), and its next start waits for its join: the pass leaves it running and waiting for its join,
+owes it nothing, and emits no start of it. -/
+def MovedWaitsForJoin (pass : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length,
+    (readInputs st.s (st.s.tasks.getD j default)).2 = false →
+    (movedCase st.s (st.s.tasks.getD j default) = true ∧ lastImplementation (st.s.tasks.getD j default) ≠ 0 ∨
+      movedRejoins st.s (st.s.tasks.getD j default) = true ∧
+        (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) →
+    ((pass st).s.tasks.getD j default).state = TaskRunning ∧
+    ((pass st).s.tasks.getD j default).wait = WaitJoin ∧
+    (∀ o ∈ (pass st).s.owed, o.task ≠ (st.s.tasks.getD j default).id) ∧
+    (∀ f ∈ (pass st).effects.drop st.effects.length,
+      (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) → f.owe.task ≠ (st.s.tasks.getD j default).id)
+
+/-- The copy's settle makes a moved task whose join is not ready wait for its join: the return goes through
+`returnToJoin` (`LackingRules.JoinWaitedBy`), the rejoin through `rejoinAttester` (`LackingRules.RejoinedBy`), and
+neither owes the task anything nor emits a start of it (`LackingRules.OwesNone`). -/
+theorem moved_waits_for_join : MovedWaitsForJoin returnLacking := by
+  intro st hc j hj hr hcase
+  obtain ⟨-, hall, -, rest, hrest⟩ := returnLacking_spec st hc
+  obtain ⟨-, hRej, -, hJW, hON⟩ := hall j hj
+  obtain ⟨hrl, hru⟩ := unready_cases hr
+  -- no start of the task among the effects the pass appended
+  have heff : ∀ X : Task, Rows.starts X.id (returnLacking st) = Rows.starts X.id st →
+      ∀ f ∈ (returnLacking st).effects.drop st.effects.length,
+        (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) → f.owe.task ≠ X.id := by
+    intro X hs f hf hk heq
+    rw [hrest, List.drop_left] at hf
+    have h0 : rest.countP (isStart X.id) = 0 := by
+      have h := hs
+      simp only [Rows.starts, Rows.count, hrest, List.countP_append] at h
+      omega
+    apply List.countP_eq_zero.1 h0 f hf
+    rcases hk with hk | hk <;> simp [isStart, hk, heq]
+  rcases hcase with ⟨hm, -⟩ | ⟨hm, hok⟩
+  · obtain ⟨hY, hO⟩ := hJW (hrl.trans hm) hr
+    rw [hY]
+    exact ⟨rfl, rfl, hO.2, heff _ hO.1⟩
+  · have hO := hON (hru.trans hm) hok
+    rw [(hRej (hru.trans hm)).1 hok]
+    exact ⟨rfl, rfl, hO.2, heff _ hO.1⟩
 
 /-! ## Row 5: the start names the missing inputs -/
 
@@ -171,26 +234,28 @@ theorem lackingInputs_mem (s : State) (t : Task) (i : Input) :
   simp [List.mem_filter, bne_iff_ne]
 
 /-- Main's rule over what a return carries to the start (`workflow/attestation.go:787-808` at 22fa0ba1): where the
-task's read lacks inputs, its joined head and each input it lacks (`lackingInputs`), which the start names for its
-implementer to merge; else no read can serve it, and the start says so: its passed head and that its step has no run in
+implementer to merge; where the pull request moved after the pass, the start says so: its passed head, and that the pull
+request's head moved; else no read can serve it, and the start says so: its passed head and that its step has no run in
 this generation. -/
 def NamesLacking (why : State → Task → Task → FailedInput) : Prop :=
   ∀ s t u,
     (readLacksInput s t = true →
-      (why s t u).lacking = lackingInputs s t ∧ (why s t u).unread = false ∧ (why s t u).head = u.joinedHead) ∧
-    (readLacksInput s t = false →
-      (why s t u).unread = true ∧ (why s t u).lacking = [] ∧ (why s t u).head = u.passedHead)
+      (why s t u).lacking = lackingInputs s t ∧ (why s t u).unread = false ∧
+      (why s t u).movedHead = false ∧ (why s t u).head = u.joinedHead) ∧
+    (readLacksInput s t = false → pullMovedAfterPass t = true →
+      (why s t u).movedHead = true ∧ (why s t u).unread = false ∧
+      (why s t u).lacking = [] ∧ (why s t u).head = u.passedHead) ∧
+    (readLacksInput s t = false → pullMovedAfterPass t = false →
+      (why s t u).unread = true ∧ (why s t u).movedHead = false ∧
+      (why s t u).lacking = [] ∧ (why s t u).head = u.passedHead)
 
-/-- The copy's return names what its head lacks. -/
+/-- The copy's return names what its head lacks, or that its pull request moved, or that no read can serve it. -/
 theorem start_names_lacking : NamesLacking lackingWhy := by
   intro s t u
-  refine ⟨fun h => ?_, fun h => ?_⟩
-  · unfold lackingWhy
-    simp only [h, ↓reduceIte]
-    refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
-  · unfold lackingWhy
-    simp only [h, Bool.false_eq_true, ↓reduceIte]
-    refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
+  refine ⟨fun h => ?_, fun h1 h2 => ?_, fun h1 h2 => ?_⟩
+  · unfold lackingWhy; simp only [h, ↓reduceIte]; decide
+  · unfold lackingWhy; simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]; decide
+  · unfold lackingWhy; simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]; decide
 
 /-! ## Row 7b: no read at a merged gate -/
 
@@ -258,6 +323,10 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
 #guard_msgs in #print axioms completion_reads_no_digest
 /-- info: 'Workflow.Main9982Rules.unread_waits_for_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unread_waits_for_join
+/-- info: 'Workflow.Main9982Rules.unready_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unready_cases
+/-- info: 'Workflow.Main9982Rules.moved_waits_for_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moved_waits_for_join
 /-- info: 'Workflow.Main9982Rules.lackingInputs_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms lackingInputs_mem
 /-- info: 'Workflow.Main9982Rules.start_names_lacking' depends on axioms: [propext, Classical.choice, Quot.sound] -/

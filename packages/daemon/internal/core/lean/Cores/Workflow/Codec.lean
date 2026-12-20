@@ -352,7 +352,8 @@ instance : Wire Handoff where
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire FailedInput where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.input <| Wire.put x.head <|
-    Wire.put x.reviewHead <| Wire.put x.reviewBody <| Wire.put x.lacking <| Wire.put x.unread rest
+    Wire.put x.reviewHead <| Wire.put x.reviewBody <| Wire.put x.lacking <| Wire.put x.unread <|
+    Wire.put x.movedHead rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
@@ -362,7 +363,8 @@ instance : Wire FailedInput where
     let (reviewBody, bs) ← Wire.get (α := String) bs
     let (lacking, bs) ← Wire.get (α := List Input) bs
     let (unread, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, place, input, head, reviewHead, reviewBody, lacking, unread⟩, bs)
+    let (movedHead, bs) ← Wire.get (α := Bool) bs
+    pure (⟨task, place, input, head, reviewHead, reviewBody, lacking, unread, movedHead⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Owe where
@@ -954,7 +956,7 @@ instance : Mark Handoff where
 instance : Mark FailedInput where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.input,
     Mark.mark (p + 4) x.head, Mark.mark (p + 5) x.reviewHead, Mark.mark (p + 6) x.reviewBody,
-    Mark.mark (p + 7) x.lacking, Mark.mark (p + 8) x.unread⟩
+    Mark.mark (p + 7) x.lacking, Mark.mark (p + 8) x.unread, Mark.mark (p + 9) x.movedHead⟩
 
 instance : Mark Owe where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.task,

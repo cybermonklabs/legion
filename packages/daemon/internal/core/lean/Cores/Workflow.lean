@@ -32,6 +32,9 @@ import Cores.Workflow.Faults.MootAnyBy
 import Cores.Workflow.Faults.WorkPointCloses
 import Cores.Workflow.Faults.StartPointClosesOther
 import Cores.Workflow.Faults.StartMootUnwithdrawn
+import Cores.Workflow.Faults.JoinWaitMootDropped
+import Cores.Workflow.Faults.JoinWaitMootOther
+import Cores.Workflow.JoinWaitMove
 import Cores.Workflow.Faults.MootUnentered
 import Cores.Workflow.Faults.SettleStartOpens
 import Cores.Workflow.Faults.AwaitAgentAgain
@@ -109,6 +112,7 @@ import Cores.Workflow.Faults.ReadAnswersUncompared
 import Cores.Workflow.Faults.ReadDigestStale
 import Cores.Workflow.Faults.GateAttesterUnreadWaits
 import Cores.Workflow.Faults.UnreadJoinUnready
+import Cores.Workflow.Faults.MovedStartsUnready
 import Cores.Workflow.Faults.LackingNamesNothing
 import Cores.Workflow.Faults.MergedGateReads
 import Cores.Workflow.Faults.MergedInputTold
@@ -188,6 +192,10 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.PullHeadRules
+import Cores.Workflow.Witnesses.PullHead
+import Cores.Workflow.Faults.PullMovedStays
+import Cores.Workflow.Faults.ApprovalBehindWaits
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
