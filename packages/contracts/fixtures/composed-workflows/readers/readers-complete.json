@@ -12,5 +12,5 @@
     "daemon dispatch.PlanDocument"
   ],
   "reader_schema": 17,
-  "writer": "same production binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1"
+  "writer": "same testhooks server binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1"
 }

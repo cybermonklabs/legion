@@ -78,7 +78,7 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		t.Fatal(err)
 	}
 	current := currentTwoBuildExecutable(t)
-	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
+	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp, serverTag)
 	command.Flags = append(command.Flags, "-overlay", overlayFile)
 	current.path = cmdtest.BuildCommand(t, command)
 	current.input.Control = "migration-overlay"
