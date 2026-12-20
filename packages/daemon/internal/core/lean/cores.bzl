@@ -520,7 +520,8 @@ def lean_cores(go_tests):
         fixed = _FIXED_SEEDS[id]
         _runner(
             name + "_fixed_seed_test",
-            ["fixed-seed", str(fixed.base), str(fixed.count), fixed.test],
+            # $$: Bazel expands $ in args, so the pattern's anchors are written doubled.
+            ["fixed-seed", str(fixed.base), str(fixed.count), fixed.test.replace("$", "$$")],
             entry_file,
             archive,
             name + "_go_tests",
