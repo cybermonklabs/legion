@@ -30,17 +30,13 @@ import * as contract from "./dispatch-api";
  *   A test below holds it to this package's exports, and the deployed scans look for these names.
  * - `deployed_sources`: the deployed TypeScript trees. The tests of the package that holds a tree
  *   scan it (`deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`).
- * - `other_approvals`: the daemon files that decode a JSON member named approval of a shape that
- *   is no document's approval, each with what it is. The daemon's scan takes each as known.
  *
  * Two kinds of test keep it whole. A source read guards completeness: a new exported parser that
  * reaches these shapes, and a new route or wrapper of either OpenAPI document that answers them,
  * each fail here until the inventory names them. A deployed file that starts parsing the shapes
- * with a contract schema fails the scan its own package's tests run until an entry anchors it, and
- * so does a daemon file that starts decoding a JSON member named approval
- * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
- * `packages/daemon/internal/dispatch`, over the daemon trees that test names). In the envoy
- * module, the code-rule analyzer `approvalreaders` (`packages/envoy/internal/lint/approvalreaders`)
+ * with a contract schema fails the scan its own package's tests run until an entry anchors it.
+ * In the envoy module, the code-rule analyzer `approvalreaders`
+ * (`packages/envoy/internal/lint/approvalreaders`)
  * refuses a declaration that starts holding `model.ArtifactReview` until the text of an entry's
  * anchor stands inside it, and a non-test file whose strings start naming `artifact_reviews` until
  * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
@@ -48,8 +44,8 @@ import * as contract from "./dispatch-api";
  * `TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys` (`packages/envoy/internal/dispatch/api`)
  * holds to this file. An anchor whose text is empty or not in its file, or whose file is gone,
  * fails the check of the package that owns that file: the analyzer and its tests for an envoy
- * file, the daemon's scan for a daemon file, the deployed scan
- * (`deadAnchors`) in the test of the package whose tree holds the file, and "every anchor of a
+ * file, the deployed scan (`deadAnchors`) in the test of the package whose tree holds the file,
+ * and "every anchor of a
  * contracts file cites text that file holds" below for a file of this package. Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in

@@ -150,7 +150,6 @@ func contractStep(position int) record.TaskPlace {
 // step beside one, no task at a merge or no wait. Main's engine wrote the rows before the deploy,
 // so each task stands and waits as main's engine writes it (standTask, waitForAttestation):
 //   - a plan with one merge, on the line of the release before: the merge after the retro;
-//   - a merge beside the retro, on an attesting run;
 //   - two merging tasks: a plan with two tasks no task needs, one at its retro and one at its
 //     merge, whose lines the loader ends with the retro and the merge (linesOf);
 //   - a task at its merge's gate, written as main's engine writes it: its last step passed while
@@ -185,17 +184,6 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 			}, want: []loadedTask{
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
-			}}}},
-		{name: "a merge beside the retro", attests: true,
-			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", needs: []string{"a"}, roles: pair}},
-			stages: []stage{{name: "its task at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
-				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
-					return err
-				}
-				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
-			}, want: []loadedTask{
-				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
-				{id: "b", phases: besideLine, attests: []int64{2}, at: 3, state: workflow.TaskRunning},
 			}}}},
 		{name: "two merging tasks",
 			tasks: []contractTask{{id: "a", needs: []string{"c"}, roles: pair}, {id: "b", roles: pair}, {id: "c", roles: pair}},

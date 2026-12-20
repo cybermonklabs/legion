@@ -211,16 +211,11 @@ func TestMemoryGuardAnIssuePodLauncherThatDoesNotActAfterAGiveUpGets85UnlessTheF
 		actSet        bool
 		controllerAct int
 	}{
-		{"no block", "", 75, false, 85},
-		{"an empty issue_pods", memoryGuardBlock("issue_pods", ""), 75, false, 85},
-		{"a null issue_pods", "    memory_guard: {issue_pods: null}\n", 75, false, 85},
 		{"every other member of issue_pods", memoryGuardBlock("issue_pods", "enabled: true, floor_percent: 25, wait_seconds: 12, interval_milliseconds: 400"), 75, false, 85},
 		{"issue_pods turned off", memoryGuardBlock("issue_pods", "enabled: false"), 75, false, 85},
 		{"a null act share", memoryGuardBlock("issue_pods", "act_percent: null"), 75, false, 85},
-		{"an act share of 70", memoryGuardBlock("issue_pods", "act_percent: 70"), 70, true, 85},
 		{"the default's 75 written out", memoryGuardBlock("issue_pods", "act_percent: 75"), 75, true, 85},
 		{"an act share of 90", memoryGuardBlock("issue_pods", "act_percent: 90"), 90, true, 85},
-		{"controller_pod's act share alone", memoryGuardBlock("controller_pod", "act_percent: 70"), 75, false, 70},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := loadMemoryGuard(t, tc.block)

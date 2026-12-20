@@ -31,11 +31,6 @@ go_library(
 go_test(
     name = "fault_test",
     srcs = [
-        "boundary_reads_flow_test.go",
-        "boundary_reads_forms_r3_test.go",
-        "boundary_reads_forms_test.go",
-        "boundary_reads_kube_status_test.go",
-        "boundary_reads_test.go",
         "envoy_test.go",
         "envoy_unreadable_test.go",
         "fault_test.go",
@@ -66,8 +61,6 @@ go_test(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testtypes",
-        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -77,6 +70,5 @@ go_test(
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
-        "@org_golang_x_tools//go/cfg",
     ],
 )

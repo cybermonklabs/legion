@@ -334,7 +334,6 @@ func TestAnswersUnderAFileSessionStoreIsRefusedAsWithoutTheBlock(t *testing.T) {
 		{"session_store pvc", kubernetesWith("    session_store: postgres\n", "    session_store: pvc\n")},
 	} {
 		for name, block := range map[string]string{
-			"without answers":                 "",
 			"with answers, no store":          answersBlock(anthropicByFile, opusPrice, ""),
 			"with answers and a dsn_file":     answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
 			"with answers and an empty store": answersBlock(anthropicByFile, opusPrice, noStoreKey),

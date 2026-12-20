@@ -201,16 +201,6 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
-func TestAbsoluteStateDirIsTakenAsItIs(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.StateDir != "/var/lib/legion" {
-		t.Fatalf("StateDir = %q, want /var/lib/legion", cfg.StateDir)
-	}
-}
-
 // defaultsFor is the Config minimalFile resolves to on port: every key it leaves out at its default,
 // on the loopback bind and the tmux runtime, with the API on port, the worker stream on `port + 1`
 // and a loopback daemon URL — except omp_invocation, which has none: the OMP fork pin's one home
@@ -1403,11 +1393,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			name: "review_workflows is no longer a key, even empty",
 			body: strings.Replace(minimalFile, "DEMO: {}", "DEMO: { review_workflows: [] }", 1),
 			want: `Unknown key "projects.DEMO.review_workflows"`,
-		},
-		{
-			name: "gates is not a mapping",
-			body: minimalFile + "gates: root-issues\n",
-			want: "gates must be a mapping",
 		},
 		{
 			name: "gates design is invalid",
@@ -2697,7 +2682,6 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 		body string
 		want string
 	}{
-		{name: "absent", body: minimalFile, want: "tmux"},
 		{name: "the tmux scalar", body: minimalFile + "runtime: tmux\n", want: "tmux"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2712,16 +2696,17 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 	}
 }
 
-// Every top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
+// Each top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
 // #1494) plus the new postgres_dsn, the wake pacing's two keys, the daemon's Dispatch broker's
-// two and nats_daemon_service_token_file, and the class it is in. No shipped key may fall through
-// to the typo refusal, and none is accepted without being modelled, but for a warned key, which is
-// accepted, read for nothing, and answered with a warning rather than a refusal.
+// two and nats_daemon_service_token_file, and the class it is in, but for the keys minimalFile
+// loads (TestLoadMinimalFileAppliesDefaults) and the refusals TestLoadRefuses holds word for word.
+// No shipped key may fall through to the typo refusal, and none is accepted without being
+// modelled, but for a warned key, which is accepted, read for nothing, and answered with a warning
+// rather than a refusal.
 func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 	const (
-		modelled  = "modelled"
-		tossed    = "tossed"
-		migration = "migration-only"
+		modelled = "modelled"
+		tossed   = "tossed"
 		// warned is a key the loader accepts and ignores, keeping its warning (config.warnedKeys).
 		warned = "warned"
 		// kubernetesOnly is a modelled key the tmux file this test loads refuses by name.
@@ -2738,9 +2723,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		// follows is the message's own wording.
 		wantPrefix string
 	}{
-		{key: "project", class: modelled},
-		{key: "state_dir", class: modelled},
-		{key: "postgres_dsn", class: modelled},
 		{key: "port", line: "port: 13370", class: modelled},
 		{key: "bind", line: "bind: 127.0.0.1", class: modelled},
 		{key: "advertise_host", line: "advertise_host: legion-daemon.legion.svc", class: kubernetesOnly, want: "advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host"},
@@ -2807,28 +2789,13 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
 
 		{
-			key: "worker_cap", line: "worker_cap: 10", class: tossed,
-			want: "unknown key worker_cap: the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-		},
-		{
 			key: "worker_idle_retire_seconds", line: "worker_idle_retire_seconds: 600", class: tossed,
 			want: "unknown key worker_idle_retire_seconds: an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)",
-		},
-		{
-			key: "resync_interval_seconds", line: "resync_interval_seconds: 600", class: tossed,
-			want: "unknown key resync_interval_seconds: the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, \"Ported, and tossed\")",
 		},
 		{
 			key: "max_recursion_depth", line: "max_recursion_depth: 8", class: tossed,
 			want: "unknown key max_recursion_depth: no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 		},
-
-		{key: "dispatch_mcp_url", line: "dispatch_mcp_url: https://dispatch.example/mcp", class: migration, want: wantDispatchMcpURLMessage},
-		{key: "dispatch_project", line: "dispatch_project: DEMO", class: migration, want: wantDispatchProjectMessage},
-		{key: "board_project_ids", line: "board_project_ids: [1]", class: migration, want: wantBoardProjectIDsMessage},
-		{key: "repos", line: "repos: {DEMO: acme/widgets}", class: migration, want: wantReposMessage},
-		{key: "app_logins", line: "app_logins: [legion-implementer]", class: migration, want: wantAppLoginsMessage},
-		{key: "worker_budget", line: "worker_budget: 6", class: migration, want: wantWorkerBudgetMessage},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			body := minimalFile

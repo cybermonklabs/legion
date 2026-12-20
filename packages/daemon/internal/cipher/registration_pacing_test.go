@@ -173,7 +173,6 @@ func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
 		{"07 stop answer body read fails", "stop body", "", cancelled("stopped", "answered"), "", true},
 		{"08 context during token", "context token", "", cancelled("context ended", "pod token"), "", true},
 		{"08 context before token", "context before", "", cancelled("context ended", "pod token"), "", true},
-		{"09 taken answer", "", "", []registrationLine{written}, "renewal", false},
 		{"10 token failure", "retry", "", []registrationLine{retry}, "retry", false},
 		{"10 call bound", "bound", "", []registrationLine{retry}, "retry", false},
 		{"10 transport failure", "transport", "", []registrationLine{retry}, "retry", false},

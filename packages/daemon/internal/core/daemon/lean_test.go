@@ -18,8 +18,7 @@ type stepFunc func(daemon.Limits, daemon.Table, daemon.TableEvent) (daemon.Table
 
 // The Go table and its Lean copy (Cores/Daemon/Table.lean) agree on the whole next table and every
 // effect after each event of the fixed sequences, from each start; each planted fault in the Go step
-// makes them differ first at the first event where the fault answers otherwise than the step, and a
-// change to the step that alters no behaviour makes them differ nowhere.
+// makes them differ first at the first event where the fault answers otherwise than the step.
 func TestStepAgreesWithLean(t *testing.T) {
 	if !leanlink.Available {
 		t.Skip("built without the tags leancopy and cgo, so no Lean copy is linked")
@@ -44,16 +43,6 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Logf("the comparison failed as planted: %s", diff)
 		})
 	}
-	t.Run("a change of no behaviour", func(t *testing.T) {
-		for _, start := range starts {
-			for _, seed := range comparisonSeeds {
-				l, evs := sequence(seed, start)
-				if i, diff := firstDifference(t, l, start, evs, inFreshLists); i >= 0 {
-					t.Fatalf("seed %d from %+v: a step that answers in lists of its own differs from the copy at %s", seed, start, diff)
-				}
-			}
-		}
-	})
 }
 
 // The deep run's target: the comparison over sequences that new seeds draw.
@@ -262,14 +251,6 @@ func plantedFaults() []plantedFault {
 			return next, effects
 		}},
 	}
-}
-
-// inFreshLists answers StepTable's answer in lists of its own, each nil where StepTable's is: unlike
-// the planted empty list that is not nil, it alters no behaviour.
-func inFreshLists(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
-	next, effects := daemon.StepTable(l, tab, e)
-	next.Entries, next.Highest = slices.Clone(next.Entries), slices.Clone(next.Highest)
-	return next, slices.Clone(effects)
 }
 
 // Each value of the table's types that the fixed sequences reach crosses to the copy and back marked

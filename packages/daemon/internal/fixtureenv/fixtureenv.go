@@ -175,8 +175,7 @@ func MustGuard(keep ...string) {
 }
 
 // guardFailed ends the test process MustGuard could not guard. Guard can fail while changing its
-// environment or while realTools cannot identify a git or jj from the PATH it was given; that
-// second failure is observable outside this process (TestGuardNamesAToolItCannotRead). This
+// environment or while realTools cannot identify a git or jj from the PATH it was given. This
 // function is separate because it is the half of MustGuard a test can run.
 func guardFailed(err error) {
 	fmt.Fprintln(os.Stderr, "TestMain:", err)

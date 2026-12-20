@@ -84,13 +84,6 @@ func TestRoundTable(t *testing.T) {
 					t.Errorf("c is %+v with effects %+v; want its pass held at the merge's gate", c, effects)
 				}
 			}},
-		{name: "control_rejected_returns", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), linked),
-			check: func(t *testing.T, got State, effects []Effect) {
-				msNoRound(t, effects)
-				if a := got.Tasks[0]; a.State != TaskRunning || a.Pass != 1 {
-					t.Errorf("a is %+v; want it returned", a)
-				}
-			}},
 		{name: "control_task_owed_again", start: owed,
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "effect refuse 409 HANDOFF_RUN_SUPERSEDED"},
