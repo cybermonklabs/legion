@@ -1469,3 +1469,38 @@ func TestLean_Faults_RetroAtNoAct_control(t *testing.T) {
 func TestLean_Faults_RetroAtNoAct_moves_by_need(t *testing.T) {
 	faultsRetroAtNoAct.Check(t, "Workflow.Faults.RetroAtNoAct.moves_by_need")
 }
+
+// The engine's move of a task back out of its merge leaves no retro of the generation open (Main, 2026-12-20, its
+// condition (2) on the premise form): with the retro open the registered writes refuse the move, and with the retro's
+// end written first they admit it.
+var faultsReturnRetroOpen = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReturnRetroOpen",
+	"Workflow.Faults.ReturnRetroOpen.premise_fails",
+	"Workflow.Faults.ReturnRetroOpen.no_write",
+	"Workflow.Faults.ReturnRetroOpen.refuses",
+	"Workflow.Faults.ReturnRetroOpen.ended_write",
+	"Workflow.Faults.ReturnRetroOpen.moved_write",
+	"Workflow.Faults.ReturnRetroOpen.control")
+
+func TestLean_Faults_ReturnRetroOpen_premise_fails(t *testing.T) {
+	faultsReturnRetroOpen.Check(t, "Workflow.Faults.ReturnRetroOpen.premise_fails")
+}
+
+func TestLean_Faults_ReturnRetroOpen_no_write(t *testing.T) {
+	faultsReturnRetroOpen.Check(t, "Workflow.Faults.ReturnRetroOpen.no_write")
+}
+
+func TestLean_Faults_ReturnRetroOpen_refuses(t *testing.T) {
+	faultsReturnRetroOpen.Check(t, "Workflow.Faults.ReturnRetroOpen.refuses")
+}
+
+func TestLean_Faults_ReturnRetroOpen_ended_write(t *testing.T) {
+	faultsReturnRetroOpen.Check(t, "Workflow.Faults.ReturnRetroOpen.ended_write")
+}
+
+func TestLean_Faults_ReturnRetroOpen_moved_write(t *testing.T) {
+	faultsReturnRetroOpen.Check(t, "Workflow.Faults.ReturnRetroOpen.moved_write")
+}
+
+func TestLean_Faults_ReturnRetroOpen_control(t *testing.T) {
+	faultsReturnRetroOpen.Check(t, "Workflow.Faults.ReturnRetroOpen.control")
+}

@@ -108,7 +108,8 @@
       "Cores.Workflow.ProgressHeldBridge",
       "Cores.Workflow.RetroStart",
       "Cores.Workflow.Faults.RetroBesideMerge",
-      "Cores.Workflow.Faults.RetroAtNoAct"
+      "Cores.Workflow.Faults.RetroAtNoAct",
+      "Cores.Workflow.Faults.ReturnRetroOpen"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5940,6 +5941,12 @@
     { "name": "Workflow.Faults.RetroAtNoAct.new_refuses", "module": "Cores.Workflow.Faults.RetroAtNoAct", "test": "TestLean_Faults_RetroAtNoAct_new_refuses" },
     { "name": "Workflow.Faults.RetroAtNoAct.control", "module": "Cores.Workflow.Faults.RetroAtNoAct", "test": "TestLean_Faults_RetroAtNoAct_control" },
     { "name": "Workflow.Faults.RetroAtNoAct.moves_by_need", "module": "Cores.Workflow.Faults.RetroAtNoAct", "test": "TestLean_Faults_RetroAtNoAct_moves_by_need" },
+    { "name": "Workflow.Faults.ReturnRetroOpen.premise_fails", "module": "Cores.Workflow.Faults.ReturnRetroOpen", "test": "TestLean_Faults_ReturnRetroOpen_premise_fails" },
+    { "name": "Workflow.Faults.ReturnRetroOpen.no_write", "module": "Cores.Workflow.Faults.ReturnRetroOpen", "test": "TestLean_Faults_ReturnRetroOpen_no_write" },
+    { "name": "Workflow.Faults.ReturnRetroOpen.refuses", "module": "Cores.Workflow.Faults.ReturnRetroOpen", "test": "TestLean_Faults_ReturnRetroOpen_refuses" },
+    { "name": "Workflow.Faults.ReturnRetroOpen.ended_write", "module": "Cores.Workflow.Faults.ReturnRetroOpen", "test": "TestLean_Faults_ReturnRetroOpen_ended_write" },
+    { "name": "Workflow.Faults.ReturnRetroOpen.moved_write", "module": "Cores.Workflow.Faults.ReturnRetroOpen", "test": "TestLean_Faults_ReturnRetroOpen_moved_write" },
+    { "name": "Workflow.Faults.ReturnRetroOpen.control", "module": "Cores.Workflow.Faults.ReturnRetroOpen", "test": "TestLean_Faults_ReturnRetroOpen_control" },
     { "name": "Workflow.HeldRelease.waitAgentOf_twin", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_waitAgentOf_twin" },
     { "name": "Workflow.HeldRelease.not_ready_of_twin", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_not_ready_of_twin" },
     { "name": "Workflow.HeldRelease.notReady_before", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_notReady_before" },
