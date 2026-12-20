@@ -4,7 +4,8 @@ body: |-
   a first page sent with `continuation=true` where rows stay after the page keeps the keys of its
   whole filtered list in order for 15 minutes in `issue_continuations` and `issue_continuation_keys`
   (migration `20261204160000_issue_continuations`) in one repeatable-read transaction with the page,
-  which writes nothing else and commits with `synchronous_commit` off, and answers
+  which writes nothing else, plans each statement for the request's values
+  (`plan_cache_mode` `force_custom_plan`) and commits with `synchronous_commit` off, and answers
   `Link: <...>; rel="next"` carrying an opaque `page_token`. Each later page read by
   that `page_token` reads the next part of the kept list from at most two chunk rows of 250 keys,
   answers each issue as it stands now under the caller's present access rule, accepts another

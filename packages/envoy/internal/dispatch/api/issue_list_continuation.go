@@ -200,16 +200,22 @@ const (
 	       set_config('random_page_cost', current_setting('dispatch.restore_random_page_cost'), true)`
 )
 
-// issueContinuationAsyncCommitStatement is the first statement of a first page's transaction with
-// continuation=true: synchronous_commit off for that transaction alone, so its COMMIT returns
-// without waiting for its WAL to reach the disk, a wait that the about 0.9 MB of key rows of the
-// largest list's first page makes long on a slow disk. The transaction writes nothing but the
-// continuation's rows in issue_continuations and issue_continuation_keys: the caller's resolution
-// (a DPoP proof, a token's last_used_at) runs before it begins. A crash can then lose only
-// continuations committed within three times wal_writer_delay before it (PostgreSQL's
-// "Asynchronous Commit"), and their readers' next page is refused as for a row that is gone, so
-// they start again from a first page.
-const issueContinuationAsyncCommitStatement = `select set_config('synchronous_commit', 'off', true)`
+// issueContinuationTransactionStatement is the first statement of a first page's transaction with
+// continuation=true, and sets two settings for that transaction alone.
+//
+// synchronous_commit off lets its COMMIT return without waiting for its WAL to reach the disk, a
+// wait that the about 0.9 MB of key rows of the largest list's first page makes long on a slow
+// disk. The transaction writes nothing but the continuation's rows in issue_continuations and
+// issue_continuation_keys: the caller's resolution (a DPoP proof, a token's last_used_at) runs
+// before it begins. A crash can then lose only continuations committed within three times
+// wal_writer_delay before it (PostgreSQL's "Asynchronous Commit"), and their readers' next page is
+// refused as for a row that is gone, so they start again from a first page.
+//
+// plan_cache_mode force_custom_plan plans each of its statements for the request's values
+// whatever plan_cache_mode the connection runs, as a plain /api/v2 read's transaction does
+// (inPlainReadSnapshot): the pool's connections cache their prepared statements, and a generic plan
+// of a list text tests the arm of every filter on every issue it scans.
+const issueContinuationTransactionStatement = `select set_config('synchronous_commit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)`
 
 // keyStatementSettings answers the statements that set and restore the settings read's key
 // statement (or its routes form under route_status) runs under, "" for none: the plan pins around
@@ -229,14 +235,14 @@ func keyStatementSettings(read v2IssueListRead) (set, restore string) {
 }
 
 // sendKeyStatement sends read's key statement, text with arguments, on tx in one batch with the
-// statements around it: the transaction's synchronous_commit off
-// (issueContinuationAsyncCommitStatement), the settings it runs under (keyStatementSettings), the
-// key statement, whose results scan reads, and the settings' restore, so the first page reaches
-// its key statement's answer one round trip after its BEGIN rather than one for each statement.
+// statements around it: the transaction's own settings (issueContinuationTransactionStatement),
+// the settings the key statement runs under (keyStatementSettings), the key statement, whose
+// results scan reads, and the settings' restore, so the first page reaches its key statement's
+// answer one round trip after its BEGIN rather than one for each statement.
 func sendKeyStatement(ctx context.Context, tx pgx.Tx, read v2IssueListRead, text string, arguments []any, scan func(pgx.BatchResults) error) error {
 	set, restore := keyStatementSettings(read)
 	batch := &pgx.Batch{}
-	batch.Queue(issueContinuationAsyncCommitStatement)
+	batch.Queue(issueContinuationTransactionStatement)
 	if set != "" {
 		batch.Queue(set)
 	}
@@ -277,12 +283,11 @@ func readKeyStatementBatch(results pgx.BatchResults, set bool, scan func(pgx.Bat
 // only where more keys stand than the page takes, keeps the list as row's continuation
 // (dispatch://INFRA-7641/spec, "The first page's statements"). It never runs the page statement of
 // the same list without continuation=true. Its first statements, in the key statement's batch
-// (sendKeyStatement), turn synchronous_commit off for the transaction
-// (issueContinuationAsyncCommitStatement) and keep the list: without route_status by the key
-// statement itself (keepContinuedList), and with route_status through the roster read before the
-// transaction (keepRouteStatusList). Its last statement reads the page's items by their keys
-// (readPageSummaries), which the page answers in the kept order (inKeptOrder); a page that holds
-// no key reads none.
+// (sendKeyStatement), set the transaction's own settings (issueContinuationTransactionStatement)
+// and keep the list: without route_status by the key statement itself (keepContinuedList), and
+// with route_status through the roster read before the transaction (keepRouteStatusList). Its
+// last statement reads the page's items by their keys (readPageSummaries), which the page answers
+// in the kept order (inKeptOrder); a page that holds no key reads none.
 func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, error) {
 	var page continuedFirstPage
 	var pageKeys []string
