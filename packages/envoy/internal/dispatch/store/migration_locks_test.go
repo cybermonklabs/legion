@@ -118,7 +118,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// check_states and check_state_sets, which the widening of a head's check alters, came with this
 	// change (20261206090012_check_states), and the outage's migration and the merge window's
 	// reconcile attempts migration each make two new tables, so none of those three migrations locks
-	// a relation that existed before this change.
+	// a relation that existed before this change. The issue spec table's migration adds a column to
+	// search_term_queue, which no long read holds, under ACCESS EXCLUSIVE; its other tables are new.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -210,6 +211,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261219225547_window_reconcile_attempts": {},
 		"20261220003939_events_project_visibility": {
 			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20261220105300_issue_spec_search": {
+			"search_term_queue": {"AccessExclusiveLock"},
 		},
 	}
 
