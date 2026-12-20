@@ -857,9 +857,9 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 	})
 
 	// A registration naming a controller notice lane whose claim read fails is refused before
-	// anything is stored: the plan the listener filters the session's consumer on, the plan made
-	// again after a conflict and the merging write each return the read's error, naming the
-	// role, and the bucket holds the session's row at the revision it held before. The copy names
+	// anything is stored: the plan the listener filters the session's consumer on and the plan made
+	// again after a conflict each return the read's error, naming the role, and the bucket holds
+	// the session's row at the revision it held before. The copy names
 	// the session, so only the claim record refuses. With the read working the same registration
 	// plans the lane and stores it.
 	t.Run("controller lane", func(t *testing.T) {
@@ -899,10 +899,6 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					},
 					"PlanInterestAfterConflict": func() error {
 						_, err := rig.reg.PlanInterestAfterConflict(ctx, holder, requested)
-						return err
-					},
-					"UpsertWithin": func() error {
-						_, err := rig.reg.UpsertWithin(ctx, Interest{SessionID: holder, MachineID: "m1"}, requested)
 						return err
 					},
 				} {

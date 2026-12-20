@@ -4164,7 +4164,8 @@ registration writes the row, or, for a session that stopped with no clean stop, 
 finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
 `record_ends_at`, when the handover record ends, and `mail_check`, `found mail`; a pass whose
 check for mail did not finish in time logs the line too, with `mail_check` `did not finish`, since
-mail may wait. Find why `envoy_known_sessions` lost the
+mail may wait; a subject too long to read in time logs that line at every pass until the handover
+record ends, whether or not it holds mail. Find why `envoy_known_sessions` lost the
 replaced session's record, and write no known-session record by hand: nothing verifies that a
 written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's

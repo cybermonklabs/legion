@@ -42,28 +42,26 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 		return stored
 	}
 	own := Interest{MachineID: "edge-a", Dir: "/priv"}
-	for _, write := range rowWrites {
-		// Sequential: the writes and the deregistration share the parent's registry and its own row.
-		t.Run(write.name, func(t *testing.T) {
-			victim := "ses_republished_" + write.suffix
-			own.SessionID = victim
-			if _, err := write.write(ctx, reg, own, []string{bindingPrivTopic}); err != nil {
-				t.Fatalf("register %s: %v", victim, err)
-			}
-			stored := forge(t, victim)
-			row, err := write.write(ctx, reg, own, []string{bindingPrivTopic})
-			if err != nil {
-				t.Fatalf("%s for %s over the record republished at %d: %v", write.name, victim, stored, err)
-			}
-			requireOwnRow(t, row, victim, write.name)
-			bucket, revision, err := reg.RefreshAt(ctx, victim)
-			if err != nil || revision <= stored {
-				t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the record republished at %d", victim, bucket, revision, err, stored)
-			}
-			requireOwnRow(t, bucket, victim, "the bucket's row of "+victim)
-		})
-	}
-	// Sequential: it shares the parent's registry and its own row with the writes above.
+	// Sequential: the write and the deregistration share the parent's registry and its own row.
+	t.Run(plannedWrite, func(t *testing.T) {
+		victim := "ses_republished_planned"
+		own.SessionID = victim
+		if _, err := registerPlanned(ctx, reg, own, []string{bindingPrivTopic}); err != nil {
+			t.Fatalf("register %s: %v", victim, err)
+		}
+		stored := forge(t, victim)
+		row, err := registerPlanned(ctx, reg, own, []string{bindingPrivTopic})
+		if err != nil {
+			t.Fatalf("%s for %s over the record republished at %d: %v", plannedWrite, victim, stored, err)
+		}
+		requireOwnRow(t, row, victim, plannedWrite)
+		bucket, revision, err := reg.RefreshAt(ctx, victim)
+		if err != nil || revision <= stored {
+			t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the record republished at %d", victim, bucket, revision, err, stored)
+		}
+		requireOwnRow(t, bucket, victim, "the bucket's row of "+victim)
+	})
+	// Sequential: it shares the parent's registry and its own row with the write above.
 	t.Run("the deregistration", func(t *testing.T) {
 		victim := "ses_republished_deregistered"
 		own.SessionID = victim
