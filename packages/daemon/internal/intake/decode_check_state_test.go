@@ -179,7 +179,9 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	}{
 		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), `head "abc"`},
 		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head"},
+		{"a head of 41 digits", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("a", 41)), "head"},
 		{"a head of 63 digits", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("a", 63)), "head"},
+		{"a head of 65 digits", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("a", 65)), "head"},
 		{"no repo", withPayloadField(t, fixture.CheckForm, "repo", nil), "repo"},
 		{"an empty repo", withPayloadField(t, fixture.CheckForm, "repo", ""), "repo"},
 		{"a state outside the three words", withPayloadField(t, fixture.CheckForm, "state", "pass"), `state "pass"`},
