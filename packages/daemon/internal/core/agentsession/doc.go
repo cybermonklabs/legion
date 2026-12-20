@@ -70,7 +70,8 @@
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
 // started, marked may-have-run or done. A call a before-tool hook refused ends with its
-// tool_result after RunTool and never starts. A ToolStarted or ToolResult for a call the state does not
+// tool_result (status not_started) after RunTool and never starts. Step reads no result's status:
+// any tool_result closes its call. A ToolStarted or ToolResult for a call the state does not
 // know is remembered as done, so no later reply runs that id. The state remembers each call until
 // the checkpoint that covers its result.
 //

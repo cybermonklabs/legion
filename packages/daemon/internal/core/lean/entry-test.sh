@@ -7,8 +7,9 @@
 # entry, harness, seeded and fuzz run the Go test binaries lean_go_tests built with the tag
 # leancopy, each linked with its entry's archive. Each runs from its package's directory of a copy
 # of the runfiles tree in real, writable files, which holds the Lake project with the build of each
-# of the entry's modules (their lean_module targets), so the `lake build` each TestLean_ test runs
-# (leanlink's Theorems) finds every module built and writes only in the copy. go tool test2json
+# of the entry's modules (their lean_module targets, which built and checked each one), so the
+# TestLean_ tests (leanlink's Theorems) run no lake build of it (LEGION_LEAN_BUILT names it) and
+# Lean reads those builds. go tool test2json
 # reads each binary's -test.v=test2json output into the events go test -json gives.
 # - entry: the entry's limit is the target's deadline; the binaries run, and the entry's fuzz target
 #   (go.fuzz) fuzzes for 60 s with no failure beside them; `leancores verdict` holds the run to the
@@ -80,12 +81,13 @@ for binary in "${binaries[@]}"; do
 done
 chmod -R u+w "$root"
 
-# Each binary at once, as go test runs packages at once; a TestLean_ test's lake build waits on
-# another's lock in the one project copy. The run's own environment, but for the runfiles root the
-# binary changes to its package's directory of (TEST_SRCDIR, as Bazel runs it), and no report of
-# its own (XML_OUTPUT_FILE: the target's test.xml is this script's). LEGION_LEAN_EXPECTED=1 tells
-# each binary that this run expects its Lean copy (leanlink.Expected), so a comparison in a binary
-# linked without it fails instead of skipping.
+# Each binary at once, as go test runs packages at once. The run's own environment, but for the
+# runfiles root the binary changes to its package's directory of (TEST_SRCDIR, as Bazel runs it),
+# and no report of its own (XML_OUTPUT_FILE: the target's test.xml is this script's).
+# LEGION_LEAN_EXPECTED=1 tells each binary that this run expects its Lean copy (leanlink.Expected),
+# so a comparison in a binary linked without it fails instead of skipping. LEGION_LEAN_BUILT names
+# the project whose modules are built (leanlink.Built): Lake's start alone reads the thousands of
+# files of its own library, which took most of step_agentsession_test's 300 s on a loaded runner.
 events=$TEST_TMPDIR/events
 mkdir -p "$events"
 remaining=$((deadline - ($(date +%s) - start)))
@@ -99,6 +101,7 @@ run_binary() { # <binary> <index of the binary of its package> <output name> <ar
   (
     cd "$root/_main/${packages[$index]}"
     env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
+      LEGION_LEAN_BUILT="$root/_main/$lean_package" \
       GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "${run_env[@]}" "$TEST_SRCDIR/$binary" \
       -test.timeout="${remaining}s" "$@" > "$events/$name.out" 2>&1
   ) || status=$?

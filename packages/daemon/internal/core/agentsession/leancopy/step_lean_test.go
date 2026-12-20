@@ -204,6 +204,7 @@ func plantedFaults() []plantedFault {
 			}
 			return next, out
 		}},
+		{"a not_started result dropped", stepDropsNotStarted},
 	}
 }
 

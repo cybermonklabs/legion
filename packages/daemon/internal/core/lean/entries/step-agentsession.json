@@ -255,6 +255,18 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
+      "id": "go-not-started-dropped",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/a_not_started_result_dropped",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-not-started-closes",
+      "kind": "go",
+      "test": "TestNotStartedResultClosesItsCall",
+      "refutes": "TestNotStartedResultClosesItsCall"
+    },
+    {
       "id": "go-accept-ignores-expiry",
       "kind": "go",
       "test": "TestRulesAgreeWithLean/an_Accept_that_ignores_expiry",

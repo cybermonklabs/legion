@@ -30,7 +30,7 @@ inductive Placement where
 deriving DecidableEq, Repr, Inhabited
 
 inductive ResultStatus where
-  | ok | error | cancelled | timeout | mayHaveRun
+  | ok | error | cancelled | timeout | mayHaveRun | notStarted
 deriving DecidableEq, Repr, Inhabited
 
 inductive TurnCode where
