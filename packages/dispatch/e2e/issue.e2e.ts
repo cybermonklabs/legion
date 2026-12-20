@@ -1177,7 +1177,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
       `Assignee of ${issue.key} Unassigned`
     );
     await expect(
-      page.getByTestId("issue-header").getByText("Unassigned", { exact: true })
+      issueDetailsRow(page, "assignee").getByText("Unassigned", { exact: true })
     ).toBeVisible();
 
     // A session acting for Alice through her personal token creates issues assigned to her; a

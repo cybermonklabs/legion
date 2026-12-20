@@ -45,6 +45,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openIssueDetails } from "./issue-details";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { hasReadingPane } from "./reading-pane";
@@ -233,7 +234,8 @@ test("Approve in today's issue header approves the primary document at a phone's
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const state = page.getByTestId("issue-state");
+    // The approval's actions stand in the sidebar's Review group (the design's 11.2, Review).
+    const state = (await openIssueDetails(page)).getByTestId("issue-review");
     await expect(state.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
     await state.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect

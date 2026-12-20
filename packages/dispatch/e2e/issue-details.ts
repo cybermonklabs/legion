@@ -47,6 +47,8 @@ export async function openIssueDetails(
 /** The sidebar's label of each row a test names by Details' old id. */
 const ROW_LABELS: Readonly<Record<string, string>> = {
   advances: "Advances",
+  assignee: "Assignee",
+  claim: "Claimed by",
   components: "Components",
   "due-date": "Due date",
   links: "Links",
@@ -70,11 +72,9 @@ export function issueDetailsRow(page: Page, id: string): Locator {
 /** The header's "⋯" menu's Agents following, once the page has read who follows the issue: its
  *  words are "Agents following" and the count (the design's Part 2, 11.1 row 9). */
 export function agentsFollowing(page: Page, count?: number): Locator {
-  return page
-    .locator("[data-issue-more-menu]")
-    .getByRole("button", {
-      name: count === undefined ? /^Agents following/ : `Agents following ${count}`,
-    });
+  return page.locator("[data-issue-more-menu]").getByRole("button", {
+    name: count === undefined ? /^Agents following/ : `Agents following ${count}`,
+  });
 }
 
 /** Opens the header's "⋯" menu and presses Agents following, which draws the list of the agent
