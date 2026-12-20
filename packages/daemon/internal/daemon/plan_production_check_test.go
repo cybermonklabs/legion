@@ -1004,6 +1004,8 @@ func productionPrefixProxy(t *testing.T, r *ownerStepsRig, watched *watchedKey, 
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
 	r.cfg.DispatchURL = server.URL
+	// The daemon signs its broker token's proof for the proxy's URL, which Dispatch takes once told.
+	r.dispatch.acceptProofsAt(server.URL)
 }
 
 // watchedKey is the issue a proxy of the rig's Dispatch reads requests of, set once the rig's
@@ -1152,6 +1154,8 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 		g.check, g.verdict, g.held = "", "", nil
 	})
 	r.cfg.DispatchURL = server.URL
+	// The daemon signs its broker token's proof for the proxy's URL, which Dispatch takes once told.
+	r.dispatch.acceptProofsAt(server.URL)
 }
 
 // A pass at the same commit does not supersede a code check's earlier failure.
