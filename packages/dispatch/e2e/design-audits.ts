@@ -21,7 +21,7 @@
  *
  * An audit that finds nothing of its kind under `roots` - no drawn element, no control, no icon,
  * no words - answers that it read nothing, never an empty list: a clean reading of nothing is no
- * pass (`e2e/design-audits.stub.e2e.ts` holds each audit to its own seeded fault and to its own
+ * pass (`e2e/design-audits-controls.ts` holds each audit to its own seeded fault and to its own
  * empty reading).
  */
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -516,6 +516,8 @@ export async function expectDesignAudits(
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   for (const audit of DESIGN_AUDITS) {
     if (audit === "presses" && !coarse) continue;
+    // Each row calls this once its surface has drawn and its own waits have passed, and an audit
+    // is a reading of that one drawing, so one read is the answer.
     const found = await designFindings(page, roots, audit);
     const named = `${surface} at ${width} px: the ${audit} audit`;
     if (options.nothingToRead?.includes(audit)) {

@@ -119,7 +119,6 @@ export const THEME_COLORS = {
   "callout-warning-line": pair(P.AMBER_200, P.AMBER_900),
   "callout-warning-title": pair(P.AMBER_950, P.AMBER_300),
   "badge-warning": pair(P.AMBER_100, P.AMBER_950),
-  "badge-warning-raised": pair(P.AMBER_100, P.AMBER_900),
   "search-hit-ink": pair(P.AMBER_950, P.AMBER_100),
   "dot-warning": pair(P.AMBER_500, P.AMBER_400),
   success: pair(P.EMERALD_700, P.EMERALD_400),

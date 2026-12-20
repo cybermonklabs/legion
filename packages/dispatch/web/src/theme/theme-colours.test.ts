@@ -94,7 +94,6 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["callout-warning-line", "amber-200", "amber-900"],
   ["callout-warning-title", "amber-950", "amber-300"],
   ["badge-warning", "amber-100", "amber-950"],
-  ["badge-warning-raised", "amber-100", "amber-900"],
   ["search-hit-ink", "amber-950", "amber-100"],
   ["dot-warning", "amber-500", "amber-400"],
   ["success", "emerald-700", "emerald-400"],
@@ -1709,9 +1708,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 67 class-role tokens that switch with the scheme, 31 fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(67);
-    expect(THEME_TOKENS).toHaveLength(98);
+    // 66 class-role tokens that switch with the scheme, 31 fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(66);
+    expect(THEME_TOKENS).toHaveLength(97);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
