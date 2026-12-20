@@ -112,15 +112,19 @@ interface SpanGroup {
 
 type TraceLine =
   | { readonly kind: "run" | "command"; readonly line: SpanLine }
-  | { readonly kind: "unreadable"; readonly why: string }
+  | { readonly kind: "unreadable"; readonly why: string; readonly at: number | undefined }
   | { readonly kind: "uncatalogued"; readonly what: string; readonly at: number | undefined }
   | undefined
 
-/** A line of a target the catalogue holds, which the catalogue does not hold. */
-interface Uncatalogued {
+/** A trace line that may be a run_session_end_hooks or SessionEnd hook line that no rule reads. */
+interface Unplaced {
   readonly number: number
   /** Microseconds since the epoch, from the line's own timestamp, where it has a readable one. */
   readonly at: number | undefined
+}
+
+/** A line of a target the catalogue holds, which the catalogue does not hold. */
+interface Uncatalogued extends Unplaced {
   readonly what: string
 }
 
@@ -129,7 +133,7 @@ interface Trace {
   readonly traced: boolean
   readonly runs: readonly SpanGroup[]
   readonly commands: readonly SpanGroup[]
-  readonly unplaced: readonly number[]
+  readonly unplaced: readonly Unplaced[]
   readonly unread: readonly string[]
   readonly uncatalogued: readonly Uncatalogued[]
 }
@@ -172,11 +176,12 @@ function micros(timestamp: string): number | undefined {
  *  read as neither, or why the line cannot be read. A line with no indicator is neither; one with
  *  an indicator is neither only when it is exactly what its target writes for another declared
  *  span, or an event its target logs, by target, level and message. A span or event of a target
- *  the catalogue holds that the catalogue does not hold is uncatalogued, with its time where it
- *  has a readable one. */
+ *  the catalogue holds that the catalogue does not hold is uncatalogued. An unreadable or
+ *  uncatalogued line carries its time where it has a readable one. */
 function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (!INDICATORS.some((mark) => bytes.includes(mark))) return undefined
-  const unreadable = (why: string) => ({ kind: "unreadable", why }) as const
+  let at: number | undefined
+  const unreadable = (why: string) => ({ kind: "unreadable", why, at }) as const
   let event: unknown
   try {
     event = JSON.parse(utf8.decode(bytes))
@@ -186,6 +191,8 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (!isObject(event)) {
     return unreadable("is not a readable trace event, and it carries a SessionEnd indicator")
   }
+  const timestamp = event["timestamp"]
+  at = typeof timestamp === "string" ? micros(timestamp) : undefined
   const target = event["target"]
   const level = event["level"]
   const fields = event["fields"]
@@ -199,8 +206,6 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (typeof message !== "string") {
     return unreadable("has no readable message, and it carries a SessionEnd indicator")
   }
-  const timestamp = event["timestamp"]
-  const at = typeof timestamp === "string" ? micros(timestamp) : undefined
   const uncatalogued = (what: string) => ({ kind: "uncatalogued", what, at }) as const
   const declared = DECLARED_SPANS.get(target)
   if (message !== "new" && message !== "close") {
@@ -336,7 +341,7 @@ function readTrace(path: string): Read<Trace> {
   }
   lines.push(bytes.subarray(start))
   const found: { run: SpanLine[]; command: SpanLine[] } = { run: [], command: [] }
-  const unplaced: number[] = []
+  const unplaced: Unplaced[] = []
   const unread: string[] = []
   const uncatalogued: Uncatalogued[] = []
   for (const [index, line] of lines.entries()) {
@@ -344,7 +349,7 @@ function readTrace(path: string): Read<Trace> {
     const event = line.length === 0 ? undefined : traceLine(line, number < lines.length, number)
     if (event === undefined) continue
     if (event.kind === "unreadable") {
-      unplaced.push(number)
+      unplaced.push({ number, at: event.at })
       unread.push(`trace:${number}: ${event.why}`)
       continue
     }
@@ -525,16 +530,20 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
   const { traced, runs, commands, unplaced, uncatalogued } = trace.value
   if (!traced) return `not attributed: ${TRACE_OFF}`
   // A line with no readable time may be a span that contains the row or the hook.
-  if (unplaced.length > 0) {
-    return `not attributed: trace lines ${unplaced.join(", ")} may be ${RUN_SPAN} or SessionEnd hook lines but cannot be placed in time, so no time join is unique`
+  const untimed = unplaced.filter((line) => line.at === undefined)
+  if (untimed.length > 0) {
+    return `not attributed: trace lines ${untimed.map(({ number }) => number).join(", ")} may be ${RUN_SPAN} or SessionEnd hook lines but cannot be placed in time, so no time join is unique`
   }
-  // A line the catalogue does not hold may be this close's span or hook under a name the
-  // catalogue lacks, but only where it lies in this close's window.
+  // A timed line that no rule reads, or that the catalogue does not hold, may be this close's
+  // span or hook, but only where it lies in this close's window.
   const start = close.from * 1000
   const end = close.to * 1000
-  const touching = uncatalogued.filter(
-    (line) => line.at === undefined || (start <= line.at && line.at <= end),
-  )
+  const inWindow = (line: Unplaced) => line.at !== undefined && start <= line.at && line.at <= end
+  const unreadableHere = unplaced.filter(inWindow)
+  if (unreadableHere.length > 0) {
+    return `not attributed: trace lines ${unreadableHere.map(({ number }) => number).join(", ")} in this window are unreadable (see the unreadable trace lines), and each may be a ${RUN_SPAN} or SessionEnd hook line`
+  }
+  const touching = uncatalogued.filter((line) => line.at === undefined || inWindow(line))
   if (touching.length > 0) {
     const numbers = touching.map((line) =>
       line.at === undefined ? `${line.number} (which has no readable timestamp)` : `${line.number}`,

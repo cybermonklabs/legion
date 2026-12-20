@@ -289,6 +289,31 @@ describe("Codex's records of a thread's close", () => {
     expect(unended.find((line) => line.startsWith(ATTRIBUTION))).toContain("not attributed")
   })
 
+  test("place a timed line the rules cannot read by its time, refusing only an attribution whose window holds it", () => {
+    const debug = (time: string) =>
+      edited(
+        edited(fixtureLine(3), '"level":"TRACE"', '"level":"DEBUG"'),
+        '"timestamp":"2026-12-20T04:38:41.941188Z"',
+        `"timestamp":"2026-12-20T04:38:${time}Z"`,
+      )
+    const listed =
+      '  unreadable trace line: trace:15: new line of span "run_session_end_hooks" at level DEBUG, not TRACE'
+
+    const inside = records(codexHome(rows, [...trace, debug("42.000000")]))
+    expect(inside).toContain(listed)
+    expect(inside).toContain(
+      `${ATTRIBUTION} not attributed: trace lines 15 in this window are unreadable (see the unreadable trace lines), and each may be a run_session_end_hooks or SessionEnd hook line`,
+    )
+    expect(inside.join("\n")).not.toContain("cannot be placed in time")
+
+    // Before the close's window: it cannot be this close's, so the attribution stands.
+    const before = records(codexHome(rows, [...trace, debug("30.000000")]))
+    expect(before).toContain(listed)
+    expect(before).toContain(
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10, whose one SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
+    )
+  })
+
   test("read a line as a span's or an event's only where its own fields say so", () => {
     const level = edited(fixtureLine(3), '"level":"TRACE"', '"level":"DEBUG"')
     const target = edited(
