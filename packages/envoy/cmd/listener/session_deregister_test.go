@@ -83,7 +83,6 @@ func (rig *sessionConsumerRig) requireConsumer(t *testing.T, sessionID string) {
 	}
 }
 
-
 // The deregistration a client sends for its own instance deletes the consumer too: the answer
 // says the registration is gone, and nothing stands behind it.
 func TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer(t *testing.T) {

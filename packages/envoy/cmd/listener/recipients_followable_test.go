@@ -242,7 +242,6 @@ func transportRowClient(t *testing.T, dial string, options ...bus.ConnectOption)
 	return client
 }
 
-
 // A publish counts its recipients by the transport its send takes, which the publish route decides
 // once (bus.Client.PublishTakesJetStream) and hands to both the count (recipientCounts) and the
 // send (bus.Client.PublishAckOn), even where the subjects the client holds change between that
@@ -338,7 +337,6 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	t.Parallel()
 	publishRouteTransportRow(t, "ses_route_transport_follower", "notifications.x.route-counted")
 }
-
 
 // publishRouteTransportRow is TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport for
 // sessionID following topic.

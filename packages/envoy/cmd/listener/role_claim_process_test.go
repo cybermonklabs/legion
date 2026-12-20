@@ -143,7 +143,6 @@ func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenew
 	}
 }
 
-
 // Once nobody has answered for the claim inside the live window, the second process takes the
 // role: the holder it names has stopped renewing it, and a claim stale by that much is the one
 // thing that frees a role still claimed under the id the claimant is registering as its own.

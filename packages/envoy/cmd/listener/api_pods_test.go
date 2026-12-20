@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-
 // A claimant whose last registration is past the gone horizon, while the session bucket still
 // holds its record, is granted its role: the claim route takes the claimant's record in any state
 // until the bucket's maximum age would drop it (session.SessionRegistry.Get, and RefreshFromLeader
@@ -128,7 +127,6 @@ func TestARoleSetOnAPodWhoseCacheTrailsKeepsTheNewerHost(t *testing.T) {
 		t.Fatalf("stored registration after the role set = %+v, want host example-host-b, self-subscribed", got)
 	}
 }
-
 
 // racedSessionKV is a session bucket another writer races on every Create and Update, so each
 // write's expected revision is stale.

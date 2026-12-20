@@ -414,7 +414,6 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 }
 
-
 // walkSession is where a walk request's path or body names the session its token names.
 const walkSession = "<session>"
 

@@ -335,7 +335,6 @@ func retriedRefusal(body []byte) bool {
 	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == deliveryReasonConsumerError
 }
 
-
 // awaitPulled waits until it has seen a waiting pull on each session's consumer.
 // It stops reading a consumer once it has seen its pull.
 func awaitPulled(t *testing.T, consumers *bus.SessionConsumers, sessionIDs []string) {

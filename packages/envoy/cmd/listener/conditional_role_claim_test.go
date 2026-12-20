@@ -301,7 +301,6 @@ func TestAConditionalRoleClaimAtRevisionZeroTakesOnlyARoleWithNoClaimRecord(t *t
 	}
 }
 
-
 // The lapsed holder, which is what a scheduler meets after a session exits and its registration is
 // gone: the lookup takes nothing from it (dispatch://INFRA-392), so the claim still stands and the
 // 404 reports the revision it stands at. A claim at that revision then takes the role, and one at

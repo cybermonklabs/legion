@@ -662,7 +662,6 @@ func ciLaneDuplicateWindow(t testing.TB) time.Duration {
 	return window
 }
 
-
 // requireIdempotencyControl is the control of the daemon's route: the daemon's state message,
 // sent with an idempotency_key in place of its dedupe key, is stored once, and its second send is
 // answered duplicate and stores nothing, so the stream holds one message under the key the route

@@ -57,7 +57,6 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 	return get, registry, client
 }
 
-
 // A /healthz whose read of the durable fails cannot say how the process's consumers are named on
 // the server, so it reports consumer_names UNKNOWN and says why, beside the durable's own error.
 // The control is the same listener before the durable was removed, which reports its mode.

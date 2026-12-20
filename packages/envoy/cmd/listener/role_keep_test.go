@@ -1233,7 +1233,6 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 }
 
-
 // A claim the restart grace retained names a holder that is not live: its session registration is
 // gone, though the claim stands for one session TTL (store.ExpiredRoleClaimRetained). The lane keeps
 // the message for the role's next live holder, as it keeps one for any lapsed claim: the holder

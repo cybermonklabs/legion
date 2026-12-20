@@ -115,7 +115,6 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
 }
 
-
 // subscribeAnswer is what a test reads of a registration's answer.
 type subscribeAnswer struct {
 	raw      string

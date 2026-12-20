@@ -399,7 +399,6 @@ func reconnectHandOverFailure(failure, sessionID string) bool {
 	return strings.Contains(failure, reconnectingReason) || strings.Contains(failure, drainReconnect)
 }
 
-
 // A session relay run through two NATS outages writes no line that holds nats.go's "outbound
 // buffer limit exceeded", and each send it makes in an outage that nats.go refuses names the
 // reconnect. The ack nats.go refused is not sent once the bus is back: the relay that takes the

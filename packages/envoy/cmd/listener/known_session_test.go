@@ -351,7 +351,6 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	}
 }
 
-
 // deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
 // bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, set
 // per client. The server drops that request, so it ends at whatever wait it is given, and the row

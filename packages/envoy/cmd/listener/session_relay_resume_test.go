@@ -137,7 +137,6 @@ func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testin
 	requireRewinds(t, rig, sessionID, "reply")
 }
 
-
 // A registration earns a paused relay one probe, not one each receipt wait: a session that
 // registers while the relay's probe waits for its receipt, and still answers nothing, is sent its
 // oldest unanswered message again at once, by the same probe the backoff sends, and then nothing

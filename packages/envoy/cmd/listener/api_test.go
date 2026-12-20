@@ -3324,7 +3324,6 @@ func quotedOrAbsent(raw string) string {
 	return raw
 }
 
-
 // A message NATS cannot take whole is refused before either message route asks the bus anything,
 // so its 413 does not depend on what is left of the route's deadline, and costs no bus request.
 // Each oversized message is sent twice. Once its request arrives with its context's deadline

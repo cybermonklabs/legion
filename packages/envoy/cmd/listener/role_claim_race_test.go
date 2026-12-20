@@ -82,7 +82,6 @@ func claimRaceDeps(t *testing.T, client *bus.Client, registry *store.Registry, s
 	return d
 }
 
-
 // Sessions claiming one role at the same moment make as many honest claims, and POST /v1/roles/set
 // documents exactly two answers for them: the 200 of a claim that landed, and, for a soft claim a
 // live holder holds, the 409 naming that holder. A 500 is not one of them. While the claim's write

@@ -336,7 +336,6 @@ func clientConnection(output, name string) (lost, remade bool) {
 	return lost, remade
 }
 
-
 // streamConsumerInfos is every consumer the stream name carries, as the server reports them, each
 // once: bus.ListConsumers reads the consumer list until its pages add up, where nats.go's lister
 // (jetstream.Stream.ListConsumers) answers a consumer twice when another closes while the server
@@ -351,7 +350,6 @@ func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*j
 	}
 	return infos
 }
-
 
 // replacedByNATS says whether consumer is one nats.go's ordered consumer made in the place of one
 // the server lost: such a one starts at the lost one's next sequence

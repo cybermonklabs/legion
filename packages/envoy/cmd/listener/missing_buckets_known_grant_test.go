@@ -117,7 +117,6 @@ func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	return count
 }
 
-
 // readOutcome is what a scripted read of one bucket's stream answers.
 type readOutcome int
 

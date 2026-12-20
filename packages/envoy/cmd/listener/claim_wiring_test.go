@@ -80,7 +80,7 @@ func TestSessionEntryFromSubscribe_CarriesTmuxPlace(t *testing.T) {
 func TestSessionEntryFromSubscribe_DefaultsTmuxPlaceNil(t *testing.T) {
 	t.Parallel()
 	for name, payload := range map[string]string{
-		"a session outside tmux":           `{"session_id":"ses_plain","host":"example-host-a"}`,
+		"a session outside tmux": `{"session_id":"ses_plain","host":"example-host-a"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var body listenerwire.SubscribeRequest
@@ -111,7 +111,6 @@ func TestSessionEntryFromSubscribe_CarriesThePluginAndItsVersionTrimmed(t *testi
 		t.Fatalf("expected plugin @sjawhar/pi-envoy at 11.0.0, got %+v", got)
 	}
 }
-
 
 // The client instance id reaches the session entry, where a soft claim naming a predecessor
 // session reads it to tell that predecessor's own instance from another instance's live session.

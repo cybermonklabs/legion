@@ -92,7 +92,6 @@ func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T)
 	}
 }
 
-
 // The refusal call returns before a reconnect can finish. The bubble runs the bus client's
 // retry and publish timers without reading the wall clock or opening a real socket.
 func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {

@@ -473,7 +473,6 @@ func copiesRequireNone(t *testing.T, received copiesReceived, who string, eventI
 	}
 }
 
-
 // A holder of role R crashes inside its live window, and a different session B takes R. Each
 // role message of R stored for the holder that its consumer had not acknowledged reaches B at
 // least once, counted by event id over a watch that outlasts the claim's handover; B receives no
@@ -508,7 +507,6 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		t.Parallel()
 		copiesUnreadRoleMessagesRow(t, true)
 	})
-
 
 	t.Run("4 more than roleKeepScanMax messages to the session with role messages of the role behind them", func(t *testing.T) {
 		t.Parallel()

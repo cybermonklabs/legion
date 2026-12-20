@@ -78,7 +78,6 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 	}
 }
 
-
 // wakeLogged is the first line of logs, a wake report's log of one JSON object a line, whose
 // message is msg, decoded. The row fails, printing the log, when no line is.
 func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
@@ -104,7 +103,6 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	url := testnats.URL(t)
 	requireEveryWakeReportCrossesTheBus(t, url)
 }
-
 
 // requireEveryWakeReportCrossesTheBus publishes a report of each kind and reads it on a core
 // subscriber, under its key as its stream message id and dedupe key.
@@ -237,7 +235,6 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	url := testnats.URL(t)
 	requireAWakeReportIsRetriedUntilTheBusTakesIt(t, url)
 }
-
 
 // requireAWakeReportIsRetriedUntilTheBusTakesIt checks the retried attempt's outcome in the log
 // before waiting for its goroutine. The client's and owner's timers are held to the give-up.
