@@ -1365,21 +1365,34 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 	}
 }
 
-// holdsNoToken fails when any file under dir contains the provisioning token. An entry under dir
-// that is gone before the walk reads it is skipped: each check of the cache's history makes and
-// then removes a repository of its own under the volume (repocache's .legion-history-check-*)
-// while the cache serves, and a file that no longer exists holds no token. Every other walk or
-// read error fails, and so does a missing dir.
+// holdsNoToken fails when any file under dir contains the provisioning token (tokenHolders), and
+// when dir cannot be walked.
 func holdsNoToken(t *testing.T, dir, when string) {
 	t.Helper()
-	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-		if path != dir && errors.Is(err, fs.ErrNotExist) {
+	holders, err := tokenHolders(os.DirFS(dir))
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	for _, holder := range holders {
+		t.Errorf("%s, %s holds the provisioning token", when, filepath.Join(dir, holder))
+	}
+}
+
+// tokenHolders is each file of fsys that contains the provisioning token. An entry that is gone
+// before the walk reads it is skipped: each check of the cache's history makes and then removes a
+// repository of its own under the volume (repocache's .legion-history-check-*) while the cache
+// serves, and a file that no longer exists holds no token. Every other walk or read error is
+// returned, and so is a missing root.
+func tokenHolders(fsys fs.FS) ([]string, error) {
+	var holders []string
+	err := fs.WalkDir(fsys, ".", func(path string, entry fs.DirEntry, err error) error {
+		if path != "." && errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		if err != nil || !entry.Type().IsRegular() {
 			return err
 		}
-		body, err := os.ReadFile(path)
+		body, err := fs.ReadFile(fsys, path)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -1387,12 +1400,72 @@ func holdsNoToken(t *testing.T, dir, when string) {
 			return err
 		}
 		if bytes.Contains(body, []byte("ghs_test")) {
-			t.Errorf("%s, %s holds the provisioning token", when, path)
+			holders = append(holders, path)
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("walk %s: %v", dir, err)
+	return holders, err
+}
+
+// vanishingFS is a directory's file system where each name of gone, listed by its parent, is gone
+// once opened, as an entry the cache removes during a walk is, and each name of denied refuses to
+// open. Only Open is promoted from the embedded fs.FS, so every read goes through it.
+type vanishingFS struct {
+	fs.FS
+	gone, denied map[string]bool
+}
+
+func (v vanishingFS) Open(name string) (fs.File, error) {
+	switch {
+	case v.gone[name]:
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	case v.denied[name]:
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+	}
+	return v.FS.Open(name)
+}
+
+// tokenHolders skips a file and a directory that are gone after their parent listed them, which
+// both still hold the token on disk, and still finds a holder beside them and below them, still
+// fails on a file it may not read, and still fails on a root that does not exist.
+func TestTokenHoldersSkipsOnlyAnEntryGoneBeforeItsRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"keep.txt": "nothing", "held.txt": "ghs_test", "sub/held.txt": "ghs_test",
+		"gone.txt": "ghs_test", "gonedir/held.txt": "ghs_test",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scenario := range []struct {
+		what    string
+		fsys    fs.FS
+		holders []string
+		err     error
+	}{
+		{"every entry there", os.DirFS(dir), []string{"gone.txt", "gonedir/held.txt", "held.txt", "sub/held.txt"}, nil},
+		{"a file and a directory gone after their listing",
+			vanishingFS{FS: os.DirFS(dir), gone: map[string]bool{"gone.txt": true, "gonedir": true}},
+			[]string{"held.txt", "sub/held.txt"}, nil},
+		{"a file that refuses its read", vanishingFS{FS: os.DirFS(dir), denied: map[string]bool{"keep.txt": true}}, nil, fs.ErrPermission},
+		{"a root that does not exist", os.DirFS(filepath.Join(dir, "missing")), nil, fs.ErrNotExist},
+	} {
+		holders, err := tokenHolders(scenario.fsys)
+		if scenario.err != nil {
+			if !errors.Is(err, scenario.err) {
+				t.Errorf("%s: tokenHolders answered %v, %v; want the error %v", scenario.what, holders, err, scenario.err)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(holders, scenario.holders) {
+			t.Errorf("%s: tokenHolders answered %v, %v; want %v and no error", scenario.what, holders, err, scenario.holders)
+		}
 	}
 }
 

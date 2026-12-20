@@ -594,8 +594,7 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 		{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
 			b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
-		{`select public.meaning_vectors_queue_owner_if_source('issue', e.id) from public.embeddings e
-			where e.kind = 'issue' and e.id = any(array(select ` + key + series + `)) and e.embedding is not null and e.model is not null`, nil},
+		{cutBulkOwnerRepairs(`array(select ` + key + series + `)`), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
 			enable trigger meaning_vectors_issue_insert`, nil},
 	}
@@ -622,6 +621,14 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the bulk write of %s: %v", b.project, err)
 	}
+}
+
+// cutBulkOwnerRepairs is the statement cutBulk.write runs right after its insert, in place of the
+// meaning_vectors_issue_insert trigger it turns off, over the issues the SQL text[] keys names.
+// TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues holds it to what the trigger queues.
+func cutBulkOwnerRepairs(keys string) string {
+	return `select public.meaning_vectors_queue_owner_if_source('issue', e.id) from public.embeddings e
+		where e.kind = 'issue' and e.id = any(` + keys + `) and e.embedding is not null and e.model is not null`
 }
 
 // groupParent is the parent of issue n of a bulk of project from first: each run of ten issues is

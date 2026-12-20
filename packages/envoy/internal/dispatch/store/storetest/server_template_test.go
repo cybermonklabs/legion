@@ -89,7 +89,7 @@ func TestOpenHandsATestOnlyItsOwnClone(t *testing.T) {
 	templates.Lock()
 	template := templates.byKey[openKey].name
 	templates.Unlock()
-	if !strings.HasPrefix(current, "dispatch_test_") || current == template {
+	if !strings.HasPrefix(current, testDatabasePrefix) || current == template {
 		t.Fatalf("Open's store is on %s; want a clone of the test's own, dispatch_test_…, not the template %s", current, template)
 	}
 	conn, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, template)))

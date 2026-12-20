@@ -2691,13 +2691,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 			) w
 		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
 		{"embeddings_cosine built", cosineIndex, nil, 0},
-		{"the windows' copies", `
-			insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-			select o.project_key, e.kind, e.id, o.owner_id, o.author_kind, e.model, e.embedding::public.halfvec(1536)
-			  from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
-			 where e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-			   and e.embedding is not null and e.model is not null
-		`, nil, 5 * searchResultsItems},
+		{"the windows' copies", searchResultsMeaningCopy, nil, 5 * searchResultsItems},
 		{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
 	}, func(statement string, arguments ...any) (int64, error) {
 		written, err := tx.Exec(ctx, statement, arguments...)
@@ -2708,6 +2702,19 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	}
 	drainThenAnalyze(t, ctx, database, "analyze")
 }
+
+// searchResultsMeaningCopy is writeSearchResultsCorpus's copy of every window into meaning_vectors
+// in one statement, in place of the per-row triggers it turns off: meaning_vectors_sync's own
+// insert over every embedded window at once.
+// TestTheCorpusCopyIntoMeaningVectorsWritesWhatTheSyncTriggersWrite holds it to what the triggers
+// write.
+const searchResultsMeaningCopy = `
+	insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+	select o.project_key, e.kind, e.id, o.owner_id, o.author_kind, e.model, e.embedding::public.halfvec(1536)
+	  from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
+	 where e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+	   and e.embedding is not null and e.model is not null
+`
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
 // statement answers them, and the total, the reachable and the items of the page, each written

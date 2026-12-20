@@ -123,7 +123,7 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	var clones, templateDrops []string
 	for _, statement := range relay.heldStatements() {
 		switch name := strings.TrimPrefix(statement, "drop database "); {
-		case strings.HasPrefix(name, "dispatch_test_"):
+		case strings.HasPrefix(name, testDatabasePrefix):
 			clones = append(clones, name)
 		case strings.HasPrefix(name, "dispatch_template_"):
 			templateDrops = append(templateDrops, name)

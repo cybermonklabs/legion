@@ -68,6 +68,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -579,14 +580,15 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.
 func Empty(t testing.TB) string {
 	t.Helper()
+	ready(t)
 	return newTestDatabase(t, emptyTemplate)
 }
 
 // newTestDatabase returns the connection string of a new database of t's, a copy of template
-// (createTestDatabase), dropped after t ends, with JIT off: what Empty and CopyOf share.
+// (createTestDatabase), dropped after t ends, with JIT off: what Empty and CopyOf share, each after
+// its own ready.
 func newTestDatabase(t testing.TB, template string) string {
 	t.Helper()
-	ready(t)
 	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
@@ -672,21 +674,34 @@ const emptyTemplate = "template1"
 // database this package handed t (Empty's, say), dropped after t ends, with JIT off: two databases
 // that must hold the same rows take one restore and one copy rather than two restores. Postgres
 // copies a database only while no session is connected to it, so source must have none open. A
-// source on another server, or one this package did not make for a test, fails t.
+// source that would connect anywhere but this package's server, read as pgx reads it (its host and
+// port parameters and fallbacks included), or one this package did not make for a test, fails t.
 func CopyOf(t testing.TB, source string) string {
 	t.Helper()
 	ready(t)
-	parsed, err := url.Parse(source)
+	config, err := pgconn.ParseConfig(source)
 	if err != nil {
-		// url.Parse's error can quote the URL's password, so none of it is printed.
-		t.Fatalf("storetest.CopyOf: the source's URL does not parse")
+		// pgconn's error can quote the connection string's password, so none of it is printed.
+		t.Fatalf("storetest.CopyOf: the source's connection string does not parse")
 	}
-	name := strings.TrimPrefix(parsed.Path, "/")
-	if parsed.Host != shared.server.Host || !strings.HasPrefix(name, testDatabasePrefix) {
-		t.Fatalf("storetest.CopyOf copies a %s database of this package's server %s, and the source is %q on %s",
-			testDatabasePrefix, shared.server.Host, name, parsed.Host)
+	server, err := pgconn.ParseConfig(shared.server.String())
+	if err != nil {
+		t.Fatalf("storetest.CopyOf: this package's server's connection string does not parse")
 	}
-	return newTestDatabase(t, name)
+	at := hostPort(server.Host, server.Port)
+	targets := append([]*pgconn.FallbackConfig{{Host: config.Host, Port: config.Port}}, config.Fallbacks...)
+	for _, target := range targets {
+		if to := hostPort(target.Host, target.Port); to != at || !strings.HasPrefix(config.Database, testDatabasePrefix) {
+			t.Fatalf("storetest.CopyOf copies a %s database of this package's server %s, and the source is %q on %s",
+				testDatabasePrefix, at, config.Database, to)
+		}
+	}
+	return newTestDatabase(t, config.Database)
+}
+
+// hostPort is the address a connection to host and port dials.
+func hostPort(host string, port uint16) string {
+	return net.JoinHostPort(host, strconv.Itoa(int(port)))
 }
 
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
