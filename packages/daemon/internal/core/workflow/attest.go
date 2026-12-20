@@ -1035,12 +1035,6 @@ func (st *stepping) settleAttestations() {
 		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
 			continue
 		}
-		// A task standing in a group of joined steps that has not decided moves only by the group's
-		// decision, its one move once every active member reported (settleGroup): the settle moves
-		// none of its members.
-		if groupUndecided(t) {
-			continue
-		}
 		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
 		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)

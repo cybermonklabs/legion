@@ -84,14 +84,6 @@ func memberStanding(t Task, place int64) bool {
 	return (t.State == TaskRunning || t.State == TaskHeld) && grouped(t) && slices.Contains(groupOf(t), place)
 }
 
-// groupUndecided says whether t stands in a group of joined steps that has not decided: it runs at
-// a group of more than one step, and no decision of the group holds it at the attestation gate. A
-// group's pass or return that waits for attestation leaves the task waiting there with no report
-// taken (passGroup, returnGroup); every other running task at a group waits for its members.
-func groupUndecided(t Task) bool {
-	return t.State == TaskRunning && grouped(t) && (t.Wait != WaitAttestation || len(t.GroupTaken) > 0)
-}
-
 // settleReport is the settle of attestations a report's handling ends with (settleAttestations). A
 // member's report moves nothing itself (stepping.group): its settle waits until the group has taken
 // the report and settled, and afterMemberReport runs it then, in the same step, so no move of any
