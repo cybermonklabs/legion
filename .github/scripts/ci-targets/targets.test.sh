@@ -61,6 +61,15 @@ HERE = Path(sys.argv[1])
 TARGETS = HERE / "targets.py"
 IMPACTED = HERE / "impacted.sh"
 
+
+def targets_module():
+    """targets.py as a module, for the constants a test holds its results to."""
+    spec = importlib.util.spec_from_file_location("targets", TARGETS)
+    targets = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(targets)
+    return targets
+
+
 FAKE_BAZEL = textwrap.dedent(r'''
     #!/usr/bin/env python3
     """A `bazel query --output=xml --query_file=<file>` over the fixture graph in FAKE_GRAPH,
@@ -746,10 +755,7 @@ class QueryFailures(unittest.TestCase):
         return next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
 
     def module(self):
-        spec = importlib.util.spec_from_file_location("targets", TARGETS)
-        targets = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(targets)
-        return targets
+        return targets_module()
 
     def refusal(self, graph, call, **env):
         """The refusal text of call(targets), run against graph's stand-in bazel with env added."""
@@ -1172,7 +1178,9 @@ class WorkThatRuns(unittest.TestCase):
         self.assertEqual(leg["labels"], ["//u:reached_test", "//u:unreached_test"])
         self.assertAlmostEqual(leg.get("expected_test_seconds", -1), 25.7, places=5)
         self.assertEqual(leg["predicted_test_seconds"], 1000)
-        self.assertEqual(graph.timeouts()["test-arm64-1"], 15 + math.ceil(2 * 1000 / 60) + 15)
+        # Its setup, twice its work and its builds, and the results step's minutes on top.
+        self.assertEqual(graph.timeouts()["test-arm64-1"],
+                         15 + math.ceil(2 * 1000 / 60) + 15 + targets_module().RESULTS_STEP_MINUTES)
 
     def test_an_external_test_adds_its_full_time(self):
         # A merge group cannot see what its change reaches: an untagged test runs at the measured
@@ -1264,7 +1272,9 @@ class WorkThatRuns(unittest.TestCase):
         legs = graph.selection()["legs"]["test-arm64"]
         self.assertCountEqual([label for entry in legs.values() for label in entry["labels"]], [*cached, reached])
         self.assertTrue(all(entry["predicted_test_seconds"] <= 450 for entry in legs.values()), legs)
-        self.assertTrue(all(graph.timeouts()[f"test-arm64-{number}"] == 40 for number in legs))
+        # The family's 40 minutes, and the results step's minutes on top.
+        results = targets_module().RESULTS_STEP_MINUTES
+        self.assertTrue(all(graph.timeouts()[f"test-arm64-{number}"] == 40 + results for number in legs))
 
     def test_cold_work_that_exactly_fits_uses_the_available_budget(self):
         labels = [f"//u:exact_{n:02d}_test" for n in range(12)]
