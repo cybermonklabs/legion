@@ -97,18 +97,24 @@ def _fetch_package(rctx, release, arch, name, entry, registry):
     host, _, path = registry.partition("/")
     base = rctx.getenv("LEGION_ALPINE_COPY_BASE", "https://" + host)
     blob = "%s/v2/%s/blobs/sha256:%s" % (base, path, digest)
+
+    # ghcr.io serves a public blob to a bearer of the anonymous pull token alone. A host that
+    # answers no token is asked for the blob with none: the sha256 still decides the bytes.
     token = _pull_token(rctx, "%s/token?service=%s&scope=repository:%s:pull" % (base, host, path))
-    if token == None:
-        fail("alpine_tools: %s-%s for %s: %s failed, and the token request for its copy %s answered no token" % (name, entry["version"], arch, primary, blob))
 
     # Bazel applies an auth entry to its exact URL alone, so a redirect to the store that holds
     # the blob carries no token.
-    rctx.download(
-        url = blob,
-        output = apk,
-        sha256 = digest,
-        auth = {blob: {"type": "pattern", "pattern": "Bearer <password>", "password": token}},
-    )
+    auth = {blob: {"type": "pattern", "pattern": "Bearer <password>", "password": token}} if token else {}
+    if not rctx.download(url = blob, output = apk, sha256 = digest, auth = auth, allow_fail = True).success:
+        fail("alpine_tools: %s-%s for %s: neither %s nor its copy %s (%s) served the bytes of sha256 %s" % (
+            name,
+            entry["version"],
+            arch,
+            primary,
+            blob,
+            "with the pull token" if token else "its token request answered no token",
+            digest,
+        ))
 
 def _alpine_tools_impl(rctx):
     arch = rctx.attr.arch
