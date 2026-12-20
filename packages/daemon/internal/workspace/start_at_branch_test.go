@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -20,10 +21,10 @@ const nextBranch = "legion/ACME-1"
 
 // branchFixture is a remote and a role's workspace laid out as provisioning lays them out: a
 // colocated clone that tracks the remote's main and the issue's branch and keeps unreachable
-// commits, and the issue's workspace added to it, whose working copy stands on the issue's pushed
-// commit O and holds nothing of its own yet. The seed is the repository that writes the remote, as
-// GitHub's merge and a move of the branch for the next change write it. Every command is the real
-// git or jj under the fixture's own home.
+// commits, and the issue's workspace added to it, both where Location puts them, whose working copy
+// stands on the issue's pushed commit O and holds nothing of its own yet. The seed is the
+// repository that writes the remote, as GitHub's merge and a move of the branch for the next change
+// write it. Every command is the real git or jj under the fixture's own home.
 type branchFixture struct {
 	t                               *testing.T
 	jj                              string
@@ -39,13 +40,19 @@ type branchFixture struct {
 func newBranchFixture(t *testing.T) *branchFixture {
 	t.Helper()
 	root := t.TempDir()
+	located, err := Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &branchFixture{
 		t: t, jj: fixturegit.CompiledJJ(t), root: root, home: filepath.Join(root, "home"),
 		remote: filepath.Join(root, "remote.git"), seed: filepath.Join(root, "seed"),
-		clone: filepath.Join(root, "clone"), ws: filepath.Join(root, "ws"),
+		clone: located.Clone, ws: located.Dir,
 	}
-	if err := os.MkdirAll(f.home, 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{f.home, filepath.Dir(f.clone), filepath.Dir(f.ws)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.run = fixturegit.Isolated(t, f.home)
 	f.run.Run(root, fixturegit.InitBare(f.remote, "main")...)
