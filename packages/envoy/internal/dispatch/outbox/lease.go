@@ -275,7 +275,6 @@ func (o *Outbox) Run(ctx context.Context) {
 	for {
 		hold := o.standby(publishing)
 		if hold == nil {
-			o.settleUnsettledTake(publishing)
 			return
 		}
 		o.probeBeforeHold = o.publish(publishing, hold) == natsLost
@@ -386,7 +385,6 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 		if o.deps.Publisher.Connected() {
 			wait := holdRetry
 			if o.answering() {
-				o.settleUnsettledTake(ctx)
 				var hold *duty.Hold
 				hold, wait = o.tryHold(ctx)
 				if hold != nil {
@@ -435,7 +433,6 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	options.Token = o.token
 	options.Clock = o.holdClock
 	hold, err := duty.TryHold(ctx, pool, publisherHold, o.instance, options)
-	o.unsettled.Record(err)
 	if err == nil && hold != nil {
 		return hold, 0
 	}
