@@ -24,26 +24,34 @@ for (const control of realStackControls) {
   });
 }
 
-for (const control of witnessMode ? witnessControls : oneShapeControls) {
-  // SLOW(>=2s): fresh producer trials, a live single-writer edit, settlement, re-check and reloads.
-  test(`witness ${control.id}`, async ({ browser }, testInfo) => {
-    test.setTimeout(witnessTimeout);
-    test.skip(harnessProcessCount !== 1, "this file measures one Dispatch process");
-    await witnessRow({ browser, testInfo }, control, "alone", 1);
-  });
-}
+const controls = witnessMode ? witnessControls : oneShapeControls;
 
 for (const witnessCase of witnessCases) {
-  for (const order of ordersOf(witnessCase, 1)) {
-    // SLOW(>=2s): two live writer contexts, ordered held frames, settlement, re-check and reloads.
-    test(`witness ${witnessCase.id} ${order}`, async ({ browser }, testInfo) => {
-      test.setTimeout(witnessTimeout);
-      test.skip(harnessProcessCount !== 1, "this file measures one Dispatch process");
-      test.fixme(
-        !witnessMode && knownLoss.has(witnessCase.id),
-        knownLoss.get(witnessCase.id) ?? ""
-      );
-      await witnessRow({ browser, testInfo }, witnessCase, order, 1);
-    });
-  }
+  // A case's controls and orders run on one worker, in order, so the producers its steps qualify
+  // once on that worker serve every row of the case (e2e/witness/gestures.ts, `prepareSteps`).
+  test.describe(() => {
+    test.describe.configure({ mode: "default" });
+
+    for (const control of controls.filter((entry) => entry.control?.of === witnessCase.id)) {
+      // SLOW(>=2s): producer trials, a live single-writer edit, settlement, re-check and reloads.
+      test(`witness ${control.id}`, async ({ browser }, testInfo) => {
+        test.setTimeout(witnessTimeout);
+        test.skip(harnessProcessCount !== 1, "this file measures one Dispatch process");
+        await witnessRow({ browser, testInfo }, control, "alone", 1);
+      });
+    }
+
+    for (const order of ordersOf(witnessCase, 1)) {
+      // SLOW(>=2s): two live writer contexts, ordered held frames, settlement, re-check, reloads.
+      test(`witness ${witnessCase.id} ${order}`, async ({ browser }, testInfo) => {
+        test.setTimeout(witnessTimeout);
+        test.skip(harnessProcessCount !== 1, "this file measures one Dispatch process");
+        test.fixme(
+          !witnessMode && knownLoss.has(witnessCase.id),
+          knownLoss.get(witnessCase.id) ?? ""
+        );
+        await witnessRow({ browser, testInfo }, witnessCase, order, 1);
+      });
+    }
+  });
 }
