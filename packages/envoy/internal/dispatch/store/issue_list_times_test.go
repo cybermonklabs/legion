@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
 )
 
 // issueListTimesVersion is the migration that creates issue_list_times, its trigger and its fill.
@@ -93,8 +95,8 @@ func TestTheIssueListTimesTriggerKeepsOneRowAtEachIssuesTimes(t *testing.T) {
 	}
 
 	move := `update issues set key = 'PB-1', project_key = 'PB', number = 1, updated_at = now() where key = 'PA-2'`
-	if _, err := s.Pool.Exec(ctx, move); !isSQLState(err, "23503") {
-		t.Fatalf("move PA-2 to PB-1 while issue_resolved holds its row = %v, want the foreign key's refusal (SQLSTATE 23503)", err)
+	if _, err := s.Pool.Exec(ctx, move); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Fatalf("move PA-2 to PB-1 while issue_resolved holds its row = %v, want the foreign key's refusal (SQLSTATE %s)", err, pgerrcode.ForeignKeyViolation)
 	}
 	if _, err := s.Pool.Exec(ctx, `delete from issue_resolved where issue_key = 'PA-2'`); err != nil {
 		t.Fatalf("delete the issue_resolved row of PA-2: %v", err)
