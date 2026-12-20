@@ -28,6 +28,7 @@ func merge(maps ...map[string]string) map[string]string {
 // Steps follows the `run:` text of each step of a workflow or an action.
 func (w *Walk) Steps(src string) {
 	d := w.g.Doc(src)
+	lines := w.g.runLines(src)
 	if strings.HasPrefix(src, ".github/actions/") {
 		for i, s := range List(Map(d["runs"])["steps"]) {
 			step := Map(s)
@@ -37,7 +38,7 @@ func (w *Walk) Steps(src string) {
 			}
 			if run, ok := step["run"].(string); ok {
 				w.Text(run, frame{cwd: strings.TrimRight(Str(step["working-directory"]), "/"), ctx: []string{dirOf(src)},
-					why: "a step of " + src, env: stringMap(step["env"]), where: src + " step " + name})
+					why: "a step of " + src, env: stringMap(step["env"]), where: src + " step " + name, file: src, line: at(lines[""], i)})
 			}
 		}
 		return
@@ -72,9 +73,16 @@ func (w *Walk) Steps(src string) {
 				wd = ""
 			}
 			w.Text(run, frame{cwd: strings.TrimRight(wd, "/"), why: "a step of " + src,
-				env: merge(wenv, jenv, stringMap(step["env"])), where: src + "#" + id + " / " + name})
+				env: merge(wenv, jenv, stringMap(step["env"])), where: src + "#" + id + " / " + name, file: src, line: at(lines[id], i)})
 		}
 	}
+}
+
+func at(list []int, i int) int {
+	if i < len(list) {
+		return list[i]
+	}
+	return 0
 }
 
 // Followed says whether the walk followed a file as a script.
@@ -97,7 +105,7 @@ func (w *Walk) Command(argv []string, cwd string, env map[string]string, where, 
 	if env == nil {
 		env = map[string]string{}
 	}
-	s := &shell{w: w, f: frame{cwd: cwd, why: why, env: env, where: where}, funcs: map[string]*syntax.Stmt{},
+	s := &shell{w: w, f: frame{cwd: cwd, why: why, env: env, where: where, file: where}, funcs: map[string]*syntax.Stmt{},
 		assigns: map[string][]source{}, memo: map[string]*value{}, files: map[string]string{}, vals: map[string]*value{}}
 	s.command(argv, env, nil)
 }

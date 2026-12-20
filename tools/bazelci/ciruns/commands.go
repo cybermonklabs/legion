@@ -8,6 +8,39 @@ import (
 var interpreters = map[string]bool{"bash": true, "sh": true, "zsh": true, "python": true, "python3": true, "node": true,
 	"deno": true, "tsx": true, "ts-node": true, "source": true, ".": true, "perl": true, "ruby": true}
 
+// inlineFlags are, for each interpreter other than a shell, the options whose value is code it
+// runs; the walk reads no such code, so each use is listed for review.
+var inlineFlags = map[string]map[string]bool{
+	"python": {"-c": true}, "python3": {"-c": true},
+	"node": {"-e": true, "--eval": true, "-p": true, "--print": true},
+	"bun":  {"-e": true, "--eval": true, "-p": true, "--print": true},
+	"deno": {"eval": true}, "perl": {"-e": true, "-E": true}, "ruby": {"-e": true},
+}
+
+// interpreterValued are interpreters' options that take a value, which is no script operand.
+var interpreterValued = map[string]bool{"-W": true, "-X": true, "-r": true, "--require": true, "--import": true,
+	"--loader": true}
+
+// inlineFlag is the index of the option of args that gives cmd its code, -1 where there is none: a
+// script operand before it is the program, and the option after it is its argument.
+func inlineFlag(cmd string, args []string) int {
+	flags := inlineFlags[cmd]
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case flags[a]:
+			if i+1 < len(args) {
+				return i
+			}
+			return -1
+		case interpreterValued[a]:
+			i++
+		case !strings.HasPrefix(a, "-"):
+			return -1
+		}
+	}
+	return -1
+}
+
 var bunBuiltin = map[string]bool{"build": true, "install": true, "i": true, "add": true, "remove": true, "rm": true,
 	"update": true, "link": true, "unlink": true, "pm": true, "x": true, "test": true, "run": true, "create": true,
 	"init": true, "upgrade": true, "outdated": true, "publish": true, "patch": true, "repl": true, "exec": true}
@@ -128,9 +161,12 @@ func (w *Walk) argvRuns(argv []string, f frame, dirs []string, s *shell, depth i
 	}
 	cluster := shellCluster(cmd, args)
 	if (cmd == "bash" || cmd == "sh") && index(args, "-c") >= 0 && index(args, "-c")+1 < len(args) {
-		w.code(args[index(args, "-c")+1], f)
+		w.code(args[index(args, "-c")+1], f, s)
 	} else if cluster >= 0 && cluster+1 < len(args) {
-		w.code(args[cluster+1], f)
+		w.code(args[cluster+1], f, s)
+	}
+	if i := inlineFlag(cmd, args); i >= 0 {
+		w.review(append([]string{cmd}, args[:i+1]...), f, s.line)
 	}
 	inline := -1
 	for i, a := range args {
@@ -282,7 +318,7 @@ func (w *Walk) wrapperRuns(args []string, f frame, dirs []string, s *shell, dept
 			return w.argvRuns(args[i:], f, dirs, s, depth+1)
 		}
 		if shells[args[i]] && (args[i+1] == "-c" || shellCluster(args[i], args[i+1:]) == 0) && i+2 < len(args) {
-			w.code(args[i+2], f)
+			w.code(args[i+2], f, s)
 			return nil
 		}
 	}
@@ -339,15 +375,16 @@ func scriptArgs(rest []string, name string) []string {
 	return extra
 }
 
-// code follows a shell's -c code, read as a script is read; code that is only a variable the text
-// does not fix is printed as not followed.
-func (w *Walk) code(text string, f frame) {
+// code follows a shell's -c code, read as a script is read, as nested text of the statement that
+// holds it; code that is only a variable the text does not fix is printed as not followed.
+func (w *Walk) code(text string, f frame, s *shell) {
 	if t := strings.TrimSpace(text); strings.Contains(t, "$") && variable.FindString(t) == t {
 		w.unresolvedInvocation("bash -c", f, f.cwd, []string{"bash", "-c", text}, "code held in a variable ci-size cannot resolve")
 		return
 	}
 	g := f
 	g.ctx = nil
+	g.line, g.nested = s.line, true
 	w.Text(text, g)
 }
 

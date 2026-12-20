@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -13,13 +14,14 @@ import (
 const Hole = "__HOLE__"
 
 // Invocation is one test runner's run, with the files it selects described. NotFollowed marks a
-// run whose selection holds a value the walk cannot read.
+// run whose selection holds a value the walk cannot read; Review marks inline code that an
+// interpreter other than a shell runs, which the walk does not read.
 type Invocation struct {
-	Runner, Where, Cwd string
-	Env                map[string]string
-	Args               []string
-	Files, Why         string
-	NotFollowed        bool
+	Runner, Where, Cwd  string
+	Env                 map[string]string
+	Args                []string
+	Files, Why          string
+	NotFollowed, Review bool
 }
 
 // Walk follows what the commands of steps run, reading shell text in its run order (decide.go),
@@ -53,16 +55,21 @@ func NewWalk(g *Graph) *Walk {
 	return w
 }
 
-// frame is where a piece of text runs.
+// frame is where a piece of text runs. file holds the text, and line is the file's line of the
+// text's first line; in nested text, such as a -c string, a heredoc or a package script, line is
+// that of the statement that holds it, and every statement reports it.
 type frame struct {
-	cwd   string
-	ctx   []string
-	why   string
-	env   map[string]string
-	args  []string
-	self  string
-	where string
-	depth int
+	cwd    string
+	ctx    []string
+	why    string
+	env    map[string]string
+	args   []string
+	self   string
+	where  string
+	depth  int
+	file   string
+	line   int
+	nested bool
 }
 
 func (f frame) here() string {
@@ -194,6 +201,7 @@ func (w *Walk) add(file string, f frame, args []string) {
 	g.why = "run by " + file
 	g.args = args
 	g.self = file
+	g.file, g.line, g.nested = file, 1, false
 	w.Text(w.g.Text(file), g)
 }
 
@@ -227,8 +235,30 @@ func (w *Walk) packageScript(pdir string, ok bool, name, why string, f frame, ex
 		g.cwd = pdir
 		g.ctx = []string{pdir}
 		g.why = why + " -> " + dot + "/package.json scripts." + n
+		g.file = join(pdir, "package.json")
+		g.line, g.nested = lineOf(w.g.Text(g.file), `"`+n+`"`), true
 		w.Text(body, g)
 	}
+}
+
+// lineOf is the line of text on which needle first appears, 0 where it does not.
+func lineOf(text, needle string) int {
+	at := strings.Index(text, needle)
+	if at < 0 {
+		return 0
+	}
+	return strings.Count(text[:at], "\n") + 1
+}
+
+// review lists inline code that an interpreter other than a shell runs, which the walk does not
+// read, with the file and line that hold it.
+func (w *Walk) review(words []string, f frame, line int) {
+	at := f.file
+	if line > 0 {
+		at += ":" + strconv.Itoa(line)
+	}
+	w.Invocations = append(w.Invocations, Invocation{Runner: words[0], Where: f.where, Cwd: dotted(f.cwd),
+		Args: append([]string(nil), words...), Files: "inline code not followed: " + at, Why: f.why, Review: true})
 }
 
 // Quote writes a word for a shell, bare where it needs no quotes, and on one line: a newline or a

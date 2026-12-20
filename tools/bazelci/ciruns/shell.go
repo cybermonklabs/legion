@@ -81,6 +81,16 @@ type shell struct {
 	abstract int
 	loops    int
 	ctl      string
+	// line is the file line of the simple command being read.
+	line int
+}
+
+// lineOf is the file line of a statement of the text.
+func (s *shell) lineOf(st *syntax.Stmt) int {
+	if st == nil || s.f.nested || s.f.line == 0 {
+		return s.f.line
+	}
+	return s.f.line + int(st.Pos().Line()) - 1
 }
 
 func (s *shell) prepass(file *syntax.File) {
@@ -912,6 +922,7 @@ var assignWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // command follows one simple command.
 func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) result {
+	s.line = s.lineOf(st)
 	if len(argv) > 1 && (argv[0] == "which" || argv[0] == "type" || argv[0] == "hash" || argv[0] == "command" && (argv[1] == "-v" || argv[1] == "-V")) {
 		return unknown
 	}
@@ -1054,9 +1065,15 @@ func argvPath(argv []string) string {
 
 var shells = map[string]bool{"bash": true, "sh": true, "zsh": true}
 
-// fed follows a here-document, or a file that the same text wrote from one, that a shell reads.
+// fed follows a here-document, or a file that the same text wrote from one, that a shell reads,
+// and lists one that another interpreter reads as its code, given no script operand.
 func (s *shell) fed(argv []string, body string, f frame) {
-	if shells[argv[0]] {
-		s.w.Text(body, f)
+	switch {
+	case shells[argv[0]]:
+		g := f
+		g.line, g.nested = s.line, true
+		s.w.Text(body, g)
+	case inlineFlags[argv[0]] != nil && len(nonOptions(argv[1:])) == 0:
+		s.w.review(argv, f, s.line)
 	}
 }

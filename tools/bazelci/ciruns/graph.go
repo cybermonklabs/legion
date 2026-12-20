@@ -99,6 +99,52 @@ func (g *Graph) Doc(p string) map[string]any {
 	return d
 }
 
+// runLines gives, for each job of a workflow ("" for an action's steps), the file line on which
+// each step's run text starts, by step index; 0 for a step with no run text.
+func (g *Graph) runLines(p string) map[string][]int {
+	out := map[string][]int{}
+	var root yaml.Node
+	if yaml.Unmarshal([]byte(g.Text(p)), &root) != nil || len(root.Content) == 0 {
+		return out
+	}
+	steps := func(seq *yaml.Node) []int {
+		if seq == nil || seq.Kind != yaml.SequenceNode {
+			return nil
+		}
+		lines := make([]int, len(seq.Content))
+		for i, step := range seq.Content {
+			if run := mapValue(step, "run"); run != nil && run.Kind == yaml.ScalarNode {
+				lines[i] = run.Line
+				// A block scalar's text starts on the line after its | or >.
+				if run.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+					lines[i]++
+				}
+			}
+		}
+		return lines
+	}
+	doc := root.Content[0]
+	out[""] = steps(mapValue(mapValue(doc, "runs"), "steps"))
+	if jobs := mapValue(doc, "jobs"); jobs != nil && jobs.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(jobs.Content); i += 2 {
+			out[jobs.Content[i].Value] = steps(mapValue(jobs.Content[i+1], "steps"))
+		}
+	}
+	return out
+}
+
+func mapValue(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
 // Map and List read a YAML value as a mapping or a sequence, nil for anything else.
 func Map(v any) map[string]any {
 	m, _ := v.(map[string]any)

@@ -87,7 +87,10 @@ func printInvocations(out *printer, invs []ciruns.Invocation) {
 		if !seen[key] {
 			seen[key] = true
 			tag := "invocation"
-			if inv.NotFollowed {
+			switch {
+			case inv.Review:
+				tag = "REVIEW"
+			case inv.NotFollowed:
 				tag = "not-followed"
 			}
 			out.printf("%s\t%s\t%s\n", tag, key, inv.Why)
