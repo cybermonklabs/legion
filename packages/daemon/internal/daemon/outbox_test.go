@@ -450,7 +450,9 @@ func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 // An issue that already carries the label takes the plain status write, and one a person moved
 // since the write was queued takes none. The write is fenced on the linger that ended: a root a
 // person set todo again before it runs, re-admitted at its next generation, keeps its child, and so
-// does a child no longer that tree's — neither is written.
+// does a child no longer that tree's — neither is written. The re-admission cancels the fence in
+// the transaction that reopens the root, so the check stops at the cancel; the case that reaches
+// the fence's own reading of the linger is the defence one below.
 func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
@@ -481,6 +483,16 @@ func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 		{name: "labelled, already todo", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "todo", Labels: []string{"legion"}, HandedOver: true}},
 		{name: "moved by a person", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "backlog"}},
 		{name: "root reopened since", root: reopened, child: member, shown: dispatch.Issue{Key: child, Status: "in_progress"}, cancelled: true},
+		// A defence case: the state it seeds, a root reopened at generation 4 with the
+		// generation-3 fence left uncancelled, is one no production path reaches. Every re-admission
+		// and every request on a root cancels that generation's fences in the transaction that moves
+		// the root on (admit's endTreeGeneration, from readmit, admit/admit.go:2541, and from
+		// continueChange, admit/merged_new_work.go:125). It is kept because it is the one case that
+		// reaches the fence's own reading of the root's linger (record.HandOverHolds' LingersAt),
+		// which the cancelled case above stops short of: without that reading, this case would write
+		// the hand-over of a tree that runs again.
+		{name: "root reopened since, its fence uncancelled (defence)", root: reopened, child: member,
+			shown: dispatch.Issue{Key: child, Status: "in_progress"}},
 		{name: "child no longer the tree's", root: lingering, child: orphaned, shown: dispatch.Issue{Key: child, Status: "in_progress"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

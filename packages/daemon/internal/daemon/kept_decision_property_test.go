@@ -1162,7 +1162,8 @@ func (l *keptLog) mark() int {
 // (blockers.Holds). The engine of this run reads the mirror under its own project key
 // ("legion"), as the daemon's own does, so what holds a member here is admission's reading
 // alone: the linger's close hands over what its own reading finds unfinished, and the member a
-// blocker holds is handed over by the step that writes that hand-over (handOverChildWithoutItsRun).
+// blocker holds is put at phase.Admitted by the step that leads that close
+// (handOverChildWithoutItsRun), which the close then hands over.
 func (r *keptRun) mirror(key, status string, seq int64, waits ...string) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutDispatchIssue(r.ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
