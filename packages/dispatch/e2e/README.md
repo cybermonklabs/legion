@@ -235,11 +235,13 @@ of CI that run its Bazel target must pass at the head to prove the change.
 Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
 (`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
 read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
-modules (`:e2e_closure_srcs`) in the tree being built. A spec you add, remove or rename, or a
-module whose imports you change, needs no file written again. An import of a file outside
-`:e2e_closure_srcs` fails that build (a module under `e2e/__tests__/`, or a test file, is not in
-it), and so does an import whose path is computed, unless it is inside a callback Playwright runs
-in the browser (`page.evaluate`, `evaluateHandle`), whose module the served web build offers.
+modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
+resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
+program it references. A spec you add, remove or rename, or a module whose imports you change,
+needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build (a
+module under `e2e/__tests__/`, or a test file, is not in it), and so does an import whose path is
+computed, unless it is inside a callback Playwright runs in the browser (`page.evaluate`,
+`evaluateHandle`), whose module the served web build offers.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
