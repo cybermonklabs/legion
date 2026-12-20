@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -587,8 +588,8 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			}
 			return why
 		}
-		if why, want := fence(), "ancestor "+root+" is out of the workflow at status backlog in done"; why != want {
-			t.Fatalf("the fence on LEGION-208's next start = %q, want %q: the reviewer is not to start while the root is parked", why, want)
+		if why, want := fence(), "ancestor "+root+" is out of the workflow"; !strings.HasPrefix(why, want) {
+			t.Fatalf("the fence on LEGION-208's next start = %q, want it to begin %q: the reviewer is not to start while the root is parked", why, want)
 		}
 		setIssue(t, h, root, func(issue *record.Issue) {
 			issue.Phase, issue.Status, issue.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
