@@ -9,7 +9,7 @@ FAILED_INPUTS_ON_MAIN, recording nothing: a failure that would send back the ste
 `attestationReport` settles on). INFRA-3570's spec v129 R7 takes such a failure: it stands and records a defect of each
 such task. This module keeps dd2687611432's definitions, verbatim but for their names, for the planted faults that read
 them (`Faults/MergedFailureRefusedPlant`, and the historical rule 14c copies of `Faults/MergedHeld`,
-`Faults/NoPullRefused`, `Faults/OnMainRefusalSpends` and `Faults/ProgressLinkedRejection`).
+`Faults/NoPullRefused`, `Faults/OnMainRefusalSpends` and `Faults/LinkedRejectionReport`).
 -/
 
 namespace Workflow.Faults.RefusingAttestation

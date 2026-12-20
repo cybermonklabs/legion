@@ -5185,7 +5185,8 @@ func heldOverMergedFail(uDone bool) workflow.State {
 			{Task: "u", Place: 1, Role: workflow.Implementer, Claim: "iu", Entry: 1, Given: true},
 			{Task: "t", Place: 1, Role: workflow.Tester, Claim: "t", Entry: 1, Given: true}},
 		Rows: []workflow.Row{{Task: "t", Place: 1, Role: workflow.Tester, Claim: "t", Commit: "t1", Verdict: workflow.VerdictFail,
-			Summary: "tests fail", Record: "rec-test", Completed: 200, FailedTasks: []string{"a"}}},
+			Summary: "tests fail", Record: "rec-test", Completed: 200, FailedTasks: []string{"a"}, ReportKey: "report-t",
+			MainFailureRecorded: true, MainFailureEntry: 1, MainFailureAttempt: 1}},
 		Evidence: []workflow.Attestation{{Task: "a", Attester: "t", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "t1",
 			Verdict: workflow.VerdictFail, Report: "rec-test"}}}
 }

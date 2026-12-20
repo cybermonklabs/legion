@@ -733,8 +733,8 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     simp only [Bool.false_eq_true, ↓reduceIte]
     split
     · unfold goesOnFailed recordDefect
-      split
-      exact moveOn_keeps _ ti _ _ _ hti (keeps_emit _ h)
+      repeat' split
+      all_goals exact moveOn_keeps _ ti _ _ _ hti (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h)
     split
     · exact h
     · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)

@@ -36,6 +36,20 @@ def refusing (s : State) (e : Event) : State × List Effect :=
     refuse { s, effects := [], «at» := e.«at» } 409 (refusalOf s e).2.1 (refusalOf s e).2.2
   else out
 
+/-- A step that answers with a refusal where R7's premises hold breaks R7's guarantee: the failure must stand, and no
+refusal stands with it (`MergedFailureStands`, its first clause). -/
+theorem refuted_at {P : State → Event → State × List Effect} {s : State} {e : Event} (hc : Rows.Contract s)
+    (he : e.kind = EventReport) (hT : Workflow.Taken s e.report) (hC : Workflow.Current s e.report)
+    (hl : Case.late s e.report = false) (hsr : SortedUniqueRows s) (hse : SortedUniqueEvidence s)
+    (hn : reportedFailureNames s e.report ≠ [])
+    (hall : ∀ id ∈ reportedFailureNames s e.report, onMain (taskOf s.tasks id).1 = true)
+    (hr : (P s e).2.any (fun f => f.kind == EffectRefuse) = true) : ¬ StepMergedNeverBack P := by
+  intro h
+  have hS := (h s e hc).2 he hT hC hl hsr hse hn hall
+  have href := hS.1.1
+  obtain ⟨f, hf, hk⟩ := List.any_eq_true.1 hr
+  exact href f hf (by simpa using hk)
+
 /-- Astra's F3: `a` on main by its own merged pull request, `c` by the ancestry fact; `t`'s tester fails both. -/
 def f3State : State :=
   let s := inputs TaskDone TaskDone PullRequestMerged ""

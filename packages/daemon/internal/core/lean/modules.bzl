@@ -886,6 +886,11 @@ MODULES = {
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
     ],
+    "Cores.Workflow.Faults.LinkedRejectionReport": [
+        "Cores.Workflow.Faults.RefusingAttestation",
+        "Cores.Workflow.MergedFailureFrames",
+        "Cores.Workflow.ProgressStalls",
+    ],
     "Cores.Workflow.Faults.MergeTakenOffMain": [
         "Cores.Workflow.MergeDoneStep",
     ],
@@ -920,11 +925,14 @@ MODULES = {
         "Cores.Workflow.MergedRejectionRules",
     ],
     "Cores.Workflow.Faults.MergedReturns": [
+        "Cores.Workflow.Faults.MergedFailureRefusedPlant",
+        "Cores.Workflow.MergedFailureFrames",
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.MergedSentBack": [
+        "Cores.Workflow.Faults.MergedFailureRefusedPlant",
         "Cores.Workflow.Faults.OnMainOutside",
-        "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.MergedFailureStandsStep",
     ],
     "Cores.Workflow.Faults.MergedStands": [
         "Cores.Workflow.Proofs",
@@ -948,10 +956,11 @@ MODULES = {
         "Cores.Workflow.LackingRules",
     ],
     "Cores.Workflow.Faults.OnMainOutside": [
+        "Cores.Workflow.Faults.MergedFailureRefusedPlant",
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.OnMainRefusalSpends": [
-        "Cores.Workflow.Faults.RefusingAttestation",
+        "Cores.Workflow.Faults.MergedFailureRefusedPlant",
         "Cores.Workflow.Witnesses.RevokeInputs",
     ],
     "Cores.Workflow.Faults.OnMainStaleJoinSkips": [
@@ -988,8 +997,8 @@ MODULES = {
         "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.Faults.ProgressLinkedRejection": [
-        "Cores.Workflow.Faults.RefusingAttestation",
-        "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.Faults.LinkedRejectionReport",
+        "Cores.Workflow.Faults.ProgressMergedGateWaits",
     ],
     "Cores.Workflow.Faults.ProgressMergedGateWaits": [
         "Cores.Workflow.ProgressStated",
@@ -1817,6 +1826,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldFailureEndsPassed",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.LinkedRejectionReport",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedFailureRefusedPlant",
             "Cores.Workflow.Faults.MergedSentBack",

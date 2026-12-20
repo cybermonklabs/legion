@@ -369,7 +369,8 @@ attestation and each revocable failed input goes back to its last implementation
 change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
 decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
-by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
+never reaches here: `report` records a defect of each such input and moves the task on (`recordMergedDefects`,
+INFRA-3570 spec v129 R7). The tasks that
 need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
 told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do

@@ -963,6 +963,18 @@ theorem grows_recordDefect (st : Stepping) (t : Task) (failed role head summary 
   split
   exact grows_emit _ _
 
+/-- `returnWork`'s on-main branch before its move on (`Rows.ownMarked`): the defect's effect and the marked row. -/
+theorem grows_ownMarked (st : Stepping) (T : Task) (c : Handoff) (w : StepRecord) :
+    Grows st (Rows.ownMarked st T c w) := by
+  unfold Rows.ownMarked
+  exact (grows_recordDefect st T _ _ _ _ _ _ _).trans (grows_of_eq rfl rfl)
+
+theorem ownMarked_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (T : Task) (c : Handoff)
+    (w : StepRecord) : Keeps P (Rows.ownMarked st T c w) := by
+  unfold Rows.ownMarked recordDefect
+  dsimp only
+  exact rows_keeps (emit_keeps h _) _
+
 /-- `returnWork` only adds effects. -/
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Grows st (returnWork st ti returnTo carried reason ended worked) := by
@@ -974,7 +986,8 @@ theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
       · rw [returnWork_back he hm h0]
         exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
     · rw [Rows.returnWork_onMain st ti returnTo carried reason ended worked he hm]
-      exact ((grows_recordDefect _ _ _ _ _ _ _ _ _).trans (grows_of_eq rfl rfl)).trans (grows_moveOn _ _ _ _ _)
+      unfold goesOnFailed
+      exact (grows_ownMarked _ _ _ _).trans (grows_moveOn _ _ _ _ _)
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
@@ -1002,10 +1015,8 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     cases hm : onMain (st.s.tasks.getD ti default)
     case true =>
       rw [Rows.returnWork_onMain st ti returnTo carried reason ended worked he hm]
-      unfold goesOnFailed Rows.ownMarked recordDefect
-      dsimp only
-      split
-      exact moveOn_keeps (rows_keeps (emit_keeps h _) _) hi (Or.inl hT) hPQ _ _ _
+      unfold goesOnFailed
+      exact moveOn_keeps (ownMarked_keeps h _ _ _) hi (Or.inl hT) hPQ _ _ _
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
     rw [returnWork_back he hm h0]
     dsimp only

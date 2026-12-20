@@ -57,8 +57,9 @@ def onMainByOwnPullRequest (t : Task) : Bool :=
 outside Legion's merge"): its own pull request merged to main (`onMainByOwnPullRequest`), or its last passed head is an
 ancestor of the head of the issue's base branch (`passedHeadOnMain`, the fact the loader reads with each task from the
 engine's ancestry read). LEGION's decision of 2026-12-18 00:51Z: one per-task fact in one place, read by `revocable`,
-`standsOnMain`, `onMainFailure`, `ownOnMainFailure`, the merge's gate, the settle's rejoins and holds, the late review,
-`returnsLacking` and `rejoinsUnread`. A squash merge leaves the passed head off main, so the merged own pull request
+`standsOnMain`, `onMainFailure`, `recordMergedDefects`, `returnWork`'s on-main branch, `mergedFailure`, the merge's
+gate, the settle's rejoins and holds, the late review, `returnsLacking` and `rejoinsUnread`. A squash merge leaves the
+passed head off main, so the merged own pull request
 counts on its own. The gate reads it because `revocable` does: once a task's work is on main no failure of an attester
 returns it, so holding it at its gate for an attestation that can change nothing is a wait with no effect (LEGION,
 2026-12-18 03:00Z). The merge that a move takes is still the task's own (`takesMergeAtMove`). -/

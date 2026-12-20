@@ -1760,8 +1760,11 @@ func TestLean_MergedRejectionRules_tellRejection_rule(t *testing.T) {
 }
 
 var faultsMergedReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedReturns",
+	"Workflow.Faults.MergedReturns.contracts",
 	"Workflow.Faults.MergedReturns.facts",
 	"Workflow.Faults.MergedReturns.lengths",
+	"Workflow.Faults.MergedReturns.today_fires",
+	"Workflow.Faults.MergedReturns.refusal_fires",
 	"Workflow.Faults.MergedReturns.controls",
 	"Workflow.Faults.MergedReturns.refutes_ownTester",
 	"Workflow.Faults.MergedReturns.refutes_ownReviewer",
@@ -1769,7 +1772,29 @@ var faultsMergedReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fau
 	"Workflow.Faults.MergedReturns.refutes_attesterMerged",
 	"Workflow.Faults.MergedReturns.refutes_inputsMerged",
 	"Workflow.Faults.MergedReturns.refutes_closedPull",
+	"Workflow.Faults.MergedReturns.refutes_refusal_main",
+	"Workflow.Faults.MergedReturns.refutes_refusal",
 	"Workflow.Faults.MergedReturns.refutes_rule")
+
+func TestLean_Faults_MergedReturns_contracts(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.contracts")
+}
+
+func TestLean_Faults_MergedReturns_today_fires(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.today_fires")
+}
+
+func TestLean_Faults_MergedReturns_refusal_fires(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refusal_fires")
+}
+
+func TestLean_Faults_MergedReturns_refutes_refusal_main(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_refusal_main")
+}
+
+func TestLean_Faults_MergedReturns_refutes_refusal(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_refusal")
+}
 
 func TestLean_Faults_MergedReturns_facts(t *testing.T) {
 	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.facts")
@@ -1891,7 +1916,12 @@ var faultsOnMainOutside = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fau
 	"Workflow.Faults.OnMainOutside.revocable_rule",
 	"Workflow.Faults.OnMainOutside.facts",
 	"Workflow.Faults.OnMainOutside.controls",
-	"Workflow.Faults.OnMainOutside.refutes")
+	"Workflow.Faults.OnMainOutside.refutes",
+	"Workflow.Faults.OnMainOutside.refutes_refusal")
+
+func TestLean_Faults_OnMainOutside_refutes_refusal(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.refutes_refusal")
+}
 
 func TestLean_Faults_OnMainOutside_revocable_rule(t *testing.T) {
 	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.revocable_rule")
