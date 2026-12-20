@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,6 +167,37 @@ func TestRunCommandReportsABudgetSpentBeforeItStartedAsATimeout(t *testing.T) {
 
 	if err == nil || !strings.HasPrefix(err.Error(), "Command timed out after 1 s") {
 		t.Errorf("RunCommand under a spent budget = %v, want \"Command timed out after 1 s …\"", err)
+	}
+}
+
+// The commands of one request share its budget, so the command the budget ends may have run for a
+// small part of it while the commands before it spent the rest. The report names how long the
+// budget ran and how much of that the command it ended ran, so a reader can tell the two apart.
+func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
+	t.Parallel()
+	// The budget ends 3 s after the command is asked for, so a test held up to 3 s before the
+	// command starts still sees it start and run.
+	budget := 33 * time.Second
+	started := time.Now().Add(-30 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), started.Add(budget))
+	defer cancel()
+
+	_, err := RunCommand(ctx, procgroup.NoReaper, budget, started, []string{"PATH=" + os.Getenv("PATH")}, t.TempDir(), nil, []string{"sleep", "30"})
+
+	report := regexp.MustCompile(`^Command timed out after 33 s \(([0-9.]+) s since its budget began, ([0-9.]+) s of them in this command\): sleep 30$`)
+	if err == nil {
+		t.Fatal("RunCommand past its budget answered no error, want a timeout")
+	}
+	found := report.FindStringSubmatch(err.Error())
+	if found == nil {
+		t.Fatalf("RunCommand past its budget = %q, want it to match %s", err, report)
+	}
+	sinceBudget, _ := strconv.ParseFloat(found[1], 64)
+	inCommand, _ := strconv.ParseFloat(found[2], 64)
+	// The 30 s spent before the command are the budget's and not the command's, whatever the load
+	// spent between the budget's start and the command's.
+	if spentBefore := sinceBudget - inCommand; sinceBudget < 33 || spentBefore < 29.9 || inCommand <= 0 {
+		t.Fatalf("RunCommand past its budget says %.1f s since the budget began and %.1f s in the command, want at least 33 s, of which the 30 s before the command are not the command's", sinceBudget, inCommand)
 	}
 }
 
