@@ -8,17 +8,8 @@ import (
 	"testing"
 )
 
-// derivedPairs are the provisional mix's eight pairs without a usable recorded example.
-var derivedPairs = []pairKey{
-	{"github", "workflow_run", "in_progress"},
-	{"github", "pull_request", "edited"},
-	{"github", "pull_request", "dequeued"},
-	{"github", "pull_request", "enqueued"},
-	{"github", "merge_group", "destroyed"},
-	{"github", "pull_request_review", "edited"},
-	{"github", "pull_request_review", "dismissed"},
-	{"github", "issues", "closed"},
-}
+// derivedPairs are the provisional mix's pairs without a usable recorded example: none.
+var derivedPairs []pairKey
 
 func findDerivation(t *testing.T, event, action string) derivation {
 	t.Helper()
@@ -38,9 +29,13 @@ func TestADerivedPayloadThatFailsItsSchemaIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := findDerivation(t, "pull_request", "edited")
+	edited := derivation{
+		Event: "pull_request", Action: "edited", From: "pull_request-synchronize.json",
+		Add:    []field{{"changes", `{"title":{"from":"An earlier title of this pull request"}}`}},
+		Remove: []string{"before", "after"},
+	}
 	if _, err := derivePayload(edited, recordedDir, schemas); err != nil {
-		t.Fatalf("the committed derivation of pull_request edited: %v", err)
+		t.Fatalf("the derivation of pull_request edited: %v", err)
 	}
 	withoutChanges := edited
 	withoutChanges.Add = slices.DeleteFunc(slices.Clone(edited.Add), func(f field) bool { return f.Path == "changes" })

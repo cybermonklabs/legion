@@ -142,9 +142,9 @@ type fleetWiring func(sup *supervisor)
 // named for the role's App, as newIssueRig's is.
 //
 // It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
-// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
-// ended reads as owed its report, which holds the next phase task for the grace a turn's end gets
-// (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
+// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose own turn has
+// just ended reads as owed its report, which holds its next phase task for the grace a turn's end
+// gets (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
 func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil

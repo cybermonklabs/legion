@@ -3,11 +3,16 @@
 # e2e-local.sh — Runs the local Envoy webhook, delivery, and renderer acceptance path.
 #
 # Builds and starts a NATS server of its own (internal/testnats/cmd/natsd) and the
-# listener, then leaves evidence in out/e2e/.
+# listener, then leaves evidence in out/e2e/. With --binaries <dir> it builds none of them and
+# runs the listener, natsd and fixturebuckets of that directory (the Bazel target's
+# //packages/envoy/scripts:e2e_local_binaries), so go is not needed.
 # Before its other sends, it reads the stored startup, role and agent wakes, the
 # unknown-project counter and the refusal of a publish to a project wake subject.
 # ENVOY_CI_DEBOUNCE=250ms keeps this bounded acceptance run responsive while retaining the
-# production settle logic.
+# production settle logic, and ENVOY_CI_AGGREGATE_CHECKS names the fixtures' build run as
+# example-org/example-repo's aggregate check, which every head that settles below holds finished,
+# so each settles through the aggregate-check wait, on that debounce, as a head of a deployment
+# that names its repository's aggregate check does.
 #
 # Role messages: the run proves the listener's kept lane end to end. A publish to a role nobody
 # holds is kept rather than refused and answered 202 with kept_reason unclaimed; that kept message
@@ -97,7 +102,7 @@ fi
 
 usage() {
   cat <<'EOF'
-Usage: e2e-local.sh [--help]
+Usage: e2e-local.sh [--binaries <dir>] [--help]
 
 Boot a throwaway NATS and the local Envoy listener, submit signed public GitHub
 fixtures plus three direct messages to a session that takes them from its own
@@ -116,14 +121,31 @@ projects wake only the shared subject and are counted, and project wake
 publishes are refused — and write raw and rendered acceptance evidence to
 packages/envoy/out/e2e/. NATS is a server of this checkout's own build
 (internal/testnats/cmd/natsd), so no container runtime is needed.
+
+With --binaries <dir>, run the listener, natsd and fixturebuckets of <dir>,
+built from this checkout (the Bazel target's e2e_local_binaries), and build
+none of them, so go is not needed.
 EOF
 }
 
+binaries=""
 case "${1:-}" in
   "") ;;
   --help|-h)
     usage
     exit 0
+    ;;
+  --binaries)
+    if (($# != 2)) || [[ -z "$2" ]]; then
+      printf 'ERR: --binaries needs the directory that holds the listener, natsd and fixturebuckets, and nothing after it\n' >&2
+      usage >&2
+      exit 2
+    fi
+    # Absolute, since the binaries are run by path from more than one working directory.
+    binaries=$(cd -- "$2" 2>/dev/null && pwd) || {
+      printf 'ERR: --binaries names no directory: %s\n' "$2" >&2
+      exit 2
+    }
     ;;
   *)
     printf 'ERR: unknown option: %s\n' "$1" >&2
@@ -131,6 +153,7 @@ case "${1:-}" in
     exit 2
     ;;
 esac
+readonly binaries
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
@@ -206,9 +229,12 @@ readonly stream_listener_log_file="${out_dir}/listener-stream.log"
 readonly session_log_file="${out_dir}/session.log"
 readonly subscriber_log_file="${out_dir}/subscriber.log"
 readonly nats_log_file="${out_dir}/nats.log"
-readonly listener_binary="${out_dir}/listener"
-readonly nats_binary="${out_dir}/natsd"
-readonly fixturebuckets_binary="${out_dir}/fixturebuckets"
+# The listener, natsd and fixturebuckets this run starts: those of --binaries, or this run's own
+# build into out/e2e, which replaces an earlier run's.
+readonly bin_dir="${binaries:-$out_dir}"
+readonly listener_binary="${bin_dir}/listener"
+readonly nats_binary="${bin_dir}/natsd"
+readonly fixturebuckets_binary="${bin_dir}/fixturebuckets"
 readonly nats_store_dir="${out_dir}/nats-store"
 readonly lock_file="${out_dir}/run.lock"
 readonly session_ready_fifo="${out_dir}/session-ready.fifo"
@@ -272,12 +298,22 @@ cleanup() {
   exit "$rc"
 }
 
-for command in bun curl flock go jq openssl; do
+required=(bun curl flock jq openssl)
+[[ -n "$binaries" ]] || required+=(go)
+for command in "${required[@]}"; do
   command -v "$command" >/dev/null || {
     printf 'ERR: required command is unavailable: %s\n' "$command" >&2
     exit 3
   }
 done
+if [[ -n "$binaries" ]]; then
+  for binary in "$listener_binary" "$nats_binary" "$fixturebuckets_binary"; do
+    if [[ ! -f "$binary" || ! -x "$binary" ]]; then
+      printf 'ERR: --binaries %s holds no executable %s\n' "$binaries" "${binary##*/}" >&2
+      exit 2
+    fi
+  done
+fi
 
 # out/e2e belongs to one run at a time. Everything below removes what is in it — the evidence, the
 # logs, the binaries and the JetStream store — so this run claims it first, and a second run of this
@@ -309,7 +345,7 @@ rm -f "$envelopes_file" "$session_frames_file" "$session_offers_file" "$session_
   "$nocursor_subscribe_response_file" "$nocursor_send_response_file" "$nocursor_registry_response_file" \
   "$nocursor_relaunch_response_file" "$nocursor_session_log_file" "$nocursor_ready_fifo" \
   "$listener_log_file" "$stream_listener_log_file" "$session_log_file" "$subscriber_log_file" "$nats_log_file" \
-  "$listener_binary" "$nats_binary" "$fixturebuckets_binary" "$session_ready_fifo" "$subscriber_ready_fifo"
+  "$session_ready_fifo" "$subscriber_ready_fifo"
 rm -rf "$nats_store_dir"
 : >"$envelopes_file"
 : >"$resume_records_file"
@@ -330,13 +366,18 @@ rm -rf "$nats_store_dir"
 : >"$nocursor_session_log_file"
 mkfifo "$session_ready_fifo" "$subscriber_ready_fifo" "$nocursor_ready_fifo"
 
-printf 'building listener, NATS server and fixturebuckets\n'
-(
-  cd "$envoy_dir"
-  go build -o "$listener_binary" ./cmd/listener
-  go build -o "$nats_binary" ./internal/testnats/cmd/natsd
-  go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
-)
+if [[ -n "$binaries" ]]; then
+  printf 'running the listener, NATS server and fixturebuckets of %s\n' "$binaries"
+else
+  printf 'building listener, NATS server and fixturebuckets\n'
+  rm -f "$listener_binary" "$nats_binary" "$fixturebuckets_binary"
+  (
+    cd "$envoy_dir"
+    go build -o "$listener_binary" ./cmd/listener
+    go build -o "$nats_binary" ./internal/testnats/cmd/natsd
+    go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
+  )
+fi
 
 printf 'starting NATS\n'
 "$nats_binary" -p "${E2E_NATS_PORT:--1}" -store_dir "$nats_store_dir" >"$nats_log_file" 2>&1 &
@@ -406,9 +447,8 @@ printf 'provisioning NATS with the buckets a listener copies\n'
 "$fixturebuckets_binary" -url "$nats_url"
 
 # start_listener LOG starts the listener, its log in LOG, and sets listener_pid to it. The verdict
-# App is 2, an App no fixture names, so the listener still records the check suites of App 1
-# (check-suite-first.json, check-suite-second.json) rather than leaving them out as the verdict
-# App's own.
+# App is 2. The CI scenarios below explicitly use App 1 and keep the original run-attempt ordering;
+# the webhook captures themselves remain unchanged.
 start_listener() {
   PORT="${E2E_PORT:-0}" \
     ENVOY_MACHINE_ID=e2e-local \
@@ -417,6 +457,7 @@ start_listener() {
     ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
     ENVOY_VERDICT_APP_ID=2 \
     ENVOY_CI_DEBOUNCE=250ms \
+    ENVOY_CI_AGGREGATE_CHECKS=example-org/example-repo=build \
     ENVOY_CONSUMER_NAMES="$consumer_names" \
     "$listener_binary" >"$1" 2>&1 &
   listener_pid=$!
@@ -430,10 +471,10 @@ start_listener() {
 make_session_bucket() {
   local sentinel
   sentinel="$(
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" bun -e '
       import { connect } from "nats";
-      import { createSessionBucket } from "./scripts/e2e/lib/nats-stream.ts";
+      import { createSessionBucket } from "./e2e/lib/nats-stream.ts";
 
       const connection = await connect({ servers: process.env.E2E_NATS_URL, name: "envoy-e2e-session-bucket" });
       const state = await createSessionBucket(connection, "ENVOY_NOTIFICATIONS", 30);
@@ -518,7 +559,7 @@ wait_for_health
 # so neither it nor listener log counts can prove these five steps.
 printf 'checking stored project and shared wakes\n'
 (
-  cd "$repo_root"
+  cd "$repo_root/scripts"
   E2E_NATS_URL="$nats_url" E2E_LISTENER_URL="$listener_url" \
     E2E_WAKE_STREAM_FILE="$wake_stream_file" E2E_WAKE_HTTP_FILE="$wake_http_file" \
     E2E_WAKE_START_METRICS_FILE="$wake_start_metrics_file" \
@@ -745,7 +786,7 @@ start_session_standin() {
   local offers_file=$6
   local ready
   (
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_FRAMES_FILE="$frames_file" \
       E2E_SESSION_CURSOR_FILE="$cursor_file" E2E_SESSION_OFFERS_FILE="$offers_file" \
       E2E_SESSION_ID="$standin_session_id" bun -e '
@@ -833,7 +874,7 @@ start_session_standin "$session_id" "$session_frames_file" "$session_cursor_file
 session_pid=$standin_pid
 
 (
-  cd "$repo_root"
+  cd "$repo_root/scripts"
   exec env E2E_NATS_URL="$nats_url" E2E_ENVELOPES_FILE="$envelopes_file" E2E_RESUME_RECORDS_FILE="$resume_records_file" bun -e '
     import { appendFileSync } from "node:fs";
     import { connect, StringCodec } from "nats";
@@ -950,11 +991,156 @@ jq -e \
   exit 1
 }
 
+# Each deterministic scenario starts with an authoritative recorded body. The overrides below
+# choose only the repository, routing edge and run attempts the assertions exercise; no generated
+# scenario is described as a captured delivery.
+github_scenario() {
+  local scenario=$1
+  local capture filter
+  local base='def repository: {name:"example-repo",full_name:"example-org/example-repo",owner:{login:"example-org"}};
+    .repository = repository | .sender = {login:"octocat",type:"User"} | '
+  case "$scenario" in
+  issue-comment-created|issue-comment-edited|issue-comment-pr-created)
+    capture=issue_comment-created
+    filter='.issue.number=7 | .issue.title="Acceptance issue" |
+      .issue.html_url="https://example.invalid/example-org/example-repo/issues/7" |
+      del(.issue.pull_request) | .comment.user.login="octocat" |
+      .comment.body="Please verify the local acceptance driver." |
+      .comment.html_url="https://example.invalid/example-org/example-repo/issues/7#issuecomment-1"'
+    if [[ "$scenario" == issue-comment-edited ]]; then
+      capture=issue_comment-edited
+      filter+=' | .comment.body="Please verify the completed local acceptance driver."'
+    elif [[ "$scenario" == issue-comment-pr-created ]]; then
+      filter+=' | .issue.number=42 | .issue.title="Add local acceptance driver" |
+        .issue.html_url="https://example.invalid/example-org/example-repo/pull/42" |
+        .issue.pull_request={url:"https://example.invalid/example-org/example-repo/pulls/42"} |
+        .comment.body="Please review the pull request." |
+        .comment.html_url="https://example.invalid/example-org/example-repo/pull/42#issuecomment-42"'
+    fi
+    ;;
+  pull-request-opened|pull-request-synchronize|pull-request-closed-merged)
+    capture=pull_request-opened
+    filter='.number=42 | .pull_request |= (.number=42 | .title="Add local acceptance driver" |
+      .body="Exercise the listener with public fixture data." |
+      .html_url="https://example.invalid/example-org/example-repo/pull/42" |
+      .user.login="octocat" | .head={sha:("1"*40),ref:"acceptance-driver",repo:{full_name:"example-org/example-repo"}} |
+      .base={ref:"main"} | .state="open" | .draft=false | .merged=false |
+      .updated_at="2026-09-07T03:00:00Z" | .merge_commit_sha="" | .merged_at=null | .merged_by=null | del(.stack))'
+    if [[ "$scenario" == pull-request-synchronize ]]; then
+      capture=pull_request-synchronize
+      filter+=' | .before=("1"*40) | .after=("2"*40) |
+        .pull_request.head.sha=("2"*40) | .pull_request.body="Exercise the listener with a new head." |
+        .pull_request.updated_at="2026-09-07T03:05:00Z"'
+    elif [[ "$scenario" == pull-request-closed-merged ]]; then
+      capture=pull_request-closed
+      filter+=' | .pull_request.head.sha=("2"*40) | .pull_request.state="closed" |
+        .pull_request.body="Exercise the listener with a merged close." | .pull_request.merged=true |
+        .pull_request.merge_commit_sha=("3"*40) | .pull_request.merged_by={login:"octocat"} |
+        .pull_request.updated_at="2026-09-07T03:10:00Z"'
+    fi
+    ;;
+  check-suite-first|check-suite-second)
+    capture=check_suite-completed
+    filter='.check_suite |= (.id=1001 | .status="completed" | .conclusion="success" |
+      .head_sha=("1"*40) | .app={id:1} | .pull_requests=[{number:42}] | del(.updated_at))'
+    if [[ "$scenario" == check-suite-second ]]; then
+      filter+=' | .check_suite.id=1002 | .check_suite.head_sha=("2"*40)'
+    fi
+    ;;
+  check-run-first|check-run-second|check-run-cancelled|check-run-superseding)
+    capture=check_run-completed
+    filter='.check_run |= (.id=2001 | .check_suite={id:1001} | .name="build" |
+      .status="completed" | .conclusion="success" | .head_sha=("1"*40) | .app={id:1} |
+      .pull_requests=[{number:42}] | .started_at="2026-09-07T03:10:00Z" |
+      .completed_at="2026-09-07T03:12:00Z" |
+      .html_url="https://example.invalid/example-org/example-repo/runs/2001")'
+    case "$scenario" in
+    check-run-second)
+      filter+=' | .check_run |= (.id=2002 | .check_suite.id=1002 | .head_sha=("2"*40) |
+        .started_at="2026-09-07T03:15:00Z" | .completed_at="2026-09-07T03:17:00Z" |
+        .html_url="https://example.invalid/example-org/example-repo/runs/2002")' ;;
+    check-run-cancelled)
+      filter+=' | .check_run |= (.id=2005 | .check_suite.id=1002 | .head_sha=("2"*40) |
+        .name="integration" | .conclusion="cancelled" | .started_at="2026-09-07T03:14:00Z" |
+        .completed_at="2026-09-07T03:16:00Z" | .html_url="https://example.invalid/example-org/example-repo/runs/2005")' ;;
+    check-run-superseding)
+      filter+=' | .check_run |= (.id=2004 | .check_suite.id=1002 | .head_sha=("2"*40) |
+        .conclusion="failure" | .started_at="2026-09-07T03:14:30Z" |
+        .completed_at="2026-09-07T03:15:00Z" | .html_url="https://example.invalid/example-org/example-repo/runs/2004")' ;;
+    esac
+    ;;
+  workflow-run-with-pr|workflow-run-without-pr)
+    capture=workflow_run-completed
+    filter='.workflow_run |= (.id=3002 | .name="CI" | .path=".github/workflows/ci.yml" |
+      .head_branch="main" | .head_sha=("4"*40) | .status="completed" | .conclusion="success" |
+      .run_attempt=1 | .pull_requests=[] |
+      .html_url="https://example.invalid/example-org/example-repo/actions/runs/3002" |
+      del(.event,.head_repository,.run_started_at,.updated_at))'
+    if [[ "$scenario" == workflow-run-with-pr ]]; then
+      filter+=' | .workflow_run |= (.id=3001 | .head_branch="acceptance-driver" |
+        .head_sha=("2"*40) | .pull_requests=[{number:42}] |
+        .html_url="https://example.invalid/example-org/example-repo/actions/runs/3001")'
+    fi
+    ;;
+  e2e-workflow-run-default-branch-schedule|e2e-workflow-run-default-branch-push|e2e-workflow-run-other-branch-dispatch)
+    capture=workflow_run-completed
+    filter='.repository.default_branch="main" |
+      .workflow_run |= (.id=46014564776 | .name="E2E proofs" | .path=".github/workflows/e2e.yaml" |
+      .event="schedule" | .head_branch="main" | .head_sha="e3cb409d2ae4c463022653a8612b80a9a029100e" |
+      .status="completed" | .conclusion="failure" | .run_attempt=1 | .pull_requests=[] |
+      .run_started_at="2026-11-27T14:17:20Z" | .updated_at="2026-11-27T14:40:41Z" |
+      .html_url="https://github.com/example-org/example-repo/actions/runs/46014564776" |
+      .head_repository={full_name:"example-org/example-repo"})'
+    if [[ "$scenario" == e2e-workflow-run-default-branch-push ]]; then
+      filter+=' | .workflow_run |= (.id=46040978654 | .name="Release Envoy Listener" |
+        .path=".github/workflows/release-envoy-listener.yaml" | .event="push" |
+        .head_sha="b45ed05c4f8599f408bb67f225778922c4c64e33" | .conclusion="cancelled" |
+        .run_started_at="2026-11-27T17:19:57Z" | .updated_at="2026-11-27T17:28:57Z" |
+        .html_url="https://github.com/example-org/example-repo/actions/runs/46040978654")'
+    elif [[ "$scenario" == e2e-workflow-run-other-branch-dispatch ]]; then
+      filter+=' | .workflow_run |= (.id=45906624721 | .name="Dispatch browser nightly" |
+        .path=".github/workflows/dispatch-browser-nightly.yaml" | .event="workflow_dispatch" |
+        .head_branch="acme-1-browser-shards" | .head_sha="d03572cc3f9e5e8a4c5236bf89307f129904bb74" |
+        .conclusion="cancelled" | .run_started_at="2026-11-26T22:43:53Z" | .updated_at="2026-11-26T22:44:21Z" |
+        .html_url="https://github.com/example-org/example-repo/actions/runs/45906624721")'
+    fi
+    ;;
+  check-run-actions-job-without-pr|check-run-actions-job-merge-queue)
+    capture=check_run-completed
+    filter='.repository.default_branch="main" | .sender={login:"github-actions[bot]",type:"Bot"} |
+      .check_run |= (.id=3101 | .name="deploy / production" | .head_sha=("4"*40) |
+      .status="completed" | .conclusion="success" | .started_at="2026-09-07T03:20:00Z" |
+      .completed_at="2026-09-07T03:24:00Z" | .check_suite={id:1003,head_branch:"main",head_sha:("4"*40)} |
+      .app={id:15368,slug:"github-actions"} | .pull_requests=[] |
+      .html_url="https://github.com/example-org/example-repo/actions/runs/3002/job/3101" | .details_url=.html_url)'
+    if [[ "$scenario" == check-run-actions-job-merge-queue ]]; then
+      filter+=' | .check_run |= (.id=3102 | .head_sha=("6"*40) | .started_at="2026-09-07T03:25:00Z" |
+        .completed_at="2026-09-07T03:27:00Z" |
+        .check_suite={id:1004,head_branch:("gh-readonly-queue/main/pr-42-"+("6"*40)),head_sha:("6"*40)} |
+        .html_url="https://github.com/example-org/example-repo/actions/runs/3003/job/3102" | .details_url=.html_url)'
+    fi
+    ;;
+  push)
+    capture=push
+    filter='.ref="refs/heads/main" | .deleted=false | .before=("4"*40) | .after=("5"*40) |
+      .compare="https://example.invalid/example-org/example-repo/compare/4444444...5555555" |
+      .head_commit={message:"Exercise the local acceptance driver"} | .pusher={name:"octocat"} |
+      .commits=[{id:("5"*40),added:["docs/acceptance.md"],removed:[],modified:["README.md"]}]'
+    ;;
+  *)
+    printf 'ERR: no recorded-body scenario %s.\n' "$scenario" >&2
+    return 1
+    ;;
+  esac
+  jq "${base}${filter}" "${fixture_dir}/recorded/${capture}.json"
+}
+
 post_github() {
   local event=$1
-  local fixture=$2
-  local delivery
-  delivery="e2e-${event}-$(basename "$fixture" .json)"
+  local scenario=$2
+  local fixture="${out_dir}/scenario-${scenario}.json"
+  github_scenario "$scenario" >"$fixture"
+  local delivery="e2e-${event}-${scenario}"
   local signature
   local status
 
@@ -1062,11 +1248,11 @@ wait_for_acks_settled() {
     exit 1
   fi
   settled="$(
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" \
       E2E_CONSUMER_NAMES="$consumer_names" bun -e '
       import { connect, StringCodec } from "nats";
-      import { readCurrent } from "./scripts/e2e/lib/nats-stream.ts";
+      import { readCurrent } from "./e2e/lib/nats-stream.ts";
 
       const url = process.env.E2E_NATS_URL;
       const sessionID = process.env.E2E_SESSION_ID;
@@ -1601,20 +1787,20 @@ fi
 printf 'resume record: the delete recorded floor %s for %s, and its new consumer starts at %s\n' \
   "$resume_floor" "$session_id" "$consumer_start"
 
-post_github issue_comment "${fixture_dir}/issue-comment-created.json"
-post_github issue_comment "${fixture_dir}/issue-comment-edited.json"
-post_github issue_comment "${fixture_dir}/issue-comment-pr-created.json"
-post_github pull_request "${fixture_dir}/pull-request-opened.json"
-post_github check_suite "${fixture_dir}/check-suite-first.json"
-post_github check_run "${fixture_dir}/check-run-first.json"
+post_github issue_comment issue-comment-created
+post_github issue_comment issue-comment-edited
+post_github issue_comment issue-comment-pr-created
+post_github pull_request pull-request-opened
+post_github check_suite check-suite-first
+post_github check_run check-run-first
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 1
 
-post_github pull_request "${fixture_dir}/pull-request-synchronize.json"
-post_github check_suite "${fixture_dir}/check-suite-second.json"
-post_github check_run "${fixture_dir}/check-run-second.json"
+post_github pull_request pull-request-synchronize
+post_github check_suite check-suite-second
+post_github check_run check-run-second
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 2
 
-post_github check_run "${fixture_dir}/check-run-cancelled.json"
+post_github check_run check-run-cancelled
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 3
 
 # The pass-6 trace. Before: build 2002 completed 03:17 (the head's latest
@@ -1624,20 +1810,19 @@ wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks
 # head's highest run id (2005) and its latest completion (03:17 -> 03:16) do
 # not rise. A consumer ordering by the set accepts it; one ordering by scalar
 # maxima would drop it forever.
-post_github check_run "${fixture_dir}/check-run-superseding.json"
+post_github check_run check-run-superseding
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 4
 
-post_github pull_request "${fixture_dir}/pull-request-closed-merged.json"
-post_github workflow_run "${fixture_dir}/workflow-run-with-pr.json"
-post_github workflow_run "${fixture_dir}/workflow-run-without-pr.json"
-# Three real runs of a repository, named here as the placeholder one: a scheduled run and a push
-# run on its default branch, of its own head, and a workflow_dispatch run on another branch.
-post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-schedule.json"
-post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-push.json"
-post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.json"
-post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
-post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
-post_github push "${fixture_dir}/push.json"
+post_github pull_request pull-request-closed-merged
+post_github workflow_run workflow-run-with-pr
+post_github workflow_run workflow-run-without-pr
+# Three scenarios: schedule and push on the default branch, and workflow_dispatch on another.
+post_github workflow_run e2e-workflow-run-default-branch-schedule
+post_github workflow_run e2e-workflow-run-default-branch-push
+post_github workflow_run e2e-workflow-run-other-branch-dispatch
+post_github check_run check-run-actions-job-without-pr
+post_github check_run check-run-actions-job-merge-queue
+post_github push push
 # Twenty-four frames: the five before window (ii) (three direct messages, two reviewer-role
 # forwards), the escalation role's kept copy its claim was handed after the relaunch, and the
 # eighteen GitHub frames the tally below names - one for each of sixteen deliveries, and one more

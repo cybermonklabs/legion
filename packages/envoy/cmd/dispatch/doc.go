@@ -294,6 +294,20 @@
 // and pictures, including dashboard uploads. It logs the artifact and file at INFO without the
 // caller.
 //
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /metrics,
+// /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
+//
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
@@ -338,6 +352,20 @@
 //
 // An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
 // three series. No label holds a repository, a path or a token.
+//
+// envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
+// request a route's line is written for (accesslog.Observer): from the route taking the request to
+// the end of its reply's last write, or, for a response that streams (an upgrade's 101, an event
+// stream, an attachment), to its first byte. method is a method the router mounts, HEAD beside GET,
+// or other for any other; route is the mounted pattern the request's line names, or unmatched or
+// refused; code is the status class, 1xx to 5xx (a status of 600 or more is 5xx), where a request
+// its client closed (the line's 499) is 4xx and one whose handler panicked is 5xx. Those two read
+// the request as its handler left it, so they reach a reply, and a response that streams keeps the
+// class it was observed under at its first byte. The buckets are metrics.LimitBuckets: 26 bounds
+// from 0.005 s to 60 s, among them each response-time limit Dispatch is judged by (0.3, 0.5, 1, 2
+// and 2.5 s), so the count at or below a limit is exact. A series appears at its first request.
+// The probes, /metrics and the web app's pages and files write no request line, so they and a
+// scrape are not timed.
 //
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.

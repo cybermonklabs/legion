@@ -46,7 +46,10 @@ type askedRoute struct {
 // entryRemoved says whether the registration went. readStatus is a registry route that refuses
 // the read instead of answering it, and heldRead one that answers only once the test closes it
 // (or the request's own context ends first): a read still in flight when the daemon's stop
-// begins, or, never closed, a read held past the stop's own budget.
+// begins, or, never closed, a read held past the stop's own budget. A daemon's agent registry
+// mirror (registrywrite's PUTs under /v1/legion/) writes to the same listener for the daemon's
+// whole life, beside any stop: the recorder takes each write as the listener does, and keeps none
+// of them, since none is a request of the stop.
 type listenerRecorder struct {
 	held         storedRegistration
 	relaunched   *storedRegistration
@@ -63,6 +66,10 @@ type listenerRecorder struct {
 func (l *listenerRecorder) server(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/legion/") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		asked := &l.read
 		if r.Method == http.MethodDelete {
 			asked = &l.delete

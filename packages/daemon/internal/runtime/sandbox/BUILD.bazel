@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "sandbox",
     srcs = [
@@ -11,7 +13,10 @@ go_library(
         "clients.go",
         "drift.go",
         "end_reading.go",
+        "gateway_class.go",
         "ghcredential.go",
+        "ghprojection.go",
+        "githubproxy.go",
         "gitorigin.go",
         "install.go",
         "issue_suspend.go",
@@ -69,6 +74,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/equality",
+        "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/meta",
         "@io_k8s_apimachinery//pkg/api/resource",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
@@ -82,6 +88,7 @@ go_library(
         "@io_k8s_apimachinery//pkg/watch",
         "@io_k8s_client_go//dynamic",
         "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//kubernetes/scheme",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//tools/cache",
@@ -92,6 +99,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 295.4 s
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -118,9 +126,13 @@ go_test(
         "exchange_identity_test.go",
         "experiments_test.go",
         "fixture_env_test.go",
+        "gateway_class_launch_test.go",
+        "gateway_class_template_test.go",
+        "gateway_class_write_test.go",
         "ghcredential_test.go",
         "ghmanaged_test.go",
         "ghrefused_test.go",
+        "github_proxy_test.go",
         "gitorigin_cache_test.go",
         "init_failure_test.go",
         "install_test.go",
@@ -236,19 +248,28 @@ go_test(
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
-        "//packages/daemon:legion_go_srcs",  # keep
+        "//packages/daemon/cmd/legion",  # keep
     ],
     deadline = 900,  # keep
     embed = [":sandbox"],
-    env_inherit = [
-        "LEGION_TEST_OMP",
-        "LEGION_TEST_UV",
-    ],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # The init-container rig's `legion`, which Bazel builds (boundary_test.go's buildLegion).
+    env = {
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services), the `legion` Bazel builds
+    # (env), the declared Oh My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model and
+    # agent-argv tests run, and the declared uv (LEGION_TEST_UV, the build the worker image ships)
+    # the cache-inode proof runs; none runs a go command. TestMain's fixture guard and the boundary
+    # rows run the declared jj, and the plugin rows' wrapper runs the declared node (`node -e`). So
+    # it runs in the sandbox under block-network, reaches no server a job runs, and its passes are
+    # cached on those binaries' bytes.
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    tools = [
+        "jj",
+        "node",
+        "omp",
+        "uv",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",

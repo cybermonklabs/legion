@@ -43,7 +43,9 @@ import (
 //
 // A record that holds no check that has not finished and no suite that holds it is held for
 // another reason -- it holds no check at all, its checks carry no run id, or it overflowed -- and a
-// read of GitHub mends none of those, so the loop asks nothing for it (waitsOnAnEnd).
+// read of GitHub mends none of those, so the loop asks nothing for it (waitsOnAnEnd). The one
+// exception is a record that waits for its repository's aggregate check: that run's own webhook
+// may be lost, and a read brings it, so the loop asks for it as for an end (Store.rowOf).
 //
 // A Dispatch of a release before read requests lists verify requests alone (verifyRequestKeys), so
 // it reads none of these and leaves each in the bucket until its TTL; a listener of a release
