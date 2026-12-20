@@ -7471,6 +7471,21 @@
       "test": "TestLean_Progress_kept_empty"
     },
     {
+      "name": "Workflow.Completions.step_completionsCompleted",
+      "module": "Cores.Workflow.LoadedKept",
+      "test": "TestLean_Completions_step_completionsCompleted"
+    },
+    {
+      "name": "Workflow.Progress.step_distinctTasks",
+      "module": "Cores.Workflow.LoadedKept",
+      "test": "TestLean_Progress_step_distinctTasks"
+    },
+    {
+      "name": "Workflow.Progress.step_implementerSteps",
+      "module": "Cores.Workflow.LoadedKept",
+      "test": "TestLean_Progress_step_implementerSteps"
+    },
+    {
       "name": "Workflow.PassHead.step_passReadHead",
       "module": "Cores.Workflow.ProgressPassHead",
       "test": "TestLean_PassHead_step_passReadHead"
