@@ -4,6 +4,7 @@
   "payload": {
     "action": "closed",
     "author": "octocat",
+    "author_association": "OWNER",
     "base_ref": "main",
     "body": "Exercise the listener with a merged close.",
     "draft": "false",

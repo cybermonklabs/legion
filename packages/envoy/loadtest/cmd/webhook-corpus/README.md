@@ -167,13 +167,16 @@ token of the exemption list below, with the payloads that hold it.
 
 A file name whose extension is a country code names no host, so a name that equals a token of
 the exemption list, whole, as written and in its letter case, is none.
-The list is `hostExemptions` in `scan.go`, and it holds one token, `README.md`, which
-`check_suite-completed.json` (`.check_suite.head_commit.message`),
+The list is `hostExemptions` in `scan.go`.
+It holds `README.md`, which `check_suite-completed.json` (`.check_suite.head_commit.message`),
 `merge_group-checks_requested.json` (`.merge_group.head_commit.message`) and
 `pull_request_review_comment-created.json` (`.comment.path`) under
-`scripts/fixtures/github/recorded/` hold.
-`README.MD`, `docs.md` and `README.md.bak` are still hosts, and a new token takes a reviewed
-change to that list.
+`scripts/fixtures/github/recorded/` hold, and the file names the texts of the retained captures
+`pull_request-dequeued.json`, `pull_request-edited.json`, `pull_request-enqueued.json` and
+`pull_request_review-edited.json` hold, such as `AGENTS.md`, `ci.md` and `cost.py`, each with
+the payloads and fields that hold it.
+`README.MD`, `docs.md` and `README.md.bak` are still hosts: the list holds no pattern or suffix,
+and a new token takes a reviewed change to it.
 The scrub runs this scan on each body it would write (Scan one body, below), so one rule refuses
 a host in both programs.
 

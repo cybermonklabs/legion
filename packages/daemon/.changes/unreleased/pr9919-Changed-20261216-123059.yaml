@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The architect prompt's CI-check guidance names `ci_repo`, as `owner/repo`: Dispatch reads such
+  a check only at that repository's pull request heads, and for a CI-derived check the architect
+  names the repository whose CI runs `ci_check`.
+  It advises `ci_repo` when an issue has pull requests in more than one repository and the check
+  applies to one, since without it a repository with no run of that name reads `absent` and the
+  pass cannot stand.
+  It says `ci_repo` is valid without `ci_check` and derives no CI result, and that adding it to a
+  document that holds none needs Dispatch at block schema 19 or later.
+time: 2026-12-16T12:30:59Z
+custom:
+  Issue: pr9919

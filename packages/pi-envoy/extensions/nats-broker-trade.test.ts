@@ -424,7 +424,13 @@ describe("envoy OMP extension", () => {
         const tokenFile = join(configDirectory, "projected-token");
         writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
         const signins = join(configDirectory, "signins");
-        await writeSignIn(signins, await signedIn(person, { client_id: clientId }));
+        // The sign-in names an enrollment the broker answers live, so the sign-in this machine
+        // cannot renew before the file is written is refused, not passed over for the machine's
+        // own identity.
+        await writeSignIn(
+          signins,
+          await signedIn(person, { client_id: clientId, enrollment_id: "enr-live" })
+        );
         const secretFile = join(configDirectory, "client-secret");
         writeFileSync(secretFile, `secret-${crypto.randomUUID()}\n`, { mode: 0o600 });
         const home = join(configDirectory, "home");
@@ -443,6 +449,9 @@ describe("envoy OMP extension", () => {
           const { host } = new URL(request.url);
           if (host === issuerHost) return originalFetch(request);
           if (host !== "broker.test") return responseWithRegistration(input, init, []);
+          if (new URL(request.url).pathname === "/v1/enrollments/self") {
+            return Response.json({ enrollment_id: "enr-live" });
+          }
           const token = fixtureSecret("nats");
           minted.set(token, new URLSearchParams(await request.text()).get("session") ?? "");
           return Response.json({

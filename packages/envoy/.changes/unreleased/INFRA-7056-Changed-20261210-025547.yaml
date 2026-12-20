@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The listener's session relay hands an agent session only the GitHub events and fields it acts
+  on. A `pull_request` event reaches a session without the pull request's body (`body` and
+  `body_truncated`). A `pull_request` `dequeued` that followed the merge (`merged` is `"true"`),
+  an `auto_merge_enabled`, an `auto_merge_disabled`, a `labeled` and a `converted_to_draft` reach
+  no session, and neither does a `workflow_run` of any action but `completed`. A `dequeued` of a
+  pull request that left the merge queue unmerged still reaches the session. The relay
+  acknowledges each event it withholds and counts it in `envoy_session_github_withheld_total`
+  under its reason.
+
+  An `edited` `issue_comment` or `pull_request_review_comment` now carries `body_changed` as
+  `"false"` when GitHub's delivery has no `changes.body`, and the relay sends such an edit to no
+  session. Before, `body_changed` was `"true"` on every edit. The stream still stores every event
+  whole, so the Legion daemon, Dispatch's delivery intake and its merge window read every event
+  and field as before.
+time: 2026-12-10T02:55:47Z
+custom:
+    Issue: INFRA-7056

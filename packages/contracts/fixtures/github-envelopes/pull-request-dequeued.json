@@ -4,6 +4,7 @@
   "payload": {
     "action": "dequeued",
     "author": "octocat",
+    "author_association": "CONTRIBUTOR",
     "base_ref": "main",
     "draft": "false",
     "head_ref": "acceptance-driver",

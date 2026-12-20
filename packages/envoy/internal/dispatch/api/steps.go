@@ -94,25 +94,20 @@ func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 // states. A field the body leaves out, or sends null or "", states nothing, so the write leaves it
 // to the write that knows it. A first write of a run names its task, step, kind, role and
 // generation. returned_to 0 is place 0 and states it, and answers [] states a run whose agent made
-// no call (workflowstore.StepWrite). repo and pull_request are the pull request the run worked on,
-// stated together (workflowstore.StepPullRequest): a Dispatch of the release before ignores both,
-// as decodeJSON ignores a member a body's route does not declare, and a daemon of the release
-// before sends neither, which states none. The result's enum tag is the words of contracts'
+// no call (workflowstore.StepWrite). The result's enum tag is the words of contracts'
 // STEP_RESULTS, which a tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
 	stepIdentityInput
-	Session     *string            `json:"session"`
-	Model       *string            `json:"model"`
-	SetModel    *string            `json:"set_model"`
-	Profile     *string            `json:"profile"`
-	Answers     *[]stepAnswerInput `json:"answers"`
-	StartedAt   *time.Time         `json:"started_at"`
-	EndedAt     *time.Time         `json:"ended_at"`
-	Result      *string            `json:"result" enum:"passed,failed,stopped"`
-	ReturnedTo  *int               `json:"returned_to"`
-	Report      *string            `json:"report"`
-	Repo        *string            `json:"repo"`
-	PullRequest *int               `json:"pull_request"`
+	Session    *string            `json:"session"`
+	Model      *string            `json:"model"`
+	SetModel   *string            `json:"set_model"`
+	Profile    *string            `json:"profile"`
+	Answers    *[]stepAnswerInput `json:"answers"`
+	StartedAt  *time.Time         `json:"started_at"`
+	EndedAt    *time.Time         `json:"ended_at"`
+	Result     *string            `json:"result" enum:"passed,failed,stopped"`
+	ReturnedTo *int               `json:"returned_to"`
+	Report     *string            `json:"report"`
 }
 
 // stepAnswerInput is one entry of a step write's answers: a model that answered the run's agent
@@ -126,9 +121,7 @@ type stepAnswerInput struct {
 
 // write is the step write input states, each field as the body sent it: the fields the record
 // shares with the rating route's body, which adds the rating and its reason to it, and with the
-// experiment route's body, which adds the experiment and the variant. A body that states either
-// half of the pull request states the pair, the half it leaves out "" or 0, which the store
-// refuses (workflowstore.StepPullRequest); a repo sent "" states nothing, as any empty text does.
+// experiment route's body, which adds the experiment and the variant.
 func (input stepRecordInput) write() workflowstore.StepWrite {
 	write := input.identityWrite()
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
@@ -140,13 +133,6 @@ func (input stepRecordInput) write() workflowstore.StepWrite {
 			answers[index] = workflowstore.StepAnswer(answer)
 		}
 		write.Answers = &answers
-	}
-	if repo := deref(input.Repo); repo != "" || input.PullRequest != nil {
-		pulled := workflowstore.StepPullRequest{Repo: repo}
-		if input.PullRequest != nil {
-			pulled.Number = *input.PullRequest
-		}
-		write.PullRequest = &pulled
 	}
 	return write
 }

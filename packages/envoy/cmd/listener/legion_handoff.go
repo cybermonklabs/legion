@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -225,11 +226,23 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 
 // mayHandOff reports whether handOffToLegion can hand target off before any read. The listener
 // needs a hand-off service, the target must not have opted out, and the source must not be envoy.
-// A role token must belong to a Legion workflow role (legionagents.ValidateRoleToken). The caller
-// pays for the confirmMiss read only after these checks pass and the role's project answers.
+// A role token must belong to a Legion workflow role (workflowRoleToken). The caller pays for the
+// confirmMiss read only after these checks pass and the role's project answers.
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
-		(target.roleToken == "" || legionagents.ValidateRoleToken(target.roleToken) == nil)
+		(target.roleToken == "" || workflowRoleToken(target.roleToken))
+}
+
+// workflowRoleToken says whether token is a Legion workflow role's: a role token the registry takes
+// (legionagents.ValidateRoleToken, which bounds its length) that is the claim token of an agent of
+// an issue (legionclaim.CutClaimToken). A project controller's token, which the registry takes for
+// the controller's entry, is none, so no message for a controller is handed off.
+func workflowRoleToken(token string) bool {
+	if legionagents.ValidateRoleToken(token) != nil {
+		return false
+	}
+	_, _, _, ok := legionclaim.CutClaimToken(token)
+	return ok
 }
 
 // handOffForRequest is the hand-off of a message a request carries, as each route that answers a
@@ -458,7 +471,7 @@ func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, s
 }
 
 // roleAnswers is the answering field of GET /v1/roles/<role>'s 404 (listenerwire.RoleRefusal.
-// Answering): whether role is a Legion workflow role's token (legionagents.ValidateRoleToken, as
+// Answering): whether role is a Legion workflow role's token (workflowRoleToken, as
 // mayHandOff holds a role send's) whose project last said that its daemon answers
 // (legionProjectAnswers), the flag a role send's hand-off reads before anything else
 // (answeringAgent), under the same bound. It is the project's flag, so a role the registry holds
@@ -467,7 +480,7 @@ func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, s
 // flag it cannot read answers false, logged at WARN with the role token, so the lookup answers as
 // it did before the field and never with an error of the registry's.
 func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {
-	if h == nil || legionagents.ValidateRoleToken(role) != nil {
+	if h == nil || !workflowRoleToken(role) {
 		return false
 	}
 	agents := h.agents.store()
@@ -506,7 +519,7 @@ const legionHandoffGiveUpWindow = 10 * time.Second
 // or at least publishAckWait in a test build that set publishAckWaitBuild, whose stored publishes
 // wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
 // set an hour (aloneProcessWindow), past every guard that runs their rows, the 1800 s deadline of
-// //packages/envoy/cmd/listener:listener_test and its part listener_group1_test, and inside their
+// //packages/envoy/cmd/listener:listener_test and its parts, and inside their
 // durable's two-hour ack wait (consumerAckWaitBuild), as the window must stay inside the ack wait.
 func legionHandoffWindow() time.Duration {
 	return max(legionHandoffGiveUpWindow, publishAckWait())

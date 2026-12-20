@@ -3014,9 +3014,9 @@ export default function routeProbe(pi) {
   // (providerProfile), lists every model kind of the provider with the pinned omp, and reads each
   // row's baseUrl from the same registry (routeProbe). Its control is built first and listed beside
   // them: the GPT profile with the api moved back onto the provider and off each model, which must
-  // leave rows off the gateway's root, with the same row count as the profile itself. The control
-  // is the shape install_provider_route refuses (an openai-responses model with no baseUrl of its
-  // own), written into the built profile after the route took the file.
+  // leave rows off the gateway's root, and whose rows under the gateway's root are the profile's
+  // own rows. The control is the shape install_provider_route refuses (an openai-responses model
+  // with no baseUrl of its own), written into the built profile after the route took the file.
   //
   // Catches: a provider block that leaves a model of its provider's catalog on the vendor's host
   // with the gateway key, and a listing that read nothing.
@@ -3062,7 +3062,7 @@ export default function routeProbe(pi) {
           // The probe read the registry the listing printed: each listed model is one of its rows.
           const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
           expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
-          return { read, off, root, runs };
+          return { read, off, root, runs, selectors: [...ids].sort() };
         };
       };
       // Every profile is built before any listing starts: providerProfile runs rig.sh through
@@ -3083,17 +3083,31 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
+      // A listing that read nothing passes no reading: the control and the file each list exactly
+      // the rows of their registry, each once, and at least 70 models (the file 73 and the control
+      // 80 at the pin).
+      for (const reading of [control, gpt]) {
+        expect({
+          enough: reading.read.listed.length >= 70,
+          listed: [...reading.read.listed].sort(),
+        }).toEqual({ enough: true, listed: reading.selectors });
+      }
       expect(control.off.length).toBeGreaterThan(0);
-      // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
-      // the control lists and holds as many as the file does.
-      expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
+      // OpenAI's authored seed models (catalog rules.json) are offered at a gateway only when its
+      // list names them (listedOnlySeedIds, catalog discovery/own-prefix.ts at the pin), and the
+      // stand-in lists none. With the api on the provider, only the seeds of that api are held to
+      // the list and the others stay on the vendor's host; with the api on each model, as the file
+      // has it, every seed is. So the file holds exactly the control's rows under the gateway's
+      // root, and none off it.
+      const offIds = new Set(control.off.map((entry) => entry.id));
       expect({
-        listed: gpt.read.listed.length,
-        rows: gpt.read.rows.length,
+        rows: gpt.read.rows.map((entry) => entry.id).sort(),
         off: gpt.off,
       }).toEqual({
-        listed: control.read.listed.length,
-        rows: control.read.rows.length,
+        rows: control.read.rows
+          .filter((entry) => !offIds.has(entry.id))
+          .map((entry) => entry.id)
+          .sort(),
         off: [],
       });
       // The runs' model keeps the Responses API at the gateway's /v1.

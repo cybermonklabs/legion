@@ -1016,7 +1016,12 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	return tokens
 }
 
-func validateEditPrecondition(precondition model.EditPrecondition) error {
+// ValidateEditPrecondition holds a precondition to its form: exactly one of document and blocks,
+// each block with its id and its token, and no block twice. The edits route judges it inside its
+// write (checkEditPrecondition); the held reject's route judges it before it reads or writes
+// anything (api's postCommentRejectionV2), since a reject of a suggestion with no anchor writes no
+// document for the write to judge it on.
+func ValidateEditPrecondition(precondition model.EditPrecondition) error {
 	hasDocument := precondition.Document != ""
 	hasBlocks := len(precondition.Blocks) > 0
 	if hasDocument == hasBlocks {
@@ -1059,7 +1064,7 @@ func ValidateUploadPrecondition(precondition model.EditPrecondition) error {
 // caller's batch takes it as the token of the tree it starts from (applyBatch), so a conditional
 // edit encodes its tree once rather than once a run.
 func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
-	if err := validateEditPrecondition(precondition); err != nil {
+	if err := ValidateEditPrecondition(precondition); err != nil {
 		return "", err
 	}
 	if precondition.Document != "" {
@@ -1127,10 +1132,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 	if precondition.Document != "" {
 		return nil, nil
 	}
-	covered := make(map[string]struct{}, len(precondition.Blocks))
-	for _, block := range precondition.Blocks {
-		covered[block.ID] = struct{}{}
-	}
+	covered := guardedBlocks(precondition)
 	required, uncovered, rewritten := make(map[string]struct{}), make(map[string]struct{}), make(map[string]struct{})
 	if _, err := runBatch(tree, ops, func(current *batchTree, op model.EditOp) error {
 		names, removed, rewrites, err := operationPreconditionBlocks(current, op)
@@ -1157,8 +1159,8 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 	}, before, nil); err != nil {
 		return nil, err
 	}
-	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
-		return nil, &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
+	if err := refuseUnnamedBlocks(required, covered); err != nil {
+		return nil, err
 	}
 	unremoved, unrewritten := unnamedBlocks(uncovered, covered), unnamedBlocks(rewritten, covered)
 	if len(unremoved) == 0 && len(unrewritten) == 0 {
@@ -1177,6 +1179,95 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 		return nil, &ErrPreconditionFailed{CurrentDocument: before, Mismatches: []model.EditPreconditionMismatch{}, Unguarded: refused}
 	}
 	return readBlockTokens(unrewritten, tokens.blocks), nil
+}
+
+// guardedBlocks is the ids of the blocks a block guard names.
+func guardedBlocks(precondition model.EditPrecondition) map[string]struct{} {
+	covered := make(map[string]struct{}, len(precondition.Blocks))
+	for _, block := range precondition.Blocks {
+		covered[block.ID] = struct{}{}
+	}
+	return covered
+}
+
+// refuseUnnamedBlocks refuses a block guard naming covered that leaves out a block of required,
+// the blocks a write rewrites: an edit's (requirePreconditionCoverage) and a reject's
+// (requireRejectCoverage).
+func refuseUnnamedBlocks(required, covered map[string]struct{}) error {
+	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
+		return &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
+	}
+	return nil
+}
+
+// requireRejectCoverage refuses a block guard on a reject that leaves out a block the suggestion
+// spans, judged on valid, the tree the reject is computed from, by the rule an edit's guard is
+// held to (refuseUnnamedBlocks): a guard written from a stale list of blocks - one read before a
+// paragraph split - is refused rather than taken as covering the reject. The reject takes out
+// every span of the mark (pmdoc.MarkSpans), so the blocks it spans are those of every span: the
+// document-level blocks each span starts in, ends in and runs across. A suggestion inside one
+// document-level block is covered by a guard naming that block or the innermost block holding the
+// whole suggestion (pmdoc.BlockIDForRange), the block its anchor names; one across several is
+// covered only by a guard naming every one of them. A block the guard would have to name that
+// carries no id cannot be named, so such a reject takes the document's token instead.
+func requireRejectCoverage(valid pmdoc.ValidDocument, spans []pmdoc.Range, precondition model.EditPrecondition) error {
+	if precondition.Document != "" || len(spans) == 0 {
+		return nil
+	}
+	children := valid.Node().Children
+	indexes := make(map[int]struct{}, len(spans))
+	for _, span := range spans {
+		first, last, err := valid.BlockIndexes(span)
+		if err != nil {
+			return err
+		}
+		for index := first; index <= last; index++ {
+			indexes[index] = struct{}{}
+		}
+	}
+	covered := guardedBlocks(precondition)
+	if len(indexes) == 1 {
+		whole := pmdoc.Range{From: spans[0].From, To: spans[len(spans)-1].To}
+		inner, err := pmdoc.BlockIDForRange(valid.Node(), whole)
+		if err != nil {
+			return err
+		}
+		if _, named := covered[inner]; named && inner != "" {
+			return nil
+		}
+	}
+	required := make(map[string]struct{}, len(indexes))
+	for index := range indexes {
+		block := children[index]
+		if block.ID() == "" {
+			return &ErrInvalidPrecondition{Reason: "the suggestion spans a block with no id, which no block guard can name: hold the reject to the document's token"}
+		}
+		required[block.ID()] = struct{}{}
+	}
+	return refuseUnnamedBlocks(required, covered)
+}
+
+// writeTokens is what a write did to the tokens of before, the tree it was judged on, leaving
+// after (model.WriteTokens): the document's token on each, and each top-level block of after that
+// before holds too and whose token changed, in after's order. A block the write added or removed
+// has no token on one side, so none is listed for it, and a tree that cannot be encoded gives no
+// token (documentTokens).
+func writeTokens(before, after pmdoc.ValidDocument) model.WriteTokens {
+	was, now := documentTokens(before), documentTokens(after)
+	tokens := model.WriteTokens{
+		Document: model.TokenChange{Before: was.document, After: now.document},
+		Blocks:   []model.BlockTokenChange{},
+	}
+	for _, block := range after.Node().Children {
+		id := block.ID()
+		old, held := was.blocks[id]
+		current, holds := now.blocks[id]
+		if id == "" || !held || !holds || old == current {
+			continue
+		}
+		tokens.Blocks = append(tokens.Blocks, model.BlockTokenChange{ID: id, Before: old, After: current})
+	}
+	return tokens
 }
 
 // unnamedBlocks is the ids of blocks that a guard naming covered leaves out, sorted.
