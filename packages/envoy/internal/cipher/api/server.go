@@ -75,7 +75,7 @@ type Deps struct {
 	// BROKER_POD_REGISTRATION_AUDIENCE, each against the issuer of BROKER_K8S_OIDC_ISSUER its iss
 	// names, as Enroll.Pod verifies the audiences BROKER_K8S_OIDC_AUDIENCE lists: cmd/cipherd takes
 	// both from the Kubernetes provider (identityboot.Open), whose verifiers read each issuer's
-	// discovery document and key set through one idtoken.IssuerSet, so the two share each issuer's
+	// discovery document and key set through one oidc.IssuerSet, so the two share each issuer's
 	// reads. Only POST /v1/oauth/exchange/pod-sessions reads it, beside Enroll.Pod, so no other
 	// route accepts a token of that audience. Nil is a broker with no such audience, whose
 	// registration route accepts the listed audiences alone.

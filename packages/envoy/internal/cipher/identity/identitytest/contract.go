@@ -114,7 +114,7 @@ func Contract(t *testing.T, f Fixture) {
 	t.Run("a token for another audience is refused", func(t *testing.T) {
 		claims := issuer.Claims(f.Subject, "https://elsewhere.example")
 		if _, err := verify(token(claims)); !errors.Is(err, idtoken.ErrAudience) {
-			t.Errorf("VerifyCaller(another audience's token) = %v, want idtoken.ErrAudience", err)
+			t.Errorf("VerifyCaller(another audience's token) = %v, want oidc.ErrAudience", err)
 		}
 	})
 	t.Run("a token of another issuer is refused", func(t *testing.T) {
@@ -123,14 +123,14 @@ func Contract(t *testing.T, f Fixture) {
 		merged := other.Claims(f.Subject, f.Audience)
 		maps.Copy(merged, f.Claims)
 		if _, err := verify(other.Mint(t, otherKey, merged)); !errors.Is(err, idtoken.ErrIssuer) {
-			t.Errorf("VerifyCaller(another issuer's token) = %v, want idtoken.ErrIssuer", err)
+			t.Errorf("VerifyCaller(another issuer's token) = %v, want oidc.ErrIssuer", err)
 		}
 	})
 	t.Run("a token past its expiry is refused", func(t *testing.T) {
 		claims := issuer.Claims(f.Subject, f.Audience)
 		claims["iat"], claims["exp"] = time.Now().Add(-2*time.Hour).Unix(), time.Now().Add(-time.Hour).Unix()
 		if _, err := verify(token(claims)); !errors.Is(err, idtoken.ErrExpired) {
-			t.Errorf("VerifyCaller(an expired token) = %v, want idtoken.ErrExpired", err)
+			t.Errorf("VerifyCaller(an expired token) = %v, want oidc.ErrExpired", err)
 		}
 	})
 	contractTypesAndTrades(t, p, f, issuer.URL())

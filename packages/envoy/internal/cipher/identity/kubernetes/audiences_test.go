@@ -60,7 +60,7 @@ func TestAPodTokenOfEveryListedAudienceVerifies(t *testing.T) {
 		}
 	}
 	if _, err := verifier.Verify(ctx, rig.podToken(t, "broker-other")); !errors.Is(err, idtoken.ErrAudience) {
-		t.Errorf("Verify(a pod token of an unlisted audience) = %v, want idtoken.ErrAudience", err)
+		t.Errorf("Verify(a pod token of an unlisted audience) = %v, want oidc.ErrAudience", err)
 	}
 }
 
@@ -81,7 +81,7 @@ func TestACallersTokenOfEveryListedAudienceVerifies(t *testing.T) {
 		}
 	}
 	if _, err := verifier.VerifyCaller(ctx, rig.podToken(t, "broker-other")); !errors.Is(err, idtoken.ErrAudience) {
-		t.Errorf("VerifyCaller(a token of an unlisted audience) = %v, want idtoken.ErrAudience", err)
+		t.Errorf("VerifyCaller(a token of an unlisted audience) = %v, want oidc.ErrAudience", err)
 	}
 }
 

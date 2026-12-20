@@ -244,9 +244,9 @@ const (
 	userCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ"
 )
 
-// googleTokenAuthMethods lists the token authentication methods from Google's discovery
-// document, in their advertised order. The issuer uses this list until
-// AdvertiseTokenAuthMethods supplies another list.
+// googleTokenAuthMethods is the token_endpoint_auth_methods_supported of Google's discovery
+// document, in its order, as https://accounts.google.com/.well-known/openid-configuration
+// lists it: the issuer lists it until AdvertiseTokenAuthMethods says otherwise.
 var googleTokenAuthMethods = []string{"client_secret_post", "client_secret_basic"}
 
 // New starts an issuer on a random loopback port, serving no keys yet, whose moments are the wall

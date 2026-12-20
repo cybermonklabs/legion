@@ -80,7 +80,7 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 		wg.Wait()
 		for i, err := range errs {
 			if !errors.Is(err, idtoken.ErrIssuerUnavailable) {
-				t.Fatalf("token %d of B = %v, want idtoken.ErrIssuerUnavailable", i, err)
+				t.Fatalf("token %d of B = %v, want oidc.ErrIssuerUnavailable", i, err)
 			}
 		}
 		found := lines(issuerUnreadableMessage)
@@ -133,7 +133,7 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 		hungUp, cancel := context.WithCancel(context.Background())
 		cancel()
 		if _, err := verifier.VerifyAccount(hungUp, token(c, cKey)); !errors.Is(err, idtoken.ErrCancelled) {
-			t.Fatalf("a token of C on an ended request, C's discovery document failing = %v, want idtoken.ErrCancelled", err)
+			t.Fatalf("a token of C on an ended request, C's discovery document failing = %v, want oidc.ErrCancelled", err)
 		}
 		if found := lines(issuerUnreadableMessage); len(found) != 1 || !strings.Contains(found[0], "name=b") {
 			t.Fatalf("the token of C changed the %q lines to %v, want B's one: a caller that hung up says nothing of the issuer", issuerUnreadableMessage, found)
@@ -163,7 +163,7 @@ func TestAnIssuerTheBootCouldNotReadWritesOneLineWhenRead(t *testing.T) {
 		t.Fatalf("the boot wrote %v, want one line for each issuer, naming it and its URL, A's saying it was read and B's that it was not:\n%s", booted, logged)
 	}
 	if _, err := verifier.VerifyAccount(context.Background(), tokenOfB); !errors.Is(err, idtoken.ErrIssuerUnavailable) {
-		t.Fatalf("a token of B while B's discovery document fails = %v, want idtoken.ErrIssuerUnavailable", err)
+		t.Fatalf("a token of B while B's discovery document fails = %v, want oidc.ErrIssuerUnavailable", err)
 	}
 	if found := lines(issuerUnreadableMessage); len(found) != 0 {
 		t.Fatalf("a token of B after the boot's line said B was not read wrote %v, want no %q line", found, issuerUnreadableMessage)

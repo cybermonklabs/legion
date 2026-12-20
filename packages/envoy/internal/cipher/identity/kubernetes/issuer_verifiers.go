@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
-// issuerVerifiers is one idtoken verifier of the same audiences for each of the provider's issuers,
+// issuerVerifiers is one oidc verifier of the same audiences for each of the provider's issuers,
 // on that issuer's key set, in the order BROKER_K8S_OIDC_ISSUER lists them.
 type issuerVerifiers []issuerVerifier
 

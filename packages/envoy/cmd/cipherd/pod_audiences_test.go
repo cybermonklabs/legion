@@ -589,14 +589,14 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 				t.Errorf("the pod verifier answered a token of the listed audience %s %+v, %v; want %s's claims", audience, claims, err, operatorAccount)
 			}
 			if _, err := tokens.Verify(t.Context(), mint(audience)); !errors.Is(err, idtoken.ErrAudience) {
-				t.Errorf("the NATS auth service's verifier answered a token of the listed audience %s %v, want idtoken.ErrAudience", audience, err)
+				t.Errorf("the NATS auth service's verifier answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
 			}
 			if _, err := hold.OperatorToken(t.Context(), mint(audience)); !errors.Is(err, idtoken.ErrAudience) {
-				t.Errorf("the NATS writer hold's token check answered a token of the listed audience %s %v, want idtoken.ErrAudience", audience, err)
+				t.Errorf("the NATS writer hold's token check answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
 			}
 		}
 		if _, err := identities.Pods.VerifyAccount(t.Context(), mint(natsAudience)); !errors.Is(err, idtoken.ErrAudience) {
-			t.Errorf("the pod verifier answered a token of the NATS audience %s %v, want idtoken.ErrAudience", natsAudience, err)
+			t.Errorf("the pod verifier answered a token of the NATS audience %s %v, want oidc.ErrAudience", natsAudience, err)
 		}
 		if caller, err := tokens.Verify(t.Context(), mint(natsAudience)); err != nil || caller.Account.Address != operatorAccount {
 			t.Errorf("the NATS auth service's verifier answered a token of its own audience %q, %v; want %s", caller.Account.Address, err, operatorAccount)

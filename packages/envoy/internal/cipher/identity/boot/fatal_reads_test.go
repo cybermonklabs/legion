@@ -49,7 +49,7 @@ func TestGoogleAndGithubKeyReadsStayFatalAtBoot(t *testing.T) {
 			}
 			token := i.cluster.Mint(t, clusterKey, i.cluster.Claims("system:serviceaccount:example-ns:example-worker", "broker"))
 			if _, err := b.Pods.VerifyAccount(context.Background(), token); !errors.Is(err, idtoken.ErrIssuerUnavailable) {
-				t.Fatalf("a token of the cluster the boot could not read = %v, want idtoken.ErrIssuerUnavailable", err)
+				t.Fatalf("a token of the cluster the boot could not read = %v, want oidc.ErrIssuerUnavailable", err)
 			}
 		})
 	}

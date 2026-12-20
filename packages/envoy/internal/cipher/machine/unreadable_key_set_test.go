@@ -25,12 +25,12 @@ func TestAServiceTokenThroughAnUnreadableKeySetIsUnavailableNotInvalid(t *testin
 	issuer.FailKeys(http.StatusServiceUnavailable)
 	keys, err := idtoken.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
-		t.Fatalf("idtoken.NewKeys: %v", err)
+		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	keys.FailureSpacing = 2500 * time.Millisecond
 	_, keySetErr := keys.Key(context.Background(), "signing-key", "RS256")
 	if !errors.Is(keySetErr, idtoken.ErrKeySet) {
-		t.Fatalf("Key while the key set answers 503 = %v, want idtoken.ErrKeySet", keySetErr)
+		t.Fatalf("Key while the key set answers 503 = %v, want oidc.ErrKeySet", keySetErr)
 	}
 	unreadable := fmt.Errorf("%w: %w", idtoken.ErrIssuerUnavailable, keySetErr)
 
@@ -53,10 +53,10 @@ func TestAServiceTokenThroughAnUnreadableKeySetIsUnavailableNotInvalid(t *testin
 			}
 			wait, carried := idtoken.RetryAfter(err)
 			if row.want == idtoken.ErrIssuerUnavailable && (!carried || wait != keys.FailureSpacing) {
-				t.Fatalf("idtoken.RetryAfter(VerifyServiceToken's error) = %s, %t; want the key set's FailureSpacing, %s", wait, carried, keys.FailureSpacing)
+				t.Fatalf("oidc.RetryAfter(VerifyServiceToken's error) = %s, %t; want the key set's FailureSpacing, %s", wait, carried, keys.FailureSpacing)
 			}
 			if row.want != idtoken.ErrIssuerUnavailable && carried {
-				t.Fatalf("idtoken.RetryAfter(VerifyServiceToken's refusal %v) = %s; want no wait on a refusal", err, wait)
+				t.Fatalf("oidc.RetryAfter(VerifyServiceToken's refusal %v) = %s; want no wait on a refusal", err, wait)
 			}
 		})
 	}

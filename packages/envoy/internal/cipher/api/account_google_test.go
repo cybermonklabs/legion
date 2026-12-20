@@ -50,7 +50,7 @@ func newGoogleCallerServer(t *testing.T) *googleCallers {
 	key := google.PublishKey(t, "google-key")
 	keys, err := idtoken.NewKeys(context.Background(), google.URL())
 	if err != nil {
-		t.Fatalf("idtoken.NewKeys for Google: %v", err)
+		t.Fatalf("oidc.NewKeys for Google: %v", err)
 	}
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, "listener")

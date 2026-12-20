@@ -125,7 +125,7 @@ type Page struct {
 	// redirectURL is the sign-in's redirect URI.
 	redirectURL string
 
-	// signIn is the provider's code flow, built here and reading nothing: idtoken reads the
+	// signIn is the provider's code flow, built here and reading nothing: oidc reads the
 	// issuer's discovery document when a sign-in first needs it, shares that read among
 	// concurrent callers, bounds it, and waits before reading again after a failure, so a
 	// provider outage never stops the broker serving machines and never queues page loads

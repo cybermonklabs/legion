@@ -201,7 +201,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	}
 	set.hang.Store(true)
 	// Past Lifetime + MinRefresh, the age at which a stale set no longer answers before it is read
-	// again (oidc.Keys.Key).
+	// again (idtoken.Keys.Key).
 	time.Sleep(keys.Lifetime + keys.MinRefresh + 100*time.Millisecond)
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()

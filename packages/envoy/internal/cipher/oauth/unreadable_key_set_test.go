@@ -38,7 +38,7 @@ func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *test
 	t.Run("spacing", func(t *testing.T) {
 		f := newExchangeFixture(t, func(*oauth.Config) {})
 		// The GitHub issuer's key set is the one the exchange's workflow token type reads its keys
-		// through (identities.build hands github.New this *oidc.Keys), so its spacing is the trade's.
+		// through (identities.build hands github.New this *idtoken.Keys), so its spacing is the trade's.
 		f.identities.githubIssuer.Keys.FailureSpacing = 2500 * time.Millisecond
 		f.githubIssuer.FailKeys(http.StatusServiceUnavailable)
 		status, header, body := f.post(t, "/token", exchangeForm(f.workflowToken(t, "spacing-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))

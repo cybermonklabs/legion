@@ -68,9 +68,9 @@ func TestAPodTokenThroughAnUnreadableKeySetIsUnavailableNotAMismatch(t *testing.
 func unavailableNotMismatch(t *testing.T, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, idtoken.ErrIssuerUnavailable) || errors.Is(err, ErrPodIdentity) {
-		t.Fatalf("%s = %v, want an error matching idtoken.ErrIssuerUnavailable and not ErrPodIdentity: the check reached no verdict on the token", what, err)
+		t.Fatalf("%s = %v, want an error matching oidc.ErrIssuerUnavailable and not ErrPodIdentity: the check reached no verdict on the token", what, err)
 	}
 	if wait, ok := idtoken.RetryAfter(err); !ok || wait != idtoken.DefaultKeysFailureSpacing {
-		t.Fatalf("idtoken.RetryAfter(%s's error) = %s, %t; want the key set's FailureSpacing, %s", what, wait, ok, idtoken.DefaultKeysFailureSpacing)
+		t.Fatalf("oidc.RetryAfter(%s's error) = %s, %t; want the key set's FailureSpacing, %s", what, wait, ok, idtoken.DefaultKeysFailureSpacing)
 	}
 }

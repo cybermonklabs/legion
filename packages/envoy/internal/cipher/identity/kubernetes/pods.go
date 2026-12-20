@@ -15,12 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
-// podVerifier verifies a projected service-account token with the shared internal/oidc/idtoken
-// verifier of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the
-// pod UID claim from the payload that verification's signature covers
-// (idtoken.Verifier.VerifyClaims), never from the token's text — the check Hawk's token broker
-// makes (_is_pod_bound). A pod's enrollment needs the token bound to its pod (Verify); a service's
-// token login reads the account and, when the token has one, its pod (VerifyAccount).
+// podVerifier verifies a projected service-account token with the shared internal/oidc verifier
+// of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the pod UID
+// claim from the payload that verification's signature covers (idtoken.Verifier.VerifyClaims), never
+// from the token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment
+// needs the token bound to its pod (Verify); a service's token login reads the account and, when
+// the token has one, its pod (VerifyAccount).
 type podVerifier struct{ issuers issuerVerifiers }
 
 // PodVerifier verifies the projected tokens of any audience audiences lists, each against the
@@ -36,8 +36,7 @@ func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
 }
 
 // VerifyAccount verifies raw as Verify does but accepts a token bound to no pod. Every error wraps
-// one of the idtoken sentinels (idtoken.ErrExpired for an expired token), or is a malformed private
-// claim.
+// one of the oidc sentinels (idtoken.ErrExpired for an expired token), or is a malformed private claim.
 func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	var registered jwt.Claims
 	var private struct {

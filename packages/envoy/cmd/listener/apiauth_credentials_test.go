@@ -196,7 +196,7 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 	key := issuer.PublishKey(t, "google-signing-key")
 	keys, err := idtoken.NewKeys(testwait.Context(t), issuer.URL(), idtoken.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("idtoken.NewKeys: %v", err)
+		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	google := &googleIdentities{
 		audience: listenerGoogleAudience,
@@ -676,7 +676,7 @@ func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 	cluster := newClusterIssuer(t)
 	keys, err := idtoken.NewKeys(testwait.Context(t), cluster.issuer.URL(), idtoken.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("idtoken.NewKeys: %v", err)
+		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	claims := cluster.issuer.Claims("118000000000000000001", listenerTestAudience)
 	claims["iss"] = "https://accounts.google.com"

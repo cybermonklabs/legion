@@ -216,7 +216,7 @@ const identityBudget = 4 * time.Second
 // for each identity token verifier the listener builds, as time.ParseDuration reads them, which a
 // test that runs the listener's binary sets with -ldflags (-X main.discoveryRetrySpacingBuild=10ms
 // -X main.discoveryRetryFirstBuild=20ms; every test build takes them, promptListenerBuildFlags), as
-// relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep idtoken's
+// relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep oidc's
 // own: 5 s between two failed attempts (idtoken.WithDiscoveryRetrySpacing), and a first wait of 1 s
 // in the background loop after a failed one (idtoken.WithDiscoveryRetryFirst). With them, a test
 // whose issuer cannot be read and then answers again sees the listener's background loop fail
@@ -227,9 +227,9 @@ var (
 )
 
 // listenerDiscoveryOptions is what every identity token verifier the listener builds takes
-// (idtoken.NewLazyVerifier): the timings of a test build that set them, and idtoken's own where a
-// build left either unset (a zero duration, which each option ignores). A build that set either to
-// no positive duration stops at package init.
+// (idtoken.NewLazyVerifier): the timings of a test build that set them, and oidc's own where a build
+// left either unset (a zero duration, which each option ignores). A build that set either to no
+// positive duration stops at package init.
 var listenerDiscoveryOptions = []idtoken.LazyOption{
 	idtoken.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
 	idtoken.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),

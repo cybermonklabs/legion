@@ -610,7 +610,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 
 		// Dispatch's own client and token source, calling a listener of the row's own whose
-		// verifier judges a token's exp on a clock the row moves (oidc.NewWithKeysOn). The first
+		// verifier judges a token's exp on a clock the row moves (idtoken.NewWithKeysOn). The first
 		// send presents the token the file holds. The file is then rewritten with a new token, as
 		// the kubelet rewrites a projected token before it expires, and the verifier's clock is
 		// moved past the first token's exp, so the listener refuses that token (checked). The next

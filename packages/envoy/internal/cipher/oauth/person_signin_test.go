@@ -282,7 +282,7 @@ func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *te
 	want := oauth.PersonSignIn{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: idtoken.GoogleIssuer, Subject: "109" + person,
 		CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, key))}
 	if got := f.signIns(); len(got) != 1 || got[0] != want {
-		t.Fatalf("a trade of a token issued by accounts.google.com recorded %+v, want %+v: the issuer as idtoken.CanonicalIssuer spells it", got, want)
+		t.Fatalf("a trade of a token issued by accounts.google.com recorded %+v, want %+v: the issuer as oidc.CanonicalIssuer spells it", got, want)
 	}
 }
 

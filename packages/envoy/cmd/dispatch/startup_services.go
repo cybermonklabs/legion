@@ -28,7 +28,7 @@ import (
 func (startup *startupState) prepareServices() {
 	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
 	database, serverURL := startup.database, startup.serverURL
-	// Neither issuer is read at boot. The sign-in issuer's code flow and the
+	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
 	// service-account token verifier each discover their issuer in the background from here, and
 	// until then what needs one answers 503 (SIGNIN_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE) while
 	// everything else serves; /healthz reports each as `signin` and `service_tokens`.
@@ -265,7 +265,9 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	return built
 }
 
-// decidedWordingRestoreTimeout bounds the boot's restoration of decided asks' wordings.
+// decidedWordingRestoreTimeout bounds the boot's
+// restoration of decided asks'
+// wordings.
 const decidedWordingRestoreTimeout = 30 * time.Second
 
 // restoreDecidedWordings is the boot's restoration of the wording each decided ask was decided on,

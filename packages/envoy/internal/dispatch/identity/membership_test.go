@@ -170,7 +170,7 @@ const slowAnswer = 7600 * time.Millisecond
 // one clock for the issuer and both bounds: one answer fits, but a retry runs out of time.
 func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *testing.T) {
 	if slowAnswer >= idtoken.TokenTimeout || slowAnswer >= refreshTimeout || 2*slowAnswer <= refreshTimeout {
-		t.Fatalf("slowAnswer is %s, refreshTimeout %s and idtoken.TokenTimeout %s: this row needs one answer under both bounds and two answers over refreshTimeout", slowAnswer, refreshTimeout, idtoken.TokenTimeout)
+		t.Fatalf("slowAnswer is %s, refreshTimeout %s and oidc.TokenTimeout %s: this row needs one answer under both bounds and two answers over refreshTimeout", slowAnswer, refreshTimeout, idtoken.TokenTimeout)
 	}
 	rig := newDomainMembershipRig(t)
 	start := rig.now
@@ -300,7 +300,7 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 			rig.now = rig.now.Add(2 * time.Hour)
 			for range 2 {
 				if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrSignInUnavailable) || !errors.Is(err, idtoken.ErrIssuerUnavailable) || errors.Is(err, ErrNoIdentity) {
-					t.Fatalf("Confirm while the issuer answers %s: err = %v, want ErrSignInUnavailable carrying idtoken.ErrIssuerUnavailable and not ErrNoIdentity", tc.name, err)
+					t.Fatalf("Confirm while the issuer answers %s: err = %v, want ErrSignInUnavailable carrying oidc.ErrIssuerUnavailable and not ErrNoIdentity", tc.name, err)
 				}
 			}
 			if generation := rig.sessions.generation(memberEmail); generation != 0 {

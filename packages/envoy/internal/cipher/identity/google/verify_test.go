@@ -25,7 +25,7 @@ func newGoogleVerifier(t *testing.T) (tokens, *oidctest.Issuer, *oidctest.Key) {
 	key := issuer.PublishKey(t, "google-signing-key")
 	verifier, err := idtoken.New(context.Background(), issuer.URL(), googleTokenAudience)
 	if err != nil {
-		t.Fatalf("idtoken.New: %v", err)
+		t.Fatalf("oidc.New: %v", err)
 	}
 	return tokens{verifier: verifier}, issuer, key
 }

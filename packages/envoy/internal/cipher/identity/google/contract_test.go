@@ -123,7 +123,7 @@ func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	other := oidctest.New(t)
 	otherKey := other.PublishKey(t, "google-key")
 	if _, err := verifier.VerifyCaller(ctx, other.Mint(t, otherKey, other.Claims("1234567890", "broker-machines"))); !errors.Is(err, idtoken.ErrIssuer) {
-		t.Errorf("VerifyCaller(another issuer's token) = %v, want idtoken.ErrIssuer", err)
+		t.Errorf("VerifyCaller(another issuer's token) = %v, want oidc.ErrIssuer", err)
 	}
 }
 
