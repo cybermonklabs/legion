@@ -2301,9 +2301,6 @@ func genMergedInputStands(before workflow.State, e workflow.Event, after workflo
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
 	return func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
-		if e.Kind == workflow.EventReport {
-			seen[reportedRunBranch(before, e.Report)] = true
-		}
 		refused, refusedWords, owedAgain, toldRetro := "", "", false, false
 		for _, f := range effects {
 			seen["effect "+string(f.Kind)] = true
@@ -2351,6 +2348,9 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 					seen["a fail with no step to return to runs its step again"] = true
 				}
 			}
+		}
+		if branch, ran := reportedRunReached(before, e, effects); ran {
+			seen[branch] = true
 		}
 		switch {
 		case e.Kind == workflow.EventAgentAvailable && slices.ContainsFunc(effects, isStartedClose):
@@ -2739,9 +2739,20 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 	}
 }
 
-// reportedRunBranch is the branch of the workflow core's reportedRun that a report reaches on before:
+// reportedRunReached is the branch of the workflow core's reportedRun that a report ran on before, and
+// whether it ran: a report the step refused nothing for ran rule 9 and so reportedRun, since every
+// return before rule 9 (a stale generation, an architect, no scope, a passed task, another worker, a
+// superseded run, rule 8) refuses it. A refused report is not counted, whatever it would have read.
+func reportedRunReached(before workflow.State, e workflow.Event, effects []workflow.Effect) (string, bool) {
+	if e.Kind != workflow.EventReport || slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectRefuse }) {
+		return "", false
+	}
+	return reportedRunBranch(before, e.Report), true
+}
+
+// reportedRunBranch is the branch of the workflow core's reportedRun that a report reads on before:
 // its run at its entry (the first run of its claim and role at an entry above 0), else its claim's run
-// of the highest entry, else none; a report that names no claim reaches none at once. The Lean copy
+// of the highest entry, else none; a report that names no claim reads none at once. The Lean copy
 // keeps reportedRun's two-step form where Go reads the first branch through runAtEntry, so the
 // comparison holds them equal only on the branches the seeds reach.
 func reportedRunBranch(before workflow.State, r workflow.Report) string {
@@ -2757,6 +2768,30 @@ func reportedRunBranch(before workflow.State, r workflow.Report) string {
 		return "reported run of its claim's highest entry"
 	}
 	return "reported run of none of its claim"
+}
+
+// A report refused before rule 9 never runs reportedRun, so the comparison's branch count leaves it
+// out: a stale-generation report whose claim, role and entry match c's tester run is refused
+// HANDOFF_STALE_GENERATION and counts no branch. The control is the same report with no refusal among
+// its effects, which counts its run at its entry.
+func TestARefusedReportCountsNoReportedRunBranch(t *testing.T) {
+	t.Parallel()
+	s := caseAttesting()
+	r := caseReport("tester-stale", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+	r.Task, r.Generation, r.Serving = "c", 2, 2
+	e := workflow.NewReport(200, r)
+	_, effects := workflow.Step(s, e)
+	if !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+		return f.Kind == workflow.EffectRefuse && f.Refuse.Code == "HANDOFF_STALE_GENERATION"
+	}) {
+		t.Fatalf("the stale-generation report answered %+v; want it refused HANDOFF_STALE_GENERATION", effects)
+	}
+	if branch, ran := reportedRunReached(s, e, effects); ran {
+		t.Fatalf("the refused report counted the branch %q; want none", branch)
+	}
+	if branch, ran := reportedRunReached(s, e, nil); !ran || branch != "reported run at its entry" {
+		t.Fatalf("the same report with no refusal counted %q, %t; want its run at its entry", branch, ran)
+	}
 }
 
 func genRowOf(rows []workflow.Row, row workflow.Row) (workflow.Row, bool) {
@@ -4868,8 +4903,8 @@ func TestStepAgreesWithLean(t *testing.T) {
 		branches := map[string]int{}
 		agreed := func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
 			events++
-			if e.Kind == workflow.EventReport {
-				branches[reportedRunBranch(before, e.Report)]++
+			if branch, ran := reportedRunReached(before, e, effects); ran {
+				branches[branch]++
 			}
 			witness(before, e, after, effects)
 		}
