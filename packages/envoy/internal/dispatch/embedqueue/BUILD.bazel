@@ -45,7 +45,6 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -75,6 +74,7 @@ go_test(
         "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
+        "sqlstate_sites_test.go",
     ],
     args = [
         "-test.skip",
@@ -111,6 +111,7 @@ go_test(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
