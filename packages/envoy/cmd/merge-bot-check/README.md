@@ -127,8 +127,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
   GitHub App token may read. A ruleset written later is read from its history
   (`GET .../rulesets/{id}/history`), which GitHub keeps for 180 days and gives only to a token that
-  can read the repository's administration: a GitHub App token without it was refused (HTTP 403,
-  2026-12-20), and such a run reads the day as UNKNOWN. A ruleset deleted since the day, or an
+  can read the administration of the ruleset's source, the repository's or the organization's: a
+  GitHub App token without it was refused (HTTP 403, 2026-12-20), and such a run reads the day as
+  UNKNOWN. A ruleset read as it stands is read through the repository's endpoint, which answers an
+  organization's ruleset that applies to it. A ruleset deleted since the day, or an
   organization's ruleset that no longer applies to the repository, is in no list, so the check
   cannot see it. A pattern with `**` reads as UNKNOWN, since GitHub matches it across path
   segments. A plan or acceptance write's time comes from Dispatch's process and its row's time

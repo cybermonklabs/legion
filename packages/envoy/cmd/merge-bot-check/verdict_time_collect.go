@@ -113,9 +113,9 @@ func (c *apiClient) issuePullOf(ctx context.Context, issue string) (*issuePull, 
 
 // readIssuePull reads an issue's v1 answer as far as its pull request. The answer writes
 // pull_request, where the issue has one, before artifacts, which it always writes (api's
-// issueDetail, held by TestIssueDetailWritesThePullRequestBeforeTheArtifacts). So artifacts, or
-// the answer's end, with no pull_request before it means the issue has none. An answer of another
-// issue is an error, since its pull request is not this issue's.
+// issueDetail, held by TestIssueDetailWritesThePullRequestBeforeTheArtifacts). So artifacts with
+// no pull_request before it means the issue has none. An answer that ends with neither cannot say
+// which, and an answer of another issue is not this issue's: both are errors.
 func readIssuePull(dec *json.Decoder, issue string) (*issuePull, error) {
 	invalid := errors.New("invalid JSON")
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -123,14 +123,16 @@ func readIssuePull(dec *json.Decoder, issue string) (*issuePull, error) {
 	}
 	var key string
 	var pull *issuePull
-	for dec.More() {
+	stopped := false
+	for !stopped && dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
 			return nil, invalid
 		}
 		member, _ := tok.(string)
 		if member == "artifacts" {
-			break
+			stopped = true
+			continue
 		}
 		target := any(&json.RawMessage{})
 		switch member {
@@ -142,9 +144,10 @@ func readIssuePull(dec *json.Decoder, issue string) (*issuePull, error) {
 		if err := dec.Decode(target); err != nil {
 			return nil, invalid
 		}
-		if member == "pull_request" {
-			break
-		}
+		stopped = member == "pull_request"
+	}
+	if !stopped {
+		return nil, errors.New("the answer ends with no artifacts, so it cannot say whether the issue has a pull request")
 	}
 	if !strings.EqualFold(key, issue) {
 		return nil, fmt.Errorf("the answer is of issue %q", key)

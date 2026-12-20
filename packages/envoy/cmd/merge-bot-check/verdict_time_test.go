@@ -381,6 +381,10 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		{"main's rules required lint from before the day's lint run", "pass", standInShape{}, withLintRequiredFrom("2026-12-07T10:30:00Z"), 1, "no journal row for github check_run of #12"},
 		{"main's rules required lint only after the day's lint run", "pass", standInShape{}, withLintRequiredFrom("2026-12-07T10:45:00Z"), 0, "PASS"},
 		{"a ruleset written before the day is read without its history", "pass", standInShape{refuse: map[string]int{"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden}}, nil, 0, "PASS"},
+		{"an organization's ruleset unchanged since the day is read through the repository", "pass", standInShape{}, func(fixture map[string]any) {
+			ruleset := fixture["rulesets"].([]any)[0].(map[string]any)
+			ruleset["source_type"], ruleset["source"] = "Organization", "acme"
+		}, 0, "PASS"},
 		{"a ruleset listed without updated_at is read from its history", "pass", standInShape{noUpdatedAt: true,
 			refuse: map[string]int{"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden}}, nil, 3, "rulesets/12331919/history|HTTP 403"},
 		{"every source that cannot be read is named", "pass", standInShape{refuse: map[string]int{
@@ -585,7 +589,7 @@ func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
 		{"a pull request", `{"key":"ACME-1","progress":{"done":1},"pull_request":{"repo":"acme/widgets","number":7,"state":"open"},nope`, "acme/widgets#7", ""},
 		{"members between progress and the pull request", `{"key":"ACME-1","progress":{},"review_state":"x","approval_gate":[1],"pull_request":{"repo":"acme/widgets","number":7},nope`, "acme/widgets#7", ""},
 		{"none before the artifacts", `{"key":"ACME-1","progress":{},"comment_count":3,"artifacts":[nope`, "", ""},
-		{"none, and no artifacts", `{"key":"ACME-1","progress":{},"comment_count":3}`, "", ""},
+		{"an answer that ends with no artifacts", `{"key":"ACME-1","progress":{},"comment_count":3}`, "", "the answer ends with no artifacts, so it cannot say whether the issue has a pull request"},
 		{"another issue's answer", `{"key":"ACME-2","progress":{},"artifacts":[nope`, "", `the answer is of issue "ACME-2"`},
 		{"no key", `{"progress":{},"artifacts":[nope`, "", `the answer is of issue ""`},
 		{"no object", `[`, "", "invalid JSON"},

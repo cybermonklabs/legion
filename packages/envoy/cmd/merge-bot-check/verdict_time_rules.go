@@ -54,11 +54,12 @@ type nameCondition struct {
 
 // dayRulesets reads each branch ruleset GitHub lists for the repository, its own and those it
 // takes from its organization, with the versions of it that the day needs. A ruleset last written
-// at or before the day began is read as it stands, its one version that day. Only a ruleset
-// written later needs its history, which GitHub keeps for 180 days and gives only to a token that
-// can read the repository's administration. A ruleset deleted since the day, or an
-// organization's ruleset that no longer applies to the repository, is in no list, so the check
-// cannot see it.
+// at or before the day began is read as it stands, its one version that day, through the
+// repository's own endpoint, which answers an organization's ruleset that applies to it without
+// the organization's administration. Only a ruleset written later needs its history, which GitHub
+// keeps for 180 days and gives only to a token that can read the administration of the
+// ruleset's source. A ruleset deleted since the day, or an organization's ruleset that no longer
+// applies to the repository, is in no list, so the check cannot see it.
 func (c *apiClient) dayRulesets(ctx context.Context, repo string, day, end time.Time) ([]dayRuleset, error) {
 	listed, err := pageList[dayRuleset](ctx, c, "/repos/"+repo+"/rulesets?includes_parents=true&targets=branch", "")
 	if err != nil {
@@ -74,7 +75,7 @@ func (c *apiClient) dayRulesets(ctx context.Context, repo string, day, end time.
 		// history, since nothing says it stood unchanged through the day.
 		if !rs.UpdatedAt.IsZero() && !rs.UpdatedAt.After(day) {
 			var state rulesetState
-			if err := c.get(ctx, strings.TrimSuffix(history, "/history"), &state); err != nil {
+			if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d?includes_parents=true", repo, rs.ID), &state); err != nil {
 				return nil, err
 			}
 			rs.Versions = []rulesetVersion{{UpdatedAt: rs.UpdatedAt, State: &state}}
