@@ -89,6 +89,8 @@ go_library(
         "doc.go",
         "document_as_of.go",
         "document_project.go",
+        "document_search_chunks.go",
+        "document_search_read.go",
         "document_test_hooks.go",
         "duplicates.go",
         "embedding_project_key_fill.go",

@@ -13,6 +13,7 @@ go_library(
         "clickhouse_key.go",
         "connect.go",
         "cursor_fill.go",
+        "document_search_chunks.go",
         "document_search_fill.go",
         "earlier_texts.go",
         "embedding_project_key_fill.go",
