@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The stop of a task holds its issue and leaves the role of the step it stopped stopped until the
@@ -76,7 +77,7 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 			}
 			openTree(t, rig.pool, "LEGION", issue.Tree)
 			engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+				Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			if result, err := intake.ApplyFact(ctx, rig.pool, "test", "stop", tc.stops(issue, architect), engine); err != nil || result.Refusal != nil {
 				t.Fatalf("the stop of task a = %+v, %v; want it taken", result.Refusal, err)
 			}
@@ -177,7 +178,7 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	}
 	openTree(t, rig.pool, "LEGION", issue.Tree)
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	stop := intake.TaskStopped{Issue: issue.Key, Task: "a", By: architect.Token, Generation: issue.Generation}
 	if result, err := intake.ApplyFact(ctx, rig.pool, "test", "stop", stop, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("the stop of task a = %+v, %v; want it taken", result.Refusal, err)

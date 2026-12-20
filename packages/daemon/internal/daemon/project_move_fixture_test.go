@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // moveBound is the bound of every release of the move test that runs to its end: long enough for
@@ -209,7 +210,7 @@ func (m *projectMove) resumeTask(t *testing.T, issue string) string {
 	if err != nil || stored == nil {
 		t.Fatalf("read the record of %s: %+v, %v", issue, stored, err)
 	}
-	engine := workflow.New(records, engineConfig(m.rig.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(m.rig.cfg, "", nil), quietLogger(), workflowtest.Core)
 	s, err := engine.PromotedScope(ctx, tx, *stored, stored.RunWorkerAt(nil, "", stored.Phase))
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", issue, err)

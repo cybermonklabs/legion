@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // verifyingRoot is LEGION-208 as its merge leaves it: a root that waits in verifying at
@@ -86,7 +87,7 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 				fence.start(t, rig, root)
 
 				engine := workflow.New(rig.records, workflow.Config{Project: root.Project, Repositories: testRepositories,
-					Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+					Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := engine.StartNextChange(ctx, tx, root, nil, workflow.ChangeInPlace(root))
 					return err
