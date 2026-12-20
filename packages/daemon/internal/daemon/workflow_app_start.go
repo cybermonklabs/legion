@@ -253,11 +253,11 @@ func distinctApps(oneApp bool) []appauth.AppRole {
 // token_command, which may wait on a person's approval of a grant.
 //
 // It returns the review App's login, which the engine reads every push and review against
-// (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
-// names the session the reviewer's claim records (byReviewer) and the pull request's current head
-// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
-// review's whole body and never asks GitHub for its author's write access (reviewBody,
-// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
+// (workflow's byReviewApp): a review by that login decides a round only when the daemon's record
+// of submitting it names the reviewer's claim (byReviewer, record.SubmittedReview) and the pull
+// request's current head (RefusesRound), a push by it is recorded as the review App's, and the
+// daemon never asks GitHub for such a review's author's write access (reviewerCanWrite). Two Apps
+// keep a review from coming from the account that wrote the change
 // (config.GitHubApps), so one login for both roles is refused, unless the file sets
 // github_apps.one_app_for_both_roles (oneApp): then the review role is the implement App, whose
 // login alone is read (distinctApps) and returned. A login that is empty is refused either way: an

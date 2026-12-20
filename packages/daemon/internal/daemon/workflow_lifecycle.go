@@ -8,15 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/natsconn"
-
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"golang.org/x/sync/errgroup"
 )
 
 // connect opens Envoy's JetStream and this project's durable consumers, so a missing
@@ -73,7 +71,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
@@ -209,6 +207,12 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	if w.startFailures != nil {
+		group.Go(func() error {
+			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.pollHoldRelease(pg.Worker(running, pg.ClassSupervise))
 		return nil

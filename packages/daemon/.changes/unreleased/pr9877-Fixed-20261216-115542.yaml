@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  `legion leak-check credentials` refuses credentials that gitleaks' default rules let through.
+  gitleaks' global allowlist regex `(?i)^true|false|null$` is anchored as
+  `(?i)^(?:true|false|null)$`, so the check no longer passes a password or token that starts with
+  `true`, contains `false` or ends with `null`; the rest of that allowlist, its stopwords among
+  them, is unchanged. The `curl-auth-user` rule's placeholder allowlist is anchored, so the check
+  no longer passes a `curl -u` password that only starts with `x`, `test`, `token`, `pass`, `pwd`,
+  `changeit` or `changeme`; a variable reference or a placeholder such as `<token>` as the user
+  with GitHub's fixed password `x-oauth-basic` still passes. Its variable allowlist is anchored
+  too, so a `curl -u` password that only starts with `$` and a word character is refused, and a
+  whole `$NAME`, `${NAME}`, `$1` or `${12}` still passes; in single quotes, only the forms
+  gitleaks' global allowlist reads as a placeholder pass. Its allowlists for a pair of
+  placeholders (`<user>:<password>`, `user:[password]`, `$(command):$(command)`,
+  `{{user}}:{{password}}`) are anchored, so a pair that goes on with a secret is refused and the
+  whole pair still passes. A `curl -u` user of 20 or more hexadecimal digits is refused with a
+  placeholder or variable password; an empty user, as in `":$PAT"`, still passes. The check
+  fails, exit 2, where a gitleaks release changes any allowlist, global or of a rule, from the
+  pinned ones, naming the rule and the digest its allowlists hold beside the pinned one, or the
+  rules pass one of a set of known credentials. A variable reference, a template and a
+  placeholder still pass. A short or low-entropy password, or one that holds a common word such
+  as `admin`, is still not refused: gitleaks' `generic-api-key` skips it by its length and
+  entropy bounds and its stopwords.
+time: 2026-12-16T11:55:42Z
+custom:
+  Issue: pr9877

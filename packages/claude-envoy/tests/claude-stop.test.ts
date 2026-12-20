@@ -1046,23 +1046,30 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     reply,
     stderr: () => undefined,
   })
-  expect(await delivery.enqueue(send(100), openDelivery)).toBe(true)
-  expect(await delivery.enqueue(send(101), openDelivery)).toBe("refused")
-  expect(accepted).toEqual([messageId(100)])
-  expect(refused).toEqual([messageId(101)])
-  const terminal = terminalStop({ mark: delivery.markWaitingPersonMessages })
-  const stop = terminal.stop.stopTurn(TURN)
-  await terminal.keyed
-  const { token } = await terminal.armed
-  const after = delivery.enqueue(send(102), openDelivery)
-  await settled()
-  expect(accepted).toHaveLength(1)
-  const withdrawn = rows.splice(0)
-  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn } })
-  expect(await stop).toEqual({ outcome: "stopped", withdrawn })
-  expect(withdrawn).toHaveLength(100)
-  expect(await after).toBe(true)
-  expect(accepted).toEqual([100, 102].map(messageId))
+  try {
+    expect(await delivery.enqueue(send(100), openDelivery)).toBe(true)
+    expect(await delivery.enqueue(send(101), openDelivery)).toBe("refused")
+    expect(accepted).toEqual([messageId(100)])
+    expect(refused).toEqual([messageId(101)])
+    const terminal = terminalStop({ mark: delivery.markWaitingPersonMessages })
+    const stop = terminal.stop.stopTurn(TURN)
+    await terminal.keyed
+    const { token } = await terminal.armed
+    const after = delivery.enqueue(send(102), openDelivery)
+    await settled()
+    expect(accepted).toHaveLength(1)
+    const withdrawn = rows.splice(0)
+    terminal.complete({ stopReason: "aborted", stop: { token, withdrawn } })
+    expect(await stop).toEqual({ outcome: "stopped", withdrawn })
+    expect(withdrawn).toHaveLength(100)
+    expect(await after).toBe(true)
+    expect(accepted).toEqual([100, 102].map(messageId))
+  } finally {
+    // The router records each delivered row in a write this row does not await, and that write
+    // makes the row's directory again where it is gone (`writeAtomicStateFile`): it settles before
+    // the directory's `afterEach` removes it.
+    await router.idle()
+  }
 })
 
 test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"] as const)(

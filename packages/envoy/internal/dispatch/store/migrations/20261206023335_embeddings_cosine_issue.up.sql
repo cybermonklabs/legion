@@ -18,11 +18,12 @@
 -- is approximate where the sort was exact, as the document and comment arms already are. An
 -- issue's vector goes into this index beside embeddings_cosine.
 --
--- What it costs at boot, why it is exempt from the census's size limit, and what a failed build
--- leaves are 20261206023337's: two passes over the table's heap under SHARE UPDATE EXCLUSIVE, the
+-- Boot cost and failed-build recovery are 20261206023337's:
+-- two passes over the table's heap under SHARE UPDATE EXCLUSIVE, the
 -- graph of the kind's vectors built in pgmigrate.IndexBuildMaintenanceWorkMem, and an INVALID
 -- index that the next boot drops and builds again. While it is invalid the arm plans as it did
 -- before this index.
+-- replaces: 20261206023335_embeddings_cosine_issue.up.sql sha256:58878d2ccf940879a40c6bcd62baf266d2f860d4833f4b37bf5bb9056f736351
 create index concurrently if not exists embeddings_cosine_issue
     on embeddings using hnsw (embedding vector_cosine_ops)
     where kind = 'issue' and embedding is not null;
