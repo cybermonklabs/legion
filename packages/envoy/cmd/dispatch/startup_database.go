@@ -35,7 +35,7 @@ import (
 // roles' pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and
 // 1m.
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
-	opts := []store.OpenOption{store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes), store.WithLeaseCallers(leaseCallers)}
+	opts := []store.OpenOption{store.WithRoles(boot.Roles), store.WithLeaseCallers(leaseCallers)}
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
