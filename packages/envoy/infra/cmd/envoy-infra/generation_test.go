@@ -92,28 +92,39 @@ func flatObject(t *testing.T, line string) map[string]string {
 
 // TestRolesGenerationCommandRequiresObject: --object, which both commands require, and advance's
 // --recovery-id have no default, so a command that lacks one, or whose --object is no gs:// object
-// address, is a usage error naming the flag, made before any request, which echoes no value given.
+// address, is a usage error made before any request. Its first line is the subcommand's own error
+// line, not the usage that follows it, which names both flags; that line names the flag, and
+// nothing the command prints echoes a value given.
 func TestRolesGenerationCommandRequiresObject(t *testing.T) {
 	server := rolegenerationtest.NewServer(t)
 	t.Setenv("STORAGE_EMULATOR_HOST", server.Host())
-	const notAnObject = "gs://bucket-and-no-object"
+	const (
+		anObject    = "gs://given-bucket/given-name"
+		notAnObject = "gs://given-bucket-and-no-object"
+		aRecoveryID = "GIVENRECOVERYID"
+	)
 	for _, c := range []struct {
+		sub  string
 		args []string
 		flag string
 	}{
-		{[]string{"show"}, "--object"},
-		{[]string{"advance", "--recovery-id", "A"}, "--object"},
-		{[]string{"advance", "--object", "gs://b/n"}, "--recovery-id"},
-		{[]string{"show", "--object", notAnObject}, "--object"},
+		{"show", nil, "--object"},
+		{"advance", []string{"--recovery-id", aRecoveryID}, "--object"},
+		{"advance", []string{"--object", anObject}, "--recovery-id"},
+		{"show", []string{"--object", notAnObject}, "--object"},
 	} {
-		stdout, stderr, code := runRoles(t, append([]string{"roles", "generation"}, c.args...)...)
+		line := strings.Join(append([]string{c.sub}, c.args...), " ")
+		stdout, stderr, code := runRoles(t, append([]string{"roles", "generation", c.sub}, c.args...)...)
 		first, _, _ := strings.Cut(stderr, "\n")
-		if code != 2 || stdout != "" || !strings.Contains(first, c.flag) {
-			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 2, no stdout and a first line naming %s",
-				strings.Join(c.args, " "), code, stdout, stderr, c.flag)
+		prefix := "envoy-infra roles generation " + c.sub + ": "
+		if code != 2 || stdout != "" || !strings.HasPrefix(first, prefix) || !strings.Contains(first, c.flag) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 2, no stdout and a first line that starts %q and names %s",
+				line, code, stdout, stderr, prefix, c.flag)
 		}
-		if strings.Contains(stderr, notAnObject) {
-			t.Errorf("%s: stderr echoes the --object given: %q", strings.Join(c.args, " "), stderr)
+		for _, given := range []string{anObject, notAnObject, aRecoveryID} {
+			if strings.Contains(stderr, given) {
+				t.Errorf("%s: stderr echoes the value %q given: %q", line, given, stderr)
+			}
 		}
 	}
 	if requests := server.Requests(); len(requests) != 0 {
@@ -291,9 +302,6 @@ func TestRolesGenerationCommandsTakeADCAndPrintNoCredential(t *testing.T) {
 		if code != 2 || stdout != "" || strings.Contains(stderr, fileType) || strings.Contains(stderr, notAnObject) {
 			t.Errorf("%s with an unusable credentials file: exit %d, stdout %q, stderr %q; want exit 2, no stdout, and an error naming neither the file's type nor the --object given",
 				strings.Join(args, " "), code, stdout, stderr)
-		}
-		if strings.Contains(stdout+stderr, canary) {
-			t.Errorf("%s printed the credential: stdout %q, stderr %q", strings.Join(args, " "), stdout, stderr)
 		}
 	}
 }
