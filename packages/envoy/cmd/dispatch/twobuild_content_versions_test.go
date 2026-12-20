@@ -795,36 +795,47 @@ func socketWrites(t *testing.T, w *rollWriter, page schemaNumbers) {
 		paragraph.InsertText(txn, 0, text)
 		text.Insert(txn, 0, words, nil)
 	}
-	made := func(typ, id string) func(*crdt.Doc, *crdt.Transaction) {
-		return func(doc *crdt.Doc, txn *crdt.Transaction) {
-			holder := doc.GetXmlFragment("prosemirror")
+	// made makes a paragraph-only block of type typ whose id is id, put in its place by place.
+	made := func(typ, id string, place func(*crdt.Transaction, *crdt.YXmlElement)) func(*crdt.Transaction) {
+		return func(txn *crdt.Transaction) {
 			block := crdt.NewYXmlElement(typ)
-			if typ == "reading" {
-				decision := elementWithID(t, doc, "d"+w.suffix)
-				decision.InsertElement(txn, decision.Len(), block)
-			} else {
-				holder.InsertElement(txn, holder.Len(), block)
-			}
+			place(txn, block)
 			block.SetAttributeValue(txn, pmdoc.BlockIDAttr, id+w.suffix)
 			paragraphIn(txn, block, "A paragraph-only "+typ+" a page made "+w.suffix+".")
 		}
 	}
+	atTheEnd := func(typ, id string) func(*crdt.Doc) func(*crdt.Transaction) {
+		return func(doc *crdt.Doc) func(*crdt.Transaction) {
+			fragment := doc.GetXmlFragment("prosemirror")
+			return made(typ, id, func(txn *crdt.Transaction, block *crdt.YXmlElement) {
+				fragment.InsertElement(txn, fragment.Len(), block)
+			})
+		}
+	}
+	// Each write reads the elements it writes into before its transaction, which holds the
+	// document's lock that GetXmlFragment takes, and answers what the transaction writes.
 	for i, write := range []struct {
 		what  string
-		write func(*crdt.Doc, *crdt.Transaction)
+		write func(*crdt.Doc) func(*crdt.Transaction)
 	}{
-		{"makes a paragraph-only requirement", made("requirement", "rn")},
-		{"makes a paragraph-only check", made("check", "cn")},
-		{"makes a paragraph-only plan task", made("plan_task", "tn")},
-		{"makes a paragraph-only reading in a decision", made("reading", "gn")},
-		{"adds a paragraph to a paragraph-only requirement", func(doc *crdt.Doc, txn *crdt.Transaction) {
-			paragraphIn(txn, elementWithID(t, doc, "r"+w.suffix), "A paragraph a page added "+w.suffix+".")
+		{"makes a paragraph-only requirement", atTheEnd("requirement", "rn")},
+		{"makes a paragraph-only check", atTheEnd("check", "cn")},
+		{"makes a paragraph-only plan task", atTheEnd("plan_task", "tn")},
+		{"makes a paragraph-only reading in a decision", func(doc *crdt.Doc) func(*crdt.Transaction) {
+			decision := elementWithID(t, doc, "d"+w.suffix)
+			return made("reading", "gn", func(txn *crdt.Transaction, block *crdt.YXmlElement) {
+				decision.InsertElement(txn, decision.Len(), block)
+			})
+		}},
+		{"adds a paragraph to a paragraph-only requirement", func(doc *crdt.Doc) func(*crdt.Transaction) {
+			requirement := elementWithID(t, doc, "r"+w.suffix)
+			return func(txn *crdt.Transaction) { paragraphIn(txn, requirement, "A paragraph a page added "+w.suffix+".") }
 		}},
 	} {
 		peer := rollPage(t, w.p, w.id, page)
 		client := crdt.ClientID(73160 + 10*w.index + i)
 		doc := checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(peer.Doc, nil), client)
-		update := docspeer.Transact(doc, func(txn *crdt.Transaction) { write.write(doc, txn) })
+		update := docspeer.Transact(doc, write.write(doc))
 		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
 			t.Fatalf("send the update: %v", err)
 		}
