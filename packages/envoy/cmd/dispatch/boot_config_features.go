@@ -263,7 +263,7 @@ func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Co
 	var userErr error
 	if user == "" {
 		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
-		problems.invalid("DISPATCH_CLICKHOUSE_SCHEMA_USER", userErr)
+		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
 	}
 	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
 	if passwordErr != nil {

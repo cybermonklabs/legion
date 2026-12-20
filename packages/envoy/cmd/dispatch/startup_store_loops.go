@@ -111,6 +111,13 @@ func (startup *startupState) startStoreLoops() {
 	// is built, by this process or another, and then stops. A step-on process starts nothing here
 	// and starts the same task once it is ready instead (startSearchIndexBuildOnceReady).
 	startup.startSearchIndexBuild()
+	// The indexes this release retires (store.RetiredIndexes), dropped concurrently once the
+	// process serves and never before, so a drop that waits behind maintenance of its table holds
+	// neither the boot nor readiness (api.RunIndexRetirement). It takes no lease: its own advisory
+	// key keeps a second process from dropping beside it, and it tries again every minute until
+	// nothing retired stands, dropped by this process or another, and then stops.
+	// Boot pass with retries.
+	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no

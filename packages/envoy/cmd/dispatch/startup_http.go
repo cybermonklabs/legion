@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -40,7 +41,7 @@ func (state *startupState) listenWhileStarting() {
 	}
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
-	state.server = newHTTPServer(state.gate, time.Now)
+	state.server = newHTTPServer(state.gate, time.Now, accesslog.NewObserver(state.met, mountedMethods()))
 	state.serveErr = startServing(state.cancel, state.server, listener)
 }
 
@@ -289,7 +290,9 @@ func (state *startupState) serve() {
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	if !boot.MigrateStep {
-		state.server = newHTTPServer(handler, time.Now)
+		// Every route's request is timed into the request series as its line is written; the probes
+		// and /metrics write no line, so neither they nor a scrape are timed.
+		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 		var err error
 		if state.listener, err = listenDispatch(boot); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)

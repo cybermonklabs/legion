@@ -109,6 +109,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DATABASE_URL":                               {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
 	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
+	"DISPATCH_LARGE_FILE_STORAGE":                {"invalid-secret \x1b[2J", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
 	"DISPATCH_AGENT_TOKEN":                       {"duplicate duplicate", nil},
 	"DISPATCH_IDENTITY":                          {"invalid-secret", nil},
@@ -247,6 +248,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_POOL_IDLE":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":         {"1h1ns", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":        {"invalid-secret", nil},
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH":          {"invalid-secret", nil},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 
@@ -714,6 +716,21 @@ func TestConfigCheckHoldsNoCallerToTheAnswerersQuotaBesideAQuotaListItsWeighingR
 	requireReleaseCommandRefusal(t, env, "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\n")
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands with a refused quota list made %d connections, want none", n)
+	}
+}
+
+// A ClickHouse URL with no schema user beside it is a missing setting, classed required as the
+// other missing settings are, and the commands refuse it before they connect to anything.
+func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	requireReleaseCommandRefusal(t, map[string]string{
+		"DATABASE_URL":            "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+		"DISPATCH_CLICKHOUSE_URL": peer.URL,
+	}, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a missing ClickHouse schema user made %d connections, want none", n)
 	}
 }
 
