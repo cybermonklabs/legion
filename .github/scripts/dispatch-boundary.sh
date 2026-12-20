@@ -21,11 +21,12 @@
 # GolangciVersion. cgo stays on, as on CI's runners, whose go finds their gcc: the target's cc tool
 # names the pinned zig cc (bazel/tools/zig-cc.sh) in CC, which compiles the C of the cgo packages,
 # runtime/cgo and net among them, that go run builds and golangci-lint's `go list -compiled` loads.
-# The standard library and the packages of other modules are compiled already: the target's
-# go_build_cache (bazel/go/build_cache.bzl), named in LEGION_GO_BUILD_CACHE, whose entries this
-# script links into the run's own GOCACHE, so the go commands compile only this repository's
-# packages. They run as that cache's action ran them: with -trimpath, and with CC named zig-cc.sh,
-# a link to the cc tool's compiler first on PATH, since an entry's key holds the compiler's name.
+# The standard library and the packages of other modules are compiled, and those modules
+# extracted, already: the target's go_build_cache (bazel/go/build_cache.bzl), whose two caches,
+# named in LEGION_GO_BUILD_CACHE and LEGION_GO_MODULE_CACHE, this script links into the run's own
+# GOCACHE and GOMODCACHE, so the go commands compile only this repository's packages. They run as
+# that cache's action ran them: with -trimpath, and with CC named zig-cc.sh, a link to the cc
+# tool's compiler first on PATH, since an entry's key holds the compiler's name.
 #
 # It runs in the target's copy of its declared files (bazel/sh/harness.sh), which has no history.
 # The mode script reads CI_COMPARISON_KIND and GITHUB_EVENT_NAME, which the target inherits, and on
@@ -52,11 +53,14 @@ fail() {
 
 runfiles=${TEST_SRCDIR:?dispatch-boundary.sh runs under bazel test, which sets TEST_SRCDIR}
 case ${CC:-} in "$runfiles"/*) ;; *) fail "CC is '${CC:-}', not the declared zig cc: the target's cc tool sets it, so no go command compiles C with the host's compiler" ;; esac
-# The warm build cache's entries, each a link the go commands read, beside which they write the
-# entries they make.
+# The warm caches' entries, each a link the go commands read, beside which they write the entries
+# they make.
 gocache=$(go env GOCACHE)
 cp -as "$runfiles/${LEGION_GO_BUILD_CACHE:?the target names its warm build cache in LEGION_GO_BUILD_CACHE}/." "$gocache/" ||
   fail "cannot link the warm build cache into $gocache"
+modcache=$(go env GOMODCACHE)
+cp -as "$runfiles/${LEGION_GO_MODULE_CACHE:?the target names its warm module cache in LEGION_GO_MODULE_CACHE}/." "$modcache/" ||
+  fail "cannot link the warm module cache into $modcache"
 mkdir -p "$TEST_TMPDIR/cc"
 ln -s "$CC" "$TEST_TMPDIR/cc/zig-cc.sh"
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath" PATH="$TEST_TMPDIR/cc:$PATH" CC=zig-cc.sh CXX=zig-cc.sh

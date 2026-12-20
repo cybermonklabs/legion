@@ -412,6 +412,18 @@ def tree_checks_targets():
         proxy = "@go_module_proxy//:proxy",
     )
 
+    native.filegroup(
+        name = "dispatch_boundary_gocache",
+        srcs = [":dispatch_boundary_go_cache"],
+        output_group = "gocache",
+    )
+
+    native.filegroup(
+        name = "dispatch_boundary_modcache",
+        srcs = [":dispatch_boundary_go_cache"],
+        output_group = "modcache",
+    )
+
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy, in the sandbox over its declared files, with the declared go and
     # module tree, the declared zig cc, which compiles the C of the cgo packages golangci-lint loads
@@ -429,7 +441,8 @@ def tree_checks_targets():
             "dispatch-modules-mode.sh",
             ":golangci-lint",
             ":golangci-lint.version",
-            ":dispatch_boundary_go_cache",
+            ":dispatch_boundary_gocache",
+            ":dispatch_boundary_modcache",
             # The change base's bytes at the paths the mode reads.
             "@dispatch_boundary_base//:base",
             # The module notes, which check and prove read and prove copies whole.
@@ -453,7 +466,8 @@ def tree_checks_targets():
         ],
         env = {
             "LEGION_DISPATCH_BOUNDARY_BASE": "$(rlocationpath @dispatch_boundary_base//:base)",
-            "LEGION_GO_BUILD_CACHE": "$(rlocationpath :dispatch_boundary_go_cache)",
+            "LEGION_GO_BUILD_CACHE": "$(rlocationpath :dispatch_boundary_gocache)",
+            "LEGION_GO_MODULE_CACHE": "$(rlocationpath :dispatch_boundary_modcache)",
             "LEGION_GOLANGCI_LINT": "$(rlocationpath :golangci-lint)",
             "LEGION_GOLANGCI_MODULE_VERSION": "$(rlocationpath :golangci-lint.version)",
         },
