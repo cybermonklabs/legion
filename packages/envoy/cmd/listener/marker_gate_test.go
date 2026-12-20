@@ -49,7 +49,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			ctx := context.Background()
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := bus.ConnectOwningStream([]string{uri})
@@ -74,7 +74,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			js, err := admin.JetStream()
+			js, err := admin.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,7 +99,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			}
 			check := testnats.Connect(t, uri)
 			t.Cleanup(check.Close)
-			checkJS, err := check.JetStream()
+			checkJS, err := check.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -220,33 +220,29 @@ func TestARegistrationAfterAReconnectReadsTheMarkerItself(t *testing.T) {
 }
 
 // storeStreamInfoOverTheSentinel has the server store its STREAM.INFO answer for the selection
-// bucket's stream under the sentinel's key, through a request's reply subject, and waits until the
-// sentinel reads as malformed.
+// bucket's stream under the sentinel's key, through a request's reply subject, and waits through
+// the shared wait (testwait.Until) until the sentinel reads as malformed, each read made under the
+// shared wait's context (testwait.Context) and not the five seconds the store gives a read whose
+// context has no deadline, as internal/bus's copy of this helper does.
 func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
 		t.Fatal(err)
 	}
+	ctx := testwait.Context(t)
 	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		_, err := store.State(context.Background())
-		if errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field") {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the stored answer never made the sentinel unreadable: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, "the stored answer to make the sentinel unreadable", func() (string, bool) {
+		_, err := store.State(ctx)
+		return fmt.Sprintf("the read answered %v", err), errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
+	})
 }
 
 // markTheCutoverDone writes the selection bucket's sentinel with the cutover's done marker, as the
 // cutover's convert does.
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
-	ctx := context.Background()
-	js, err := conn.JetStream()
+	ctx := testwait.Context(t)
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
