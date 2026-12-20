@@ -614,6 +614,7 @@ MODULES = {
         "Cores.Workflow.Rows.ReturnRule",
         "Cores.Workflow.Rows.ReturnWhole",
         "Cores.Workflow.SettleDetermined",
+        "Cores.Workflow.SettleHolds",
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
@@ -1488,6 +1489,10 @@ MODULES = {
     ],
     "Cores.Workflow.SettleDetermined": [
         "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Workflow.SettleHolds": [
+        "Cores.Workflow.C5Reach",
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.SettleKeeps": [
         "Cores.Workflow.SettleRules",
