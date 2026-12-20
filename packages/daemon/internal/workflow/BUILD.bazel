@@ -478,6 +478,7 @@ go_test(
         "roles_pull_requests_test.go",
         "roll_forward_hold_test.go",
         "root_close_generation_test.go",
+        "root_done_routes_test.go",
         "root_requests_test.go",
         "round_records_test.go",
         "round_scope_test.go",

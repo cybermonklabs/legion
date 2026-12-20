@@ -22,10 +22,15 @@ return whose tree waits stands in exactly one of five recorded states, each with
    person confirms (`workflow/merge_read.go:671-707`);
 5. the operator's hold (`operatorHold`, `Lifecycle.HeldByOperator`): the operator's close
    (`api/operator.go:630`, `store/tree_lifecycle.go:236-256`), stated like the stop.
-The merge read is read as a wait by the rule LEGION ruled (2026-12-20 04:32:02Z), `treeWaitsRuled`: on #10082's
-Go a root whose request waits for its merge read inside the linger reads as running (`record.TreeRuns`), and plan
-task t-tree-runs is the Go that makes `TreeWaits` true there; the statement is over that rule, pending t-tree-runs
-(`admit/readmitted_member_waits_test.go`, `TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackAfterTheRead`).
+A request waits for its merge read only on a root at done (`workflow.Engine.RouteRequest`, `waitForRead`,
+`workflow/merge_read.go:144-151, 184, 228-242`), and a root comes to done by a leave, which arms its linger
+(`beginLinger`, `workflow/linger.go:184-189`); only a re-admission or a next change clears it (`admit/admit.go:2360`,
+`admit/merged_new_work.go:110`). So such a root lingers, and `TreeWaits` reads its tree as the linger's, no wait: the
+member stands in the linger hold, whose next move is the linger's end (`NextMove.startReady`'s M9; `NoHolds`' first
+hold), as `TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackAfterTheRead`
+(`admit/readmitted_member_waits_test.go`) shows in both lifecycle cases. The merge read is a waiting tree's branch on
+the one leave that arms no linger, a root whose tree the operator holds (`leaveUnderOperator`,
+`workflow/linger.go:178-183`), whose tree waits on its lifecycle.
 
 Three other ways a tree can wait leave no owed member, so the statement excludes them by its contract
 (`OwedRootsMember`), each backed:
@@ -142,26 +147,18 @@ theorem waits_cases (r : RootRecord) (hf : r.found = true) (ht : isTreeRoot r = 
     · exact Or.inr (Or.inl hs)
   · exact Or.inl (by simpa using hh)
 
-/-! ## The rule LEGION ruled, and the five recorded states -/
+/-! ## The five recorded states -/
 
-/-- `record.TreeRuns` as plan task t-tree-runs makes it (LEGION, 2026-12-20 04:32:02Z): a root whose request waits for
-its merge read runs no tree, whatever its lifecycle says; the line it stands in, `queued`, is the rule's own. -/
+/-- `record.TreeRuns` over a line `queued`; the record's own is `queuedRoot`. -/
 def treeRunsWith (queued : RootRecord → Bool) (r : RootRecord) : Bool :=
-  openUnderWorkflow r && !r.lingers && !queued r && !r.mergeReadWaits
+  openUnderWorkflow r && !r.lingers && !queued r
 
 /-- `workflow.Engine.TreeWaits` over `treeRunsWith`. -/
 def treeWaitsWith (queued : RootRecord → Bool) (r : RootRecord) : Bool :=
   !r.found || (!r.lingers && !(isTreeRoot r && !r.lingers && treeRunsWith queued r))
 
-/-- `TreeWaits` as t-tree-runs makes it, over the record's own line (`record.QueuedRoot`). -/
-def treeWaitsRuled (r : RootRecord) : Bool := treeWaitsWith queuedRoot r
-
-/-- Every tree that waits on #10082's rule waits on the ruled one: t-tree-runs only adds waits. -/
-theorem treeWaits_ruled {r : RootRecord} (h : treeWaits r = true) : treeWaitsRuled r = true := by
-  unfold treeWaitsRuled treeWaitsWith treeRunsWith
-  unfold treeWaits treeRunning treeRuns at h
-  cases hf : r.found <;> cases hl : r.lingers <;> cases ht : isTreeRoot r <;> cases ho : openUnderWorkflow r <;>
-    cases hq : queuedRoot r <;> cases hm : r.mergeReadWaits <;> simp_all
+/-- Over the record's own line, `treeWaitsWith` is `TreeWaits`. -/
+theorem treeWaitsWith_record (r : RootRecord) : treeWaitsWith queuedRoot r = treeWaits r := rfl
 
 /-- The five recorded states of a member's tree that waits, over the line `queued`: in the line for room (wait 4), the
 operator's hold, the person's stop, the open ask, the merge read. -/
@@ -185,32 +182,24 @@ def CaseFourWith (queued asks : RootRecord → Bool) : Prop :=
     MemberWaitWith queued r
 
 /-- **Case 4 (guarantee 1, PR-9), as the owner decided it**: over the record's own line and its own reading of a
-person's answer, a member owed its return whose tree waits, as t-tree-runs reads it, stands in one of the five recorded
-states, each with a next move the owner already decided (this module's docstring). Pending t-tree-runs for the merge
-read inside the linger; pending t-g1-ta for the member's tree-wait write. -/
+person's answer, a member owed its return whose tree waits stands in one of the five recorded states, each with a next
+move the owner already decided (this module's docstring). Pending t-g1-ta for the member's tree-wait write. -/
 theorem member_waits_on_record : CaseFourWith queuedRoot awaitingPerson := by
   intro r hc ho hm hw
   obtain ⟨hf, ht, hrun⟩ := hc ho hm
-  by_cases hmr : r.mergeReadWaits = true
-  · exact Or.inr (Or.inr (Or.inr (Or.inl hmr)))
-  have hmr' : r.mergeReadWaits = false := by simpa using hmr
   have hl : r.lingers = false := by
     unfold treeWaitsWith at hw
     cases h : r.lingers
     · rfl
     · simp [hf, h] at hw
-  have hw' : treeWaits r = true := by
-    unfold treeWaitsWith treeRunsWith at hw
-    unfold treeWaits treeRunning treeRuns
-    simpa [hmr'] using hw
-  rcases waits_cases r hf ht hl ho hw' with hq | hh | hs | ha | hm2 | ⟨hfrom, hcr, hop⟩
+  rcases waits_cases r hf ht hl ho hw with hq | hh | hs | ha | hmr | ⟨hfrom, hcr, hop⟩
   · cases hho : heldByOperator r
     · exact Or.inl ⟨hq, hho⟩
     · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hq, hho⟩)))
   · exact Or.inr (Or.inl (Or.inl hh))
   · exact Or.inr (Or.inl (Or.inr hs))
   · exact Or.inr (Or.inr (Or.inl ha))
-  · exact absurd hm2 hmr
+  · exact Or.inr (Or.inr (Or.inr (Or.inl hmr)))
   · exact Or.inr (Or.inr (Or.inl (hrun hcr hop hfrom)))
 
 end MemberWaits
@@ -218,5 +207,5 @@ end Workflow
 
 /-- info: 'Workflow.MemberWaits.member_waits_on_record' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Workflow.MemberWaits.member_waits_on_record
-/-- info: 'Workflow.MemberWaits.treeWaits_ruled' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Workflow.MemberWaits.treeWaits_ruled
+/-- info: 'Workflow.MemberWaits.treeWaitsWith_record' does not depend on any axioms -/
+#guard_msgs in #print axioms Workflow.MemberWaits.treeWaitsWith_record

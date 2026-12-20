@@ -53,17 +53,16 @@ func assertMembersOwedAndWaiting(t *testing.T, pool *pgxpool.Pool, admission *Ad
 // (record.QueuedRoot's MergeReadWaits). The read's answer starts the root's next change, which waits
 // in the line at admitted, and the promotion brings the members back.
 //
-// Whether the core reads the members' tree as waiting while the read stands depends on the tree's
-// lifecycle: after the cleanup the lifecycle is not open under the workflow and the tree waits; a
-// re-admission inside the linger leaves the lifecycle open, and record.TreeRuns then reads the tree
-// as running though nothing of it runs, since the root is no queued root. That second reading is
-// today's behaviour, under the owner's decision (INFRA-6532, case 4).
+// The close arms the root's linger (Issue.Lingers), which nothing but a re-admission clears, so while
+// the read stands the root lingers, whether its tree's cleanup started or not, and the core reads the
+// members' tree as the linger's (workflow.Engine.TreeWaits answers false for a lingering root) rather
+// than as waiting. A controller pass and a boot start no member meanwhile.
 func TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackAfterTheRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		cleaned bool
-	}{{"inside the linger, today's behaviour", false}, {"after the cleanup", true}} {
+	}{{"inside the linger", false}, {"after the cleanup", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
