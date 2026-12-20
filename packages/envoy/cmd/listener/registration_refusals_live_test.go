@@ -1043,11 +1043,12 @@ func TestAConsumerMadeAgainAfterItWasLostIsCountedAsALostRestart(t *testing.T) {
 	requireRestarts(t, "once the session is relayed again", readConsumerSeries(t, s.listener.port), map[string]float64{consumerRestartLost: 1})
 }
 
-// A relay whose session answers no frame pauses, and restarts at its consumer's ack floor with the
-// frame awaiting its acknowledgement: RestartAtFloor deletes and creates the consumer, a restart of
-// reason redeliver, and the frame is sent again. Once the session answers that copy done, nothing
-// restarts any more, and the count is the stand-in's own count of the copies it took after the
-// first.
+// A relay whose session answers no frame pauses and sends that frame again as its probe, under the
+// frame's own reply token and with no restart. The session's received to the probe takes the relay
+// to the full restart at its consumer's ack floor with the frame awaiting its acknowledgement:
+// RestartAtFloor deletes and creates the consumer, a restart of reason redeliver, and the frame is
+// sent again under a new token. Once the session answers that copy done, nothing restarts any more,
+// and the count is the stand-in's own count of the copies it took after the probe.
 func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	t.Parallel()
 	var answerCopies atomic.Bool
@@ -1058,13 +1059,18 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 		return listenertest.Nothing(frame)
 	})
 	s.store(t, "unanswered until it comes again")
-	s.standIn.Next(t)
-	again := s.standIn.Next(t)
+	first := s.standIn.Next(t)
+	probe := s.standIn.Next(t)
+	if probe.Msg.Reply != first.Msg.Reply {
+		t.Fatalf("the copy after the pause came on reply subject %s, want the probe's resend on the frame's own %s", probe.Msg.Reply, first.Msg.Reply)
+	}
 	answerCopies.Store(true)
-	s.standIn.Reply(again, bus.RelayReplyReceived)
-	s.standIn.Reply(again, bus.RelayReplyDone)
+	s.standIn.Reply(probe, bus.RelayReplyReceived)
 	if err := s.standIn.Flush(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's answer: %v", err)
+	}
+	if again := s.standIn.Next(t); again.Msg.Reply == first.Msg.Reply {
+		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the restart's new token", again.Msg.Reply)
 	}
 	// Once the consumer has no pending work or acknowledgements and holds an empty pull,
 	// all copies have completed. No unacknowledged message remains to start another pause.
@@ -1075,7 +1081,7 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	})
 	copies := s.standIn.Frames()
 	series := readConsumerSeries(t, s.listener.port)
-	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(copies - 1)})
+	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(copies - 2)})
 	if series.missing != 0 || series.without != 0 {
 		t.Fatalf("the paused session's restarts counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}

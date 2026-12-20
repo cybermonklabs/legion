@@ -52,8 +52,7 @@ func requireBranchCheck(t *testing.T, phase string, check displaymodel.CheckBloc
 }
 
 func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	rig := newHeadRuleRig(t)
 	text := ciCheckBlock("part", `branches="`+partRef+`"`) + "\n" + ciCheckBlock("whole", "")
 	if w := uploadVerification(t, rig.handler, rig.issue, text); w.Code != http.StatusCreated {
@@ -90,8 +89,7 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 }
 
 func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	const producer, consumer = "acme/widgets", "acme/infra"
 	handler, database := resultsGitHubAnswering(t, map[string]bool{producer: true, consumer: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
@@ -130,17 +128,15 @@ func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
 }
 
 func TestAnOrdinaryCheckIntersectsItsRepositoryAndBranches(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	const one, two = "acme/one", "acme/two"
 	handler, database := resultsGitHubAnswering(t, map[string]bool{one: true, two: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "SCOPE", one, "A part in one repository")
-	seedRepositoryApplicability(t, func() {
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-			ciCheckBlock("part", `ci_repo="`+one+`" branches="`+partRef+`" run="Read the matching head."`)+"\n"+
-				ciCheckBlock("foreign", `ci_repo="`+two+`" branches="`+partRef+`"`)+"\n"+
-				ciCheckBlock("other", `ci_repo="`+one+`" branches="`+wholeIssueRef+`"`))
-	})
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("part", `ci_repo="`+one+`" branches="`+partRef+`" run="Read the matching head."`)+"\n"+
+			ciCheckBlock("foreign", `ci_repo="`+two+`" branches="`+partRef+`"`)+"\n"+
+			ciCheckBlock("other", `ci_repo="`+one+`" branches="`+wholeIssueRef+`"`))
 	store := func(head delivery.PullRequestHead, mergedAt *time.Time) {
 		t.Helper()
 		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
@@ -219,7 +215,7 @@ func TestAnOrdinaryCheckIntersectsItsRepositoryAndBranches(t *testing.T) {
 }
 
 func TestWholeIssueChecksWaitOnlyForPartsInTheirCombinedScope(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	const two = "acme/two"
 	for _, tc := range []struct {
 		name, scope, branch string
@@ -230,16 +226,15 @@ func TestWholeIssueChecksWaitOnlyForPartsInTheirCombinedScope(t *testing.T) {
 		{name: "a qualified branch contradicts its declared repository", scope: ciJobRepository, branch: two + ":" + partRef},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			handler, database := resultsGitHubAnswering(t, map[string]bool{ciJobRepository: true, two: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			issue := issueInRepository(t, handler, "SCOPE", ciJobRepository, "Only an applicable part defers the whole")
 			rig := headRuleRig{handler: handler, database: database, issue: issue.Key}
-			seedRepositoryApplicability(t, func() {
-				uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-					ciCheckBlock("part", `ci_repo="`+tc.scope+`" branches="`+tc.branch+`"`)+"\n"+
-						ciCheckBlock("foreign-whole", `ci_repo="`+two+`"`)+"\n"+
-						ciCheckBlock("all", ""))
-			})
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("part", `ci_repo="`+tc.scope+`" branches="`+tc.branch+`"`)+"\n"+
+					ciCheckBlock("foreign-whole", `ci_repo="`+two+`"`)+"\n"+
+					ciCheckBlock("all", ""))
 			writeBranchCheckHead(t, rig, 1, wholeIssueRef, eachHeadH1, nil)
 			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
 				Repo: two, Number: 2, HeadRef: partRef, HeadSHA: eachHeadH2, BaseRef: "main",
@@ -282,8 +277,7 @@ func TestWholeIssueChecksWaitOnlyForPartsInTheirCombinedScope(t *testing.T) {
 // is the result its run at acme/one's head derived: Dispatch refuses a recorded result for such a
 // check (refuseCheckProvedByCI).
 func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	const one, two = "acme/one", "acme/two"
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{one: true, two: true}, nil, "main",
@@ -391,8 +385,7 @@ func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
 }
 
 func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	rig := newHeadRuleRig(t)
 	writeBranchCheckHead(t, rig, 1, wholeIssueRef, ciJobCommit, nil)
 	const qualified = "Acme/Other:release/part"
@@ -450,8 +443,7 @@ func TestAnIssueWhoseChecksNameNoBranchComparesEachCheckWithEachOpenHead(t *test
 }
 
 func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{ciJobRepository: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
@@ -493,8 +485,7 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 // fails, the pull request it missed may be on the check's branch, so the check compares with
 // nothing for read_failed and its pass is not known, never no_pull_request_on_branches.
 func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	const (
 		branchCheck = ":::check{#b1 surface=\"cli\" run=\"go test ./...\" branches=\"" + partRef + "\"}\nThe server records a result against a check.\n:::\n"

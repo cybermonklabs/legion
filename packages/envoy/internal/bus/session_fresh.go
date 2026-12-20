@@ -287,7 +287,7 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 // create is (pastStreamEnd, firstStart), carrying the session in its metadata. Each create the
 // server confirmed writes what it did to *result, with the stream's last sequence as the read its
 // start was held to read it and the server's time of the creation, as create's answer carries them
-// (SessionConsumerStart.LastSeq, ConsumerCreated), and logs the clamp and a start the resume record
+// (SessionConsumerStart.LastSeq, CreatedAt), and logs the clamp and a start the resume record
 // lowered (lowered, set by the first-create rule) as create does.
 func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
@@ -337,7 +337,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.Uint64("consumer_start", startSeq))
 		}
 		*result = SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1,
-			LastSeq: bound.lastSeq, ConsumerCreated: info.Created}
+			LastSeq: bound.lastSeq, CreatedAt: info.Created}
 		return info, nil
 	}
 }
@@ -405,7 +405,7 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 // setting this call did not give it. Names adopted it only with its owner and start as the family
 // creates them, and every setting no update changes as the family's create gives it
 // (ConsumerAdoptable). An adopted current's answer names it as the server created it
-// (ConsumerCreated) and carries no LastSeq: no stream read of this call settled its start, so the
+// (CreatedAt) and carries no LastSeq: no stream read of this call settled its start, so the
 // answer marks no point in the stream, as an update in place marks none. Neither answer carries a
 // prior consumer: a call that replaced one adds it (freshRestartAtFloor).
 func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string) (SessionConsumerStart, error) {
@@ -416,9 +416,9 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	if sel.Info == nil {
 		return start, nil
 	}
+	start.CreatedAt = sel.Info.Created
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
-	start.ConsumerCreated = sel.Info.Created
 	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
 	start.Updated = changed
 	return start, err
@@ -453,7 +453,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	// the fixed mode's: no stream read, so no LastSeq, and the current as Names read it is the
 	// prior consumer.
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, ConsumerCreated: sel.Info.Created}.withPrior(sel.Info), err
+	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
 
 // freshCurrent is sessionID's current consumer and its info, or ErrSessionConsumerNotFound when
@@ -607,7 +607,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, ConsumerCreated: info.Created}.withPrior(info), true, nil
+	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil
 }
 
 // freshDelete is Delete in the fresh mode: the delete through the session's record, which records

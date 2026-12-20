@@ -351,8 +351,10 @@ func (r *outcomeRig) openReceipt(t *testing.T, sessionID string) (*sessionStandI
 }
 
 // pauseOn has sessionID's run pause on a frame its session leaves unanswered, which it stores and
-// returns, and returns the deadline of the pause backoff, which the row ends with fake.Set. The
-// stand-in is silent from here on, until the row sets it answering again.
+// returns, and returns the deadline of the pause backoff. The pause keeps that frame as its probe,
+// its reply token live, and forgets the run's other frames (rememberProbe); the backoff's end, which
+// the row makes with fake.Set, sends the probe again under that token and restarts nothing
+// (probeNATS). The stand-in is silent from here on, until the row sets it answering again.
 func (r *outcomeRig) pauseOn(t *testing.T, standIn *sessionStandIn, sessionID string) (relayedFrame, time.Time) {
 	t.Helper()
 	standIn.silent.Store(true)
@@ -364,6 +366,31 @@ func (r *outcomeRig) pauseOn(t *testing.T, standIn *sessionStandIn, sessionID st
 	deadline := r.fake.Now().Add(relayPauseFirst)
 	r.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	return frames[0], deadline
+}
+
+// pauseFollowedTopic is a topic a session follows during a pause (followDuringPause).
+const pauseFollowedTopic = "notifications.dispatch.issue.REWOUND.comment"
+
+// followDuringPause registers sessionID, at the epoch register gives it, following topics: a
+// filter other than the one its paused run last restarted on. The registration wakes the pause,
+// and its probe finds the stored filter changed and leaves the probe for the full restart at the
+// ack floor (probeNATS, cause wake_filter_changed), which recreates the consumer and sends every
+// message awaiting an acknowledgement again with no reply of the session's: a frame the session
+// left unanswered is first received after that recreation.
+func (r *outcomeRig) followDuringPause(t *testing.T, sessionID string, topics ...string) {
+	t.Helper()
+	r.subscribe(t, consumerRegistration(sessionID, "epoch-1", topics...))
+}
+
+// tokenHeld reads whether the relay holds frame's reply token live (sessionRelays.frames) and
+// whether it keeps it as a forgotten token (sessionRelays.forgotten).
+func (r *outcomeRig) tokenHeld(frame relayedFrame) (live, kept bool) {
+	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
+	r.relays.framesMu.Lock()
+	defer r.relays.framesMu.Unlock()
+	_, live = r.relays.frames[token]
+	_, kept = r.relays.forgotten[token]
+	return live, kept
 }
 
 // A send counts sent and no receipt; the session's first received counts received once, a second
@@ -516,8 +543,9 @@ func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 }
 
 // A pass that a pause ends leaves the run, and the relay: the session's registration with the
-// same epoch wakes the paused run into a new pass, which sends the message whose receipt the run
-// took again, and its received counts nothing more.
+// same epoch wakes the paused run into its probe at once, which sends the frame it paused on again
+// under that frame's token, and the session's received to the probe takes the run into a new pass,
+// which sends the message whose receipt the run took again, and its received counts nothing more.
 func TestANewPassOfTheSameRunCountsNoSecondReceipt(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -528,25 +556,35 @@ func TestANewPassOfTheSameRunCountsNoSecondReceipt(t *testing.T) {
 	standIn.silent.Store(false)
 
 	rig.register(t, sessionID)
+	probe := standIn.receive(t, 1)
+	requireFrames(t, probe, unanswered.item)
+	if probe[0].msg.Reply != unanswered.msg.Reply {
+		t.Fatalf("the registration's probe went out under reply %s, want the paused frame's %s", probe[0].msg.Reply, unanswered.msg.Reply)
+	}
+	standIn.reply(probe[0], bus.RelayReplyReceived)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2})
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first.item, unanswered.item)
 	if rig.runOf(t, frames[0]) != firstRun {
-		t.Fatal("the copy after the pause went out on another run, want the paused run's new pass")
+		t.Fatal("the copy after the probe went out on another run, want the paused run's new pass")
 	}
 	marker, _ := storeAs(t, rig.relayRig, sessionID, "done-")
 	requireFrames(t, standIn.receive(t, 1), marker)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 2})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 6, outcomeSeries(outcomeRedelivered): 3})
 	requireCounts(t, rig.met, outcomeCounts{
-		outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 0, openReceiptsTotalMetric: 0, openReceiptsMetric: 1,
+		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 0, openReceiptsTotalMetric: 0, openReceiptsMetric: 2,
 	})
+	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
 }
 
-// A pause recreates the consumer of a relay that sent two messages above its boundary, the first
-// unanswered and the second received: the recreation raises the boundary above both, and both
-// come again numbered delivery 1. Both copies are redeliveries; the second message's receipt
-// counted as received before the recreation, and its second received counts nothing; the first's
-// first receipt, after the recreation, counts as a receipt after a hand-over.
+// A paused run's rewind recreates the consumer of a relay that sent two messages above its
+// boundary, the first unanswered and the second received: the pause keeps the first as its probe,
+// and the session's registration of a new topic, with no reply to it, finds the probe's filter
+// changed (followDuringPause). The recreation raises the boundary above both, and both come again
+// numbered delivery 1. Both copies are redeliveries; the second message's receipt counted as
+// received before the recreation, and its second received counts nothing; the first's first
+// receipt, after the recreation, counts as a receipt after a hand-over.
 func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -568,7 +606,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	expireReceiptWait(t, rig.fake)
 	deadline := rig.fake.Now().Add(relayPauseFirst)
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
-	rig.fake.Set(deadline)
+	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	copies := standIn.receive(t, 2)
 	requireFrames(t, copies, unanswered, answered)
 	for _, copied := range copies {
@@ -586,6 +624,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	if view, _ := rig.relayOf(sessionID); view.boundary < answeredSeq {
 		t.Fatalf("after the recreation the relay's boundary is %d, want it at or above %d", view.boundary, answeredSeq)
 	}
+	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 }
 
 // sessionClockRig is an outcomeRig whose session registry judges records on a clock the row
@@ -634,8 +673,9 @@ func TestANewRelayCountsAnEarlierRelaysReceiptApart(t *testing.T) {
 
 // A later start of one of the relay's runs that recreated the consumer raises the boundary to the
 // stream's last sequence that start read: a message stored while the run paused, above the first
-// start's boundary, and the unanswered frame the pause was on, are first received after the
-// recreation, and count as receipts after a hand-over.
+// start's boundary, and the unanswered frame the pause kept as its probe, are first received after
+// the recreation of the paused run's rewind, which the session's registration of a new topic makes
+// (followDuringPause), and count as receipts after a hand-over.
 func TestARecreationRaisesTheBoundary(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -643,13 +683,13 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	first := rig.awaitStarted(t, sessionID)
-	unanswered, deadline := rig.pauseOn(t, standIn, sessionID)
+	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
 	late, lateSeq := storeAs(t, rig.relayRig, sessionID, "silent-")
 	if lateSeq <= first.boundary || unanswered.seq <= first.boundary {
 		t.Fatalf("the messages are at %d and %d, want both above the first start's boundary %d", unanswered.seq, lateSeq, first.boundary)
 	}
 
-	rig.fake.Set(deadline)
+	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, unanswered.item, late)
 	if view, _ := rig.relayOf(sessionID); view.boundary < lateSeq {
@@ -660,6 +700,7 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 	}
 	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0})
+	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 }
 
 // A later start of one of the relay's runs that kept the consumer leaves the boundary: a message
@@ -739,7 +780,8 @@ type relayEndRow struct {
 
 // returnRun has the session's run return on its own, as restartFailed's relayEnded makes it for a
 // session with no consumer: it pauses on an unanswered frame, the session's consumer is deleted
-// while it waits out its backoff, and the restart after finds none.
+// while it waits out its backoff, the probe after it finds the consumer gone and takes the full
+// restart (probeNATS, cause definite_mismatch), and that restart finds none.
 func returnRun(t *testing.T, c relayEndCase) {
 	t.Helper()
 	run := c.rig.runOf(t, c.open)
@@ -883,8 +925,8 @@ func relayEndRows() []relayEndRow {
 		{name: "restartFailed's relayEnded: the session has no consumer", ends: false, end: returnRun},
 		{name: "a pause and the new pass after it", ends: false,
 			end: func(t *testing.T, c relayEndCase) {
-				unanswered, deadline := c.rig.pauseOn(t, c.standIn, c.sessionID)
-				c.rig.fake.Set(deadline)
+				unanswered, _ := c.rig.pauseOn(t, c.standIn, c.sessionID)
+				c.rig.followDuringPause(t, c.sessionID, pauseFollowedTopic)
 				requireFrames(t, c.standIn.receive(t, 2), c.open.item, unanswered.item)
 			}},
 	}
@@ -1090,38 +1132,48 @@ func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 	}
 }
 
-// A receipt for a frame whose token a restart's forget dropped counts once through the relay's
-// record, and answers the server nothing: its done counts the completion, and the consumer still
-// holds the message for an ack.
+// A receipt for a frame whose token a forget dropped counts once through the relay's record, and
+// answers the server nothing. A pause keeps the oldest unanswered frame as its probe and forgets
+// the run's other frames, keeping their tokens (rememberProbe, forgottenLocked), and writes its
+// forget record with cause pause naming the frames it forgot: a received and a done on the later
+// frame's token count its receipt and its completion once, and the consumer still holds both
+// messages for an ack.
 func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	t.Parallel()
-	rig := startOutcomeRig(t)
+	rig := newOutcomeRig(t)
+	_, lines := withRelayLog(t, rig)
+	rig.relays.setOwned(true)
 	const sessionID = "ses_outcome_forgotten"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	probed, probedSeq := storeAs(t, rig.relayRig, sessionID, "silent-")
+	probe := standIn.receive(t, 1)
+	requireFrames(t, probe, probed)
 	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
-	rig.relays.framesMu.Lock()
-	token := unanswered.msg.Reply[strings.LastIndexByte(unanswered.msg.Reply, '.')+1:]
-	_, live := rig.relays.frames[token]
-	_, kept := rig.relays.forgotten[token]
-	rig.relays.framesMu.Unlock()
-	if live || !kept {
-		t.Fatalf("after the pause the frame's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
+	if live, kept := rig.tokenHeld(probe[0]); !live || kept {
+		t.Fatalf("after the pause the probe's token is live %t and kept forgotten %t, want it live", live, kept)
+	}
+	if live, kept := rig.tokenHeld(unanswered); live || !kept {
+		t.Fatalf("after the pause the later frame's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
+	}
+	forgets := awaitRelayRecords(t, lines, relayEventForget, map[string]any{"session_id": sessionID}, 1)
+	if len(forgets) != 1 || forgets[0]["cause"] != string(relayForgetPause) || !slices.Equal(recordSeqs(t, forgets[0]), []uint64{unanswered.seq}) {
+		t.Fatalf("the pause wrote the forget records %v, want one of cause pause naming %d alone", forgets, unanswered.seq)
 	}
 
 	standIn.reply(unanswered, bus.RelayReplyReceived)
 	standIn.reply(unanswered, bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0})
-	awaitAckState(t, rig.consumers, sessionID, 1, unanswered.seq-1)
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 0, awaitingReceiptMetric: 1})
+	awaitAckState(t, rig.consumers, sessionID, 2, probedSeq-1)
 }
 
-// The record keeps the reply tokens of a message's newest four copies a restart's forget dropped,
-// and none older (relayForgottenTokensKept): after five forgets of one message, a done on its
-// oldest copy's token, which would be its receipt and its completion, counts nothing, and a
-// received on its newest forgotten copy's token counts the receipt once. The done after it counts
-// the completion and answers the server nothing.
+// The record keeps the reply tokens of a message's newest four copies a forget dropped, and none
+// older (relayForgottenTokensKept): after five forgets of one message, a done on its oldest copy's
+// token, which would be its receipt and its completion, counts nothing, and a received on its
+// newest forgotten copy's token counts the receipt once. The done after it counts the completion
+// and answers the server nothing.
 func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -1129,38 +1181,47 @@ func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
-	// Each pause forgets the copy it paused on, and the restart at the ack floor after its backoff,
-	// which doubles while the session answers nothing, sends the message again.
-	unanswered, deadline := rig.pauseOn(t, standIn, sessionID)
+	// Each pause keeps the copy it paused on as its probe. The session, answering nothing, follows
+	// one more topic at each pause, so the probe takes the full restart (followDuringPause): the
+	// settle before it forgets the probe's copy (settleProbeBeforeRewind), and the restart at the
+	// ack floor sends the message again under a new token. The backoff doubles while the session
+	// answers nothing.
+	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
 	copies := []relayedFrame{unanswered}
+	var topics []string
 	backoff := relayPauseFirst
-	for len(copies) < 5 {
-		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-		rig.fake.Set(deadline)
+	for len(copies) <= 5 {
+		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.REWOUND%d.comment", len(copies)))
+		rig.followDuringPause(t, sessionID, topics...)
 		again := standIn.receive(t, 1)
 		requireFrames(t, again, unanswered.item)
 		copies = append(copies, again[0])
+		if len(copies) > 5 {
+			break
+		}
 		expireReceiptWait(t, rig.fake)
 		backoff = min(2*backoff, relayPauseMax)
-		deadline = rig.fake.Now().Add(backoff)
-		rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+		rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", rig.fake.Now().Add(backoff))
 	}
-	kept := make([]bool, len(copies))
-	rig.relays.framesMu.Lock()
-	for i, copied := range copies {
-		_, kept[i] = rig.relays.forgotten[copied.msg.Reply[strings.LastIndexByte(copied.msg.Reply, '.')+1:]]
+	forgotten, current := copies[:5], copies[5]
+	kept := make([]bool, len(forgotten))
+	for i, copied := range forgotten {
+		_, kept[i] = rig.tokenHeld(copied)
 	}
-	rig.relays.framesMu.Unlock()
 	if want := []bool{false, true, true, true, true}; !slices.Equal(kept, want) {
-		t.Fatalf("after five forgets the tokens of the message's copies, oldest first, are kept %v, want %v", kept, want)
+		t.Fatalf("after five forgets the tokens of the message's forgotten copies, oldest first, are kept %v, want %v", kept, want)
 	}
+	if live, _ := rig.tokenHeld(current); !live {
+		t.Fatal("the copy the last restart sent is not live")
+	}
+	requireRewinds(t, rig.relayRig, sessionID, slices.Repeat([]string{relayRewindWakeFilterChanged.String()}, 5)...)
 
 	// A done that counted would count the receipt and the completion in one step under framesMu,
 	// so no receipt would read open after it. The replies leave one connection, which the relay
-	// reads in order, so the open receipt is the newest copy's received, read after the oldest
-	// copy's done. The restarts recreated the consumer, which raised the boundary above the
+	// reads in order, so the open receipt is the newest forgotten copy's received, read after the
+	// oldest copy's done. The restarts recreated the consumer, which raised the boundary above the
 	// message: its receipt counts as a receipt after a hand-over.
-	oldest, newest := copies[0], copies[len(copies)-1]
+	oldest, newest := forgotten[0], forgotten[len(forgotten)-1]
 	standIn.reply(oldest, bus.RelayReplyDone)
 	standIn.reply(newest, bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, openReceiptsMetric: 1})
@@ -1169,6 +1230,159 @@ func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0})
 	requireCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, outcomeSeries(outcomeReceived): 0})
 	awaitAckState(t, rig.consumers, sessionID, 1, unanswered.seq-1)
+}
+
+// A paused run's probe keeps the reply token of the frame it paused on live across the pause and
+// each resend: every resend, the backoff's and the one a plain reconnect earns at once, a
+// registration of the same epoch with the same topics, sends the stored message again under that
+// token (probeNATS), counts one copy sent and one redelivered, and counts no receipt. The consumer
+// stays the one the run pulled, and no resend leaves the probe. The plain reconnect starts no new
+// run and no new pass: the run that paused still holds the relay, and the relay log holds the
+// relay's one relay_start and no run_replaced. The session's received on the probe's token, the
+// one the frame was first sent under, counts the receipt once and takes the run to the full
+// restart.
+func TestAPauseProbeKeepsItsTokenLiveAndCountsEachResend(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	_, lines := withRelayLog(t, rig)
+	rig.relays.setOwned(true)
+	const sessionID = "ses_outcome_probe"
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	consumer := rig.sessionConsumer(t, sessionID)
+	paused, backoff := rig.pauseOn(t, standIn, sessionID)
+	pausedRun := rig.runOf(t, paused)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	if live, kept := rig.tokenHeld(paused); !live || kept {
+		t.Fatalf("after the pause the probe's token is live %t and kept forgotten %t, want it live", live, kept)
+	}
+
+	pause := relayPauseFirst
+	for resend := 1; resend <= 3; resend++ {
+		if resend < 3 {
+			rig.fake.Set(backoff)
+		} else {
+			rig.register(t, sessionID)
+		}
+		again := standIn.receive(t, 1)
+		requireFrames(t, again, paused.item)
+		if again[0].msg.Reply != paused.msg.Reply {
+			t.Fatalf("resend %d went out under reply %s, want the paused frame's %s", resend, again[0].msg.Reply, paused.msg.Reply)
+		}
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): float64(1 + resend), outcomeSeries(outcomeRedelivered): float64(resend)})
+		requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, outcomeSeries(outcomeReceived): 0, handoverReceiptsMetric: 0})
+		if live, kept := rig.tokenHeld(paused); !live || kept {
+			t.Fatalf("after resend %d the probe's token is live %t and kept forgotten %t, want it live", resend, live, kept)
+		}
+		expireReceiptWait(t, rig.fake)
+		pause = min(2*pause, relayPauseMax)
+		backoff = rig.fake.Now().Add(pause)
+		rig.fake.AwaitArmedAt(t, "the relay's pause backoff after a resend", backoff)
+	}
+	requireSameConsumer(t, "the pause's resends", consumer, rig.sessionConsumer(t, sessionID))
+	requireRewinds(t, rig.relayRig, sessionID)
+	if owner := rig.ownerOf(t, sessionID); owner != pausedRun {
+		t.Fatalf("after the plain reconnect run %s holds the relay, want the run that paused, %s", owner.id, pausedRun.id)
+	}
+	starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": sessionID})
+	replaced := relayRecordsIn(lines.String(), relayEventRunReplaced, map[string]any{"session_id": sessionID})
+	if len(starts) != 1 || len(replaced) != 0 {
+		t.Fatalf("after the plain reconnect the relay log holds relay starts %v and run replacements %v, want the relay's one start and none", starts, replaced)
+	}
+
+	standIn.reply(paused, bus.RelayReplyReceived)
+	requireFrames(t, standIn.receive(t, 1), paused.item)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, awaitingReceiptMetric: 0, outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 4})
+	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
+}
+
+// A probe exit ends its relay for the reason its own lookup gave, though the session's entry
+// changes before the finisher runs. Each row moves the session to another machine, unheard by the
+// loop, just before the exit's lookup, so that lookup alone finds the session not this listener's:
+// the settle before a rewind's (settleProbeBeforeRewind's wanted), once the session naked its
+// probe and the settle waits out the nak's delay on the relay's clock; and the probe's own first
+// lookup (probeNATS's wanted), once the pause backoff ended and the relay's check at the end of
+// the pause found the session this listener's (beforeProbe). Where the relay has that reason and
+// has not returned it (afterProbeLost), the session's entry names this machine again, so a lookup
+// made then would find the session this listener's. The relay answers the finisher the deciding
+// reason: the relay ends, its open receipt counted once, and its relay_end record names not_ours.
+func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		probeLookup bool
+	}{
+		{name: "the settle before a rewind", probeLookup: false},
+		{name: "the probe's own lookup", probeLookup: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutcomeRig(t)
+			log, lines := withRelayLog(t, rig)
+			rig.relays.nakDelay = time.Second
+			lost := make(chan relayCancelReason, 1)
+			release := make(chan struct{})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseOnce)
+			rig.relays.afterProbeLost = func(_ string, why relayCancelReason) {
+				lost <- why
+				<-release
+			}
+			probing := make(chan struct{}, 1)
+			probeGoes := make(chan struct{})
+			probeGoesOnce := sync.OnceFunc(func() { close(probeGoes) })
+			t.Cleanup(probeGoesOnce)
+			if row.probeLookup {
+				rig.relays.beforeProbe = func(string) {
+					probing <- struct{}{}
+					<-probeGoes
+				}
+			}
+			rig.relays.setOwned(true)
+			const sessionID = "ses_outcome_probe_exit"
+			standIn, open := rig.openReceipt(t, sessionID)
+			before, _ := rig.relayOf(sessionID)
+			run := rig.runOf(t, open)
+			entry, _ := rig.harness.sessions.Lookup(sessionID)
+			unanswered, backoff := rig.pauseOn(t, standIn, sessionID)
+
+			naks := 0.0
+			if row.probeLookup {
+				rig.fake.Set(backoff)
+				testwait.Receive(t, "the probe to begin", probing)
+				unheard(rig, func() { moveElsewhere(t, rig, sessionID) })
+				probeGoesOnce()
+			} else {
+				standIn.reply(unanswered, bus.RelayReplyNak)
+				naks = 1
+				nakUntil := rig.fake.Now().Add(rig.relays.nakDelay)
+				rig.fake.AwaitArmedAt(t, "the settle's wait for the probe's nak delay", nakUntil)
+				unheard(rig, func() { moveElsewhere(t, rig, sessionID) })
+				rig.fake.Set(nakUntil)
+			}
+			if why := testwait.Receive(t, "the exit's lookup to find the session moved", lost); why != relayCancelNotOurs {
+				t.Fatalf("the exit's lookup answered %s, want %s", why, relayCancelNotOurs)
+			}
+			unheard(rig, func() {
+				if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+					t.Fatalf("move %s back to this machine: %v", sessionID, err)
+				}
+			})
+			if ours, why, _ := rig.relays.wanted(sessionID); !ours {
+				t.Fatalf("a lookup of %s after its move back answers %s, want it this listener's", sessionID, why)
+			}
+			releaseOnce()
+			awaitEnded(t, run)
+			requireRelayEnd(t, rig, sessionID, before.id, true)
+			end := awaitRelayRecords(t, lines, relayEventEnd, map[string]any{"relay_id": before.id}, 1)[0]
+			requireRecordIdentity(t, log, end)
+			if end["cause"] != relayEndCause(relayCancelNotOurs) || recordNumber(t, end, "open_receipts") != 1 {
+				t.Fatalf("the relay end %v, want cause %s and the one open receipt", end, relayEndCause(relayCancelNotOurs))
+			}
+			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): naks, outcomeSeries(outcomeReceived): 1})
+		})
+	}
 }
 
 // The edge answers nak again at each delay for a frame it withholds for want of a fresh
@@ -1268,7 +1482,9 @@ func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *rela
 
 // A restart at the floor drops the done ranges at or below the floor it read and keeps those above
 // it: a message completed out of order, above one the session left unanswered, stays done, and its
-// copy after the restart counts no second receipt or completion.
+// copy after the restart counts no second receipt or completion. The restart is a paused run's
+// rewind, which the session's registration of a new topic makes with no reply to the probe
+// (followDuringPause), so the unanswered message's first receipt comes after it.
 func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -1297,7 +1513,7 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	deadline := rig.fake.Now().Add(relayPauseFirst)
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	standIn.silent.Store(false)
-	rig.fake.Set(deadline)
+	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	// The unanswered message's copy is answered by its prefix: nothing; the out-of-order one's done.
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, unanswered, outOfOrder)
@@ -1312,6 +1528,7 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1})
+	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 }
 
 // A message the relay framed and did not see completed, at or below the floor a later start read,
@@ -1503,7 +1720,7 @@ func newFloorRig(created time.Time) *floorRig {
 // start hands the record a start, from an ack floor of 0, which prunes nothing, that left standing
 // the consumer created at created.
 func (r *floorRig) start(created time.Time) {
-	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, ConsumerCreated: created})
+	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
 }
 
 // frame records and counts a copy of the message at seq of streamID, as publishFrame does.
@@ -1567,7 +1784,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	created := presenceStart.Add(-time.Hour)
 	rig := newFloorRig(created)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, ConsumerCreated: created,
+		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
 	})
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
@@ -1579,7 +1796,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	}
 	const nextStream = "stream-recreated"
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: nextStream, Created: true, LastSeq: 2, ConsumerCreated: created.Add(time.Hour),
+		StreamID: nextStream, Created: true, LastSeq: 2, CreatedAt: created.Add(time.Hour),
 	})
 	rig.complete(nextStream, 3)
 	requireCounts(t, rig.met, outcomeCounts{
@@ -1600,7 +1817,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	// A higher kept start raises prior-delivered but not H; an earlier sequence already
 	// completed on the old stream is a distinct new message here.
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, ConsumerCreated: created.Add(time.Hour),
+		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, CreatedAt: created.Add(time.Hour),
 	})
 	rig.complete(nextStream, 4, 80)
 	requireCounts(t, rig.met, outcomeCounts{
@@ -1608,11 +1825,11 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeDone): 4,
 	})
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: nextStream, Created: true, LastSeq: 10, ConsumerCreated: created.Add(2 * time.Hour),
+		StreamID: nextStream, Created: true, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
 	})
 	rig.complete(nextStream, 5)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: nextStream, Created: true, LastSeq: 6, ConsumerCreated: created.Add(3 * time.Hour),
+		StreamID: nextStream, Created: true, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
 	})
 	rig.complete(nextStream, 7, 11)
 	requireCounts(t, rig.met, outcomeCounts{
@@ -1802,8 +2019,9 @@ func TestARelaysEndDropsItsIdentityRecord(t *testing.T) {
 	}
 }
 
-// The awaiting gauge counts distinct stored messages framed with no receipt: a copy a pause sends
-// again counts once, a receipt takes its message off, and so does a completion.
+// The awaiting gauge counts distinct stored messages framed with no receipt: a copy a pause's
+// probe sends again counts once, a receipt takes its message off, a copy the restart after it sends
+// again counts once, and so does a completion.
 func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -1820,12 +2038,17 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	deadline := rig.fake.Now().Add(relayPauseFirst)
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	rig.fake.Set(deadline)
+	probe := standIn.receive(t, 1)
+	requireFrames(t, probe, first)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 3, outcomeSeries(outcomeRedelivered): 1})
+	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2})
+	// The received on the probe takes the run to the full restart, which sends both again.
+	standIn.reply(probe[0], bus.RelayReplyReceived)
+	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, openReceiptsMetric: 1})
 	copies := standIn.receive(t, 2)
 	requireFrames(t, copies, first, second)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 4, outcomeSeries(outcomeRedelivered): 2})
-	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2})
-	standIn.reply(copies[0], bus.RelayReplyReceived)
-	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, openReceiptsMetric: 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 3})
+	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1})
 	standIn.reply(copies[1], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, openReceiptsMetric: 1})
 }
@@ -2024,7 +2247,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			standIn.reply(frame, bus.RelayReplyNak)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): 1})
 		}},
-		"outcome/" + outcomeRedelivered: {"a copy a pause's restart sent again (publishFrame)", func(t *testing.T) {
+		"outcome/" + outcomeRedelivered: {"a copy a pause's probe sent again (probeNATS)", func(t *testing.T) {
 			rig, standIn, _ := sentFrame(t)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, "ses_outcome_source")
 			expireReceiptWait(t, rig.fake)

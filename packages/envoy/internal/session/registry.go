@@ -65,6 +65,13 @@ type SessionEntry struct {
 	Capabilities   []string `json:"capabilities"`
 	UpdatedAt      int64    `json:"updated_at"`
 	SelfSubscribed bool     `json:"self_subscribed,omitempty"`
+	// AdmissionToken changes only when registerPass admits a registration, unlike UpdatedAt,
+	// which a role claim or a refused edge heartbeat can renew.
+	AdmissionToken string `json:"admission_token,omitempty"`
+	// WrittenAt distinguishes this build's timestamp changes from an older build's writes.
+	// writeEntryAt stamps a changed UpdatedAt and otherwise keeps the prior stamp, so a gap-only
+	// rewrite preserves the missing or mismatched stamp an older build left.
+	WrittenAt int64 `json:"written_at,omitempty"`
 	// Host is the machine the client-reported `machineID()` (envoy-client's
 	// os.hostname()/ENVOY_MACHINE_ID) names as where the session process actually runs, as
 	// opposed to MachineID, which is the registering listener's own ENVOY_MACHINE_ID, whether
@@ -1235,7 +1242,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if entry.ToldResumeGap == nil && found {
 			entry.ToldResumeGap = cur.ToldResumeGap
 		}
-		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, !found)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, cur.WrittenAt, revision, !found)
 		if err != nil {
 			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
@@ -1340,7 +1347,9 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // recreated is dropped rather than fencing out the new bucket's rows. written is the revision it
 // landed at. lost reports a write another writer landed first, as bus.IsCASConflict reads it (it
 // reads a replicated bucket's answer too): the entry is left as that writer wrote it, and the
-// error is nil.
+// error is nil. It also owns the written_at stamp: a write that moves UpdatedAt from the
+// revision it read stamps it, and one that keeps UpdatedAt keeps the stamp it read, so no caller
+// can forget the stamp and no gap-only rewrite can hide an older build's write.
 //
 // starts is true only for a registration whose winning prior read found no registration. Other
 // callers pass false. Accounting runs beside the successful native Update, not its caller's
@@ -1356,7 +1365,11 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // its change. Several processes of one session claiming and heartbeating at once, through any pod
 // of the machine, and a relay marking the session's entry beside them, each land in turn well
 // inside that bound.
-func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, revision uint64, starts bool) (written uint64, lost bool, err error) {
+func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt, priorWrittenAt int64, revision uint64, starts bool) (written uint64, lost bool, err error) {
+	entry.WrittenAt = priorWrittenAt
+	if entry.UpdatedAt != priorUpdatedAt {
+		entry.WrittenAt = entry.UpdatedAt
+	}
 	buf, err := encodeSessionEntry(entry)
 	if err != nil {
 		return 0, false, err
@@ -1405,10 +1418,11 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 		if !found {
 			return missing
 		}
+		priorUpdatedAt, priorWrittenAt := entry.UpdatedAt, entry.WrittenAt
 		if !change(&entry) {
 			return nil
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, false)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, false)
 		if err != nil {
 			return fmt.Errorf("write session %s to %s: %w", sessionID, what, err)
 		}
@@ -1509,7 +1523,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = r.now().UnixMilli()
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, false)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, false)
 		if err != nil {
 			return SessionEntry{}, false, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}

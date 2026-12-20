@@ -32,8 +32,10 @@ func ListenLoopback() (net.Listener, error) {
 // LoopbackPorts answers an address LoopbackIP picks and n ports on it the kernel chose, for a
 // process other than this one to bind, such as the host side of a port Docker publishes. Docker,
 // asked for port 0 on an address, picks the port from its own record of what it has published
-// there, not every port another process holds. A collision reports
-// "failed to listen on TCP socket: address already in use". The kernel, asked for port 0,
+// there, not every port another process holds. A collision with a process outside that record
+// reports "failed to listen on TCP socket: address already in use"; one with a port the record holds
+// on that address or on 0.0.0.0, such as a port Docker chose for another container, reports
+// "Bind for 0.0.0.0:<port> failed: port is already allocated". The kernel, asked for port 0,
 // never hands out a port that is held.
 // The probes are closed before LoopbackPorts returns, so another program can take one of the
 // ports before the caller's process binds it: a caller retries a bind refused for that
@@ -59,9 +61,14 @@ func LoopbackPorts(n int) (string, []int, error) {
 	return host, ports, nil
 }
 
-// AddressInUse reports whether err is a bind refused because something already listens on the
-// address, as Docker words it ("failed to listen on TCP socket: address already in use") and as
-// the kernel does (EADDRINUSE).
+// AddressInUse reports whether err is a bind refused because something already holds the address:
+// as Docker words it for a process outside its record ("failed to listen on TCP socket: address
+// already in use") and for a port its record holds ("port is already allocated"), and as the kernel
+// does (EADDRINUSE).
 func AddressInUse(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "address already in use")
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, "address already in use") || strings.Contains(text, "port is already allocated")
 }

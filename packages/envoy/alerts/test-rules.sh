@@ -11,18 +11,22 @@
 # 3. promtool check rules on the committed render, and promtool test rules on
 #    delivery.rules.test.yaml, from this directory.
 #
-# It runs the promtool on PATH where that promtool answers exactly the version PROMTOOL_VERSION
-# names, as CI's .github/actions/install-promtool leaves it. Otherwise it fetches the release
-# archive into a directory of its own under TMPDIR, checks the archive's SHA-256 against
-# PROMTOOL_SHA256 before it takes anything out of it, runs the promtool inside, and removes that
-# directory when it ends. That archive is built for linux-amd64, so on any other machine the script
-# needs the pinned promtool on PATH. It needs go, and curl, sha256sum and tar where it fetches.
+# Under Bazel, PROMTOOL_RUNFILE names the runfile of the promtool row's release, which
+# //packages/envoy/alerts:test_rules takes as data (MODULE.bazel's promtool_linux_amd64), and the
+# script runs that promtool, refusing it if it answers another version than PROMTOOL_VERSION, and
+# fetches nothing. Otherwise it runs the promtool on PATH where that promtool answers exactly
+# PROMTOOL_VERSION, or else fetches the release archive into a directory of its own under TMPDIR,
+# checks the archive's SHA-256 against PROMTOOL_SHA256 before it takes anything out of it, runs the
+# promtool inside, and removes that directory when it ends. That archive is built for linux-amd64,
+# so on any other machine the script needs the pinned promtool on PATH. It needs go, and curl,
+# sha256sum and tar where it fetches.
 set -euo pipefail
 
 # The promtool release the rule tests run under, and the SHA-256 of its linux-amd64 archive. The
-# promtool row of .github/ci-tools.yaml, which CI installs, carries the same version and digest,
-# and .github/scripts/check-ci-tools.sh refuses the two apart, so a raise moves these two lines
-# and that row (its version, digest and URLs) in one commit, with the check module's parser.
+# promtool row of .github/ci-tools.yaml, from which Bazel fetches the promtool CI runs, carries the
+# same version and digest, and .github/scripts/check-ci-tools.sh refuses the two apart, so a raise
+# moves these two lines and that row (its version, digest and URLs) in one commit, with the check
+# module's parser.
 PROMTOOL_VERSION=3.16.0
 PROMTOOL_SHA256=68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
 
@@ -39,10 +43,18 @@ envoy=$(dirname -- "$alerts")
 
 command -v go >/dev/null || die "needs go on PATH"
 
-# The promtool that runs: the one on PATH where its first line names PROMTOOL_VERSION, else the
-# pinned archive's, fetched and checked here.
+# The promtool that runs: Bazel's, where PROMTOOL_RUNFILE names it; else the one on PATH where its
+# first line names PROMTOOL_VERSION; else the pinned archive's, fetched and checked here.
 promtool=""
-if command -v promtool >/dev/null; then
+if [ -n "${PROMTOOL_RUNFILE:-}" ]; then
+  promtool=${TEST_SRCDIR:?"PROMTOOL_RUNFILE names a runfile, and TEST_SRCDIR, the runfiles' root, is unset"}/$PROMTOOL_RUNFILE
+  [ -x "$promtool" ] || die "PROMTOOL_RUNFILE names $promtool, which is no executable file"
+  answered=$("$promtool" --version 2>/dev/null || true)
+  first=${answered%%$'\n'*}
+  [[ $answered == "promtool, version $PROMTOOL_VERSION "* ]] ||
+    die "$promtool answers '$first', not promtool $PROMTOOL_VERSION: the promtool row of .github/ci-tools.yaml and PROMTOOL_VERSION move together"
+  echo "test-rules.sh: running $promtool, the promtool row's release, which answers version $PROMTOOL_VERSION"
+elif command -v promtool >/dev/null; then
   answered=$(promtool --version 2>/dev/null || true)
   if [[ $answered == "promtool, version $PROMTOOL_VERSION "* ]]; then
     promtool=$(command -v promtool)

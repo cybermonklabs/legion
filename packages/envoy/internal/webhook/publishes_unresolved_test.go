@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -55,7 +56,7 @@ func unresolvedWebhookRoutes(t *testing.T) []unresolvedWebhook {
 	return []unresolvedWebhook{
 		{name: "github", subject: githubSubject, msgID: bus.ForwardMsgID("github.logical-lost-ack", githubSubject),
 			handler: func(client *bus.Client, counts *bus.Publishes) http.Handler {
-				return GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithPublishes(counts))
+				return GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithPublishes(counts))
 			},
 			request: func() *http.Request {
 				r := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(githubBody))
@@ -66,7 +67,7 @@ func unresolvedWebhookRoutes(t *testing.T) []unresolvedWebhook {
 			}},
 		{name: "slack", subject: slackSubject, msgID: bus.ForwardMsgID("slack.ev-9", slackSubject),
 			handler: func(client *bus.Client, counts *bus.Publishes) http.Handler {
-				return SlackHandler("s", client, NewBodyBudget(DefaultBodyBudget, nil), WithPublishes(counts), WithSlackAnswerBudget(time.Hour))
+				return SlackHandler("s", client, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithPublishes(counts), WithSlackAnswerBudget(time.Hour))
 			},
 			request: func() *http.Request {
 				body := []byte(slackMention)

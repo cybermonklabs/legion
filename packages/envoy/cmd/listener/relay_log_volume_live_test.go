@@ -204,13 +204,19 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	for _, s := range sessions {
 		publishSeq(t, publisher, s.id, s.second)
 		s.nextOf(t, s.second)
-		s.answerSecond.Store(true)
 	}
 	const paused = "session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out"
+	const rewound = "session relay ends its pause probe and restarts at the ack floor"
+	// The reconnect is a registration of the same epoch that adds a topic: it wakes each paused
+	// run, whose probe finds the stored filter changed and takes the run into a new pass, which
+	// recreates the consumer and sends both messages again. The session answers no probe of the
+	// second message (splitSession.rule).
 	for _, s := range sessions {
 		awaitVolumeLines(t, a, paused, map[string]any{"session_id": s.id}, 1)
-		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2"))
+		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
+		s.nextOf(t, s.first)
 		s.nextOf(t, s.second)
+		awaitVolumeLines(t, a, rewound, map[string]any{"session_id": s.id, "cause": relayRewindWakeFilterChanged.String()}, 1)
 	}
 	for _, s := range sessions {
 		awaitSessionConsumerStored(t, publisher.Conn, s.id)

@@ -7,8 +7,9 @@
 # written.
 #
 # IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so it is a Bazel test,
-# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`, whose data is
-# the whole tree, so a test leg of ci.yaml runs it on every change.
+# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`. Its data is
+# every file under .github/ and the pins outside it that a row answers to
+# (families/tree_checks.bzl), so a test leg of ci.yaml runs it on every change to one of them.
 # It has no mode that reads the package.
 # .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job of
 # .github/workflows/image-publish.yaml, and it is the only judge of a copy's state.
@@ -45,10 +46,11 @@
 #      that is found depends on the side the member is written on. A stale `primary_member`
 #      breaks the install that reads the primary, which for the rows that name one is
 #      .github/actions/install-uv in each test-x86_64 leg of ci.yaml whose tests read
-#      LEGION_TEST_UV for uv and .github/actions/install-jj in every test leg of ci.yaml for the two
-#      jj rows, on every pull request; a stale member on the second side is read only where that
-#      source is, which is the `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of
-#      about five minutes
+#      LEGION_TEST_UV for uv, .github/actions/install-jj in every test leg of ci.yaml for the two
+#      jj rows, on every pull request, and bazel/ci_tools.bzl's ci_tools_archive for the two
+#      watchman rows, in every test that runs the watchman tool; a stale member on the second side
+#      is read only where that source is, which is the `tool-fallback` job
+#      (.github/workflows/tool-fallback.yaml), a job of about five minutes
 #      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
 #      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
@@ -74,6 +76,12 @@
 #      file's `ARG UV_SHA256`, the same pair the jj row answers to, and for the same reason:
 #      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
 #      install one tool and check one archive.
+#      The `watchman` row answers to that file the same way: its `version` is the part of
+#      `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL` after the `@`, and its `primary_digest` is that file's
+#      `ARG WATCHMAN_SHA256`, the digest of the release zip the image's tools stage takes the
+#      binary out of, and bazel/ci_tools.bzl holds the same zip to this row's `primary_digest`
+#      before it takes `primary_member` out. Both ARGs are read only where a watchman row exists,
+#      and a watchman row beside a Dockerfile that gives either of them no value is refused.
 #      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
 #      pin the plugin at.
 #      The `helm` row's `version` is the version of the last
@@ -86,10 +94,11 @@
 #      holds no such line is refused too.
 #      The `promtool` row's `version` is the value of the last `PROMTOOL_VERSION=` line of
 #      packages/envoy/alerts/test-rules.sh, and its `digest` is the value of that file's last
-#      `PROMTOOL_SHA256=` line. .github/actions/install-promtool installs this row's promtool, and
-#      the script runs an installed promtool only where it answers the script's version, else
-#      fetches the release archive and holds it to the script's digest, so a row and a script
-#      that disagree install one release in CI and check another everywhere else. That file is
+#      `PROMTOOL_SHA256=` line. Bazel fetches this row's promtool for the alert rules' test
+#      (MODULE.bazel's promtool_linux_amd64), which the script refuses at another version than its
+#      own, and off Bazel the script runs an installed promtool only where it answers that version,
+#      else fetches the release archive and holds it to the script's digest, so a row and a script
+#      that disagree fail the test in CI and check another release everywhere else. That file is
 #      read only where a promtool row exists, and then a file that is missing, is not readable as
 #      text, or holds no such line for either is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
@@ -284,9 +293,9 @@ PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
 # where it answers the version this file's HELM= line names, so the row that installs helm
 # carries that version.
 RENDER_NATS = Path("packages/envoy/loadtest/cluster/render-nats.sh")
-# The file promtool's version and digest are pinned in: the alert rules' checks run an installed
-# promtool only where it answers the version its PROMTOOL_VERSION= line names, and otherwise fetch
-# the archive and hold it to its PROMTOOL_SHA256= line, so the row that installs promtool carries
+# The file promtool's version and digest are pinned in: the alert rules' checks refuse a promtool
+# that answers another version than its PROMTOOL_VERSION= line names, and off Bazel fetch the
+# archive and hold it to its PROMTOOL_SHA256= line, so the row Bazel fetches promtool from carries
 # both.
 TEST_RULES = Path("packages/envoy/alerts/test-rules.sh")
 GITHUB = Path(".github")
@@ -328,7 +337,7 @@ SECOND_FIELDS = {
 # A field whose value may be empty: `primary` on a row whose bytes a third party fetches,
 # `mirror_member` on a row that pushes an archive whole, `second_member` on a row whose second
 # source serves the pinned bytes themselves, and the three `primary_*` fields on a row whose
-# primary serves exactly what the row pins, which is every row but uv and jj.
+# primary serves exactly what the row pins, which is every row but uv, jj and watchman.
 MAY_BE_EMPTY = {
     "primary",
     "mirror_member",
@@ -440,6 +449,8 @@ class Found(NamedTuple):
 
 ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
 ARG_JJ_SHA256 = re.compile(r"^ARG\s+JJ_SHA256=(\S+)\s*$")
+ARG_WATCHMAN_TOOL = re.compile(r"^ARG\s+WATCHMAN_TOOL=(\S+)\s*$")
+ARG_WATCHMAN_SHA256 = re.compile(r"^ARG\s+WATCHMAN_SHA256=(\S+)\s*$")
 ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
 ARG_UV_SHA256 = re.compile(r"^ARG\s+UV_SHA256=(\S+)\s*$")
 ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
@@ -985,6 +996,19 @@ if "bazel" in rows_by_name or BAZEL_PIN.exists():
     else:
         bazel_pin = bazel_text.strip()
 
+# The watchman ARGs are read only where a watchman row exists, as render-nats.sh is read only
+# where a helm row does: a tree that holds no watchman row holds nothing those ARGs decide.
+watchman_tool = watchman_sha256 = ""
+if "watchman" in rows_by_name and worker_text is not None:
+    watchman_tool = last_arg(ARG_WATCHMAN_TOOL, worker_text)
+    watchman_sha256 = last_arg(ARG_WATCHMAN_SHA256, worker_text)
+    for declared, name in ((watchman_tool, "ARG WATCHMAN_TOOL"), (watchman_sha256, "ARG WATCHMAN_SHA256")):
+        if not declared:
+            problems.append(
+                f"{WORKER_DOCKERFILE}:1: this file declares no {name}=<value>, and the watchman row "
+                f"of {CI_TOOLS} carries what it pins"
+            )
+
 for row in readable:
     name = str(row["name"]).strip()
     version = str(row["version"]).strip()
@@ -1019,6 +1043,27 @@ for row in readable:
                 f"ARG JJ_SHA256={jj_sha256}. Both are the digest of the release tarball the jj "
                 f"binary is taken out of, so one of the two admits bytes the other refuses: move "
                 f"this row's primary_digest to the ARG's value, or the ARG to the row's."
+            )
+    if name == "watchman" and watchman_tool:
+        wanted = watchman_tool.rpartition("@")[2]
+        if version != wanted:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'version')}: the watchman row's version is {version} "
+                f"and {WORKER_DOCKERFILE} pins ARG WATCHMAN_TOOL={watchman_tool}, whose version is "
+                f"{wanted}. Tests run this row's watchman and the worker image installs the ARG's, "
+                f"and they are one tool: move this row and the watchman-aarch64 row to the ARG's "
+                f"version, or the ARG to the row's."
+            )
+    if name == "watchman" and watchman_sha256:
+        primary_digest = str(row.get("primary_digest") or "").strip()
+        if primary_digest != watchman_sha256:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the watchman row's primary_digest "
+                f"is {one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
+                f"ARG WATCHMAN_SHA256={watchman_sha256}. Both are the digest of the release zip the "
+                f"watchman binary is taken out of, so one of the two admits bytes the other "
+                f"refuses: move this row's primary_digest to the ARG's value, or the ARG to the "
+                f"row's."
             )
     if name == "uv" and uv_version and version != uv_version:
         problems.append(
@@ -1058,11 +1103,10 @@ for row in readable:
     if name == "promtool" and promtool_version and version != promtool_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the promtool row's version is {version} and "
-            f"{TEST_RULES} pins PROMTOOL_VERSION={promtool_version}. The script runs an installed "
-            f"promtool only where it answers {promtool_version}, and "
-            f".github/actions/install-promtool installs this row's, so the script passes this "
-            f"row's promtool over and fetches its own: move this row to the script's version, or "
-            f"that line to the row's."
+            f"{TEST_RULES} pins PROMTOOL_VERSION={promtool_version}. The script refuses a promtool "
+            f"that does not answer {promtool_version}, and Bazel gives the alert rules' test this "
+            f"row's (MODULE.bazel's promtool_linux_amd64), so that test fails in CI: move this row "
+            f"to the script's version, or that line to the row's."
         )
     if name == "promtool" and promtool_sha256 and digest != promtool_sha256:
         problems.append(

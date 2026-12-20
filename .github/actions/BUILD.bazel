@@ -1,3 +1,5 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -25,7 +27,6 @@ filegroup(
         "//.github/actions/install-jj:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
-        "//.github/actions/install-promtool:all_files",
         "//.github/actions/install-pulumi:all_files",
         "//.github/actions/install-strace:all_files",
         "//.github/actions/install-tmux:all_files",
@@ -40,4 +41,14 @@ filegroup(
         "//.github/actions/spec-check:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+harness_test(
+    name = "gofmt",
+    src = "//.github/scripts:gofmt-check.sh",
+    args = [".github/actions"],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
 )

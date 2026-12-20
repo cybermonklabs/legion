@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -30,7 +31,7 @@ type seriesRig struct {
 func newSeriesRig() *seriesRig {
 	rig := &seriesRig{met: metrics.New(), publisher: &mockPublisher{}, recorder: &mockRecorder{}}
 	series := WithSeries(NewSeries(rig.met))
-	bodies := NewBodyBudget(DefaultBodyBudget, nil)
+	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	rig.github = GitHubHandler("secret", "@legion", "", rig.publisher, rig.recorder, bodies, series)
 	rig.slack = SlackHandler("secret", rig.publisher, bodies, series)
 	return rig

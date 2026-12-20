@@ -119,8 +119,9 @@ func TestARunTheBindingGainStartsCountsABindingMove(t *testing.T) {
 
 // With no holder seen, a first bind counts the earlier process's sessions by their consumers:
 // an older consumer and one recreated after the new process started but already delivered from.
-// The recreation follows an unanswered frame, its receipt pause and RestartAtFloor; the second
-// copy is answered promptly. No count of copies is asserted.
+// The recreation follows an unanswered frame, its receipt pause, the session's received alone to
+// the pause's probe, which leaves the frame awaiting its acknowledgement, and RestartAtFloor; the
+// copy after the recreation is answered done. No count of copies is asserted.
 func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -129,8 +130,11 @@ func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing
 	publisher := connectPublisher(t, uri)
 	one := listenertest.StartStandIn(t, testnats.Connect(t, uri), older, listenertest.Done)
 	two := listenertest.StartStandIn(t, testnats.Connect(t, uri), recreated, func(frame listenertest.Frame) []string {
-		if frame.Number == 1 {
+		switch frame.Number {
+		case 1:
 			return nil
+		case 2:
+			return []string{bus.RelayReplyReceived}
 		}
 		return listenertest.Done(frame)
 	})
@@ -150,8 +154,13 @@ func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing
 		t.Fatal(err)
 	}
 	publish(t, publisher, newEnvelope("agent", "notifications.agent."+recreated, "unanswered until the consumer is recreated"))
-	two.Next(t)
-	two.Next(t)
+	first := two.Next(t)
+	if probe := two.Next(t); probe.Msg.Reply != first.Msg.Reply {
+		t.Fatalf("the second copy came on reply subject %s, want the probe's resend on the first copy's %s", probe.Msg.Reply, first.Msg.Reply)
+	}
+	if again := two.Next(t); again.Msg.Reply == first.Msg.Reply {
+		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the recreated consumer's", again.Msg.Reply)
+	}
 	name, _ := bus.SessionConsumerName(recreated)
 	info, err := publisher.JS().ConsumerInfo(bus.Stream, name, natsgo.Context(testwait.Context(t)))
 	if err != nil || !info.Created.After(afterStart) || info.Delivered.Consumer == 0 {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -34,7 +35,7 @@ const SlackAnswerBudget = 2500 * time.Millisecond
 // \uXXXX escape, the two come to 480,000 bytes, under half the limit.
 const slackMaxBody = 1 << 20
 
-// SlackRoomWait is the default wait for room in the listener's body budget (BodyBudget).
+// SlackRoomWait is the default wait for room in the listener's body budget (bodybudget.BodyBudget).
 // After it, the handler answers 503, which Slack retries. It leaves 1.5 s of SlackAnswerBudget
 // for the publish.
 const SlackRoomWait = time.Second
@@ -50,7 +51,7 @@ const SlackRoomWait = time.Second
 // The handler counts in the series its options give it (WithSeries), as GitHubHandler does: each
 // event whose signature verifies once, by its kind (contracts.SlackKind), with the action and the
 // hook none, and each event whose signature does not check as refused.
-func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
+func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBudget, opts ...HandlerOption) http.HandlerFunc {
 	options := webhookOptions(opts)
 	series := options.series
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +61,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 		}
 		ctx, cancel := options.slackAnswerClock.WithTimeout(r.Context(), options.slackAnswer)
 		defer cancel()
-		body, release, err := bodies.readBody(ctx, w, r, r.Body, slackMaxBody, options.slackRoom)
+		body, release, err := bodies.ReadBody(ctx, w, r, r.Body, slackMaxBody, options.slackRoom)
 		defer release()
 		if err != nil {
 			return

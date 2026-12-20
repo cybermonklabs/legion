@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -49,7 +50,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		handler := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, renames, logging.New("test")), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithPublishes(bus.NewPublishes(met)))
+		handler := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, renames, logging.New("test")), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithPublishes(bus.NewPublishes(met)))
 		body := githubFixture(t, "issue-comment-pr-created")
 		comment := body["comment"].(map[string]any)
 		comment["body"] = "@legion please review"
@@ -69,7 +70,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 	t.Run("refused before its first publish", func(t *testing.T) {
 		client := githubStream(t)
 		met := metrics.New()
-		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithPublishes(bus.NewPublishes(met)))
+		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithPublishes(bus.NewPublishes(met)))
 		// The signature covers the body and not X-GitHub-Delivery, so a blank delivery id verifies,
 		// and the envelope it makes fails validation before anything is published.
 		body := []byte(issuesOpened)
@@ -90,7 +91,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 	t.Run("refused by the CI lane before its publish", func(t *testing.T) {
 		rig := newCILaneRig(t, smallStream)
 		met := metrics.New()
-		rig.handler = GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+		rig.handler = GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 			WithCILane(rig.client, met.NewCounter(ciLaneCounter, "test")), WithPublishes(bus.NewPublishes(met)))
 		// workflow_job has no GitHub-lane envelope, and the lane refuses each of these before it
 		// builds one, so neither delivery publishes anything.
@@ -118,10 +119,10 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		client := githubStream(t)
 		met := metrics.New()
 		counts := bus.NewPublishes(met)
-		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithPublishes(counts))
+		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithPublishes(counts))
 		postDelivery(t, handler, "issues", "logical-one", []byte(issuesOpened), nil)
 		requirePublishCounts(t, met, 1, 1, 0)
-		slack := SlackHandler("s", client, NewBodyBudget(DefaultBodyBudget, nil), WithPublishes(counts))
+		slack := SlackHandler("s", client, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithPublishes(counts))
 		body := strings.Replace(slackMention, `"text":`, `"thread_ts":"123.456","text":`, 1)
 		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 		req := httptest.NewRequest(http.MethodPost, "/webhook/slack", strings.NewReader(body))
