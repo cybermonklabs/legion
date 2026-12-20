@@ -5,18 +5,12 @@
  * layout, the targets with their placeholders filled, the server's answer to each request, a
  * load's reading, and the comparison of two runs. It imports no Playwright.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join, sep } from "node:path";
 import { brotliCompressSync } from "node:zlib";
+import { z } from "zod";
 import type { RouteEntry } from "../src/route-data";
-import {
-  closure,
-  type ManifestChunk,
-  mapSources,
-  readManifest,
-  repoPath,
-  routePageChunks,
-} from "./route-chunks";
+import { mapSources, readManifest, repoPath, routeClosures, routePageChunks } from "./route-chunks";
 
 /** The module the bytes no source map names are counted under: the bundler's helpers and glue. */
 export const UNMAPPED = "[no source: bundler helpers and glue]";
@@ -158,20 +152,13 @@ export function addInto(
 }
 
 // ---------------------------------------------------------------------------------------------
-// The build's layout: the entry, each route's own files, and the rest.
+// The build's layout: the entry, and each route's own files, as `bundle-budget.ts` counts them.
 
 export interface Layout {
   /** The files of the HTML entry chunk's static closure. */
   readonly entry: ReadonlySet<string>;
   /** Each route's page chunk and its static closure beyond the entry, by route id. */
   readonly routes: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Every other JavaScript file the build wrote under `assets/` (`bundle-budget.ts`'s `other`). */
-  readonly other: readonly string[];
-  /** Each JavaScript file the build wrote under `assets/`, with its bytes. */
-  readonly written: ReadonlyMap<string, number>;
-  /** For each file of `other`, the JavaScript files whose code names it: the chunk that imports it
-   *  dynamically or starts it as a worker. */
-  readonly namedBy: ReadonlyMap<string, readonly string[]>;
 }
 
 export function readLayout(outDir: string, routes: readonly RouteEntry[]): Layout {
@@ -185,43 +172,11 @@ export function readLayout(outDir: string, routes: readonly RouteEntry[]): Layou
     mapSources(outDir, fileOf(key)).map(repoPath)
   );
   if (staticKeys.length === 0) throw new Error("UNKNOWN: the manifest names no HTML entry chunk");
-  const entry = new Set(staticKeys.map(fileOf));
-  const lined = new Set(entry);
-  const routeFiles = new Map<string, Set<string>>();
-  for (const { id } of routes) {
-    const page = pages.get(id);
-    if (page === undefined) continue;
-    const keys = closure(
-      manifest,
-      [page],
-      (chunk: ManifestChunk) => chunk.imports,
-      new Set(staticKeys)
-    );
-    const files = new Set(keys.map(fileOf));
-    routeFiles.set(id, files);
-    for (const file of files) lined.add(file);
-  }
-  const written = new Map(
-    readdirSync(join(outDir, "assets"), { recursive: true, encoding: "utf8" })
-      .filter((name) => name.endsWith(".js"))
-      .map((name) => {
-        const file = `assets/${name.split(sep).join("/")}`;
-        return [file, statSync(join(outDir, file)).size] as const;
-      })
-  );
-  const other = [...written.keys()].filter((file) => !lined.has(file)).sort();
-  const code = new Map(
-    [...written.keys()].map((file) => [file, readFileSync(join(outDir, file), "utf8")])
-  );
-  const namedBy = new Map(
-    other.map((file) => [
-      file,
-      [...code]
-        .filter(([by, text]) => by !== file && text.includes(basename(file)))
-        .map(([by]) => by),
-    ])
-  );
-  return { entry, routes: routeFiles, other, written, namedBy };
+  const closures = routeClosures(manifest, staticKeys, pages);
+  return {
+    entry: new Set(staticKeys.map(fileOf)),
+    routes: new Map([...closures].map(([id, keys]) => [id, new Set(keys.map(fileOf))])),
+  };
 }
 
 /** A chunk's name without its content hash (`Margin-BYujw68y.js` is `Margin`), which two builds
@@ -497,57 +452,56 @@ export function shown(n: number | null): string {
 // ---------------------------------------------------------------------------------------------
 // Compare: two runs, target by target.
 
-/** A range a change must fall in; either end may be left open. */
-export interface DeltaRange {
-  readonly min?: number;
-  readonly max?: number;
-}
+/** A regular expression's source, refused where `RegExp` refuses it. */
+const pattern = z
+  .string()
+  .min(1)
+  .refine((source) => {
+    try {
+      new RegExp(source);
+      return true;
+    } catch {
+      return false;
+    }
+  }, "is no regular expression");
+
+/** A range a change must fall in: at least one finite bound, either end open. */
+const range = z
+  .strictObject({ max: z.number().optional(), min: z.number().optional() })
+  .refine(({ min, max }) => min !== undefined || max !== undefined, "names no bound");
 
 /** One expectation of `compareReadings`, over each target it names. Each check it holds must
  *  hold: the change of the target's JavaScript or JSON bytes from the base run to the head run
  *  falls in its range; no file of the head run, by its name with its hash
  *  (`Margin-BYujw68y.js`), no module and no read path matches the regular expression; the head
- *  run's reads whose path matches hold at most `max` bytes together. */
-export interface PageWeightExpectation {
-  readonly targets: readonly string[];
-  readonly js_delta?: DeltaRange;
-  readonly json_delta?: DeltaRange;
-  readonly absent_files?: string;
-  readonly absent_modules?: string;
-  readonly absent_reads?: string;
-  readonly read_bytes_max?: { readonly path: string; readonly max: number };
-}
-
-const EXPECTATION_KEYS: ReadonlySet<string> = new Set([
-  "targets",
-  "js_delta",
-  "json_delta",
-  "absent_files",
-  "absent_modules",
-  "absent_reads",
-  "read_bytes_max",
-]);
-
-/** `value`, a parsed expectation file, as expectations; or what is wrong with it: not an array,
- *  an entry with no `targets`, a key that names no check, or no check at all, which would pass on
+ *  run's reads whose path matches hold at most `max` bytes together. A key that names no check,
+ *  a check of the wrong shape, and an expectation with no check are refused: each would pass on
  *  any run. */
+const expectationSchema = z
+  .strictObject({
+    absent_files: pattern.optional(),
+    absent_modules: pattern.optional(),
+    absent_reads: pattern.optional(),
+    js_delta: range.optional(),
+    json_delta: range.optional(),
+    read_bytes_max: z.strictObject({ max: z.number(), path: pattern }).optional(),
+    targets: z.array(z.string().min(1)).min(1),
+  })
+  .refine((entry) => Object.keys(entry).some((key) => key !== "targets"), "holds no check");
+
+export type DeltaRange = z.infer<typeof range>;
+export type PageWeightExpectation = z.infer<typeof expectationSchema>;
+
+/** `value`, a parsed expectation file, as expectations; or what is wrong with it. A file with no
+ *  expectation is refused too, since it checks nothing. */
 export function parseExpectations(
   value: unknown
 ): { readonly expectations: PageWeightExpectation[] } | { readonly error: string } {
-  if (!Array.isArray(value)) return { error: "the expectation file is no JSON array" };
-  for (const [index, entry] of value.entries()) {
-    if (typeof entry !== "object" || entry === null || !Array.isArray(entry.targets)) {
-      return { error: `expectation ${index} names no targets` };
-    }
-    const unknown = Object.keys(entry).filter((key) => !EXPECTATION_KEYS.has(key));
-    if (unknown.length > 0) {
-      return { error: `expectation ${index} has a key that names no check: ${unknown.join(", ")}` };
-    }
-    if (Object.keys(entry).every((key) => key === "targets")) {
-      return { error: `expectation ${index} holds no check` };
-    }
-  }
-  return { expectations: value };
+  const parsed = z
+    .array(expectationSchema)
+    .min(1, "the expectation file holds no expectation")
+    .safeParse(value);
+  return parsed.success ? { expectations: parsed.data } : { error: z.prettifyError(parsed.error) };
 }
 
 /** One target of both runs: its bytes before and after, what came and went, and its verdict. */
@@ -571,7 +525,8 @@ export interface PageWeightTargetComparison {
 
 export interface PageWeightComparison {
   readonly targets: readonly PageWeightTargetComparison[];
-  /** 0 every expectation holds; 1 one fails; 2 one names a target missing or UNKNOWN in a run. */
+  /** 0 every expectation holds; 1 one fails; 2 a target reloaded in one run (it fetched a file
+   *  more times there), or an expectation names a target missing or UNKNOWN in a run. */
   readonly code: 0 | 1 | 2;
 }
 

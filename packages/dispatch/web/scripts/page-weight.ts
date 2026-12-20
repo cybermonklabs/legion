@@ -39,10 +39,12 @@
  * there only under `--screenshots`.
  *
  * `compare` reads two `browse` outputs and prints, for each target, its change in JavaScript and
- * JSON bytes, the files and the reads only one run has, and a verdict. `--expect` names a JSON array
- * of `PageWeightExpectation`s (`page-weight-readings.ts`); the command exits 1 when one fails, and
- * 2 when one names a target missing or UNKNOWN in either run, or the file holds a key that names no
- * check.
+ * JSON bytes, the files and the reads only one run has, each file one run fetched more times than
+ * the other, and a verdict. `--expect` names a JSON array of `PageWeightExpectation`s
+ * (`page-weight-readings.ts`). The command exits 1 when one fails, and 2 when a target reloaded in
+ * one run (it fetched a file more times there), when an expectation names a target missing or
+ * UNKNOWN in either run, when the file holds an unknown key, a check of the wrong shape, an
+ * expectation with no check or no expectation, and on an option it does not take.
  */
 import {
   existsSync,
@@ -55,6 +57,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
+import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
 import { ROUTES } from "../src/route-data";
 import {
@@ -79,7 +82,7 @@ import {
   type Target,
   unknownReading,
 } from "./page-weight-readings";
-import { repoPath, WEB_DIR } from "./route-chunks";
+import { repoPath, WEB_DIR, writtenScripts } from "./route-chunks";
 
 const QUIET_MS = 1_500;
 const DEFAULT_TARGETS = join(WEB_DIR, "scripts", "page-weight-targets.json");
@@ -93,8 +96,9 @@ const USAGE = `usage: bun web/scripts/page-weight.ts static <outDir>
 
 function staticReport(outDir: string): number {
   const layout = readLayout(outDir, ROUTES);
+  const written = writtenScripts(outDir);
   const size = (files: Iterable<string>) =>
-    [...files].reduce((total, file) => total + (layout.written.get(file) ?? 0), 0);
+    [...files].reduce((total, file) => total + (written.get(file) ?? 0), 0);
   const entryModules = new Map<string, number>();
   for (const file of layout.entry) addInto(entryModules, moduleBytes(outDir, file));
   const entryPackages = new Map<string, number>();
@@ -106,20 +110,31 @@ function staticReport(outDir: string): number {
   for (const [name, n] of largest(entryModules, 40)) console.log(`  ${n} ${name}`);
   for (const [id, files] of layout.routes) {
     console.log(`route=${id} files=${files.size} bytes=${size(files)}`);
-    for (const file of files) console.log(`  ${layout.written.get(file)} ${file}`);
+    for (const file of files) console.log(`  ${written.get(file)} ${file}`);
   }
-  console.log(`other files=${layout.other.length} bytes=${size(layout.other)}`);
-  const byBytes = [...layout.other].sort(
-    (a, b) => (layout.written.get(b) ?? 0) - (layout.written.get(a) ?? 0)
+  // `other`, as `bundle-budget.ts` counts it: every file neither the entry nor a route loads.
+  const lined = new Set([
+    ...layout.entry,
+    ...[...layout.routes.values()].flatMap((files) => [...files]),
+  ]);
+  const other = [...written.keys()].filter((file) => !lined.has(file));
+  console.log(`other files=${other.length} bytes=${size(other)}`);
+  const code = new Map(
+    [...written.keys()].map((file) => [file, readFileSync(join(outDir, file), "utf8")])
   );
-  for (const file of byBytes) {
+  for (const file of other.sort((a, b) => (written.get(b) ?? 0) - (written.get(a) ?? 0))) {
     const packages = new Map<string, number>();
     addInto(packages, moduleBytes(outDir, file), packageOf);
     const head = largest(packages, 3)
       .map(([name, n]) => `${name} ${n}`)
       .join(", ");
-    const by = (layout.namedBy.get(file) ?? []).map((name) => basename(name)).join(" ");
-    console.log(`  ${layout.written.get(file)} ${file} | ${head} | named by: ${by || "-"}`);
+    // The files whose code names this one: the chunk that imports it dynamically or starts it
+    // as a worker.
+    const by = [...code]
+      .filter(([name, text]) => name !== file && text.includes(basename(file)))
+      .map(([name]) => basename(name))
+      .join(" ");
+    console.log(`  ${written.get(file)} ${file} | ${head} | named by: ${by || "-"}`);
   }
   return 0;
 }
@@ -190,18 +205,40 @@ function chains(outDir: string, needles: readonly string[]): number {
   return 0;
 }
 
-/** `args` read as `--name value` pairs, and the flags it names alone. */
-function options(args: readonly string[], flags: readonly string[]): Map<string, string> {
-  const read = new Map<string, string>();
-  for (let i = 0; i < args.length; i++) {
-    if (flags.includes(args[i])) {
-      read.set(args[i], "");
-    } else {
-      read.set(args[i], args[i + 1] ?? "");
-      i++;
-    }
+/** The options of each mode, for `parseArgs`. */
+const BROWSE_OPTIONS = {
+  "cap-ms": { type: "string" },
+  height: { type: "string" },
+  login: { type: "string" },
+  only: { type: "string" },
+  out: { type: "string" },
+  screenshots: { type: "boolean" },
+  targets: { type: "string" },
+  width: { type: "string" },
+  ...Object.fromEntries(PLACEHOLDERS.map((name) => [name, { type: "string" } as const])),
+} as const;
+const COMPARE_OPTIONS = { expect: { type: "string" } } as const;
+
+/** The values and positionals of `args`, read as `options` declares; or undefined, after the
+ *  usage, where `args` holds an option the mode does not take or one without its value, which
+ *  would otherwise run the mode with nothing to check. */
+function readArgs(
+  args: string[],
+  options: ParseArgsOptionsConfig
+): { values: Record<string, string | boolean | undefined>; positionals: string[] } | undefined {
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      args,
+      options,
+      strict: true,
+    });
+    return { positionals, values: values as Record<string, string | boolean | undefined> };
+  } catch (error) {
+    console.error(`page-weight: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(USAGE);
+    return undefined;
   }
-  return read;
 }
 
 /** `--out`, or a new directory under `$TMPDIR`; undefined where `--out` is outside `$TMPDIR`,
@@ -255,10 +292,20 @@ function tables(readings: readonly PageWeightReading[]): { js: string; json: str
   return { js: `${js.join("\n")}\n`, json: `${json.join("\n")}\n` };
 }
 
-async function browse(outDir: string, args: readonly string[]): Promise<number> {
-  const read = options(args, ["--screenshots"]);
-  const login = read.get("--login");
-  const out = outDirectory(read.get("--out"));
+async function browse(outDir: string, args: string[]): Promise<number> {
+  const parsed = readArgs(args, BROWSE_OPTIONS);
+  if (parsed === undefined) return 2;
+  if (parsed.positionals.length > 0) {
+    console.error(`page-weight: browse takes no argument ${parsed.positionals.join(" ")}`);
+    console.error(USAGE);
+    return 2;
+  }
+  const text = (name: string) => {
+    const value = parsed.values[name];
+    return typeof value === "string" ? value : undefined;
+  };
+  const login = text("login");
+  const out = outDirectory(text("out"));
   if (login === undefined || login === "" || out === undefined) {
     console.error(
       login === undefined || login === ""
@@ -270,18 +317,18 @@ async function browse(outDir: string, args: readonly string[]): Promise<number> 
   }
   const values = Object.fromEntries(
     PLACEHOLDERS.flatMap((name) => {
-      const value = read.get(`--${name}`);
+      const value = text(name);
       return value === undefined ? [] : [[name, value]];
     })
   );
-  const only = read.get("--only")?.split(",");
-  const capMs = Number(read.get("--cap-ms") ?? "60000");
+  const only = text("only")?.split(",");
+  const capMs = Number(text("cap-ms") ?? "60000");
   const viewport = {
-    height: Number(read.get("--height") ?? "900"),
-    width: Number(read.get("--width") ?? "1440"),
+    height: Number(text("height") ?? "900"),
+    width: Number(text("width") ?? "1440"),
   };
   const targets = fillTargets(
-    JSON.parse(readFileSync(read.get("--targets") ?? DEFAULT_TARGETS, "utf8")) as Target[],
+    JSON.parse(readFileSync(text("targets") ?? DEFAULT_TARGETS, "utf8")) as Target[],
     values
   ).filter((target) => only === undefined || only.includes(target.id));
   const socket = process.env.DISPATCH_PROXY_SOCKET;
@@ -348,7 +395,7 @@ async function browse(outDir: string, args: readonly string[]): Promise<number> 
         ms: Date.now() - started,
         settled: inflight === 0 && Date.now() - lastActivity >= QUIET_MS,
       };
-      if (read.has("--screenshots")) {
+      if (parsed.values.screenshots === true) {
         await page.screenshot({
           path: join(out, `${target.id.replace(/[^a-z0-9-]+/gi, "_")}.png`),
         });
@@ -381,18 +428,19 @@ async function browse(outDir: string, args: readonly string[]): Promise<number> 
   return 0;
 }
 
-function compare(args: readonly string[]): number {
-  const [base, head, ...rest] = args;
-  if (base === undefined || head === undefined) {
+function compare(args: string[]): number {
+  const parsedArgs = readArgs(args, COMPARE_OPTIONS);
+  if (parsedArgs === undefined) return 2;
+  const [base, head, ...extra] = parsedArgs.positionals;
+  if (base === undefined || head === undefined || extra.length > 0) {
     console.error(USAGE);
     return 2;
   }
-  const read = options(rest, []);
   const runOf = (dir: string) =>
     JSON.parse(readFileSync(join(dir, "readings.json"), "utf8")) as PageWeightReading[];
-  const expectPath = read.get("--expect");
+  const expectPath = parsedArgs.values.expect;
   const parsed =
-    expectPath === undefined
+    typeof expectPath !== "string"
       ? { expectations: [] }
       : parseExpectations(JSON.parse(readFileSync(expectPath, "utf8")));
   if ("error" in parsed) {

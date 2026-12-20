@@ -80,10 +80,7 @@ test("the modules of a file sum to its size", () => {
 
 const LAYOUT: Layout = {
   entry: new Set(["assets/index-AbCdEfGh.js"]),
-  namedBy: new Map(),
-  other: ["assets/Margin-AbCdEfGh.js"],
   routes: new Map([["settings", new Set(["assets/SettingsPage-AbCdEfGh.js"])]]),
-  written: new Map(),
 };
 
 const SETTINGS = { id: "settings", path: "/settings", route: "settings" };
@@ -213,12 +210,12 @@ test("a read_bytes_max over its cap fails and exits 1", () => {
 });
 
 test("a target missing from one run is UNKNOWN and exits 2", () => {
-  const { code, lines } = compared([{ js_delta: { max: 0 }, targets: ["agents"] }]);
+  const { code, lines } = compared([{ js_delta: { max: 0 }, targets: ["settings"] }], BASE, []);
   expect(code).toBe(2);
   expect(lines).toContain(
-    "page-weight target=agents js=UNKNOWN->UNKNOWN (UNKNOWN) json=UNKNOWN->UNKNOWN (UNKNOWN) verdict=UNKNOWN"
+    "page-weight target=settings js=107->UNKNOWN (UNKNOWN) json=30->UNKNOWN (UNKNOWN) verdict=UNKNOWN"
   );
-  expect(lines).toContain("  UNKNOWN agents: missing from the base run");
+  expect(lines).toContain("  UNKNOWN settings: missing from the head run");
 });
 
 test("a reading with no 2xx /api/ answer is UNKNOWN, never PASS", () => {
@@ -248,12 +245,33 @@ test("a target with an unfilled placeholder is skipped as UNKNOWN", () => {
 
 // An expectation that holds no check passes on any run, so it is refused rather than read.
 test("an expectation with no check, or a file that is no array, is refused", () => {
-  expect(parseExpectations([{ targets: ["settings"] }])).toEqual({
-    error: "expectation 0 holds no check",
-  });
-  expect(parseExpectations({ settings: {} })).toEqual({
-    error: "the expectation file is no JSON array",
-  });
+  expect(parseExpectations([{ targets: ["settings"] }])).toHaveProperty("error");
+  expect(parseExpectations({ settings: {} })).toHaveProperty("error");
+});
+
+// A misspelt bound, a range with no bound, a check that is no object, a target list with no
+// target and a file with no expectation would each pass on any run, so each is refused, and
+// `compare` exits 2 on it (the command row below).
+test("a check with an unknown key, no bound or a value that is not an object is refused and exits 2", () => {
+  for (const expectations of [
+    [],
+    [{ js_delta: { mn: 200000 }, targets: ["settings"] }],
+    [{ js_delta: { mn: -100 }, targets: ["settings"] }],
+    [{ read_bytes_max: { mx: 1, path: "^/api" }, targets: ["settings"] }],
+    [{ read_bytes_max: { path: "^/api/" }, targets: ["settings"] }],
+    [{ js_delta: {}, targets: ["settings"] }],
+    [{ js_delta: 200000, targets: ["settings"] }],
+    [{ js_delta: 5, targets: ["settings"] }],
+    [{ js_delta: { max: 0 }, targets: [] }],
+    [{ js_delta: { max: 0 }, targets: [""] }],
+    [{ absent_files: "(", targets: ["settings"] }],
+    [{ js_dleta: { max: 0 }, targets: ["settings"] }],
+  ]) {
+    expect(parseExpectations(expectations), JSON.stringify(expectations)).toHaveProperty("error");
+  }
+  expect(
+    parseExpectations([{ js_delta: { min: 200000 }, targets: ["settings"] }])
+  ).not.toHaveProperty("error");
 });
 
 /** The server's answer to `request` over a build of one entry file, what it recorded, and what
@@ -363,8 +381,37 @@ test(
     expect((await run([{ js_delta: { max: -5 }, targets: ["settings"] }])).code).toBe(0);
     expect((await run([{ js_delta: { max: -10 }, targets: ["settings"] }])).code).toBe(1);
     const misspelt = await run([{ js_dleta: { max: 0 }, targets: ["settings"] }]);
-    expect(misspelt.stderr).toContain("a key that names no check: js_dleta");
+    expect(misspelt.stderr).toContain("js_dleta");
     expect(misspelt.code).toBe(2);
+    const inner = await run([{ js_delta: { mn: 0 }, targets: ["settings"] }]);
+    expect(inner.stderr).toContain("mn");
+    expect(inner.code).toBe(2);
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "short", "short")
+);
+
+// A misspelt option would run `compare` with no expectations at all and exit 0.
+test(
+  "compare with an option it does not take exits 2",
+  async () => {
+    const runs = scratch();
+    for (const side of ["base", "head"]) {
+      mkdirSync(join(runs, side));
+      writeFileSync(join(runs, side, "readings.json"), JSON.stringify(BASE));
+    }
+    writeFileSync(join(runs, "expect.json"), "[]");
+    const misspelt = await command([
+      "compare",
+      join(runs, "base"),
+      join(runs, "head"),
+      "--expects",
+      join(runs, "expect.json"),
+    ]);
+    expect(misspelt.stderr).toContain("usage:");
+    expect(misspelt.code).toBe(2);
+    const browse = await command(["browse", scratch(), "--login", "alice", "--isue", "CORE-1"]);
+    expect(browse.stderr).toContain("usage:");
+    expect(browse.code).toBe(2);
+  },
+  rowLimit("short", "short")
 );
