@@ -3,33 +3,39 @@ package api
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The check states settler decides ci-ok as the results route does, by the one selection
-// (cichecks.Select), from the listener's record: a run's start where the record holds one, and
-// else the time of its last observation (recordedStart), its completion for a completed run, never
-// before its start. So from the end of ci-ok's evidence (contracts.CIOKEvidenceEnd) on, a ci-ok run
-// that began, or with no start was observed, at the end or after it is absent, whatever its
-// conclusion, and so is one whose time does not read. A ci-ok run from before the end is read as
-// before, one that began before the end and completed after it included, as is another job's run
-// after the end.
+// (cichecks.Select), from Dispatch's CI record: a run's start is GitHub's started_at, which the
+// record keeps as its check_run delivery gave it. So from the end of ci-ok's evidence
+// (contracts.CIOKEvidenceEnd) on, a ci-ok run that began at the end or after it is absent, whatever
+// its conclusion, and so is one whose delivery gave no start. A ci-ok run from before the end is
+// read as before, one that began before the end and completed after it included, as is another
+// job's run after the end.
 // Where the head holds a run from before the end and a later one, the record keeps both and the
-// earlier decides, in whichever order the two arrive, while the later one runs, and across two
-// pull requests at one commit where each holds one of them. Each run is GitHub Actions', alone in
-// a suite of its own whose facts the record holds: a pull_request run whose attempt started before
-// the run, so the selection counts it at the open pull request's current head.
+// earlier decides, in whichever order the two arrive, while the later one runs, and where each is a
+// run of another of the two pull requests at the commit. Each run is GitHub Actions', alone in a
+// suite of its own whose facts the record holds: a pull_request run whose attempt started before
+// the run, so the selection counts it at the open pull request's current head. It fails where the
+// selection reads a ci-ok run's completion, or the time its delivery was stored, as its start (the
+// rows observed after the end read yes), and where a run with no start proves (the row with no time
+// reads yes).
 func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	r := newCIRecordRig(t)
-	const owner, repo = "acme", "widgets"
+	r.attach(database.Pool)
+	reader := cievents.StoreReader{Queryer: database.Pool}
+	const repo = "acme/widgets"
 	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: ciCaseAbsent, proved: true}
 	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{ciResultRole}, proved: true}
 	fail := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonFail, ciCase: "failure", proved: true}
@@ -37,9 +43,9 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 	type run struct {
 		number                   int
 		job, conclusion, observe string
-		id                       uint64
-		// started is the run's started_at where the observation names one, as a webhook and the
-		// CI reconcile name it; "" leaves the record no start, as a writer of an earlier release.
+		id                       int64
+		// started is the run's started_at where it began before it was observed; "" starts it when
+		// it was observed. A run with neither has no started_at in its delivery.
 		started string
 	}
 	for index, row := range []struct {
@@ -99,24 +105,35 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 			}
 		}
 		for _, w := range row.runs {
+			id := int64(base)*100 + w.id
+			started, completed := any(nil), any(nil)
+			switch {
+			case w.started != "":
+				started = w.started
+			case w.observe != "":
+				started = w.observe
+			}
 			status := "completed"
 			if w.conclusion == "" && w.observe != "" {
 				status = "in_progress"
+			} else if w.observe != "" {
+				completed = w.observe
 			}
-			number := base + w.number
-			id := uint64(base)*100 + w.id
-			if err := r.store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
-				SHA: sha, CheckName: contracts.CheckNameKey(w.job), CheckRunID: id,
-				URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-				Status: status, Conclusion: w.conclusion, ObservedAt: w.observe, StartedAt: w.started,
-				AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)}); err != nil {
-				t.Fatalf("%s: record run %d: %v", row.name, w.id, err)
+			conclusion := any(nil)
+			if w.conclusion != "" {
+				conclusion = w.conclusion
 			}
-			r.workflowRun(owner, repo, number, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
+			// Each run arrives as its own delivery, in the row's order, and its suite is completed
+			// whole right after it.
+			deliverCIRuns(t, r, repo, sha, []map[string]any{{
+				"id": id, "name": w.job, "status": status, "conclusion": conclusion, "started_at": started, "completed_at": completed,
+				"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", repo, id),
+				"app":      map[string]any{"id": cichecks.GitHubActionsAppID, "slug": "github-actions"},
+			}})
 		}
 		checks := []displaymodel.CheckBlock{stateCheckBlock("k-ci", row.runs[0].job)}
-		head := checkStateHead{repo: owner + "/" + repo, sha: sha, checks: checks, pullRequests: prs}
-		answers, _, _, err := checkStatesCIAt(t.Context(), r.reader, head)
+		head := checkStateHead{repo: repo, sha: sha, checks: checks, pullRequests: prs}
+		answers, err := checkStatesCIAt(t.Context(), reader, cievents.DispatchChecks{}, head)
 		if err != nil {
 			t.Fatalf("%s: the read answered %v", row.name, err)
 		}

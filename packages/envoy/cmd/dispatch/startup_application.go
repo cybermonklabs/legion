@@ -54,8 +54,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		os.Exit(1)
 	}
 	// The CI reconcile pass is built here, before the app context, and startGitHubLoops starts it
-	// with the loops that read GitHub: whether it runs decides how the check states settler treats
-	// the record of a current head (api.Deps.CheckStatesCurrentHeadExpiry).
+	// with the loops that read GitHub.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
@@ -83,21 +82,14 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
 	}
-	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
-	// the merge window reconcile's, which startGitHubLoops gives the reconcile, and which the API's
-	// CI verification read shares (api.Deps.CIStamps, through ciRecordStamps), reads the one key a
-	// head's identity builds, and the check states settler's, which the API's dependencies carry
-	// (api.Deps.CIRecords) and which reads a head under every case spelling of its repository's
-	// name. With NATS off neither route has a reader: each check a CI job proves reads unknown for
-	// read_failed, and the CI verification read fails.
-	windowRecords, settlerRecords := ciRecordReaders(natsClient)
+	// The merge window reconcile's reader of the listener's CI record bucket (ciRecordReader), which
+	// startGitHubLoops gives the reconcile, and which the API's CI verification read shares
+	// (api.Deps.CIStamps, through ciRecordStamps): it reads the one key a head's identity builds.
+	// With NATS off it has none, and the CI verification read fails. The results routes and the
+	// check states settler read Dispatch's own CI record in its database (api.Deps.CIEvidence).
+	windowRecords := ciRecordReader(natsClient)
 	if natsClient != nil {
-		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}
-		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
-		// head again once its record expires, so the settler wakes itself at that expiry and
-		// publishes the head's state from what the bucket then holds.
-		built.CheckStatesCurrentHeadExpiry = reconciler == nil
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.

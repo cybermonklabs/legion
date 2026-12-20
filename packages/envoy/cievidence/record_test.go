@@ -46,15 +46,16 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 // Dispatch's results read derives a result from (internal/dispatch/api/results_ci.go), and holds
 // the contract's check run to a field for each of them and for each field the contract adds (App
 // id, start time, check-suite id, workflow run event, unresolved state), each kept through a
-// revision. A field results_ci.go adds to ciRun fails the test until the contract names where it
-// is kept.
+// revision. ciRun's app is the App that made the run, whose slug names the derived result's actor;
+// its id is the contract's AppID, among the added fields. A field results_ci.go adds to ciRun fails
+// the test until the contract names where it is kept.
 func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
 	ciRunFields := map[string]string{
-		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion", "startedAt": "StartedAt",
+		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion",
 		"completedAt": "CompletedAt", "htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary",
-		"appSlug": "AppSlug",
+		"app": "AppSlug",
 	}
-	addedFields := []string{"AppID", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
+	addedFields := []string{"AppID", "StartedAt", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
 
 	file := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/api/results_ci.go"))
 	spec := typeSpec(file, "ciRun")

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -399,5 +400,14 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
+	built.DispatchChecks = dispatchChecks(boot)
 	return built
+}
+
+// dispatchChecks is the check runs Dispatch writes itself, which no read counts as CI evidence
+// (api.Deps.DispatchChecks, cievents.DispatchChecks): the verdict App as DISPATCH_VERDICT_APP_ID
+// gives it, and the approval check the window reads (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID).
+func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
 }

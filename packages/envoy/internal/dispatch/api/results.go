@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -739,22 +740,21 @@ type issueCheckResults struct {
 // issue has no pull request there its `ci` is the case no_head and names that repository.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
-// issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
-// (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
-// check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (issueCIHeads), of the check's repository alone
-// where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
-// named commit only where that commit is the head. Where no pull request is open and Dispatch
-// cannot order the merged ones, issueCIHeads returns before it joins the named commit's heads, so
-// Dispatch reads no check run at any head or at the named commit, and every check CI proves of
-// those rows answers unread for the case read_failed. The check's `ci` is the read at the first
+// The only reads of GitHub it leaves are, where the issue has no open pull request, the read of a
+// merged one Dispatch holds no time of merge for (fillMergeTimes), which orders the merged heads.
+// A check CI proves is read from Dispatch's CI record, never from GitHub (deriveCIResults), at each
+// head of the check a read naming no commit selects, and at the named commit too in each repository
+// where it heads an open or a merged pull request of the issue (issueCIHeads), of the check's
+// repository alone where it names one in `ci_repo`: the derived result of each is that head's, and
+// stands at the named commit only where that commit is the head. Where no pull request is open and
+// Dispatch cannot order the merged ones, issueCIHeads returns before it joins the named commit's
+// heads, so Dispatch decides no check at any head or at the named commit, and every check CI proves
+// of those rows answers unread for the case read_failed. The check's `ci` is the read at the first
 // head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read
 // from every head of the check the commit is (namedCommitStands). Where the commit is none of the
 // check's heads, `ci` holds no result there for the case not_derived_at, which names each head the
 // check is derived at and no other (ciAt), and where the check's rows hold no open or merged pull
-// request head at all, no result for the case no_head (deriveCIResults): either way Dispatch reads
-// no check run at that commit.
+// request head at all, no result for the case no_head (deriveCIResults).
 //
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
@@ -777,7 +777,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
+	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -796,15 +796,18 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // The reader holds the issue's repository from the read of its Verification document
 // (verificationDocumentOfRead), so no comparison and no check's repo resolves it again.
 // An issue with no Verification document answers no check and a nil reader. gate is the merge bot
-// gate's read: each check CI proves is then answered from the listener's record with no check run
-// listed, the ordinary read's at the head of the pull request the gate judges alone, and a check
-// the record cannot decide reads record_undecided (deriveCIResults); every other read lists the
-// runs. The count it answers is the number of heads the read selected for its checks CI proves, 0
-// where it has none. trees is the request's own reader of the checks' trees, nil for a caller that
-// asked for none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the
-// Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives
-// nothing and compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+// gate's read: the ordinary read then decides each check CI proves at the head of the pull request
+// the gate judges alone, and a check the record cannot decide reads record_undecided
+// (deriveCIResults). A read that is no gate's is a results route's: every call it makes to GitHub
+// counts under the caller kind results (resultsCaller), where the route's own kind tags it. trees is
+// the request's own reader of the checks' trees, nil for a caller that asked for none
+// (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
+// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
+// compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
+		ctx = githubrate.WithCaller(ctx, resultsCaller)
+	}
 	_, atCut := asof.CutFrom(ctx)
 	var artifact model.Artifact
 	var held bool
@@ -816,11 +819,11 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, 0, nil
+		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
 	if atCut {
@@ -829,15 +832,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -855,21 +858,20 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
-	ciHeads := 0
 	if !atCut {
 		if s.deps.GitHub != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, 0, err
+				return issueCheckResults{}, nil, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
 		reader.learn(ctx, checks)
-		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
+		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
-			return issueCheckResults{}, nil, 0, err
+			return issueCheckResults{}, nil, err
 		}
-		reader.headCI, ciHeads = headCI, heads
+		reader.headCI = headCI
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row.
@@ -886,7 +888,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		}
 	}
 	body.Checks = checks
-	return body, reader, ciHeads, nil
+	return body, reader, nil
 }
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts

@@ -337,11 +337,16 @@ func TestAWorkflowJobMessageIsAppliedToItsJobRow(t *testing.T) {
 // checkRunBody is a check_run delivery's body for run id at head abc123 of octo-org/octo-repo,
 // completed with conclusion.
 func checkRunBody(id int64, conclusion string) string {
-	return fmt.Sprintf(`{"action":"completed","check_run":{"id":%d,"head_sha":"abc123","name":"build","status":"completed",`+
+	return checkRunBodyAt(id, "abc123", conclusion)
+}
+
+// checkRunBodyAt is checkRunBody at head.
+func checkRunBodyAt(id int64, head, conclusion string) string {
+	return fmt.Sprintf(`{"action":"completed","check_run":{"id":%d,"head_sha":%q,"name":"build","status":"completed",`+
 		`"conclusion":%q,"started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z",`+
 		`"html_url":"https://github.com/octo-org/octo-repo/runs/%d","app":{"id":15368,"slug":"github-actions"},`+
 		`"check_suite":{"id":77},"output":{"title":"done","summary":"all good"}},`+
-		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`, id, conclusion, id)
+		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`, id, head, conclusion, id)
 }
 
 // runRepair is a repair answer of run id read at readAt, whose body is the run completed with
@@ -439,5 +444,58 @@ func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 		after.readBoundary == nil || *after.readBoundary != 2 {
 		t.Errorf("the equal answers left the claim %q and the read boundaries %v then %v; want the delivery's claim and 1 then 2",
 			before.delivery, before.readBoundary, after.readBoundary)
+	}
+}
+
+// The CI intake marks owed the check states of the issue that holds an open pull request at a head
+// (check_states_owed) in the batch that changed what the record serves of that head, so the settler
+// reads the head again: a first check_run delivery of a run at the head marks the issue once; a
+// second delivery of the same run with the same content, under a delivery id of its own, changes
+// nothing the record serves and marks nothing; a delivery of a run at another head marks nothing
+// for the issue. The marks are cleared once the intake has bound, so a mark its bind made is not
+// read as the first delivery's.
+//
+// Mutant: CIIntake.commit does not call cievents.MarkOwed (the first delivery marks nothing; fails).
+func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	ctx := t.Context()
+	head, other := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	issue := seedHeadIssue(t, ctx, r.pool, 41)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+		Repo: "octo-org/octo-repo", Number: 41, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/octo-org/octo-repo/pull/41", EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store octo-org/octo-repo#41 at %s: %v", head, err)
+	}
+	r.start()
+	r.awaitBound()
+	// marks clears the marks, publishes a check_run delivery under delivery whose body is body, waits
+	// for the intake to acknowledge it, and counts the issue's marks.
+	marks := func(delivery, body string) int {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+			t.Fatalf("clear the marks: %v", err)
+		}
+		r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, delivery, body))
+		var count int
+		if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+			t.Fatalf("count the marks of %s: %v", issue, err)
+		}
+		return count
+	}
+	if got := marks("delivery-owed-first", checkRunBodyAt(951, head, "success")); got != 1 {
+		t.Errorf("the first delivery of run 951 at %s marked %s %d times, want once", head, issue, got)
+	}
+	if got := marks("delivery-owed-again", checkRunBodyAt(951, head, "success")); got != 0 {
+		t.Errorf("a second delivery of run 951 with the same content marked %s %d times, want none: the record serves the same", issue, got)
+	}
+	if got := marks("delivery-owed-other", checkRunBodyAt(952, other, "failure")); got != 0 {
+		t.Errorf("a delivery of run 952 at another head, %s, marked %s %d times, want none", other, issue, got)
+	}
+	if parked := r.parkedCount(""); parked != 0 {
+		t.Errorf("the deliveries left %d parked rows, want none: each is applied", parked)
 	}
 }

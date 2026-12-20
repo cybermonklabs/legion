@@ -90,6 +90,7 @@ func (l *statesListener) start() {
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_GITHUB_CI_COPIES=on",
+		"ENVOY_MERGE_WINDOW_APP_ID=" + strconv.Itoa(statesWindowAppID),
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
@@ -214,24 +215,6 @@ func pullRequestHook(action string, pull statesPull, before string) map[string]a
 		body["before"], body["after"] = before, pull.head
 	}
 	return body
-}
-
-// workflowRunHook is the workflow_run delivery of action for the workflow run that made run at pull's
-// head (statesWorkflowRunObject), as GitHub Actions sends it before that run's jobs start: it lists
-// the pull request, which keys the record, and gives the facts of run's check suite.
-func workflowRunHook(action string, pull statesPull, head string, run statesRun) map[string]any {
-	object := statesWorkflowRunObject(head, run)
-	object["pull_requests"] = []any{map[string]any{
-		"number": pull.number,
-		"head":   map[string]any{"ref": pull.branch, "sha": head},
-		"base":   map[string]any{"ref": "main"},
-	}}
-	return map[string]any{
-		"action":       action,
-		"workflow_run": object,
-		"repository":   statesRepositoryHook(),
-		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
-	}
 }
 
 // checkRunHook is the check_run delivery of action for run at pull's head, as GitHub Actions'

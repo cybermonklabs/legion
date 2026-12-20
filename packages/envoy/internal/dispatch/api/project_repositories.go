@@ -127,7 +127,7 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 // (projectrepos.readAnswer); refs.ProjectRepositories answers an empty list, never nil.
 type projectRepositories struct {
 	Project      string   `json:"project" description:"The project's key, as the path names it."`
-	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
+	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one, but a pull request of a fork's parent that Dispatch read through the fork, which adds the parent by no attribution. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
 }
 
 // projectRepositoryReaderRefusal is the route's refusal of a caller that readsProjectRepositories

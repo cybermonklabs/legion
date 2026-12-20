@@ -1,11 +1,11 @@
 // check_states_route_test.go holds the settler's states to the results route's subjects
 // (GET /api/v1/issues/{key}/results, pass_stands.subjects): at each open head, in each case where
 // the two rules agree, the state, the reason, the roles and the CI case the settler publishes are
-// the route's subject there, and where they differ, each says what it says. The route reads
-// GitHub; the settler never does. So the route runs on a server of its own on the rig's database,
-// whose GitHub stand-in (routeGitHub) answers what the listener's record of each head holds, while
-// the settler's stand-in answers every request 500 and logs it (gitHubTrap). The rig is
-// check_states_test.go's.
+// the route's subject there, and where they differ, each says what it says. Both read CI from
+// Dispatch's CI record alone. The route runs on a server of its own on the rig's database, whose
+// GitHub stand-in (newRouteServer) answers the reads the route makes of pull requests and fails the
+// test on any read of CI, while the settler's stand-in answers every request 500 and logs it
+// (gitHubTrap). The rig is check_states_test.go's.
 package api
 
 import (
@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,33 +23,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// routeGitHub is the GitHub the results route of these tests reads: it holds every repository
-// and every commit, answers no pull request for a commit, says every comparison diverged, answers
-// a pull request's state from the rig's stored row, and lists at each commit of each repository
-// the check runs the test gave it, a commit it holds none of being one GitHub knows no runs of.
-type routeGitHub struct {
-	mu       sync.Mutex
-	runs     map[string][]map[string]any
-	database *store.Store
-}
-
-// set makes the check runs of sha in repo exactly runs.
-func (g *routeGitHub) set(repo, sha string, runs ...map[string]any) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.runs[strings.ToLower(repo)+"@"+sha] = runs
-}
-
-// newRouteServer is a server of the results route on the rig's database, whose GitHub is a
-// routeGitHub, and which reads the facts of each GitHub Actions suite from the rig's CI record, as
-// the settler does.
-func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitHub) {
+// newRouteServer is a server of the results route on the rig's database, which reads each head's
+// CI from the rig's CI record, as the settler does. Its GitHub holds every repository and every
+// commit, answers no pull request for a commit, says every comparison diverged and answers a pull
+// request's state from the rig's stored row; a listing of a commit's check runs or check suites,
+// or of a repository's workflow runs, fails the test: the route reads no CI from GitHub.
+func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	t.Helper()
-	github := &routeGitHub{runs: map[string][]map[string]any{}, database: rig.database}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
@@ -75,7 +57,7 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitH
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		var state, head string
-		err := github.database.Pool.QueryRow(r.Context(),
+		err := rig.database.Pool.QueryRow(r.Context(),
 			`select state, head_sha from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`, repo, number).Scan(&state, &head)
 		if errors.Is(err, pgx.ErrNoRows) {
 			w.WriteHeader(http.StatusNotFound)
@@ -90,24 +72,22 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitH
 		body, _ := json.Marshal(payload)
 		_, _ = w.Write(body)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
-		key := strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo")) + "@" + r.PathValue("sha")
-		github.mu.Lock()
-		runs := github.runs[key]
-		github.mu.Unlock()
-		if page := r.URL.Query().Get("page"); page != "" && page != "1" {
-			runs = nil
-		}
-		body, _ := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-		_, _ = w.Write(body)
-	})
+	for _, read := range []string{
+		"GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
+		"GET /repos/{owner}/{repo}/commits/{sha}/check-suites",
+		"GET /repos/{owner}/{repo}/actions/runs",
+	} {
+		mux.HandleFunc(read, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("the results route read %s at GitHub, want its CI from Dispatch's CI record alone", r.URL.Path)
+			http.Error(w, `{"message":"the results route reads no CI from GitHub"}`, http.StatusInternalServerError)
+		})
+	}
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: rig.database,
 		app:   &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream,
-		ciRecords: rig.ci.reader,
 	})
-	return handler, github
+	return handler
 }
 
 // routeSubjects is each subject of check in the results route's read of issue, by repository and
@@ -190,8 +170,9 @@ var (
 )
 
 // TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState: at each open head the state
-// the settler publishes is the results route's subject there, wherever the two rules agree, with
-// the settler's stand-in for GitHub asked nothing and the route reading its own:
+// the settler publishes is the results route's subject there, wherever the two rules agree, both
+// reading CI from Dispatch's CI record, with the settler's stand-in for GitHub asked nothing and
+// the route's asked no CI read:
 //
 //   - checks no CI job runs, with a pass, a fail and a pass beside a fail;
 //   - a pass in the issue's own repository at a commit a linked pull request of another repository
@@ -232,7 +213,7 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("checks no CI job runs", func(t *testing.T) {
 		t.Parallel()
 		rig := ownRig(t, checkStatesTwoChecks)
-		route, _ := newRouteServer(t, rig)
+		route := newRouteServer(t, rig)
 		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
 		writeHead(t, rig.database, own, 71, eachHeadH3, "open", rig.issue)
 		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
@@ -249,7 +230,7 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	twoRepositories := func(t *testing.T) (*checkStatesRig, http.Handler) {
 		t.Helper()
 		rig := ownRig(t, checkStatesTwoChecks)
-		route, _ := newRouteServer(t, rig)
+		route := newRouteServer(t, rig)
 		pushHead(t, rig.database, own, 70, "", eachHeadH1, rig.issue, formerSecond(0))
 		link(t, rig, linked, 71)
 		pushHead(t, rig.database, linked, 71, "", eachHeadH1, "", formerSecond(0))
@@ -294,7 +275,7 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("an issue whose parent chain loops", func(t *testing.T) {
 		t.Parallel()
 		rig := ownRig(t, checkStatesTwoChecks)
-		route, _ := newRouteServer(t, rig)
+		route := newRouteServer(t, rig)
 		other := rig.fileIssue(t, "Its parent")
 		writeHead(t, rig.database, linked, 70, eachHeadH1, "open", rig.issue)
 		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
@@ -312,11 +293,10 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		t.Parallel()
 		rig := ownRig(t, checkStatesBlock("k-recorded", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit tests pass.")+"\n"+
 			checkStatesBlock("k-sibling", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit tests pass, again."))
-		route, github := newRouteServer(t, rig)
+		route := newRouteServer(t, rig)
 		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
 		storedResult(t, rig, "k-recorded", "tester", "fail", eachHeadH1, "")
-		rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 900, "completed", "success", ciRunCompletedAt)
-		github.set(own, eachHeadH1, completedRun(900, checkStatesJob, "success"))
+		rig.ci.webhook(own, eachHeadH1, checkStatesJob, 900, "completed", "success", ciRunCompletedAt)
 		settleOwed(t, rig)
 		wantBoth(t, "the block holding a recorded fail", rig, route, "k-recorded", own, eachHeadH1, own, stateAt{state: "no", reason: "fail"})
 		wantBoth(t, "its sibling", rig, route, "k-sibling", own, eachHeadH1, own, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
@@ -341,19 +321,16 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("every conclusion the event's cases list, at one repository's head", func(t *testing.T) {
 		t.Parallel()
 		rig := ownRig(t, checkStatesWithCI)
-		route, github := newRouteServer(t, rig)
+		route := newRouteServer(t, rig)
 		for index, run := range conclusions {
 			sha := fmt.Sprintf("%040d", 800+index)
 			number := 80 + index
 			writeHead(t, rig.database, own, number, sha, "open", rig.issue)
 			observed := ""
-			object := pendingRun(int64(8000+index), checkStatesJob, run.status)
 			if run.status == "completed" {
 				observed = ciRunCompletedAt
-				object = completedRun(int64(8000+index), checkStatesJob, run.conclusion)
 			}
-			rig.ci.webhook("acme", "widgets", number, sha, checkStatesJob, uint64(8000+index), run.status, run.conclusion, observed)
-			github.set(own, sha, object)
+			rig.ci.webhook(own, sha, checkStatesJob, int64(8000+index), run.status, run.conclusion, observed)
 		}
 		settleOwed(t, rig)
 		subjects := routeSubjects(t, route, rig.issue, "k3", own)
@@ -365,13 +342,11 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("two repositories at one commit, a success beside a failure", func(t *testing.T) {
 		t.Parallel()
 		rig := ownRig(t, checkStatesWithCI)
-		route, github := newRouteServer(t, rig)
+		route := newRouteServer(t, rig)
 		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
 		writeHead(t, rig.database, linked, 70, eachHeadH1, "open", rig.issue)
-		rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
-		rig.ci.webhook("acme", "gadgets", 70, eachHeadH1, checkStatesJob, 902, "completed", "failure", ciRunCompletedAt)
-		github.set(own, eachHeadH1, completedRun(901, checkStatesJob, "success"))
-		github.set(linked, eachHeadH1, completedRun(902, checkStatesJob, "failure"))
+		rig.ci.webhook(own, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+		rig.ci.webhook(linked, eachHeadH1, checkStatesJob, 902, "completed", "failure", ciRunCompletedAt)
 		settleOwed(t, rig)
 		subjects := routeSubjects(t, route, rig.issue, "k3", own)
 		for _, repo := range []string{own, linked} {
@@ -389,10 +364,9 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("a conclusion the event's cases do not list", func(t *testing.T) {
 		t.Parallel()
 		rig := ownRig(t, checkStatesWithCI)
-		route, github := newRouteServer(t, rig)
+		route := newRouteServer(t, rig)
 		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
-		rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 903, "completed", "a_conclusion_github_adds_later", ciRunCompletedAt)
-		github.set(own, eachHeadH1, completedRun(903, checkStatesJob, "a_conclusion_github_adds_later"))
+		rig.ci.webhook(own, eachHeadH1, checkStatesJob, 903, "completed", "a_conclusion_github_adds_later", ciRunCompletedAt)
 		settleOwed(t, rig)
 		subject := routeSubjects(t, route, rig.issue, "k3", own)[own+"@"+eachHeadH1]
 		if subject.state != "no" || subject.reason != "fail" || subject.ciCase != "a_conclusion_github_adds_later" {
@@ -407,9 +381,9 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 // (the rig's cleanup fails on any): a result at a commit no stored head names, which the read
 // reads through for its pull requests; a merged pull request, whose merge order the read reads; a
 // linked pull request, whose state the read reads; an issue whose repository's default branch no
-// read stored, with an after_merge check beside; and checks of both kinds, a check CI proves whose
-// runs the read lists at each head. Each publishes from stored data alone. It fails at a settler
-// that appends no check.state_changed.
+// read stored, with an after_merge check beside; and checks of both kinds, a check CI proves among
+// them, whose runs both read from Dispatch's CI record. Each publishes from stored data alone. It
+// fails at a settler that appends no check.state_changed.
 func TestASettleMakesNoGitHubRequestWhereTheResultsReadReadsThrough(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI+"\n"+

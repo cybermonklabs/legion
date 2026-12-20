@@ -1,0 +1,112 @@
+package cievents
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// Reader reads Dispatch's CI record of one head (Read): the one read of CI evidence the results
+// routes, the check states settler and the merge bot gate make.
+type Reader interface {
+	Read(ctx context.Context, repo, sha string) (Head, error)
+}
+
+// StoreReader is the Reader of the record in a database.
+type StoreReader struct {
+	Queryer store.Queryer
+}
+
+// Read is the record of repo at sha in r's database (Read).
+func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
+	return Read(ctx, r.Queryer, repo, sha)
+}
+
+// SelectionInput is what INFRA-7388's selection (cichecks.Select) reads of h, built here for every
+// caller of the selection (the results routes and the check states settler, and the merge bot gate
+// through the results read), so nothing builds a second input: each run the record holds, with its
+// App, suite, start, end, status, conclusion and URL, but each run Dispatch writes itself
+// (dispatch.Written), which is no CI evidence; each GitHub Actions suite's workflow file, event,
+// workflow run and attempts; and, for each check-run name, the gap that touches it (Head.Touched),
+// worded. A head the record holds no row of touches every name, so missing evidence reads unread,
+// never absent. writtenOnly is each name, sorted, whose only runs at h are ones Dispatch writes:
+// the selection reads it absent, and its answer says a run Dispatch writes proves no check. The
+// caller sets the CI checks map, whether the head is an open pull request's current head, and the
+// words that name the head.
+func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
+	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
+	written, kept := map[string]bool{}, map[string]bool{}
+	for _, run := range h.Runs {
+		if dispatch.Written(run) {
+			written[run.Name] = true
+			continue
+		}
+		kept[run.Name] = true
+		input.Runs = append(input.Runs, cichecks.Run{
+			ID: run.ID, Name: run.Name, AppID: run.AppID, AppSlug: run.AppSlug, SuiteID: run.CheckSuiteID,
+			Status: string(run.Status), Conclusion: string(run.Conclusion), StartedAt: run.StartedAt,
+			CompletedAt: run.CompletedAt, URL: run.URL,
+		})
+	}
+	for name := range written {
+		if !kept[name] {
+			writtenOnly = append(writtenOnly, name)
+		}
+	}
+	slices.Sort(writtenOnly)
+	for _, suite := range h.Suites {
+		if suite.Workflow == nil {
+			continue
+		}
+		facts := cichecks.Suite{State: cichecks.SuiteKnown, Path: suite.Workflow.Path, Event: suite.Workflow.Event,
+			WorkflowRunID: suite.Workflow.RunID, Attempts: make([]cichecks.Attempt, 0, len(suite.Workflow.Attempts))}
+		for _, attempt := range suite.Workflow.Attempts {
+			facts.Attempts = append(facts.Attempts, cichecks.Attempt{Number: attempt.Number, StartedAt: attempt.StartedAt})
+		}
+		input.Suites[suite.ID] = facts
+	}
+	if !h.Known {
+		input.Unread = func(string) (string, bool) {
+			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true
+		}
+		return input, writtenOnly
+	}
+	input.Unread = func(name string) (string, bool) {
+		gap, touched := h.Touched(name)
+		if !touched {
+			return "", false
+		}
+		return gap.words(), true
+	}
+	return input, writtenOnly
+}
+
+// words says what g lacks, as a detail names it.
+func (g Gap) words() string {
+	suite := "a check suite the record does not know"
+	if g.SuiteID != 0 {
+		suite = fmt.Sprintf("check suite %d", g.SuiteID)
+	}
+	switch g.Reason {
+	case GapUnresolved:
+		return fmt.Sprintf("two completed states of a run of %s differ, and no read of GitHub has settled them", suite)
+	case GapBodyOmitted:
+		return fmt.Sprintf("the CI lane carried a delivery of %s or of one of its runs without its body, and no read of GitHub has filled it", suite)
+	case GapGone:
+		return fmt.Sprintf("GitHub answered 404 or 410 to a read of %s or of one of its runs", suite)
+	case GapSuiteMissing:
+		return fmt.Sprintf("the record holds no completion of %s, whose workflow run completed", suite)
+	case GapSuiteRunning:
+		return fmt.Sprintf("%s has not completed, so the record does not yet hold every run of it", suite)
+	case GapNoWorkflowRun:
+		return fmt.Sprintf("the record holds no workflow run of %s, a GitHub Actions suite", suite)
+	case GapAttemptMissing:
+		return fmt.Sprintf("the record lacks an attempt of the workflow run of %s below its newest", suite)
+	case GapSuiteShort:
+		return fmt.Sprintf("%s counts more runs of its newest attempt than the record holds", suite)
+	}
+	return fmt.Sprintf("the record holds a gap of %s (%s)", suite, g.Reason)
+}

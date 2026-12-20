@@ -69,18 +69,18 @@ var _ = declareRoute(routeDecl{
 		"So a part open in another repository does not hold it back. " +
 		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
 		"Each subject carries its own CI read. state is pass, fail, no_result or unread. " +
-		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, ambiguous, no_head, not_derived_at, read_failed or github_unreadable. " +
+		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, ambiguous, no_head, not_derived_at or read_failed; github_unreadable, which a read of GitHub answered before Dispatch read CI from its own record, is no longer produced. " +
 		"absent means the head has no run of that name that counts: a run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText + " or carries no started_at counts for nothing, since from then a pull request's run of ci.yaml runs no test job, so ci-ok proves no check there, whatever its conclusion; of a head's runs of ci-ok's, those that started before then count, whatever later run of the name the head holds. " +
-		"ambiguous means the runs that count stand in two or more workflow files, or in one suite where no recorded attempt tells them apart, and the detail names each run. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head, that it could not read the CI checks maps, or that the listener's CI record lacks the workflow facts of a GitHub Actions suite the check needs, and the detail names the suites or says the head has no record. Both read_failed and github_unreadable have state unread. " +
+		"ambiguous means the runs that count stand in two or more workflow files, or in one suite where no recorded attempt tells them apart, and the detail names each run. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head; that it could not read the CI checks maps or its CI record; that a gap of its CI record touches the run's name (two completed states of a run that no read of GitHub settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or 410 to, or a check suite whose completion, workflow run, attempts or runs the record lacks); or that the record holds no row of the head or no facts of a GitHub Actions suite the check needs. The detail names the gap or the suites. read_failed has state unread. " +
 		"no_head means Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; ci then names no commit, and names that ci_repo as repo where the check carries one. " +
-		"detail names the case and includes GitHub's answer if GitHub could not be read. line is the pull-request body line for the check, with one … in place of each run of consecutive dropped words. " +
+		"detail names the case. line is the pull-request body line for the check, with one … in place of each run of consecutive dropped words. " +
 		"commit and repo identify the head, and result names the derived result for a pass or fail. " +
 		"A derived result is stored nowhere. It carries id ci-run:<check run id>, role ci, actor {kind: github_app, id: the App slug}, session \"\", verdict pass or fail, " +
 		"commit_sha of the head, created_at of the run's completion, the check's check_sha256, and no event_seq. Its observed text gives the conclusion, output title and summary (limited to " + ciObservedOutputRunesText + " runes), and URL, one per line. " +
 		"Dispatch compares it like a recorded result. It stands at the head where Dispatch read the run. " +
 		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. It ignores branches and whether a part is open. " +
 		"A before_merge check has no subjects on that read. It answers as a subject at the named commit would: no for fail or no_result, or unknown for pass_and_fail or read_failed. " +
-		"Dispatch makes GitHub reads only for checks CI proves. It reads every open head of the issue, or the final head of the last pull request to merge if none is open, of the check's ci_repo alone where it carries one. " +
+		"That read asks GitHub only for a check CI proves where no pull request in scope is open: the merge time of each merged one Dispatch holds none for, which orders the merged heads. Each check CI proves is read from Dispatch's CI record at every open head of the issue, or the final head of the last pull request to merge if none is open, of the check's ci_repo alone where it carries one. " +
 		"It also reads the named commit in each repository where it heads an open or merged pull request of the issue, in the check's ci_repo alone where it carries one. Only derived results at the named commit count there. " +
 		"ci gives the first matching head's read. Use pass_stands for the verdict: a fail or a failed read at the named commit in any of those repositories prevents yes. " +
 		"If Dispatch reads heads but none match, ci answers no_result for not_derived_at, with the named commit, no repo and a detail that lists the heads read and no other. " +
@@ -93,7 +93,9 @@ var _ = declareRoute(routeDecl{
 		"standing fail at that commit.\n\n" +
 		"Each check names its comparison bases in compared_with, in the order Dispatch reads them. If there " +
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
-		"repo, commit, branch, merge_commit, pull_request and learned_at. Only a linked basis carries repo. A " +
+		"repo, commit, branch, merge_commit, pull_request and learned_at. A linked basis carries repo, and so does " +
+		"the basis of a pull request of a fork's parent that Dispatch read through the fork, which names the " +
+		"parent while its commit is the fork's. A " +
 		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
 		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
 		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +
@@ -200,10 +202,7 @@ var _ = declareRoute(routeDecl{
 		"Dispatch asks GitHub for the commit's pull requests using GET " +
 		"/repos/{owner}/{repo}/commits/{sha}/pulls. It uses the stored result repository, or the check " +
 		"issue's repository if none is stored. A writer's read stores the heads GitHub returns. A read-only " +
-		"caller uses them only for that request. At an open pull request's current head where GitHub lists " +
-		"a GitHub Actions run of a check's name whose check suite holds no run in the listener's CI record, " +
-		"a writer's read also asks the CI reconcile for a whole read of that head " +
-		"(pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none, and neither of the merge gate's reads asks one.\n\n" +
+		"caller uses them only for that request.\n\n" +
 		"The result write itself tries this lookup only once. A later read can learn a head that did not " +
 		"exist then or whose webhook Dispatch missed.\n\n" +
 		"A writer claims each repository and commit for a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + "-minute interval before applying its answer. " +
@@ -256,18 +255,20 @@ var _ = declareRoute(routeDecl{
 		"One read asks GitHub each of its dependencies once: a commit's pull requests, a pull request and its " +
 		"commit messages (two commits that name one pull request, or a discovery and the refresh of a merged " +
 		"row, page its commits once), a commit on a branch, a merge a commit holds, a repository's default " +
-		"branch, a head's check runs, and an installation and its token while the cached token is unexpired. " +
+		"branch, and an installation and its token while the cached token is unexpired. " +
 		"What a read keeps for itself, its answers and its memo of the commit messages it read, is dropped with " +
 		"the request and never shared with another, except that the keep pass of a writer's read cut short stores the " +
 		"answers its speculative reads had received whole, within the bounds above. What a writer's read stores, that " +
 		"pass included, and the record of each claim it completed or settled are shared by every Dispatch process; " +
-		"the claims themselves and the process's caches of default branches, check runs and App tokens are shared " +
+		"the claims themselves and the process's caches of default branches and App tokens are shared " +
 		"by the reads of one process.\n\n" +
-		"Dispatch reads paged check runs once for each distinct repository and head, whichever checks read " +
-		"that head, within one shared " +
-		countWord(wholeDurationUnits(ciReadDeadline, time.Second)) + "-second " +
-		"deadline. One selection decides each check at each head, as the check-state settler decides it from " +
-		"the listener's CI record. A run of a name counts only by the CI App of that name: the App that the " +
+		"Dispatch reads each check CI proves from its own CI record of each head, which only the CI lane's " +
+		"events write: GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's " +
+		"repairs of them and the backfill. It sends GitHub no request for CI. Each distinct repository and head " +
+		"is read once, whichever checks read it. One selection decides each check at each head, as the " +
+		"check-state settler and the merge bot gate decide it from the same record. A run Dispatch writes " +
+		"itself (the merge window's own run, legion-verdict and Legion verification, each by its App) is never " +
+		"CI evidence. A run of a name counts only by the CI App of that name: the App that the " +
 		"repository's .dispatch/ci-checks.yaml names for the name under apps, else the file's app_id, else " +
 		"GitHub Actions (App 15368); a run of that name by any other App proves nothing. The run of the " +
 		"check's own name decides where the head holds one; else each name that the file's checks member maps " +
@@ -296,9 +297,9 @@ var _ = declareRoute(routeDecl{
 		"two or more runs of the name in one attempt of one suite, distinct job names or a new head; where " +
 		"earlier attempts of the suite are not recorded, a new head; for two suites of one workflow file that give two " +
 		"outcomes, a re-run of the job in the newest workflow run or a new head. Dispatch takes the workflow file, event and " +
-		"attempts of each GitHub Actions suite from the listener's CI record of the issue's pull requests at " +
-		"that head, and sends GitHub no request for a suite's facts. Dispatch reads no check runs if the issue " +
-		"has no check that CI proves.\n\n" +
+		"attempts of each GitHub Actions suite from its CI record of that head. A name a gap of the record " +
+		"touches reads read_failed whatever its runs say, and every name at a head the record holds no row of " +
+		"reads read_failed. Dispatch reads no CI record if the issue has no check that CI proves.\n\n" +
 		"A before_merge check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
 		"alone. Dispatch compares the names without case and trims one trailing .git as GitHub does. On a " +
 		"read without ?at=, branch filtering and part deferral apply as above; a part open in another repository " +
@@ -323,11 +324,8 @@ var _ = declareRoute(routeDecl{
 		"not_completed, absent, ambiguous, no_head and not_derived_at give no_result. The read classes a conclusion as the " +
 		"measures do (delivery.ProofOfCheckRun, measures.OutcomeOf), by cievidence.Conclusion.Class, which gives each " +
 		"conclusion GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, " +
-		"no result, cancelled or not completed. github_unreadable gives unread for " +
-		"a missing App key, token mint failure, HTTP error, rate limit or deadline.\n\n" +
-		routeDescriptionNumbers.Sprintf("detail names the case in at most %d runes. For an HTTP refusal, it gives GitHub's status and any ",
-			ciUnreadDetailRunes) +
-		"JSON message, not the response body or token.\n\n" +
+		"no result, cancelled or not completed.\n\n" +
+		routeDescriptionNumbers.Sprintf("detail names the case in at most %d runes.\n\n", ciUnreadDetailRunes) +
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
 		"<check words>. In other states it is - Check <id> (before_merge): CI run <name> has no result " +
 		"(<case>). The line applies the same word and length rules as a recorded result. text can keep an " +
@@ -351,7 +349,7 @@ var _ = declareRoute(routeDecl{
 	Successor: successorIs(http.MethodGet, "/issues/{key}/checks"),
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + asOfTypelessVersionAtACut,
 		WriteNote: "A read-only caller's read reads GitHub and stores nothing. A writer's read stores what it read from GitHub, as it always has: the pull request heads of a result's commit (pull_request_heads), with the branch commits (branch_commits) and the attribution events (events) that come with them, the issue of a completely attributed head on the pull request's delivery row (delivery_pull_requests, followHeadIssue), the linked read a stored open or merged head makes due (pull_request_link_reads, unparkLinkedRead), and, for a head the write closes or reopens, the former heads of that pull request whose push is no later than the bound it sets (pull_request_former_heads, endHeadLifetime). " +
-			"At each open pull request's current head where GitHub lists a GitHub Actions run of a check CI proves whose check suite holds no run in the listener's CI record, a writer's read also sets that pull request's pull_request_heads.ci_read_whole_sha to the head, every such head of the read in one conditional statement (delivery.RequestCIWholeReads), which asks the CI reconcile for a whole read of each; neither of the merge gate's reads lists a check run, so neither asks one, and the read writes nothing into the CI record itself. " +
+			"The read lists no check run and asks for no read of a head's CI: it reads Dispatch's CI record and writes nothing into it. " +
 			"It also records, for every Dispatch process, each claim on a result commit's pull requests that it completed or settled (delivery.RecordCommitPullAnswered): it inserts or updates the pair's commit_pull_reads row, then deletes the rows whose hold has ended. " +
 			"Two of its writes run on a context the request's end does not cancel, so they go on after the caller has left: each record the walk makes, for up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") + " (recordAnsweredBound), and the keep pass of a read cut short (keepFetched), which for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") + " (keepFetchedBound) stores the answers its speculative reads had received whole, with their pull_request_heads, branch_commits, events, delivery_pull_requests, pull_request_link_reads, pull_request_former_heads and commit_pull_reads rows, under claims of its own; each record that pass makes runs on its bound, not on a bound of its own. " +
 			"Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},

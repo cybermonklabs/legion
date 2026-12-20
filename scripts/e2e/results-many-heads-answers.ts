@@ -681,8 +681,9 @@ export function readFailedWordsProblems(
 // --- GitHub requests --------------------------------------------------------------------------
 
 /** The pages Dispatch reads of a route at most: `maxCommitPages` for a pull request's commits
- *  (delivery/intake.go) and `ciCheckRunPages` for a head's check runs (api/results_ci.go). */
-const pageBounds: Readonly<Record<string, number>> = { check_runs: 100, pull_commits: 5 };
+ *  (delivery/intake.go). A head read asks for no check runs at all (boundProblems,
+ *  results-many-heads.ts): the head build reads CI only from Dispatch's CI record. */
+const pageBounds: Readonly<Record<string, number>> = { pull_commits: 5 };
 /** `githubPageAttempts` (delivery/github_pages.go): the tries one page takes at most. */
 const pageAttempts = 3;
 

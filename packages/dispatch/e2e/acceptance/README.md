@@ -184,37 +184,52 @@ the work that added it, and each runs that check's `run` and asserts its `negati
   pull request head: the run's name, conclusion, output and URL, and a pull-request body line that
   names the run and no recorder. A failed run prints `fail`, and `check_results` holds no row for
   either block. The head of the merged pull request still answers. Three such checks at one head
-  cost one check-runs read (`GET /__fixture/requests`), an open head is read before an older
-  merged one, an issue with no such check reads no check runs, and a summary of 2,500 runes is cut
-  to 2,000.
-- `k3`: the eleven outcomes of the run, among them the fake GitHub's `500` and a read the fake
-  holds 12 s, past the server's own 10 s deadline, which therefore takes 10 s of the run. Two runs
-  of one name are decided by the higher id, in both orders of their conclusions.
+  ask the fake GitHub for no check runs (`GET /__fixture/requests`), an open head is read before an
+  older merged one, an issue with no such check asks for none either, and a summary of 2,500 runes
+  is cut to 2,000.
+- `k3`: the outcomes of the run, each at a head of its own: success, `neutral`, `skipped`,
+  `cancelled`, a run in progress (its check suite has not completed, a gap of Dispatch's CI record,
+  so the check is unread for `read_failed`), no run of the name, `timed_out`, a conclusion R3 does
+  not name, a head the record holds no row of (unread for `read_failed`), and a re-run in the next
+  attempt of the workflow run, which decides in both orders of the two conclusions.
 - `k4`: a tester's and an implementer's result for a check CI proves are refused `409
   CHECK_PROVED_BY_CI`, naming the block and the run; the same call against an ordinary check is
   recorded and `dispatch results` shows it.
 - `k5`: the whole line the reviewer's gate reads (verdict, commit, role and where the commit
-  stands), then a failed run, a head moved to a commit the run does not cover, and a head the fake
-  GitHub serves that Dispatch's own head record does not hold yet.
+  stands), then a failed re-run, a head moved to a commit no CI delivery reached yet (unread for
+  `read_failed`, never the old head's pass), and a head the fake GitHub serves that Dispatch's own
+  head record does not hold yet.
+
+Dispatch reads a check CI proves only from its own CI record, which its CI intake fills from the
+copies of GitHub's CI deliveries that the Envoy listener publishes on the CI lane. So the script
+builds this checkout's listener and `fixturebuckets`, starts the listener on the server's bus with
+the copies on (`e2e/run-github-listener.sh`, `ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret of
+the run's own, and posts each head whole, signed: each run's `check_run`, its check suite's
+`workflow_run` and, once its runs completed, the suite's completed `check_suite`. A re-run adds the
+next attempt's `workflow_run` and each run's `workflow_job`. It waits until the server's CI intake
+has bound `dispatch-ci` (`ci_event_positions`) before the first post, and after each head until the
+intake has applied each delivery (`applied_deliveries`).
 
 Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
-GitHub the server reads), `DATABASE_URL` (the server's own database) and `DEV_SIGNIN_LOGIN` (a
-document socket admits a person alone, so the sockets of `k1` sign that person in). The harness
-runs with NATS disabled, so no `pull_request` event stores a pull request head: the script stages
-each head with `psql` as one `pull_request_heads` row attributed to its issue, and gives the fake
-one repository holding the same pull requests and each head's check runs, replacing every
-repository the fake served. That repository is `PROJECT`'s default where it has one, and
-otherwise one of the run's own, which is no project's default. Before its first result, the run
-gives its own session the tester role of `k1`'s issue, as `verification.sh` does, since `k4` reads
-the tester's pass back by the role Dispatch stores. It writes nine issues in
+GitHub the server reads), `DATABASE_URL` (the server's own database), `DEV_SIGNIN_LOGIN` (a
+document socket admits a person alone, so the sockets of `k1` sign that person in) and
+`DISPATCH_E2E_NATS_URLS` (the bus the server runs with). No `pull_request` delivery reaches the
+server, so the script stages each head with `psql` as one `pull_request_heads` row attributed to
+its issue, and gives the fake one repository holding the same pull requests and each fed head as a
+commit, replacing every repository the fake served. That repository is `PROJECT`'s default where
+it has one, and otherwise one of the run's own, which is no project's default. Before its first
+result, the run gives its own session the tester role of `k1`'s issue, as `verification.sh` does,
+since `k4` reads the tester's pass back by the role Dispatch stores. It writes nine issues in
 `PROJECT` and closes every one of them, also when a check fails; on exit it deletes the rows it
-staged and empties the fake. Against `bun run dispatch:local`, with the URL, the fake GitHub's
-port and the database it prints:
+staged, empties the fake and stops its listener. Start a JetStream NATS of your own and provision
+`ENVOY_NOTIFICATIONS` with `natsd -envoy-stream`, as `e2e/README.md` says, then `bun run
+dispatch:local` on that bus, with the URL, the fake GitHub's port and the database it prints:
 
 ```bash
+DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   FAKE_GITHUB_PORT=9022 DATABASE_URL=<the database it prints> DEV_SIGNIN_LOGIN=alice \
-  bash packages/dispatch/e2e/acceptance/ci-check.sh
+  DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bash packages/dispatch/e2e/acceptance/ci-check.sh
 ```
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
@@ -728,6 +743,96 @@ assertion prints `PASS: <n> <what>` on stderr, the first failure prints `FAIL:` 
 a run that reaches the end writes `all <n> assertions passed` as the one line on stdout, so a run
 cut short fails a reader that reads that line.
 
+`e2e/acceptance/parent-pull-requests.sh` drives the pull request of a fork's parent through one
+whole Dispatch process (dispatch://INFRA-3663, W2-F): a real `envoy-dispatch` learns the parent's
+pull request from the fork's commit, keeps it under the parent's own repository with the fork it
+was read through (`read_via`), shows a pass recorded at the fork's commit standing at it, reads it
+on a timer with the fork's installation token, closes it once GitHub says it merged, and moves a
+row stored under the fork, as the release before stored such rows, to the parent's key. As
+`lens-schema.sh` does, it starts its own server over an empty database of the run's own and the two
+fakes `run-server.sh` needs (`lib-processes.sh`), here with
+`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s` and `DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s`,
+which `run-server.sh` passes on: a reconcile pass every 3 s, which reads an open parent's pull
+request once 10 s have passed since its last read. The fake GitHub serves `acme/fork`, installed
+(installation 1) and public, which the issue resolves to and which holds the commit `H1`, and its
+parent `acme-upstream/widgets`, public and with no installation of the App, whose pull request #7
+has its head at `H1` on a branch of the fork; the fork's commit read names that pull request
+(`commit_pulls: {H1: ["acme-upstream/widgets#7"]}`), as GitHub names a fork's parent's pull
+request. The setup makes the project `PPR`, the issue `PPR-1` resolving to `acme/fork`, its
+`verification.md` holding one `before_merge` check `c1`, and the tester role of `PPR-1` for the
+run's session. Each row runs whatever the rows before it showed:
+
+- `read-through-keys-parent`: `dispatch result` records a pass of `c1` at `H1`, and `psql` reads
+  pull request 7 under `acme-upstream/widgets` alone, read via `acme/fork`, open and attributed to
+  `PPR-1`.
+- `pass-stands-at-parent`: `dispatch api --path /api/v1/issues/PPR-1/results` compares `c1` with
+  `{kind: "pull_request", repo: "acme-upstream/widgets", pull_request: 7, commit: H1}` and answers
+  `pass_stands.answer` `yes`, and `dispatch results --issue PPR-1` names `acme-upstream/widgets#7`
+  on the line of that head.
+- `timer-reads-with-fork-token`: within 30 s the fake serves `pull` `acme-upstream/widgets#7` at
+  least once, and each such request carries installation 1's token, the fork's; this is also the
+  control that the request log sees a read.
+- `metrics-caller`: `GET /metrics` counts at least one `envoy_dispatch_github_requests_total` call
+  under `caller="parent_pull_requests"`, `installation="1"`.
+- `merged-upstream-closes`: the fake answers pull request 7 merged at `M1`; within 30 s its row is
+  merged at `M1`, still read via `acme/fork` and attributed to `PPR-1`, `branch_commits` holds `M1`
+  on `acme-upstream/widgets`'s `main`, and the results read names the head merged.
+- `no-read-after-close`: the fake served pull request 7 once since it merged, the read that closed
+  it, and still once 30 s, three periods, later.
+- `move-of-a-stored-fork-row`: `psql` stores pull request 8 under `acme/fork`, open, its `url` the
+  parent's, read two days ago, at the attribution rule this checkout's `AttributionRuleVersion`
+  names, so the head pass leaves it to the step under test, and the fake answers it merged with its
+  head on the fork; within 30 s no row is under `acme/fork`, the one under `acme-upstream/widgets`
+  is merged and read via `acme/fork`, and the server's log holds `a parent's pull request moved to
+  its own repository` with `number=8`.
+
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
+`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
+`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
+server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
+it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
+a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
+exits 1 after the last row where any failed. Its negative control is a server built from
+`70d2847f`, which keys the parent's pull request under the fork it was read through and has no
+`read_via`, no timer and no move: there every row fails, `read-through-keys-parent` reading
+`acme/fork#7 read_via= state=open`, `pass-stands-at-parent` a head that names no repository and
+`no-read-after-close` no read that closed the row.
+
+```bash
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests?sslmode=disable \
+  PARENT_PULL_REQUESTS_EVIDENCE_DIR="$(mktemp -d)" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests.sh
+```
+
+`e2e/acceptance/parent-pull-requests-roll.sh` drives the same move through a roll: two real
+`envoy-dispatch` processes of two builds over one database of the run's own, each built with its
+own commit stamped (`-X main.buildCommit=<sha>`), as the image build stamps it, and one dev
+sign-in key between them, as `lib-baseline.sh`'s upgrade checks boot an old and a new server. The
+new server (`NEW_SERVER_BIN`) learns `acme-upstream/widgets#7` read via `acme/fork`; the old server
+(`OLD_SERVER_BIN`, the release before) starts beside it; `psql` stores pull request 8 under
+`acme/fork` as the release before stores such a row. Row `guard`: for 15 s the row stays under the
+fork and the new server logs `the parent pull requests move waits for the fleet to serve one
+build`. Row `control`: once the old server stops, the row moves to `acme-upstream/widgets` within
+90 s, read via `acme/fork`. It checks the startup's wiring of the fleet rule as well as the rule
+(`processes.EveryLiveServes`, `delivery.Reconcile.ServesBuild`), which no Go test of the delivery
+package can: its negative control, a new server built from this head with
+`cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, compares an empty commit
+with its own stamped process, never moves the row, and fails row `control`. Its inputs are
+`DATABASE_URL`, `NEW_SERVER_BIN`,
+`OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
+
+```bash
+(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+# OLD: the same build of the release before, from its own checkout, stamped with its commit.
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
+  NEW_SERVER_BIN="$TMPDIR/new" OLD_SERVER_BIN="$TMPDIR/old" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests-roll.sh
+```
+
 `e2e/acceptance/with-harness.sh` runs one command against a stack of its own, for a driver that
 has no server to speak to: it starts `e2e/harness-up.ts`, waits for the stack's exports, applies
 them, runs the command with `DISPATCH_E2E_PORT` and the rest in its environment, and stops the
@@ -780,9 +885,9 @@ It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
-`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
-`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
-which sources `lib.sh`.
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
+`node-visibility-census.sh`, `parent-pull-requests.sh` and `parent-pull-requests-roll.sh` source it through `lib-processes.sh`,
+which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
 `outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
