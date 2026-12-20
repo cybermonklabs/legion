@@ -1006,9 +1006,16 @@ begin
   return null;
 end $$;
 
+create function public.zz_c_write_wait_twenty_ms() returns void
+language plpgsql as $$
+begin
+  perform pg_catalog.pg_sleep(0.02);
+end $$;
+
 create function public.issue_backlink_mark_refs() returns trigger
 language plpgsql as $$
 begin
+  perform public.zz_c_write_wait_twenty_ms();
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
