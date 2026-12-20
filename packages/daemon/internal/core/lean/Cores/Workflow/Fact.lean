@@ -89,11 +89,25 @@ def MergeRerunHeld (s : State) (t : Task) (p : Int64) (i : Nat) : Prop :=
 instance (s : State) (t : Task) (p : Int64) (i : Nat) : Decidable (MergeRerunHeld s t p i) := by
   unfold MergeRerunHeld; infer_instance
 
+/-- Something starts or runs the stale step of `t` at `p` in the issue's generation: a start owed there, a start held
+there for its agent in the generation, an open run there of the generation, or a run raised there (Go `rerunStarted`,
+`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5). -/
+def RerunStarted (s : State) (t : Task) (p : Int64) : Prop :=
+  (∃ o ∈ s.owed, o.task = t.id ∧ o.place = p) ∨
+    (∃ w ∈ s.agentWaiters, w.generation = s.generation ∧ w.task = t.id ∧ w.place = p) ∨
+    (∃ r ∈ s.openRuns, r.generation = s.generation ∧ r.task = t.id ∧ r.place = p) ∨
+    ∃ r ∈ s.runs, r.task = t.id ∧ r.place = p
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (RerunStarted s t p) := by unfold RerunStarted; infer_instance
+
 /-- What a task carries at its merge while its first stale step runs again at `p`: that step's start owed, its run
-open, or its held start. -/
+open, its held start, or nothing that starts it, so the next settle starts it (`oweCarriedReruns`: Go
+`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5 owes, in place, the first stale step of each task standing at
+its merge that nothing starts; a re-admission carries the reruns into a new generation, `record/plan.go:1592-1616` at
+ee7c1f79, whose settle then starts them). -/
 def MergeRerunCarried (s : State) (t : Task) (p : Int64) : Prop :=
   MergeRerunOwed s t p ∨ (∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation) ∨
-    ∃ i, MergeRerunHeld s t p i
+    (∃ i, MergeRerunHeld s t p i) ∨ ¬ RerunStarted s t p
 
 /-- R7 and INFRA-6532 R7's `step` row: the core owes the start of the task's step at its place (`owe`,
 `Stepping.lean:343-350`); the owe stays in `owed` until its delivery, the report of its run, or its withdrawal. -/

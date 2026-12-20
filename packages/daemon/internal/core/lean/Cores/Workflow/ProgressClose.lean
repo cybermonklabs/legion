@@ -366,7 +366,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
       | nil => exact absurd h hrr.2
       | cons p _ => exact ⟨p, rfl⟩
     have hra : MergeRerunAt t p := ⟨hi, hrr.1, hp⟩
-    rcases hRC p hra with ho | ⟨r, hr, h1, h2, h3⟩ | ⟨i, hh⟩
+    rcases hRC p hra with ho | ⟨r, hr, h1, h2, h3⟩ | ⟨i, hh⟩ | hns
     · exact NextMove.rerunOwed hra ho
     · by_cases hc : (rowAt s.rows t.id p r.role).completed = 0 ∨ (stepAt t p).1.phase ≠ Reviewing
       · exact NextMove.rerunReport hra ⟨r, hr, h1, h2, h3, hc⟩
@@ -374,6 +374,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         refine hC.reviewRoundOpen t ht (Or.inr ⟨p, hra, ?_, r, hr, h1, h2, h3, fun h => hc (Or.inl h)⟩)
         exact Classical.byContradiction fun h => hc (Or.inr h)
     · exact hrh p i hra hh
+    · exact NextMove.rerunSettle hra hns
   have hMg' : phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := fun hp hmg => by
     rcases hMg hi hp hmg with h | h | h

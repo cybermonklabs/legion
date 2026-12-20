@@ -39,8 +39,9 @@ lemmas, `ProgressRelease.lean`):
   a queue entry still for 180 minutes on the controller's list). LEGION, 2026-12-17 23:07Z.
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (Main, 2026-12-18).
-- M10 `rerunOwed`, `rerunReport`, `rerunHeld` (S3; INFRA-3570 R13, R24): idle at its merge, the first of its stale steps
-  runs again in place: that step's start is owed, its run is open with its report owed, or its start is held as M2's.
+- M10 `rerunOwed`, `rerunReport`, `rerunHeld`, `rerunSettle` (S3; INFRA-3570 R13, R24): idle at its merge, the first of
+  its stale steps runs again in place: that step's start is owed, its run is open with its report owed, its start is
+  held as M2's, or nothing starts it and the settle starts it (`oweCarriedReruns`, Go 2938dfa5).
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -328,6 +329,11 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
       (∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task → NextMove reaches s u) →
       NextMove reaches s t
+  /-- M10: nothing starts that step in the issue's generation (`RerunStarted`): no start owed there, held there or run
+  there. The next settle starts it in place (`oweCarriedReruns`, Go `core/workflow/settle.go` at CoreDeletions-2's
+  2938dfa5, which a re-admission into a new generation needs; the copy's `oweCarriedReruns` and its lemma
+  `oweCarriedReruns_starts`). -/
+  | rerunSettle {t : Task} {p : Int64} : MergeRerunAt t p → ¬ RerunStarted s t p → NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -717,6 +723,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | rerunOwed hr _ => exact hI hr.1
   | rerunReport hr _ => exact hI hr.1
   | rerunHeld _ hr _ _ _ _ _ => exact hI hr.1
+  | rerunSettle hr _ => exact hI hr.1
 
 end Progress
 end Workflow

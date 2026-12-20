@@ -219,18 +219,31 @@ theorem Same.rerunAt {t' t : Task} (h : Same t' t) {p : Int64} : MergeRerunAt t'
   unfold MergeRerunAt; rw [h.idle, h.phase, h.2.2.2.2.2.2]
 
 /-- What a task carries while a stale step runs again at its merge, read in `s'` from `s`: the owed starts and the open
-runs only grow, the generation and the held starts stay, and every held start of the task is as valid. -/
+runs only grow, the generation and the held starts stay, every held start of the task is as valid, and no run is raised
+anew at the stale step. -/
 theorem rerunCarried_keep {s s' : State} {t' t : Task} {p : Int64} (ho : ∀ o ∈ s.owed, o ∈ s'.owed)
     (hr : ∀ r ∈ s.openRuns, r ∈ s'.openRuns) (hg : s'.generation = s.generation)
     (hw : s'.agentWaiters = s.agentWaiters)
     (hinv : ∀ w : AgentWaiter, w.task = t.id → invalidAgentWait s' w = invalidAgentWait s w) (hid : t'.id = t.id)
-    (h : MergeRerunCarried s t p) : MergeRerunCarried s' t' p := by
-  rcases h with ⟨o, hm, h1, h2⟩ | ⟨r, hm, h1, h2, h3⟩ | ⟨i, h1, h2, h3, h4, h5, h6, h7⟩
+    (h : MergeRerunCarried s t p)
+    (hrn : ∀ r ∈ s'.runs, r.task = t.id → r.place = p → r ∈ s.runs := by first | exact fun _ h _ _ => h | simp_all) :
+    MergeRerunCarried s' t' p := by
+  rcases h with ⟨o, hm, h1, h2⟩ | ⟨r, hm, h1, h2, h3⟩ | ⟨i, h1, h2, h3, h4, h5, h6, h7⟩ | hns
   · exact Or.inl ⟨o, ho o hm, h1.trans hid.symm, h2⟩
   · exact Or.inr (Or.inl ⟨r, hr r hm, h1.trans hid.symm, h2, h3.trans hg.symm⟩)
-  · refine Or.inr (Or.inr ⟨i, by rw [hw]; exact h1, by rw [hw, hid]; exact h2, by rw [hw]; exact h3,
-      by rw [hw, hg]; exact h4, by rw [hw]; exact h5, ?_, by rw [hw]; exact h7⟩)
+  · refine Or.inr (Or.inr (Or.inl ⟨i, by rw [hw]; exact h1, by rw [hw, hid]; exact h2, by rw [hw]; exact h3,
+      by rw [hw, hg]; exact h4, by rw [hw]; exact h5, ?_, by rw [hw]; exact h7⟩))
     rw [hw, hinv _ h2]; exact h6
+  · by_cases hob : MergeRerunOwed s' t' p
+    · exact Or.inl hob
+    · by_cases hrun : ∃ r ∈ s'.openRuns, r.task = t'.id ∧ r.place = p ∧ r.generation = s'.generation
+      · exact Or.inr (Or.inl hrun)
+      · refine Or.inr (Or.inr (Or.inr fun hs => ?_))
+        rcases hs with ho' | ⟨w, hm, h1, h2, h3⟩ | ⟨r, hm, h1, h2, h3⟩ | ⟨r, hm, h1, h2⟩
+        · exact hob ho'
+        · exact hns (Or.inr (Or.inl ⟨w, hw ▸ hm, hg ▸ h1, h2.trans hid, h3⟩))
+        · exact hrun ⟨r, hm, h2, h3, h1⟩
+        · exact hns (Or.inr (Or.inr (Or.inr ⟨r, hrn r hm (h1.trans hid) h2, h1.trans hid, h2⟩)))
 
 /-- `Carried` read in `s'` from `s`: the task's fields agree, the plan attests as it did, and the merge an idle task at
 its merge reads, the history of an idle task, of a task waiting for its agent and of a task at its merge while a stale
@@ -307,11 +320,13 @@ theorem carried_keeps {s s' : State} {t' t : Task} (hg : s'.generation = s.gener
     (hc : s'.closeHeld = s.closeHeld)
     (hidx : taskIndex s'.tasks t.id = taskIndex s.tasks t.id)
     (hfound : Same (s'.tasks.getD (taskIndex s.tasks t.id).1 default) (s.tasks.getD (taskIndex s.tasks t.id).1 default))
-    (hT : Same t' t) (hp : SamePull t' t) (h : Carried s t) : Carried s' t' := by
+    (hT : Same t' t) (hp : SamePull t' t) (h : Carried s t) (hrn : s'.runs = s.runs := by first | rfl | assumption) :
+    Carried s' t' := by
   have hinv : ∀ w : AgentWaiter, w.task = t.id → invalidAgentWait s' w = invalidAgentWait s w := fun w hwt =>
     invalidAgentWait_eq hg ha (by rw [hwt]; exact hidx) (by rw [hwt]; exact hfound)
   exact carried_keeps_of hg ha hat ho hrun
-    (fun _ _ hrc => rerunCarried_keep (fun o hm => ho ▸ hm) hruns hg hw hinv hT.1 hrc) hw hc hidx hfound hT hp h
+    (fun _ _ hrc => rerunCarried_keep (fun o hm => ho ▸ hm) hruns hg hw hinv hT.1 hrc (fun r h _ _ => hrn ▸ h)) hw hc
+    hidx hfound hT hp h
 
 /-- The open runs only grow: the open run a task carried stays. -/
 theorem run_kept {s s' : State} {t' t : Task} (hr : ∀ r ∈ s.openRuns, r ∈ s'.openRuns)
@@ -547,7 +562,7 @@ idle at its merge running that step again). -/
 theorem rerunCarried_runEnd {s : State} {r : OpenRun} {t : Task} {p : Int64} (hover : RunOver s r)
     (ht : t ∈ s.tasks) (hra : MergeRerunAt t p) (h : MergeRerunCarried s t p) :
     MergeRerunCarried { s with openRuns := s.openRuns.erase r } t p := by
-  rcases h with h | ⟨r0, hm, h1, h2, h3⟩ | ⟨i, h1, h2, h3, h4, h5, h6, h7⟩
+  rcases h with h | ⟨r0, hm, h1, h2, h3⟩ | ⟨i, h1, h2, h3, h4, h5, h6, h7⟩ | hns
   · exact Or.inl h
   · by_cases he : r0 = r
     · subst he
@@ -555,9 +570,16 @@ theorem rerunCarried_runEnd {s : State} {r : OpenRun} {t : Task} {p : Int64} (ho
       · exact absurd h3 hne
       · exact ((hall t ht h1.symm).2 ⟨hra.1, hra.2.1, by rw [h2]; exact hra.2.2⟩).elim
     · exact Or.inr (Or.inl ⟨r0, (List.mem_erase_of_ne he).2 hm, h1, h2, h3⟩)
-  · refine Or.inr (Or.inr ⟨i, h1, h2, h3, h4, h5, ?_, h7⟩)
+  · refine Or.inr (Or.inr (Or.inl ⟨i, h1, h2, h3, h4, h5, ?_, h7⟩))
     exact (invalidAgentWait_eq (s := s) (s' := { s with openRuns := s.openRuns.erase r }) rfl rfl rfl
       (Same.refl _)).trans h6
+  · -- an end of a run starts nothing
+    refine Or.inr (Or.inr (Or.inr fun hs => hns ?_))
+    rcases hs with ho | hw | ⟨r0, hm, h1, h2, h3⟩ | hr
+    · exact Or.inl ho
+    · exact Or.inr (Or.inl hw)
+    · exact Or.inr (Or.inr (Or.inl ⟨r0, List.mem_of_mem_erase hm, h1, h2, h3⟩))
+    · exact Or.inr (Or.inr (Or.inr hr))
 
 /-- The end of a run that is over keeps every task's history: an idle task whose open run it ends is owed a new start
 at that place, and no task at its merge carries in it the stale step that runs again there (`RunOver`). -/
@@ -800,16 +822,6 @@ does not model. -/
 def ReadmitStalls (s' : State) : Prop :=
   ∃ t ∈ s'.tasks, Idle t ∧ (stepAt t t.«at»).2 = true ∧ ¬ IdleCarried s' t
 
-/-- A re-admission into a new generation where a task idle at its merge has a pending stale step that nothing of the
-new generation carries (the old generation's open run and held start count in no generation of `s'`; only an owed start
-carries over). A named stall of S3's Go, pending CoreDeletions-2's fix (LEGION 2026-12-20 18:17Z: `CarryPlan`'s carried
-insert carries `reruns`, and the core owes the pending rerun of a task re-admitted at its merge): the witness is
-`TestARerunPendingAcrossAReadmissionStalls` (`core/workflow/approval_readmit_rerun_test.go`, run at 839b3874), where
-the settle ends the old run, withdraws its owed and held starts, and nothing owes the rerun again. The copy's
-`Readmitted` keeps the reruns, as the fixed Go will. -/
-def ReadmitRerunStalls (s' : State) : Prop :=
-  ∃ t ∈ s'.tasks, ∃ p, MergeRerunAt t p ∧ ¬ MergeRerunCarried s' t p
-
 /-- A re-admission outside PR-9's configuration keeps every task's history: each task keeps its fields but its own pull
 request, which the re-admission merges nowhere new, so a merge it carried stays held, and its wait for its agent, which
 the re-admission ends. A running task idle at a step carries its history in the new generation (`ReadmitStalls`
@@ -818,10 +830,9 @@ false). A task that waited for its agent held a held start before the re-admissi
 there, with nothing of its merge to carry. Every other task keeps what it carried, one that has not started that. No
 task waits for its agent after the re-admission, so none needs a held start. -/
 theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.tasks.map (·.id)).Nodup)
-    (hM : NoMergeWaits s) (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hrs : ¬ ReadmitRerunStalls s')
-    (hL : Ledger P s) :
+    (hM : NoMergeWaits s) (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
-  obtain ⟨-, -, hlen, ht, -, hs'⟩ := h
+  obtain ⟨-, hruns, hlen, ht, hwr, hs'⟩ := h
   have hpart : ∀ k, k < s.tasks.length →
       (s'.tasks.getD k default).id = (s.tasks.getD k default).id ∧
       (s'.tasks.getD k default).line = (s.tasks.getD k default).line ∧
@@ -899,10 +910,20 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
     rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
     · exact hidleC _ hu hi' hs
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h0))))
-  · -- outside the named stall (`ReadmitRerunStalls`) the new generation carries the pending rerun
-    have hra' : MergeRerunAt (s'.tasks.getD k default) p :=
-      ⟨hS.idle.2 hp.1, hS.phase.trans hp.2.1, hrr ▸ hp.2.2⟩
-    exact Classical.byContradiction fun hn => hrs ⟨_, hu, p, hra', hn⟩
+  · -- a re-admission starts nothing of the new generation but an owed start, which carries the rerun; otherwise the
+    -- next settle starts it (`oweCarriedReruns`, Go 2938dfa5): the held starts read again are of earlier generations
+    -- (`WaitersReadAgain`), the open runs kept are the old ones, and no run is raised in the new generation
+    by_cases hob : MergeRerunOwed s' (s'.tasks.getD k default) p
+    · exact Or.inl hob
+    · by_cases hrun : ∃ r ∈ s'.openRuns, r.task = (s'.tasks.getD k default).id ∧ r.place = p ∧
+          r.generation = s'.generation
+      · exact Or.inr (Or.inl hrun)
+      · refine Or.inr (Or.inr (Or.inr fun hs => ?_))
+        rcases hs with ho | ⟨w, hm, h1, -, -⟩ | ⟨r, hm, h1, h2, h3⟩ | ⟨r, hm, -⟩
+        · exact hob ho
+        · exact (hwr.1 w hm) h1
+        · exact hrun ⟨r, hm, h2, h3, h1⟩
+        · rw [hruns] at hm; exact absurd hm (List.not_mem_nil)
 
 /-! ## A re-admission that does not carry the plan, and the first step's plan -/
 
@@ -1034,12 +1055,7 @@ theorem writeKeeps : WriteKeeps := by
     by_cases hst : Writes.ReadmitStalls s'
     · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls` and, for a task whose wait for its agent the re-admission ends, `Workflow.Progress.Stalls.readmit_agent_stalls` (ProgressStalls.lean)
       sorry
-    · by_cases hrs : Writes.ReadmitRerunStalls s'
-      · -- S3 stall (pending, S3's Go): a pending rerun is lost across a re-admission into a new generation. Pending
-        -- CoreDeletions-2's fix (LEGION 2026-12-20 18:17Z: carry `reruns` in `CarryPlan`, owe the pending rerun of a task
-        -- re-admitted at its merge). Witness: `TestARerunPendingAcrossAReadmissionStalls` (at 839b3874).
-        sorry
-      · exact Writes.ledger_readmit hN hC.2.2.2.2.2.2.2.2.1.2 hre hst hrs hL
+    · exact Writes.ledger_readmit hN hC.2.2.2.2.2.2.2.2.1.2 hre hst hL
   | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
   | firstPlan s' hfp => exact Writes.ledger_firstPlan hfp
   | runStarted s' hrs => exact Writes.ledger_runStarted hrs
