@@ -46,7 +46,7 @@ func TestTheStartRowRetriesAFailedClaimOnFreshBudgets(t *testing.T) {
 	}
 
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	const task = "Continue. Reason: retry held phase."
 
 	// The transition's own request: the task, the phase it is for, and the mark that held the

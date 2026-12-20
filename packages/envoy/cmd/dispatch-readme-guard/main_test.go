@@ -37,9 +37,15 @@ type guardFixture struct {
 	// entryFiles answers git diff --name-only for a step of a group that edits
 	// the README, keyed as entryDiffs is.
 	entryFiles map[string]string
-	builds     int
-	built      []string
-	baseTooOld bool
+	// migrations answers the list of migrations each change adds, keyed by
+	// its revisions as entryDiffs is ("base-sha" for the whole change);
+	// migrationCode is that list's exit and migrationCalls counts the lists.
+	migrations     map[string]string
+	migrationCode  int
+	migrationCalls int
+	builds         int
+	built          []string
+	baseTooOld     bool
 }
 
 // newGuardFixture starts a fixture for a run of no merged range: REGISTRY_MODE,
@@ -51,6 +57,7 @@ func newGuardFixture(t *testing.T) *guardFixture {
 		t: t, base: map[string][]byte{}, head: map[string][]byte{},
 		revisions: map[string]map[string][]byte{}, diffCode: 1,
 		entries: []string{"merge-sha"}, entryDiffs: map[string]int{}, entryFiles: map[string]string{},
+		migrations: map[string]string{},
 	}
 	for _, name := range []string{"settings", "openapi-v1", "openapi-v2", "mounted-paths"} {
 		data, err := os.ReadFile(filepath.Join("testdata", name+".json"))
@@ -102,6 +109,10 @@ func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, str
 			}
 		case len(args) == 6 && slices.Equal(args[:5], []string{"-C", "/repo", "log", "-1", "--format=%s"}):
 			return []byte("subject of " + args[5] + "\n"), "", 0
+		case len(args) > 9 && slices.Equal(args[:7], []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"}) &&
+			slices.Equal(args[len(args)-2:], []string{"--", migrationsDir}):
+			f.migrationCalls++
+			return []byte(f.migrations[strings.Join(args[7:len(args)-2], " ")]), "", f.migrationCode
 		}
 	} else {
 		binary := filepath.Base(name)
@@ -425,6 +436,63 @@ func TestMergeGroupREADMEEntryIsHeldToItsOwnIdentities(t *testing.T) {
 	}
 }
 
+// Each entry of a merged range is held to the migrations it adds itself, as to
+// its routes: a migration the entry ahead adds is not charged to the entry
+// behind it that edits the README beside a file of its own, and the same
+// migration added beside the README edit is refused, naming that entry.
+func TestMergeGroupREADMEEntryIsHeldToItsOwnMigrations(t *testing.T) {
+	const migration = "999997_readme_guard_entry.up.sql"
+	added := map[string]string{migrationsDir + migration: "SELECT 1;\n"}
+	plain := map[string]string{"packages/envoy/plain.txt": "a plain file\n"}
+	for _, c := range []struct {
+		name               string
+		entryOne, entryTwo map[string]string
+		refused            bool
+	}{
+		{"the entry ahead adds the migration", added, plain, false},
+		{"the README entry adds the migration", plain, added, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			mergedRangeRun(t)
+			root, base := scratchHistory(t)
+			entryOne := commitScratch(t, root, "entry 1", c.entryOne)
+			f.revisionLikeHead(entryOne)
+			entryTwo := maps.Clone(c.entryTwo)
+			entryTwo[readme] = "Edited README.\n"
+			readmeEntry := commitScratch(t, root, "entry 2: edit the README", entryTwo)
+			if !c.refused {
+				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+			} else {
+				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+					"entry "+readmeEntry+" (entry 2: edit the README): leave "+readme+" unchanged", "  migration "+migration+"\n")
+			}
+			if !slices.Equal(f.built, []string{entryOne, "head"}) {
+				t.Errorf("built %v, want [%s head]: the README entry and the entry below it", f.built, entryOne)
+			}
+		})
+	}
+}
+
+// A README entry ahead of the entry that adds a migration is held to the
+// migrations up to its own commit, not to the migration a later entry adds.
+func TestMergeGroupREADMEEntryIsNotHeldToALaterEntrysMigration(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	readmeEntry := commitScratch(t, root, "entry 1: edit the README", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/plain.txt": "a plain file\n",
+	})
+	f.revisionLikeHead(readmeEntry)
+	commitScratch(t, root, "entry 2: add a migration", map[string]string{
+		migrationsDir + "999996_readme_guard_later_entry.up.sql": "SELECT 1;\n",
+	})
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	if !slices.Equal(f.built, []string{"base", readmeEntry}) {
+		t.Errorf("built %v, want [base %s]: the base and the README entry", f.built, readmeEntry)
+	}
+}
+
 // A merged range of one member is judged as an entry too: one that changes
 // only the README is judged without a build.
 func TestOneMemberGroupREADMEOnlyEntryBuildsNothing(t *testing.T) {
@@ -607,5 +675,89 @@ func TestBadArguments(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			assertRun(t, args, nil, nil, 2)
 		})
+	}
+}
+
+// A migration the change adds beside a README edit is refused as a route, a
+// setting or a mounted path is, listed with them; the list is read once.
+func TestNewMigrationsWithREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.migrations["base-sha"] = migrationsDir + "0002_second.up.sql\x00" + migrationsDir + "0001_first.up.sql\x00"
+	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
+	f.addSetting("DISPATCH_NEW_SETTING")
+	f.addMountedPath("process", "GET", "/new-mounted-path")
+	f.check(1, readme, "  migration 0001_first.up.sql\n"+
+		"  migration 0002_second.up.sql\n"+
+		"  mounted path process GET /new-mounted-path\n"+
+		"  route v2 GET /api/v2/new-route\n"+
+		"  setting DISPATCH_NEW_SETTING\n")
+	if f.migrationCalls != 1 {
+		t.Errorf("listed migrations %d times, want 1", f.migrationCalls)
+	}
+}
+
+func TestMigrationGitDiffError(t *testing.T) {
+	f := newGuardFixture(t)
+	f.migrationCode = 128
+	f.checkWithoutBuild(2, "git diff for "+migrationsDir+": exit 128")
+}
+
+// Run from packages/envoy, as the step runs it, the guard names only the
+// migrations a change adds: a README edit beside an edit of a migration the base
+// holds passes, and the same README edit beside a migration staged in the
+// checkout's tree is refused, naming it.
+func TestFindsOnlyAddedMigrationsFromEnvoyDirectory(t *testing.T) {
+	f := newGuardFixture(t)
+	root, _ := scratchHistory(t)
+	const held, added = "999998_readme_guard_held.up.sql", "999999_readme_guard_added.up.sql"
+	base := commitScratch(t, root, "the base holds a migration", map[string]string{migrationsDir + held: "SELECT 1;\n"})
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(readme, "Edited README.\n")
+	write(migrationsDir+held, "-- A header the change adds.\nSELECT 1;\n")
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	write(migrationsDir+added, "SELECT 2;\n")
+	gitForTest(t, root, "add", "--", migrationsDir+added)
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "migration "+added)
+}
+
+// A merged range whose first entry edits the README beside a setting of its own
+// and whose second entry puts the README back reads the README unchanged from
+// base to HEAD; the first entry is still refused, since each entry is a merged
+// change of its own, and the second, which changes only the README, builds
+// nothing.
+func TestMergeGroupREADMEEditALaterEntryPutsBackIsStillRefused(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	original, err := os.ReadFile(filepath.Join(root, readme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.addSetting("DISPATCH_ADDED_BESIDE_THE_EDIT")
+	edit := commitScratch(t, root, "entry 1: edit the README beside a setting", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n",
+	})
+	f.revisionLikeHead(edit)
+	commitScratch(t, root, "entry 2: put the README back", map[string]string{readme: string(original)})
+	if got := gitForTest(t, root, "diff", "--name-only", base, "--", readme); got != "" {
+		t.Fatalf("the README differs from base at HEAD (%s), want it put back", got)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+	want := "dispatch-readme-guard: entry " + edit + " (entry 1: edit the README beside a setting): leave " +
+		readme + " unchanged when adding these identities:\n" +
+		"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n"
+	if stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", &stdout, want)
+	}
+	if !slices.Equal(f.built, []string{"base", edit}) {
+		t.Errorf("built %v, want [base %s]: the entry that edits the README and the base below it", f.built, edit)
 	}
 }

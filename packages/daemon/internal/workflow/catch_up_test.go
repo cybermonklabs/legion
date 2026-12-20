@@ -482,7 +482,7 @@ func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
 					}
 				}
 			}
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			token, err := claim.NewToken("legion", "LEGION-1", claim.RoleArchitect)
 			if err != nil {
 				t.Fatalf("claim token: %v", err)
