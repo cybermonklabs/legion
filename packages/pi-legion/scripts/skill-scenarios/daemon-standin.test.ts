@@ -12,6 +12,41 @@ setDefaultTimeout(60_000);
 
 const freshDir = temporaryDirectories("daemon-standin");
 
+// Catches: a `--generation` whose key names an issue the stand-in records nothing of, served as a
+// stand-in that states that generation nowhere: the rig would read the owner's issue at 1 and see
+// no refusal.
+test("a --generation that names an issue the stand-in records nothing of is refused, naming it", () => {
+  const dir = freshDir();
+  const issuesFile = path.join(dir, "issues.json");
+  writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { key: worldIssueKey(1), tree: worldIssueKey(1), phase: "implementing", status: "todo" },
+      { key: worldIssueKey(3), tree: worldIssueKey(1), phase: null, status: "backlog" },
+    ])
+  );
+  for (const key of [worldIssueKey(3), worldIssueKey(9)]) {
+    const result = refused(dir, [
+      PROJECT,
+      worldIssueKey(2),
+      "architect",
+      ...REPO,
+      "planning",
+      "--tree",
+      worldIssueKey(1),
+      "--issues",
+      issuesFile,
+      "--generation",
+      "3",
+      key,
+    ]);
+    expect({ key, code: result.code }).toEqual({ key, code: 2 });
+    expect(result.stderr).toContain(
+      `--generation 3 ${key}: this stand-in records nothing of ${key}, so no record of it states that generation`
+    );
+  }
+});
+
 // Catches: a generation that is no positive whole number served as the claim's issue's, which no
 // daemon records.
 test("a --generation that is no positive whole number is refused, naming it", () => {
