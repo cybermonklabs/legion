@@ -104,8 +104,11 @@ func TestAStreamFailureOfAnotherTextIsLoggedAtOnce(t *testing.T) {
 }
 
 // Each acknowledgement starts a new failure count and timestamp. After the first acknowledged
-// connection drops and a subsequent hello is refused, the next acknowledgement must report only
-// those two failures, dated from the drop rather than the startup failure.
+// connection drops and a later hello is refused, the next acknowledgement must report only those
+// two failures, dated from the drop rather than from the startup failure or the refused hello.
+// After that connection drops too, the third acknowledgement reports one failure, dated from the
+// third drop. Each outage starts in a whole second of its own, and the refused hello a second
+// after its drop, because the log line carries the time in whole seconds.
 func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T) {
 	path := socketPath(t)
 	clock := newClock()
@@ -125,6 +128,7 @@ func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T
 	p = daemon.accept(t)
 	p.expectHello(t)
 	clock.idle(t)
+	clock.Advance(time.Second)
 	_ = p.conn.Close()
 	clock.next(t, 200*time.Millisecond).elapse()
 	p = daemon.accept(t)
@@ -134,6 +138,8 @@ func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T
 	if got, ok := p.next(t).(shimwire.Response); !ok || got.ID != "redial-probe" {
 		t.Fatalf("the shim's answer after the second acknowledgement was %#v", got)
 	}
+	clock.Advance(5 * time.Second)
+	thirdOutage := clock.Now()
 	_ = p.conn.Close()
 	p = daemon.accept(t)
 	p.expectHello(t)
@@ -149,7 +155,7 @@ func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T
 		fmt.Sprintf("[worker-shim] daemon stream %s unavailable (stream closed before hello_ack: EOF); retrying in 200ms", path),
 		fmt.Sprintf("[worker-shim] daemon stream %s connected after 2 failures since %s", path, secondOutage.Format(time.RFC3339)),
 		fmt.Sprintf("[worker-shim] daemon stream %s closed (EOF); reconnecting", path),
-		fmt.Sprintf("[worker-shim] daemon stream %s connected after 1 failure since %s", path, secondOutage.Format(time.RFC3339)),
+		fmt.Sprintf("[worker-shim] daemon stream %s connected after 1 failure since %s", path, thirdOutage.Format(time.RFC3339)),
 	}
 	if got := streamLines(sh.log); !slices.Equal(got, want) {
 		t.Errorf("the shim logged:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

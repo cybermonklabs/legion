@@ -209,7 +209,7 @@ type Config struct {
 	// `--stop-grace`; zero is DefaultStopGrace. Run keeps its wait for the warm-up (warmUpDrain)
 	// inside it.
 	StopGrace time.Duration
-	// Clock is the time the shim waits on; nil is the real one.
+	// Clock is the time the shim reads and waits on; nil is the real one.
 	Clock Clock
 }
 
