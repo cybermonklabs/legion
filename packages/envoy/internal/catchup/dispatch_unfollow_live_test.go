@@ -256,7 +256,8 @@ func (l *logLines) refusalLogged(change string) bool {
 // commit's seq. The retry under a new request id answers the same and writes nothing to the bucket.
 // A removal while C2's follow of T1 has not landed answers unavailable, and its retry, whose landing
 // wait sees the source resume, finds C2 from its head and answers both contexts. A context whose
-// every record has left ENVOY_NOTIFICATIONS is found by its head key, and its unfollow commits.
+// every record has left ENVOY_NOTIFICATIONS is found by its head key, its lookup writes nothing to
+// the bucket, and its unfollow commits.
 func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *testing.T) {
 	t.Run("two contexts follow it and a third does not", func(t *testing.T) {
 		d := newDispatchCase(t, rigConfig{}, replicaConfig{})
@@ -343,9 +344,84 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 		if records := c4.records(); len(records) != 0 {
 			t.Fatalf("C4's head subject still holds %d records", len(records))
 		}
+		// The source runs on: a later bucket write lands, as the collector's fallback sync gives one
+		// each hour, while every record of C4's own head subject has left.
+		landSync(t, d.r)
+		before := d.bucketLast()
 		request := removal(rigSession, newChangeID(), alphaTopic)
 		answer := d.remove(request)
 		removedFrom(t, "the removal", request, answer, 1, unfollowedBy(t, c4, derivedOf(t, request.Change, c4), []string{alphaTopic}, []string{betaTopic}))
+		// No record of C4's head is left, so the commit's own step-2 landing wait syncs once before
+		// its head write; the lookup before it writes nothing.
+		if writes := bucketWritesBeforeHead(t, d, c4, before); len(writes) > 1 || len(writes) == 1 && writes[0] != native.ContextSyncKeySubject {
+			t.Errorf("the removal wrote %v to the bucket before C4's commit, want at most the commit's one landing sync", writes)
+		}
+	})
+}
+
+// bucketWritesBeforeHead is each write the bucket's stream stored after seq and before the first
+// write of c's head key: the subject of each message, or the sequence of one a later write of its
+// key has removed.
+func bucketWritesBeforeHead(t *testing.T, d *dispatchCase, c *contextClient, seq uint64) []string {
+	t.Helper()
+	head, err := native.ContextHeadKeySubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &bus.Client{Conn: d.r.operator}
+	var writes []string
+	for n, last := seq+1, d.bucketLast(); n <= last; n++ {
+		msg, err := client.MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, n)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			writes = append(writes, fmt.Sprintf("a removed message at %d", n))
+		case err != nil:
+			t.Fatalf("read the bucket's message at %d: %v", n, err)
+		case msg.Subject == head:
+			return writes
+		default:
+			writes = append(writes, msg.Subject)
+		}
+	}
+	t.Fatalf("the bucket stored no write of %s after %d", head, seq)
+	return nil
+}
+
+// A lookup that cannot place a registered head by reads answers unavailable and writes nothing. With
+// the source held behind C2's fresh follow of T1, the removal of T1 cannot place C2, so it commits
+// no unfollow in C1 either. Where the bucket's restore began epoch 2, whose source is held, a head
+// written after the restore is below the revisions of epoch 1's newest records, and no record of
+// the current epoch places it.
+func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t *testing.T) {
+	t.Run("the source held behind a fresh head write", func(t *testing.T) {
+		d := newDispatchCase(t, rigConfig{}, replicaConfig{env: []string{catchup.LandingWaitSetting + "=500ms", catchup.ClockSkewSetting + "=0s"}})
+		c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
+		c1.registered(alphaTopic)
+		c2.registered(betaTopic)
+		pauseHeadSource(t, d.r, 1)
+		result, refusal := c2.followAs(newChangeID(), alphaTopic)
+		contextRefusedAs(t, "the follow while the source is paused", native.ContextRefusalUnavailable, result, refusal)
+		before := d.bucketLast()
+		request := removal(rigSession, newChangeID(), alphaTopic)
+		refusedRemoval(t, "the removal while the source holds C2's follow", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+		if after := d.bucketLast(); after != before {
+			t.Errorf("the removal that could not place C2 moved the bucket from %d to %d, want no write", before, after)
+		}
+	})
+	t.Run("the newest sourced records an earlier epoch's", func(t *testing.T) {
+		r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+		c := restoreHeadHistory(t, r, false)
+		h := r.writer.Head(c.sid, c.ctx)
+		following := *h.Value
+		following.Follows = slices.Sorted(slices.Values(topicDigests(t, []string{alphaTopic})))
+		r.writer.WriteHead(c.sid, c.ctx, following, h.Revision)
+		d := startDispatchCase(t, r, recoveryReplicaConfig())
+		before := d.bucketLast()
+		request := removal(rigSession, newChangeID(), alphaTopic)
+		refusedRemoval(t, "the removal whose head only the earlier epoch's records pass", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+		if after := d.bucketLast(); after != before {
+			t.Errorf("the removal under the earlier epoch's records moved the bucket from %d to %d, want no write", before, after)
+		}
 	})
 }
 

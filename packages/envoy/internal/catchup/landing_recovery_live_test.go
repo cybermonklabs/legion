@@ -990,6 +990,12 @@ func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch 
 func restoredHeadHistory(t *testing.T, lossMark bool) (*rig, *contextClient) {
 	t.Helper()
 	r := newRig(t, rigConfig{})
+	return r, restoreHeadHistory(t, r, lossMark)
+}
+
+// restoreHeadHistory makes restoredHeadHistory's state on r and returns its context.
+func restoreHeadHistory(t *testing.T, r *rig, lossMark bool) *contextClient {
+	t.Helper()
 	c := r.contextOf(1, rigSession, 0)
 	unconfirmedRegistration(t, r, c)
 	snapshotHead := r.writer.Head(c.sid, c.ctx)
@@ -1032,7 +1038,7 @@ func restoredHeadHistory(t *testing.T, lossMark bool) (*rig, *contextClient) {
 	writeBucketRecovery(t, r, "snapshot-bucket-identity", boundary, 2)
 	catchuptest.AttachHeadSource(t, r.cluster, 2, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq+1)
 	pauseHeadSource(t, r, 2)
-	return r, c
+	return c
 }
 
 // earlierSyncs puts h.sync eight times, as landing waits do, and waits until the source has stored
@@ -1107,7 +1113,14 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 	for _, collection := range []bool{false, true} {
 		t.Run(fmt.Sprintf("collection-%t", collection), func(t *testing.T) {
 			r, c := restoredHeadHistory(t, true)
-			a := r.start("a", 2, recoveryReplicaConfig())
+			config := recoveryReplicaConfig()
+			var pauseCommit atomic.Bool
+			config.hooks.RecordWriting = func(_ context.Context, subject string) {
+				if subject == c.contextSubject() && pauseCommit.CompareAndSwap(true, false) {
+					pauseHeadSource(t, r, 2)
+				}
+			}
+			a := r.start("a", 2, config)
 			h := r.writer.Head(c.sid, c.ctx)
 			if collection {
 				value := *h.Value
@@ -1120,6 +1133,8 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 			} else {
 				request := c.registerRequest()
 				request = acknowledging(request, challenged(t, "the registration over the restored loss mark", c.registerWith(request)).Challenge)
+				resumeHeadSource(t, r, 2)
+				pauseCommit.Store(true)
 				reply := c.registerWith(request)
 				if reply.Result != nil || reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalUnavailable || reply.Refusal.RetryAfterMs != 1000 {
 					t.Fatalf("old history falsely landed a new registration: %+v", reply)

@@ -327,6 +327,9 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 		return failed(err)
 	}
 	read.ev.Again.Generation = bucket.ID
+	if read.ev.Again.HeadRevision != read.ev.HeadRevision || read.ev.Again.Notifications != read.ev.History.Identity || read.ev.Again.Generation != read.ev.Generation {
+		return read
+	}
 	if epochErr == nil {
 		after, err := headEpochOf(bucket, notifications)
 		if err != nil {

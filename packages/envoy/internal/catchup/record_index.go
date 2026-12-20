@@ -169,6 +169,9 @@ func (s *Service) indexEnd(ctx context.Context, conn *bus.Client, h head, subjec
 	if last != 0 {
 		return nil
 	}
+	if h.anchor.seq == 0 && h.value == nil {
+		return nil
+	}
 	epoch, err := s.currentHeadEpoch(ctx, conn)
 	if err != nil {
 		return err
@@ -188,9 +191,6 @@ func (s *Service) indexEnd(ctx context.Context, conn *bus.Client, h head, subjec
 	}
 	if again.revision != h.revision {
 		return errHeadMoved
-	}
-	if anchor.seq == 0 && h.value == nil {
-		return nil
 	}
 	evidence := headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, anchor: anchor}
 	return evidence.proveEnd()

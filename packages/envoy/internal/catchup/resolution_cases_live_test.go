@@ -171,6 +171,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 		state.want = resolutionWant(row, listenerwire.CatchupResolutionPair, 40, r.writer.RegistrationStream())
 		if mode == "24h unknown expired above 33" {
 			state.expireRecords(t, r)
+			landSync(t, r)
 			state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
 		}
 	case "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33":
@@ -257,6 +258,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 			from = "test-written-archive"
 		}
 		restore(33, from)
+		landSync(t, r)
 		state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
 	case "24h witness of another identity":
 		confirm(true)
@@ -311,6 +313,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 		confirm(true)
 		dropAfter33()
 		restore(33, original)
+		landSync(t, r)
 		state.want = resolutionWant(7, listenerwire.CatchupResolutionUnavailable, 0, "")
 	case "24h partial head-subject read":
 		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
