@@ -9,6 +9,12 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 
 - Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
 
+- Each GitHub event declares its typed decoder and mapper in `internal/contracts/github_<event>.go`
+  (or `github_<event>_ci.go` for CI observations), through `declareMapper`, never `init` or a shared
+  event switch.
+  Keep known-action fixture inventories independent of the payload and golden files being checked.
+  `packages/contracts/README.md` describes the recorded inputs and golden regeneration.
+
 - Check a change to a package that `infra/` imports in `infra/` too, since `infra/` builds apart from this module (`ARCHITECTURE.md`, "The infrastructure module").
 
 - No listener creates a bucket it copies (`bus.CopiedBuckets`): a bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds one missing answers each write that needs it 503 and names it on `/healthz`, and creates nothing.

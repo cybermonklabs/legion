@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The GitHub fixture scrubber now maps each `@<login>` mention that the corpus generator's scan
+  reads to the login's `scrubbed-login-<n>`, numbered after login fields and email users, so a
+  mention of a user in no login field no longer leaves the body unrecordable. A mention whose login
+  is only digits is refused. The scan's host exemptions now also list the exact file names that
+  the retained real captures' texts hold, each with its payloads and fields; no suffix is exempt.
+time: 2026-12-13T11:36:41Z
+custom:
+  Issue: INFRA-7056

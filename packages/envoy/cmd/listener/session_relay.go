@@ -32,7 +32,8 @@ import (
 
 // The headers of a relay frame, the core message the listener publishes on a session's relay
 // subject (bus.DeliverSubject) for each message of its consumer. The frame's data is the stored
-// message's bytes, unchanged.
+// message's bytes, unchanged, but for a GitHub pull request event, whose frame leaves out the pull
+// request's body (sessionGithubFrame).
 const (
 	// relayHeaderSubject is the subject the stream stored the message on.
 	relayHeaderSubject = "Envoy-Subject"
@@ -397,7 +398,10 @@ func (c relayRewindCause) String() string {
 //
 // Each paused probe rechecks the stored filter, stream, consumer, ownership and edge permissions.
 // A role message whose role another session holds, or none does, is copied to the role's kept
-// lane and acknowledged rather than delivered (takeOverFrame).
+// lane and acknowledged rather than delivered (takeOverFrame). A GitHub event is judged by its own
+// envelope, so a session is sent only the events and the fields an agent session acts on: one it
+// is sent none of is acknowledged rather than delivered, and a pull request event goes out without
+// its pull request's body (sessionGithubFrame), the probe's resend included.
 //
 // One loop goroutine owns the set of relays (relays) and applies the events it is sent in order;
 // each relay runs on a goroutine of its own.
@@ -665,14 +669,16 @@ type relayRefused struct {
 
 // The ends a refused message's line names when the relay ends the message itself (endRefusal):
 // a role message copied to its role's kept lane and acknowledged (takeOverFrame), an edge frame
-// acknowledged undelivered (acknowledgeWithheld), a frame too large to relay, acknowledged
-// (passTooLarge); and the end of a message whose entry a refusal past the cap dropped
-// (makeRefusalRoom), whose measurement is cut short there.
+// acknowledged undelivered (acknowledgeWithheld), a GitHub event the session is sent none of,
+// acknowledged (withholdGithubFrame), a frame too large to relay, acknowledged (passTooLarge); and
+// the end of a message whose entry a refusal past the cap dropped (makeRefusalRoom), whose
+// measurement is cut short there.
 const (
-	relayRefusalEndKeptLane     = "role_kept_lane"
-	relayRefusalEndEdgeWithheld = "edge_withheld"
-	relayRefusalEndTooLarge     = "too_large"
-	relayRefusalEndEvicted      = "evicted"
+	relayRefusalEndKeptLane       = "role_kept_lane"
+	relayRefusalEndEdgeWithheld   = "edge_withheld"
+	relayRefusalEndGithubWithheld = "github_withheld"
+	relayRefusalEndTooLarge       = "too_large"
+	relayRefusalEndEvicted        = "evicted"
 )
 
 // relayRunAtLeastAsNew reports whether run may take over an entry owner holds: owner is nil, or run
@@ -823,9 +829,9 @@ func (m *sessionRelays) takeOwnedRefusalsLocked(run *relayRun) map[relayRefusal]
 
 // endRefusal ends the refused message of sessionID at seq on the stream streamID, which the relay
 // ended itself rather than send the session a frame of it, and writes its line with end naming how
-// (relayRefusalEndKeptLane, relayRefusalEndEdgeWithheld, relayRefusalEndTooLarge), unless the
-// session never naked it: no answer of the session's can end it now. It runs on the relay's own
-// goroutine, which writes its other lines too.
+// (relayRefusalEndKeptLane, relayRefusalEndEdgeWithheld, relayRefusalEndGithubWithheld,
+// relayRefusalEndTooLarge), unless the session never naked it: no answer of the session's can end
+// it now. It runs on the relay's own goroutine, which writes its other lines too.
 func (m *sessionRelays) endRefusal(sessionID, streamID string, seq uint64, end string) {
 	key := relayRefusal{streamID: streamID, seq: seq}
 	m.framesMu.Lock()
@@ -2544,7 +2550,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	deadline := frame.sentAt.Add(m.receiptWait)
 	m.framesMu.Unlock()
 	m.endGiveBacks(run.sessionID, verdict)
-	if err := m.sendFrame(callCtx, run, msg, frame.streamID, frame.gap, frame.gapReason, frame.reply); err != nil {
+	// The probe resends the bytes publishFrame sent of msg (sessionGithubFrame), not the stored
+	// message's: a pull request event goes out without its body here too.
+	if err := m.sendFrame(callCtx, run, msg, sessionGithubFrame(msg.Subject, msg.Data).data, frame.streamID, frame.gap, frame.gapReason, frame.reply); err != nil {
 		return rewind(relayRewindSendFailed)
 	}
 	if owed != "" {
@@ -2788,7 +2796,16 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
-		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+		// A GitHub event goes out only in the shape, and of the actions, an agent session acts on
+		// (sessionGithubFrame). One the session is sent none of is acknowledged and counted; a gap
+		// the restart named, and a repository gap mark the session is owed, stay on the next frame
+		// this run sends, as for a role message takeOverFrame took.
+		frame := sessionGithubFrame(msg.Subject, msg.Data)
+		if frame.withheld != "" {
+			m.withholdGithubFrame(sessionID, streamID, msg, frame.withheld)
+			continue
+		}
+		if err := m.publishFrame(ctx, run, msg, frame.data, streamID, gap, gapReason, owed); err != nil {
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
 			if errors.Is(err, bus.ErrTooLarge) {
@@ -3099,8 +3116,9 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	return relayRetry
 }
 
-// publishFrame publishes msg as a frame on the session's relay subject. Its reply subject is one
-// of its own under the listener's reply inbox, or an edge listener's receipt family
+// publishFrame publishes msg as a frame carrying data, the bytes the relay sends of it: the stored
+// message's, or a GitHub pull request event's without its body (sessionGithubFrame). Its reply
+// subject is one of its own under the listener's reply inbox, or an edge listener's receipt family
 // (startSessionRelays), that names the session and ends in a token of 128 random bits from
 // crypto/rand (bus.SessionReplySubject: crypto/rand.Text, 26 base32 characters, one NATS subject
 // token). A token tells nothing of any other frame's token, so a session that reads only its own
@@ -3114,7 +3132,7 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, data []byte, streamID string, gap bool, gapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
@@ -3129,7 +3147,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	run.unanswered = append(run.unanswered, frame)
 	m.frames[token] = frame
 	m.framesMu.Unlock()
-	err := m.sendFrame(ctx, run, msg, streamID, gap, gapReason, reply)
+	err := m.sendFrame(ctx, run, msg, data, streamID, gap, gapReason, reply)
 	if errors.Is(err, bus.ErrTooLarge) {
 		m.framesMu.Lock()
 		frame.answered = true
@@ -3140,8 +3158,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	return err
 }
 
-// sendFrame is the shared wire path for a pulled frame and its revalidated pause probes.
-func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, reply string) error {
+// sendFrame is the shared wire path for a pulled frame and its revalidated pause probes: it sends
+// data, the bytes the relay sends of msg (publishFrame), on the session's relay subject.
+func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, data []byte, streamID string, gap bool, gapReason, reply string) error {
 	header := nats.Header{}
 	header.Set(relayHeaderSubject, msg.Subject)
 	header.Set(relayHeaderStreamSeq, strconv.FormatUint(msg.StreamSeq, 10))
@@ -3158,7 +3177,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   reply,
 		Header:  header,
-		Data:    msg.Data,
+		Data:    data,
 	})
 }
 

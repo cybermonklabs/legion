@@ -1,0 +1,19 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.legion.merge_group",
+      "payload_summary": "merge_group destroyed",
+      "payload": {
+        "action": "destroyed",
+        "base_ref": "refs/heads/main",
+        "base_sha": "843acbaa181a3a27152f30c7c6799c7d97766d39",
+        "head_ref": "refs/heads/gh-readonly-queue/main/pr-8461-843acbaa181a3a27152f30c7c6799c7d97766d39",
+        "head_sha": "cc6bed57ae85e9ce0ff910c5d6634ee98f9c75d2",
+        "kind": "merge_group",
+        "reason": "dequeued",
+        "repo": "scrubbed-login-1/legion"
+      }
+    }
+  ],
+  "ci_observations": []
+}
