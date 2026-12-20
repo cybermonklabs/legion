@@ -67,7 +67,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
-			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed,
+			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
 			refusedSessionNotBound, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
 			refusedRateLimited,
 		}, run: brokerRefusals},
@@ -593,6 +593,15 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		})))
 		requireAnswer(t, "a registration whose not-held answer has lapsed", status, body, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE")
 		return oneRefusal(refusedMembershipLapsed)
+	})
+	rows.row(t, refusedDelegationOnly, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID, project = "ses_refused_delegated", "INFRA"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.ProjectScope, answer.Subject, answer.Projects = ciphertoken.ProjectScopeDelegated, sessionID, []string{project}
+			answer.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
+		})))
+		requireAnswer(t, "a registration on a delegated token", status, body, http.StatusForbidden, contracts.DispatchDelegationOnlyToken)
+		return oneRefusal(refusedDelegationOnly)
 	})
 	rows.row(t, refusedSessionNotBound, func(t *testing.T) map[registrationRefusal]int {
 		status, body := registerOn(t, "ses_refused_bound_other", dpop(t, caller, listenerBrokerOrigin, live("ses_refused_bound", nil)))

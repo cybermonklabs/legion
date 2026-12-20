@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +59,7 @@ type Registry struct {
 	histograms  []*Histogram
 	gauges      []*Gauge
 	gaugeFuncs  []*GaugeFunc
+	floatFuncs  []*floatGaugeFunc
 	gaugeSets   []*gaugeSet
 	gaugeGroups []*gaugeGroup
 	// metrics holds the kinds of fixed.go, float.go and max.go, in the order they were registered.
@@ -331,6 +333,24 @@ func (r *Registry) NewOptionalGaugeFunc(name, help string, fn func() (int64, boo
 	r.mu.Unlock()
 }
 
+// floatGaugeFunc is a gauge whose float value fn computes at each scrape.
+type floatGaugeFunc struct {
+	name string
+	help string
+	fn   func() float64
+}
+
+// NewFloatGaugeFunc registers a gauge whose value is a float fn computes on each scrape, for a
+// value no int64 holds: a fraction, or a value that is not a number. It writes every value as the
+// text format writes a float (strconv.FormatFloat's shortest form), so not-a-number is `NaN` and
+// the infinities are `+Inf` and `-Inf`: a reader sees a value no number stands for, never a zero.
+// NewGaugeFunc's int64 gauges write their values as integers.
+func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
+	r.mu.Lock()
+	r.floatFuncs = append(r.floatFuncs, &floatGaugeFunc{name: name, help: help, fn: fn})
+	r.mu.Unlock()
+}
+
 // ---------------------------------------------------------------------------
 // Gauge set
 // ---------------------------------------------------------------------------
@@ -432,7 +452,7 @@ func (r *Registry) Text(names ...string) []byte {
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
-	gaugeFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
+	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -477,6 +497,14 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		if value, ok := gf.fn(); ok {
 			fmt.Fprintf(&w, "%s %d\n", gf.name, value)
 		}
+	}
+
+	for _, ff := range floatFuncs {
+		if !keep(ff.name) {
+			continue
+		}
+		writeType(&w, ff.name, ff.help, "gauge")
+		w.WriteString(ff.name + " " + strconv.FormatFloat(ff.fn(), 'g', -1, 64) + "\n")
 	}
 
 	for _, gs := range gaugeSets {
@@ -554,10 +582,10 @@ type Series struct {
 func (r *Registry) Series() []Series {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
-	gaugeFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
+	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
 	r.mu.RUnlock()
 
-	list := make([]Series, 0, len(counters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(gaugeSets)+len(gaugeGroups)+len(ms))
+	list := make([]Series, 0, len(counters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(floatFuncs)+len(gaugeSets)+len(gaugeGroups)+len(ms))
 	for _, c := range counters {
 		c.mu.Lock()
 		labels := namedLabels(c.names)
@@ -575,6 +603,9 @@ func (r *Registry) Series() []Series {
 	}
 	for _, gf := range gaugeFuncs {
 		list = append(list, Series{Name: gf.name, Type: "gauge", Fixed: true})
+	}
+	for _, ff := range floatFuncs {
+		list = append(list, Series{Name: ff.name, Type: "gauge", Fixed: true})
 	}
 	for _, gs := range gaugeSets {
 		list = append(list, Series{Name: gs.name, Type: "gauge", Labels: namedLabels(sampleNames(gs.fn()))})
