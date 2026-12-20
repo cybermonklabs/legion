@@ -176,9 +176,9 @@
 #     work main already holds, which this run did not merge. A run head GitHub no longer serves,
 #     or a run head history that holds no commit of the push's head's history, bounds nothing and
 #     does not count. The workflow reads both histories as deep as it takes them to meet, from
-#     100 commits and doubling, so the read goes as deep as the run's members are many; past
-#     3,200 commits it stops, and a member whose squash lands that far above the train's base
-#     starts a run.
+#     100 commits and doubling, so the read goes as deep as the run's members are many; at
+#     TRAIN_HISTORY_LIMIT commits (3,200) it stops, and a member whose squash lands that far above
+#     the train's base starts a run, its reason naming the limit.
 #   * 21: as part 13: a force-push of main back to an earlier member's squash has a head whose
 #     trailers still name the run, and takes off main what landed after it.
 # D trusts the trailers as far as GitHub's merge record and the run's own history bear them out:
@@ -292,6 +292,9 @@
 #                 merge_commit_sha from pull requests (docs.github.com, "Breaking changes"), and
 #                 2022-11-28 still serves it. `filter=all` and every page, because part 12 reads
 #                 the App's latest run among all of that name, from any app.
+#   TRAIN_HISTORY_LIMIT  the most commits the workflow reads of the run's head's history and of
+#                 HEAD_SHA's (its step's env, 3,200): a run head history read to it that holds no
+#                 commit of the push's head's history is refused as read to its limit.
 #   TRAIN_RUN_FILE path to the JSON of the run HEAD_MESSAGE's Train-Run trailer names, {"id": …,
 #                 "path": "…", "event": "…", "headBranch": "…", "headSha": "…", "conclusion":
 #                 "success|failure|…|null", "triggeringActor": "…", "ciOk": [{"name": "…",
@@ -305,7 +308,7 @@
 #                   git fetch --filter=tree:0 --depth=<n> origin <headSha>
 #                   git log --first-parent -n <n> --format='%H %P' <headSha>
 #                 n is 100, doubled, with HEAD_HISTORY_FILE read again as deep, until the two
-#                 histories hold a commit in common, or until 3,200.
+#                 histories hold a commit in common, or until TRAIN_HISTORY_LIMIT.
 #                 It also reads the ci-ok check runs of its own check suite, at its head, by the name ci-ok
 #                 takes on its event (`ci-ok` on a push, `ci-ok (dispatch)` on a dispatch):
 #                   gh api "repos/$GITHUB_REPOSITORY/commits/<headSha>/check-runs?check_name=<name>&filter=all&per_page=100" \
@@ -335,7 +338,7 @@
 #
 # Run from anywhere:
 #   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... \
-#     HEAD_HISTORY_FILE=... TREE_RUNS_FILE=... HEAD_PULLS_FILE=... TRAIN_RUN_FILE=... \
+#     HEAD_HISTORY_FILE=... TREE_RUNS_FILE=... HEAD_PULLS_FILE=... TRAIN_RUN_FILE=... TRAIN_HISTORY_LIMIT=... \
 #     .github/scripts/main-bypass-check.sh
 # Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
@@ -346,11 +349,12 @@ fail() {
   exit 1
 }
 
-for input in HEAD_SHA RUNS CI_OK HEAD_TREE BASE_SHA HEAD_HISTORY_FILE TREE_RUNS_FILE HEAD_PULLS_FILE TRAIN_RUN_FILE; do
+for input in HEAD_SHA RUNS CI_OK HEAD_TREE BASE_SHA HEAD_HISTORY_FILE TREE_RUNS_FILE HEAD_PULLS_FILE TRAIN_RUN_FILE TRAIN_HISTORY_LIMIT; do
   if [ -z "${!input:-}" ]; then
     fail "main-bypass-check.sh needs $input in its environment"
   fi
 done
+[[ $TRAIN_HISTORY_LIMIT =~ ^[1-9][0-9]*$ ]] || fail "TRAIN_HISTORY_LIMIT is no positive number of commits: $TRAIN_HISTORY_LIMIT"
 # HEAD_MESSAGE is the one input that may be empty: a payload with no head_commit carries no
 # message, and no message carries no marker.
 HEAD_MESSAGE=${HEAD_MESSAGE:-}
@@ -572,14 +576,19 @@ def train_base($history; $main):
   | [range(0; $history | length) | select($on_main[$history[.].sha] // false)] | first;
 
 # Whether a pull request of HEAD_PULLS is the member's, for part 15: GitHub merged it at the head,
-# from the member head or from a pin over it, a commit whose first parent is the member head.
-def member_merged($member; $sha):
+# from the member head, or from a pin over it: a commit whose parents are the member head and then
+# a commit of main's first-parent history read from the push's head ($main), main's tip as the
+# lander made it. A later head of the pull request, whose only parent is the member head, and a
+# pin over a commit main never held, are no member's.
+def member_merged($member; $sha; $main):
   (.number | tostring) == $member.number and .mergedAt != null and .mergeCommitSha == $sha
-  and (.headSha == $member.sha or (.headParents // [])[0] == $member.sha);
+  and (.headSha == $member.sha
+    or ((.headParents // []) as $parents | ($parents | length) == 2 and $parents[0] == $member.sha
+      and any($main[]; .sha == $parents[1])));
 
 # How GitHub merged the member's pull request, for the reasoning: from its head, or from a pin.
-def merged_from($member; $sha; $pulls):
-  first($pulls[] | select(member_merged($member; $sha))) as $pull
+def merged_from($member; $sha; $main; $pulls):
+  first($pulls[] | select(member_merged($member; $sha; $main))) as $pull
   | if $pull.headSha == $member.sha then "from head \($member.sha)"
     else "from pin \($pull.headSha) over head \($member.sha)"
     end;
@@ -605,7 +614,7 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "carries the trailer \"\($claim.runs[0].key): \($claim.runs[0].value)\", which is not written Train-Run: <run id>"
     elif $member == null then
       "carries the trailer \"\($claim.members[0].key): \($claim.members[0].value)\", which is not written Train-Member: #<pull request> <member head sha>"
-    elif ($pulls | any(member_merged($member; $sha)) | not) then
+    elif ($pulls | any(member_merged($member; $sha; $main)) | not) then
       "names member #\($member.number) \($member.sha), which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: \([$pulls[] | select(.mergedAt != null and .mergeCommitSha == $sha) | "#\(.number) from \(.headSha)"] | if length == 0 then "none" else join(", ") end))"
     elif $run == null then "names run \($id), which GitHub does not serve"
     elif ($run.id | tostring) != $id then "names run \($id), and the run read is \($run.id)"
@@ -619,6 +628,8 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
     elif ($ci_ok | length) == 0 then "names \($named), which carries no \($ci_ok_name) of its own"
     elif ($ci_ok | any(.conclusion == "success") | not) then
       "names \($named), whose \($ci_ok_name) concluded \($ci_ok | map(.conclusion // "not finished") | join(", "))"
+    elif $k == null and ($history | length) >= $limit then
+      "names \($named), whose head's first-parent history, read to its limit of \($limit) commits, holds none of the \($main | length) read from this push's head"
     elif $k == null then
       "names \($named), whose head's first-parent history, \($history | length) commit(s) read, holds none of the \($main | length) read from this push's head"
     elif (any($history[0:$k][]; any(.parents[1:][]; . == $member.sha)) | not) then
@@ -634,7 +645,7 @@ def train_said($claim; $run; $sha; $before; $main; $pulls):
   if ($claim.runs | length) + ($claim.members | length) == 0 then ""
   else
     "; its message \(train_miss($claim; $run; $sha; $before; $main; $pulls)
-      // "names pull request #\(train_member($claim).number), which GitHub merged at it \(merged_from(train_member($claim); $sha; $pulls)), and run \($run.id) on \($run.headBranch), which concluded success and merged that head above \($run.history[train_base($run.history; $main)].sha), its first commit on main, and this push moved main to it from \($before)")"
+      // "names pull request #\(train_member($claim).number), which GitHub merged at it \(merged_from(train_member($claim); $sha; $main; $pulls)), and run \($run.id) on \($run.headBranch), which concluded success and merged that head above \($run.history[train_base($run.history; $main)].sha), its first commit on main, and this push moved main to it from \($before)")"
   end;
 
 ($main_file[0]) as $main
@@ -675,7 +686,7 @@ rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$H
   --arg before "$BASE_SHA" --slurpfile main_file "$HEAD_HISTORY_FILE" \
   --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" --slurpfile tree_runs_file "$TREE_RUNS_FILE" \
   --slurpfile pulls_file "$HEAD_PULLS_FILE" --arg trailers "$trailers" \
-  --slurpfile train_file "$TRAIN_RUN_FILE" "$program")
+  --slurpfile train_file "$TRAIN_RUN_FILE" --argjson limit "$TRAIN_HISTORY_LIMIT" "$program")
 
 while IFS=$'\t' read -r kind text; do
   case $kind in

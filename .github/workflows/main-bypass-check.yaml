@@ -110,6 +110,9 @@ jobs:
           # base compare main's tip with it (ci.yaml's migration-base input), so an edit any
           # commit of the push made is judged, not only the head's.
           BASE_SHA: ${{ github.event.before }}
+          # The most commits the read of a Train-Run run's head's history, and of this push's head's,
+          # goes to; the decision names it when a run's history read to it holds no commit of main's.
+          TRAIN_HISTORY_LIMIT: 3200
         run: |
           # Every call below waits out a spent API budget within this job's limit, and fails by
           # name past it.
@@ -252,16 +255,16 @@ jobs:
                 # run's members, one each, and the push's head is a member's squash above the
                 # same base, so the read goes as deep as the run's members are many, not a fixed
                 # 100. From 100, each round doubles both reads, the run's head's and the push's
-                # head's, until they meet, or until 3,200 commits, a train larger than any landed
-                # (a window holds about 220), past which no base is found and the push gets a
-                # run. A deeper fetch of either head also lifts any shallow edge an earlier fetch
-                # left on its line.
+                # head's, until they meet, or until TRAIN_HISTORY_LIMIT commits, a train larger
+                # than any landed (a window holds about 220), past which no base is found and the
+                # push gets a run. A deeper fetch of either head also lifts any shallow edge an
+                # earlier fetch left on its line.
                 depth=100
                 train_history=$(train_parents "$depth")
                 while ! jq -e --slurpfile main "$HEAD_HISTORY_FILE" \
                   '[$main[0][].sha] as $on_main | any(.[]; .sha | IN($on_main[]))' <<<"$train_history" >/dev/null &&
-                  [ "$depth" -lt 3200 ]; do
-                  depth=$((depth * 2))
+                  [ "$depth" -lt "$TRAIN_HISTORY_LIMIT" ]; do
+                  depth=$((depth * 2 > TRAIN_HISTORY_LIMIT ? TRAIN_HISTORY_LIMIT : depth * 2))
                   git fetch --quiet --no-tags --filter=tree:0 --depth="$depth" origin "$train_head" "$HEAD_SHA" </dev/null || break
                   train_history=$(train_parents "$depth")
                   first_parents "$HEAD_SHA" "$depth" > "$HEAD_HISTORY_FILE"
@@ -269,8 +272,11 @@ jobs:
                 train_ci_ok=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$train_head/check-runs?check_name=$train_ci_ok_name&filter=all&per_page=100" \
                   --jq "[.check_runs[] | select(.check_suite.id == $train_suite) | {name, conclusion}]")
               fi
-              jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --argjson history "$train_history" \
-                '$run + {ciOk: $ci_ok, history: $history} | del(.checkSuiteId)' > "$TRAIN_RUN_FILE"
+              # The history goes through a file: read to the limit it is several hundred KB, over
+              # the 128 KiB Linux takes for one argument.
+              printf '%s\n' "$train_history" > "$RUNNER_TEMP/main-bypass-train-history.json"
+              jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
+                '$run + {ciOk: $ci_ok, history: $history[0]} | del(.checkSuiteId)' > "$TRAIN_RUN_FILE"
             elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/train-run-read"; then
               cat "$RUNNER_TEMP/train-run-read" >&2
             else
