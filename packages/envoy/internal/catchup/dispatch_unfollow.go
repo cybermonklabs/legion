@@ -112,11 +112,9 @@ func followedForms(h head, named map[string]string) []string {
 	return slices.DeleteFunc(slices.Clone(h.value.Follows), func(digest string) bool { _, ok := named[digest]; return !ok })
 }
 
-// dispatchContexts reads every head key of request's session on the replica's pinned connection and
-// looks in each, with no write, for its derived change id: the head's newest change, then the head
-// subject's records. It answers the contexts that hold their derived change and those whose head
-// follows a named form; errFoundOtherChange where a found change is not an unfollow whose every
-// touched topic is a named form left unfollowed.
+// dispatchContexts checks every context before any removal commits, so an invalid use of a derived
+// id refuses the whole request. Registered heads use classification's landing proof for historical
+// lookup; recovery heads need no landing wait, since the removal cannot change them.
 func (s *Service) dispatchContexts(ctx context.Context, request listenerwire.CatchupDispatchUnfollowRequest, named map[string]string) ([]dispatchContext, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
 	defer cancel()
@@ -133,6 +131,19 @@ func (s *Service) dispatchContexts(ctx context.Context, request listenerwire.Cat
 		derived, err := listenerwire.CatchupDispatchUnfollowChangeID(request.Change, h.cid)
 		if err != nil {
 			return nil, err
+		}
+		if h.registered() && h.change() != derived {
+			c, err := s.classify(ctx, conn, h.sid, h.cid, landingStep2)
+			if err != nil {
+				return nil, err
+			}
+			if c.head.revision != h.revision {
+				return nil, errHeadMoved
+			}
+			if c.class.Kind == ClassUnavailable {
+				return nil, s.withheld(c, derived)
+			}
+			h.anchor = c.landed.anchor
 		}
 		change, found, err := s.heldChange(ctx, conn, h, derived)
 		if err != nil {

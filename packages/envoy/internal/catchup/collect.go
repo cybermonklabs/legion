@@ -462,7 +462,9 @@ func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
 			return err
 		}
 		read := s.resolutionEvidence(ctx, conn, h, subject, "", func(ev contextstate.Evidence, records contextstate.Records) {
-			Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
+			if h.registered() {
+				Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
+			}
 		})
 		if read.failure != nil {
 			return read.failure
@@ -470,8 +472,15 @@ func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
 		if read.ev.Generation != p.identity {
 			return errGenerationChanged
 		}
+		if read.ev.Again.HeadRevision != h.revision || read.ev.Again.Generation != read.ev.Generation || read.ev.Again.Notifications != read.ev.History.Identity {
+			return errHeadMoved
+		}
 		a.h, a.prefix = h, read.prefix
 		if !read.ev.Landed {
+			return nil
+		}
+		if !h.registered() {
+			a.state = collectionProved
 			return nil
 		}
 		class := Classify(ClassInput{Creation: h.creation, Evidence: read.ev, Records: read.records})

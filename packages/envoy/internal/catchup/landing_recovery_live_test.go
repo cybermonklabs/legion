@@ -1107,7 +1107,14 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 	for _, collection := range []bool{false, true} {
 		t.Run(fmt.Sprintf("collection-%t", collection), func(t *testing.T) {
 			r, c := restoredHeadHistory(t, true)
-			a := r.start("a", 2, recoveryReplicaConfig())
+			config := recoveryReplicaConfig()
+			var pauseCommit atomic.Bool
+			config.hooks.RecordWriting = func(_ context.Context, subject string) {
+				if subject == c.contextSubject() && pauseCommit.CompareAndSwap(true, false) {
+					pauseHeadSource(t, r, 2)
+				}
+			}
+			a := r.start("a", 2, config)
 			h := r.writer.Head(c.sid, c.ctx)
 			if collection {
 				value := *h.Value
@@ -1120,6 +1127,8 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 			} else {
 				request := c.registerRequest()
 				request = acknowledging(request, challenged(t, "the registration over the restored loss mark", c.registerWith(request)).Challenge)
+				resumeHeadSource(t, r, 2)
+				pauseCommit.Store(true)
 				reply := c.registerWith(request)
 				if reply.Result != nil || reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalUnavailable || reply.Refusal.RetryAfterMs != 1000 {
 					t.Fatalf("old history falsely landed a new registration: %+v", reply)
