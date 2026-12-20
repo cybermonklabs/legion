@@ -990,7 +990,7 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 	registerController(t, pool)
 	seedQuietRoot(t, pool, root, "A", phase.Implementing)
 	held := record.Issue{Key: child, Tree: root, Parent: new(root), Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: testProject, Title: child, Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated},
+		Project: testProject, Title: child, Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
 		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, Resolved: resolvedFrom(record.P2)}
 	putIssue(t, pool, held)
 	if record.KeepsSlot(held) {

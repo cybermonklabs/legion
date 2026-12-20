@@ -475,14 +475,19 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 // which s's copy carries; the status the record keeps is written back over the todo with the
 // stop's reason, as a todo on a root held for its children has its status written back; and the
 // owner is told again, in the task-stopped notice that names the role. The controller is told only
-// where the stop's reason changes, a stop its owner made before the role was lost becoming the lost
-// role's (stopLostRole tells it of a lost role's stop once). Nothing moved, so no movement is
-// marked and no process is stopped: the stop that held the issue stopped it.
+// when the recorded cause changes to lost role. Nothing moved, so no movement is marked and no
+// process is stopped.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
-	changed := s.walk.StoppedReason != why
-	if err := e.store.StopTask(ctx, tx, s.taskID, why, record.StopLostRole); err != nil {
-		return err
+	task, ok := s.plan.TaskOf(s.walk.Task)
+	if !ok {
+		return fmt.Errorf("keep stop of task %s of %s: no task in plan", s.walk.Task, s.issue.Key)
+	}
+	changed := task.StopCause != record.StopLostRole
+	if changed || task.StoppedReason != why {
+		if err := e.store.StopTask(ctx, tx, s.taskID, why, record.StopLostRole); err != nil {
+			return err
+		}
 	}
 	kept := s.issue.Status
 	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
@@ -527,6 +532,9 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 // (appauth.AppRoleFor, the daemon's specs.rolePromptPaths), and every other issue takes the
 // deployment's. The boot logs one line for each such name, naming the issues whose plan keeps it.
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
+	if err := e.tellUnknownStops(ctx, tx); err != nil {
+		return err
+	}
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
 		return err

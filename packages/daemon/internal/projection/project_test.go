@@ -1414,7 +1414,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	failedAt := projectedAt.Add(-10 * time.Minute)
 	held := func(key string, from phase.Phase) record.Issue {
 		issue := lineIssue(key, key, "in_progress", phase.Held, "A")
-		issue.Hold = &record.Hold{From: from, Reason: record.HoldEscalated}
+		issue.Hold = &record.Hold{From: from, Reason: record.HoldTaskStopped}
 		return issue
 	}
 	lingers := held("LEGION-221", phase.Testing)
@@ -1454,9 +1454,9 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 
 	runs := got.Issues["LEGION-220"]
-	if runs.HeldFrom != string(phase.Implementing) || runs.HoldReason != string(record.HoldEscalated) {
+	if runs.HeldFrom != string(phase.Implementing) || runs.HoldReason != string(record.HoldTaskStopped) {
 		t.Errorf("the root of the running tree is held from %q for %q, want held from %s for %s",
-			runs.HeldFrom, runs.HoldReason, phase.Implementing, record.HoldEscalated)
+			runs.HeldFrom, runs.HoldReason, phase.Implementing, record.HoldTaskStopped)
 	}
 	if view := runs.Workers[claim.RoleImplementer].Claim.Failure; !reflect.DeepEqual(view, api.FailureViewOf(failed)) {
 		t.Errorf("the failed implementer carries %+v, want the record the claim holds, %+v", view, api.FailureViewOf(failed))
@@ -1760,7 +1760,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 			ObservedStepRole: observed}
 	}
 	held := issue("LEGION-71", phase.Held, checker)
-	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
+	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
 	// The child stands at generation 2, above its tree's 1, so its run and its checker's handshake
 	// are read at the child's own generation and not the root's.
 	child := issue("LEGION-73", phase.Step, checker)

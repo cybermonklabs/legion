@@ -280,7 +280,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
 		held := issue(t, pool, awaiting)
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldEscalated}
+		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 		putIssue(t, pool, held)
 		closeFinishingTree(t, pool, admission, engine)
 		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)

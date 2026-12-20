@@ -29,10 +29,9 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 	pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 		Reason: "the launch budget ran out"})
-	pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
-		Reason: "the runner is back"})
+	pwApplied(t, pool, admission, "api", "restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleImplementer, Claim: token})
 	retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-	if retry.Entry != 3 || !strings.Contains(retry.Task, "Reason: the runner is back.") {
+	if retry.Entry != 3 || !strings.Contains(retry.Task, "Reason: the operator retried this phase's worker.") {
 		t.Fatalf("the retry's start = %+v; want the retry's own task on entry 3", retry)
 	}
 	putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
@@ -54,7 +53,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 		t.Fatalf("the parent after the tester's failure = phase %s, want implementing", got.Phase)
 	}
 	fixed := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-	if fixed.Entry != 4 || strings.Contains(fixed.Task, "the runner is back") {
+	if fixed.Entry != 4 || strings.Contains(fixed.Task, "the operator retried this phase's worker") {
 		t.Fatalf("the implementer's start after the tester's failure = %+v; want entry 4 on the work of that failure", fixed)
 	}
 	// The turn that took the retry ended with the implementer's completion, which retires the

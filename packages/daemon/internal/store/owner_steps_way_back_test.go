@@ -263,7 +263,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 	}{
 		{"LEGION-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
 		{"LEGION-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
-		{"LEGION-210", record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
+		{"LEGION-210", record.Hold{From: phase.Testing, Reason: "escalated"}},
 		{"OTHER-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
 		{"OTHER-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
 	}
@@ -299,7 +299,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 				if err := store.Pool().QueryRow(ctx, "select hold_reason, held_from from issues where key = $1", h.key).Scan(&reason, &from); err != nil {
 					t.Fatalf("read %s: %v", h.key, err)
 				}
-				cleared := h.reason.Reason != record.HoldEscalated && (strings.HasPrefix(h.key, "LEGION-") || !tc.otherKept)
+				cleared := h.reason.Reason != "escalated" && (strings.HasPrefix(h.key, "LEGION-") || !tc.otherKept)
 				switch {
 				case from == nil || *from != string(h.reason.From):
 					t.Errorf("%s is held from %v after the way back, want it still held from %s", h.key, from, h.reason.From)

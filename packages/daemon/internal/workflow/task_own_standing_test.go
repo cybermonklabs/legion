@@ -226,7 +226,7 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 	t.Parallel()
 	oneTask := func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
 		root := stepRoot(t, pool, phase.Held)
-		root.Hold = &record.Hold{From: phase.Reviewing}
+		root.Hold = &record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}
 		seedAt(t, pool, root, phase.Held)
 		return returnEngine(), func() {
 			root.Hold = nil
@@ -254,7 +254,7 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 					standAsRows(t, pool, "LEGION-208")
 				}
 				onB(func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error {
-					return records.HoldTask(ctx, tx, b, "")
+					return records.HoldTask(ctx, tx, b, record.HoldForChildren)
 				})
 				if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Reviewing {
 					t.Fatalf("UNKNOWN: LEGION-208 stands in %s while a reviews and b is held, want reviewing: the case's premise", issue.Phase)

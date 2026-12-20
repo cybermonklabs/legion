@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -77,7 +75,9 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 // tester, each go on from that step to done (wentOnFromItsStep): the first step the walk takes
 // after the boot is the one the issue stood at, by that step's role, and no step of an earlier place
 // is taken. The claims the boot resumes keep the sessions the release before recorded
-// (resumedInItsSession). The held issue goes on once its owner retries it (retryHeld).
+// (resumedInItsSession). The deploy releases the held issue's hold
+// (20261219212515_failed_claim_holds), and it goes on once the operator retries its failed tester
+// (retryFailed).
 //
 // Its control (the check's second): the boot starts each issue of one task that the release before
 // left at a step again at its first step. In workflow's booted (internal/workflow/resume.go), after
@@ -93,7 +93,7 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	}{
 		{"left at its step 1 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 1}},
 		{"left at its step 2 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 2}},
-		{"held at testing", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
+		{"held at testing for a failed claim", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
 			place: defaultStepsAtTesting.place, held: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
 			if tc.left.held {
-				r.retryHeld()
+				r.retryFailed()
 			} else {
 				r.meet(tc.left.role())
 				r.resumedInItsSession(tc.left.role())
@@ -157,17 +157,15 @@ func (r *leftIssueRig) branchesGiven() []string {
 	return given
 }
 
-// retryHeld is the owner of the held issue retrying it, as its architect retries an issue held for
-// a failed claim (retry_or_escalate, `POST /legion/v1/phase/retry` with the decision retry and no
-// task named), in a turn of its own.
-func (r *leftIssueRig) retryHeld() {
+// retryFailed is the operator's retry of the failed claim of the step the issue stands at
+// (`legion claims retry`, POST /legion/v1/operator/claims/<token>/retry), which starts that step's
+// phase again.
+func (r *leftIssueRig) retryFailed() {
 	r.t.Helper()
-	architect := r.meet(claim.RoleArchitect)
-	architect.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/retry", api.PhaseRetryRequest{GrantID: architect.grant(), Issue: r.key,
-		Decision: intake.RetryDecision, Reason: "the tester's launches failed before the release; try it again"}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the owner's retry of %s, held at %s = %d %s, want 200", r.key, r.left.stands(), status, body)
+	token := r.token(r.left.role())
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
+	if status/100 != 2 {
+		r.t.Fatalf("the operator's retry of %s's failed %s = %d %s, want it taken", r.key, r.left.role(), status, body)
 	}
 }
 

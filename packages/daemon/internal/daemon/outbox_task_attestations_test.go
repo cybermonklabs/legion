@@ -136,7 +136,7 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 				return err
 			}
 		}
-		if err := r.records.HoldTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "e"), record.HoldEscalated); err != nil {
+		if err := r.records.HoldTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "e"), record.HoldForChildren); err != nil {
 			return err
 		}
 		for _, evidence := range []record.Attestation{

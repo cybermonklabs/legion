@@ -101,7 +101,7 @@ func TestMigratedLegacyNoticeDoesNotDescribeALaterStop(t *testing.T) {
 			}
 		}
 		b, _ := stored.TaskOf("b")
-		return records.StopTask(ctx, tx, b.ID, "owner stopped task b after the deploy")
+		return records.StopTask(ctx, tx, b.ID, "owner stopped task b after the deploy", record.StopOwner)
 	}); err != nil {
 		t.Fatalf("stop task b after migration: %v", err)
 	}

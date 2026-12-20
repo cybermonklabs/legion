@@ -133,7 +133,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	answeredRoot.Awaiting = &record.Awaiting{Ask: "ask-q", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		Since: record.EventMark{Seq: 5}}
 	held := observedIssue("LEGION-306", "LEGION-300", "LEGION-300", "in_progress", phase.Held)
-	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 	heldParent := observedIssue("LEGION-195", "LEGION-195", "", "needs_review", phase.Held)
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)

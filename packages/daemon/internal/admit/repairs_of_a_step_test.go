@@ -476,7 +476,7 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 					}
 				}
 				if tc == "a held task" {
-					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
+					if err := records.HoldTask(ctx, tx, task, record.HoldForChildren); err != nil {
 						t.Fatal(err)
 					}
 				}

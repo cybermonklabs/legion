@@ -32,8 +32,8 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 // the two to one answer. An issue whose two tasks stand at step 1 and at step 2 of `implementer
 // checker` reads both steps in both; one whose task stands at step 2 reads the checker's in both,
 // one at step 1 the implementer's, though it is a child of the issue at the checker's step, whose
-// steps a read over its tree root would answer; one held from step 2, its task held there for the
-// escalation, reads the checker's held in both; and an issue on the default plan of today's steps
+// steps a read over its tree root would answer; one held from step 2, its task held there for its
+// children, reads the checker's held in both; and an issue on the default plan of today's steps
 // reads the one step of its phase in both. Each issue is seeded over its plan's rows
 // (recordtest.SeedAt).
 //
@@ -88,7 +88,7 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 		return nil
 	}
 	held := issue("LEGION-212", phase.Held)
-	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
+	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldForChildren}
 	child := issue("LEGION-209", phase.Implementing)
 	child.Tree = "LEGION-208"
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {

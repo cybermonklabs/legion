@@ -145,13 +145,11 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 }
 
 // assertRetriesRefused applies to key, a parent held before its retro for its children, the
-// operator's retry of the hold (`legion claims retry`, which names no architect) and the operator's
-// restart of its implementer, and holds that each is refused 409 HELD_FOR_CHILDREN with want and
-// leaves key held with no retro started.
+// operator's restart of its implementer (`legion claims retry`), and holds that it is refused 409
+// HELD_FOR_CHILDREN with want and leaves key held with no retro started.
 func assertRetriesRefused(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key, want string) {
 	t.Helper()
 	for i, fact := range []intake.Fact{
-		intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "try again"},
 		intake.RestartPhase{Issue: key, Role: claim.RoleImplementer},
 	} {
 		result, err := applyRankedFact(t, context.Background(), pool, "api", fmt.Sprintf("retry-%s-%d", key, i), fact, engine, admission)

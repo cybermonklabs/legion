@@ -320,14 +320,14 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			seedTasks(t, pool, tc.ids, tc.reviewing, tc.prs...)
 			records := record.NewStore()
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldEscalated); err != nil || !tc.issueHeld {
+				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldForChildren); err != nil || !tc.issueHeld {
 					return err
 				}
 				issue, err := records.Issue(ctx, tx, "CAPTURE-1")
 				if err != nil {
 					return err
 				}
-				issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+				issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldForChildren}
 				_, err = seedIssueAt(ctx, tx, records, *issue, phase.Held)
 				return err
 			}); err != nil {

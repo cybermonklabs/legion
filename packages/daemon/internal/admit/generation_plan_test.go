@@ -697,14 +697,14 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 
 // A re-admission of a root runs a task held at the generation it leaves again where it stands: the
 // root's new generation starts at admitted with no hold, and nothing moves the task of the run it
-// leaves (readmit), so the task held there, at its reviewer's step for its owner's escalation, is
+// leaves (readmit), so the task held there, at its reviewer's step for its children, is
 // released at that run (workflow's ReleaseHeldTasks), running at its place with no hold reason, as
 // the end of any hold leaves its task, while the new generation takes its owner's plan from its
 // start.
 //
 // The fault it catches is a re-admission that ends the root's hold and leaves its task held (its
-// control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for
-// escalated).
+// control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for its
+// children).
 func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -714,7 +714,7 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.HoldTask(context.Background(), tx, storedTaskID(t, tx, records, pathsRoot, 1, "a"), record.HoldEscalated); err != nil {
+		if err := records.HoldTask(context.Background(), tx, storedTaskID(t, tx, records, pathsRoot, 1, "a"), record.HoldForChildren); err != nil {
 			t.Fatalf("hold task a of %s at generation 1: %v", pathsRoot, err)
 		}
 	})

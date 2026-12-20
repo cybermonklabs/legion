@@ -82,7 +82,7 @@ func quietRootRecord(key, rank string, standing phase.Phase) record.Issue {
 		DispatchStatus: "in_progress", Rank: rank, HandedOver: true}
 	switch standing {
 	case phase.Held:
-		issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+		issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 	case phase.AwaitingPerson:
 		issue.Awaiting = &record.Awaiting{Ask: "ask-" + key, Since: record.EventMark{Seq: 9}}
 	case phase.AwaitingChildren:
@@ -907,7 +907,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedClaim(t, records, suspended, suspended, claim.RoleImplementer, supervise.StateSuspended)
 		inTx(t, pool, func(tx pgx.Tx) {
 			row, err := record.NewOutboxRow(suspended, record.Notice{Kind: "held", Role: claim.RoleImplementer,
-				Phase: phase.Implementing, Reason: string(record.HoldEscalated)}, fixedNow)
+				Phase: phase.Implementing, Reason: string(record.HoldTaskStopped)}, fixedNow)
 			if err != nil {
 				t.Fatalf("build the notice queued to %s's suspended role: %v", suspended, err)
 			}

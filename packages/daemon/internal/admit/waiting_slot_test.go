@@ -89,7 +89,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		{key: implBlocked, at: phase.Implementing},
 		{key: testing_, at: phase.Testing},
 		{key: heldBlocked, at: phase.Held, shape: func(issue *record.Issue) {
-			issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+			issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		}},
 	} {
 		seedStarted(t, pool, waiting.key, waiting.at, waiting.shape)

@@ -1075,13 +1075,13 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 }
 
 // A due lifecycle row held behind its issue's running one is on the state the daemon serves
-// (api.State.HeldOutboxRows, contract 28). The architect's accepted retry_or_escalate of a held
-// phase enqueues the implementer's start while the issue's lifecycle lane is still running an
-// earlier row of the issue — here the planner's suspend, under a live lease — so GET
-// /legion/v1/state lists each row the start is, by kind and id, with the row it waits on; once
-// that row's lease has ended, nothing is held. The retry is applied through the workflow engine the phase/retry
-// route applies it with (intake.ApplyFact): the API-only daemon this harness boots carries no
-// workflow runtime, and so no lane that would run the rows the test seeds.
+// (api.State.HeldOutboxRows, contract 28). The operator's restart of the implementer enqueues its
+// start while the issue's lifecycle lane is still running an earlier row of the issue — here the
+// planner's suspend, under a live lease — so GET /legion/v1/state lists each row the start is, by
+// kind and id, with the row it waits on; once that row's lease has ended, nothing is held. The
+// restart is applied through the workflow engine the operator's retry route applies it with
+// (intake.ApplyFact): the API-only daemon this harness boots carries no workflow runtime, and so no
+// lane that would run the rows the test seeds.
 func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1096,19 +1096,18 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatalf("migrate: %v", err)
 	}
 	records := record.NewStore()
-	held := runningRoot(issue, phase.Held)
-	held.Hold = &record.Hold{From: phase.Implementing}
+	working := runningRoot(issue, phase.Implementing)
 	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, held, phase.Held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, working, phase.Implementing); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, suspend)
 	}); err != nil {
-		t.Fatalf("record the held issue and its running suspend: %v", err)
+		t.Fatalf("record the issue and its running suspend: %v", err)
 	}
 	var running int64
 	if err := st.Pool().QueryRow(ctx, "select id from outbox where issue = $1", issue).Scan(&running); err != nil {
@@ -1121,9 +1120,9 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatal(err)
 	}
 	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
+	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "restart:"+issue, intake.RestartPhase{Issue: issue, Role: claim.RoleImplementer}, engine)
 	if err != nil || result.Refusal != nil {
-		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
+		t.Fatalf("apply the restart = %+v, %v; want it accepted", result.Refusal, err)
 	}
 	// A phase worker's start is one outbox row, which brings the held role's session back and
 	// carries its task (workflow.StartOrOwe). It is a lifecycle row of the issue, so the suspend

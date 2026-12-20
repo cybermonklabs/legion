@@ -422,7 +422,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 			if held {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					records := record.NewStore()
-					return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), "owner stopped b")
+					return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), "owner stopped b", record.StopOwner)
 				})
 			}
 			standAsRows(t, pool, root.Key)

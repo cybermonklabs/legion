@@ -36,12 +36,11 @@ import (
 //   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro, which
 //     no row drives.
 //
-// An ordinary retry (retryOrEscalate -> retryHold -> retryPhase -> restart) does not call
-// Engine.start: a held task still holds its agent in RunningSteps (pods.RunningColumn keeps
-// state in ('running', 'held') with an empty step_wait), so no other task can hold that agent
-// while the task is held. The one path from retryOrEscalate to Engine.start is a retry of a task
-// held from reviewing whose review round is already decided (retryPhase -> settleRound ->
-// Engine.transition), which the "retry" row drives.
+// An ordinary restart (restartPhase -> retryPhase -> restart) does not call Engine.start: the
+// restarted task runs at its step and still holds its agent in RunningSteps, so no other task can
+// hold that agent meanwhile. The one path from restartPhase to Engine.start is a restart of a task
+// in reviewing whose review round is already decided (retryPhase -> settleRound ->
+// Engine.transition), which the "restart" row drives.
 //
 // A parent held before its retro cannot meet another task running its agent: only the unique sink
 // (StoredPlan.MergingTask) has a retro, every other task is needed by it, and issuePhaseOfTasks

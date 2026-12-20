@@ -359,8 +359,8 @@ const (
 	// endAtLingering is LEGION-209 at its acceptance under LEGION-208, a root that lingers, whose
 	// own architect holds no role: an architect stopped with its finished tree.
 	endAtLingering
-	// endAtHeld is LEGION-208 held from its acceptance while the run stays open: a step that no
-	// longer runs.
+	// endAtHeld is LEGION-208 held from its acceptance for its stopped task: a step that no longer
+	// runs.
 	endAtHeld
 	// endAtUnroutable is LEGION-209 at its acceptance under LEGION-900, which is not recorded: an
 	// issue with no architect.
@@ -390,9 +390,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	case endAtOwn:
 		issues = []record.Issue{root}
 	case endAtHeld:
-		// An escalated hold retains the open run, so this control exercises the held-phase
-		// refusal rather than passing at the earlier refusal of an ended run.
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}
+		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
 		issues = []record.Issue{root}
 	case endAtLingering:
 		linger := time.Now().UTC().Add(time.Hour)

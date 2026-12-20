@@ -1919,7 +1919,7 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 						return err
 					}
 				case "held":
-					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
+					if err := records.HoldTask(ctx, tx, task, record.HoldForChildren); err != nil {
 						return err
 					}
 				case "stopped":

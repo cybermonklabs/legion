@@ -430,8 +430,13 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 //
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a task held
 // for its stop is never done or left, since each write of done or left clears the issue's hold in
-// the same write (endTaskWithLeave, and the merge of an issue that awaits it).
+// the same write (endTaskWithLeave, and the merge of an issue that awaits it). A stopped task's
+// unknown stop is told before the restart ends it (tellUnknownStops), so a person's todo or a
+// later version that restarts it leaves no unknown episode untold.
 func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {
+	if err := e.tellStopBeforeRestart(ctx, tx, s); err != nil {
+		return err
+	}
 	steps := s.walk.steps()
 	if !s.walk.Stored || len(steps) == 0 {
 		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
@@ -545,8 +550,12 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // waiting line and admission decide when the first step starts (StartFirstPhase), and no count is
 // raised, since no run of the task ended. Admitted has no Dispatch status of its own
 // (PhaseStatus), so none is written. The issue leaves held, which is a movement (the rule in
-// dispatchIssue). The act is task_released, which the log line names.
+// dispatchIssue). The act is task_released, which the log line names. It tells an unknown stop
+// first, as startAtFirstStep does.
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {
+	if err := e.tellStopBeforeRestart(ctx, tx, s); err != nil {
+		return err
+	}
 	written, err := e.waitAtNoAct(ctx, tx, &s, "")
 	if err != nil {
 		return err
@@ -554,6 +563,15 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	e.logOnCommit(ctx, "workflow: a task stopped before its first step waits for that step again", "issue", written.Key, "tree", written.Tree,
 		"task", s.walk.Task, "act", "task_released", "to", s.at(), "reason", reason)
 	return nil
+}
+
+// tellStopBeforeRestart tells the unknown stops of the project (tellUnknownStops) where s's task is
+// stopped, before an explicit restart ends that stop.
+func (e *Engine) tellStopBeforeRestart(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	if s.walk.State != record.TaskStopped {
+		return nil
+	}
+	return e.tellUnknownStops(ctx, tx)
 }
 
 // waitAtNoAct ends the stop of s's task into a wait at no act, in the caller's transaction, and

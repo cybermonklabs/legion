@@ -348,7 +348,7 @@ func seedTaskState(s *seeding) composition {
 		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
 			return err
 		}
-		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
+		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldForChildren); err != nil {
 			return err
 		}
 		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {

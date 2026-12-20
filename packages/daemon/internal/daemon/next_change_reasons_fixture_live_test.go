@@ -307,7 +307,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		if err := f.records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
 			return err
 		}
-		if err := f.records.HoldTask(ctx, tx, task, ""); err != nil {
+		if err := f.records.HoldTask(ctx, tx, task, record.HoldForChildren); err != nil {
 			return err
 		}
 		if _, err := f.records.StartRun(ctx, tx, task, place, record.RunStart{

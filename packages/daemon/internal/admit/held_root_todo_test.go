@@ -130,7 +130,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		t.Helper()
 		until := fixedNow.Add(time.Hour)
 		parent := root
-		hold := record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
+		hold := record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			for _, put := range []error{
@@ -169,7 +169,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
 			t.Fatalf("status writes of %s after its promotion = %+v, want the one in_progress over todo", child, writes)
 		}
-		want := []record.Notice{{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldEscalated)}}
+		want := []record.Notice{{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldTaskStopped)}}
 		if held := heldNoticesOf(t, pool, child); !reflect.DeepEqual(held, want) {
 			t.Fatalf("held notices of %s after its promotion = %+v, want %+v", child, held, want)
 		}
