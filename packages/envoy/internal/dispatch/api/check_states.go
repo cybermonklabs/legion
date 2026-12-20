@@ -1246,7 +1246,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
 	for _, head := range computed.heads {
 		var setEventSeq int64
-		_, headHeld := sets[checkSetKey{head.repo, head.head}]
+		set := checkSetKey{head.repo, head.head}
+		setRow, setHeld := sets[set]
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1263,7 +1264,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			// that follows a CI run that ended proving nothing, or of a check added at a head that
 			// holds states, is shown.
 			nothingYet := noResultYet(state) &&
-				(!headHeld || held && row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
+				(!setHeld || held && row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
@@ -1279,10 +1280,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return nil, err
 			}
 		}
-		set := checkSetKey{head.repo, head.head}
 		keptSets[set] = true
-		row, held := sets[set]
-		if held && row.eventSeq != 0 && sameStringSet(row.checks, head.checks) {
+		if setHeld && setRow.eventSeq != 0 && sameStringSet(setRow.checks, head.checks) {
 			continue
 		}
 		// The head's set of checks moved, the head is new, or no event carried the set stored. A
@@ -1290,7 +1289,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		// reader can tell a head with no check from a head no event has reached yet. The set form
 		// of a set the backlog holds as it is, still the head's set, is quiet as a state's is.
 		if setEventSeq == 0 {
-			backlog := held && row.eventSeq == 0 && sameStringSet(row.checks, head.checks) && c.backlog.heldSet(issue, set, row.checks)
+			backlog := setHeld && setRow.eventSeq == 0 && sameStringSet(setRow.checks, head.checks) && c.backlog.heldSet(issue, set, setRow.checks)
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog,

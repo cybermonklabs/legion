@@ -89,71 +89,6 @@ func TestAPushShowsAFollowerNoCheckThatHoldsNoResult(t *testing.T) {
 	}
 }
 
-// TestAStateOfNoResultAfterAStateOrAnEndedRunIsShown: a state of no result is quiet only where
-// nothing was at its head before, or the check already held no result there. Each of these
-// publishes a state of no result that a session that follows ACME-1's topic is shown as a card:
-// k1's words move after its pass at H1, so the pass no longer stands; k3's CI run at H1, which
-// CI proves, ends cancelled after it ran, which proves nothing (its first state at H1, while the
-// run goes on, is quiet); and k3 is added to the Verification document while H1 is open, whose
-// event carries H1's new set of checks. Each fails at an events.Quiet that reads every state of
-// no result quiet.
-func TestAStateOfNoResultAfterAStateOrAnEndedRunIsShown(t *testing.T) {
-	t.Parallel()
-	t.Run("a pass whose check's words moved", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesTwoChecks)
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
-		settleOwed(t, rig)
-		rig.upload(t, rig.issue, checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check, named by its block id.")+"\n"+
-			checkStatesBlock("k2", ciCheckOrdinary, "The server answers a read of the results."))
-		moved := settleOwed(t, rig)
-		wantEvents(t, "k1's words moved after its pass", moved, stateWant{"k1", eachHeadH1, "no", "no_result"})
-		if shown := shownToFollowers(t, moved); len(shown) != 1 {
-			t.Fatalf("k1's lost pass at H1 shows a follower %d of its %d events, want it shown: %v", len(shown), len(moved), eventLines(moved))
-		}
-	})
-	t.Run("a CI run that ended cancelled", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesWithCI)
-		owner, name, _ := strings.Cut(ciJobRepository, "/")
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "in_progress", "", "")
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		started := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
-		if len(started) != 1 || started[0].state() != "no" || started[0].Payload.CICase != ciCaseNotCompleted {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", eventLines(started), ciCaseNotCompleted)
-		}
-		if shown := shownToFollowers(t, started); len(shown) != 0 {
-			t.Fatalf("k3's first state at H1, while its run goes on, is shown to a follower: %v, want it quiet", eventLines(shown))
-		}
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "cancelled", time.Now().UTC().Format(time.RFC3339))
-		rig.owe(t, rig.issue)
-		cancelled := settleOwed(t, rig)
-		wantEvents(t, "k3's run ended cancelled", cancelled, stateWant{"k3", eachHeadH1, "no", "no_result"})
-		if cancelled[0].Payload.CICase != "cancelled" {
-			t.Fatalf("k3 at H1 once its run was cancelled names ci_case %q, want cancelled", cancelled[0].Payload.CICase)
-		}
-		if shown := shownToFollowers(t, cancelled); len(shown) != 1 {
-			t.Fatalf("k3's cancelled run at H1 shows a follower %d of its %d events, want it shown: %v", len(shown), len(cancelled), eventLines(cancelled))
-		}
-	})
-	t.Run("a check added while the head is open", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesTwoChecks)
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		settleOwed(t, rig)
-		rig.upload(t, rig.issue, checkStatesTwoChecks+"\n"+checkStatesBlock("k3", ciCheckOrdinary, "The server answers a read of one check."))
-		added := settleOwed(t, rig)
-		wantEvents(t, "k3 added at H1", added, stateWant{"k3", eachHeadH1, "no", "no_result"})
-		if !slices.Equal(added[0].Payload.Checks, []string{"k1", "k2", "k3"}) {
-			t.Fatalf("k3's event at H1 names the checks %v, want [k1 k2 k3]", added[0].Payload.Checks)
-		}
-		if shown := shownToFollowers(t, added); len(shown) != 1 {
-			t.Fatalf("k3 added at H1 shows a follower %d of its %d events, want it shown: %v", len(shown), len(added), eventLines(added))
-		}
-	})
-}
-
 // TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: a settle whose computed heads include one
 // that names no repository is refused before that head takes a serial, and the transaction rolls
 // back the event and the set of the head before it, so the issue's log holds no new
@@ -312,10 +247,14 @@ console.log("parsed " + payloads.length);`)
 // TestEachKindOfChangePublishesTheNewState: each kind of write that can change a state publishes
 // it, each in a rig of its own: a result recorded, a result retracted, the words of a check moved
 // by a document version, a head moved by delivery.UpsertPullRequestHead, a CI run the listener's
-// record holds as concluded, whose settlement the test stands in for with check_states_owe, a
-// check removed, which publishes the head's new set of checks in the set form, and a read of the
-// record that failed, which publishes unknown for read_failed and leaves one mark for a later
-// read. It fails at a settler that appends no check.state_changed.
+// record holds as concluded, success or cancelled, whose settlement the test stands in for with
+// check_states_owe, a check added, a check removed, which publishes the head's new set of checks
+// in the set form, and a read of the record that failed, which publishes unknown for read_failed
+// and leaves one mark for a later read. It fails at a settler that appends no
+// check.state_changed. A state of no result that replaces a fail or a pass, that follows a CI run
+// that ended cancelled, or of a check added at a head that holds states is not quiet, and the first
+// state of a CI run at a new head is: those cases fail at an events.Quiet that reads every state
+// of no result quiet.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
@@ -335,7 +274,9 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		if retracted := retractAsPerson(t, rig.handler, fail, "The run was against the wrong build."); retracted.Code != http.StatusCreated {
 			t.Fatalf("retract the fail: status=%d body=%s", retracted.Code, retracted.Body.String())
 		}
-		wantEvents(t, "the fail retracted", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "no", "no_result"})
+		events := settleOwed(t, rig)
+		wantEvents(t, "the fail retracted", events, stateWant{"k1", eachHeadH1, "no", "no_result"})
+		wantQuiet(t, "the fail retracted", events, false)
 	})
 	t.Run("words moved through a document version", func(t *testing.T) {
 		t.Parallel()
@@ -359,6 +300,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 				t.Fatalf("the event %s names version %v of k1, want %d", event.line(), event.Payload.CheckVersion, version)
 			}
 		}
+		wantQuiet(t, "k1's words moved", events, false, false)
 	})
 	t.Run("head moved through delivery.UpsertPullRequestHead", func(t *testing.T) {
 		t.Parallel()
@@ -375,23 +317,46 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			t.Fatal("the state of k1 at H1, a former head of #70, which is still open, is no longer published")
 		}
 	})
-	t.Run("CI settled through check_states_owe", func(t *testing.T) {
+	for _, ended := range []struct {
+		conclusion, state, reason string
+		roles                     []string
+	}{
+		{"success", "yes", "", []string{ciResultRole}},
+		{"cancelled", "no", "no_result", []string{}},
+	} {
+		t.Run("CI settled "+ended.conclusion+" through check_states_owe", func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesWithCI)
+			owner, name, _ := strings.Cut(ciJobRepository, "/")
+			rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "in_progress", "", "")
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			started := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+			if len(started) != 1 || started[0].state() != "no" || started[0].Payload.CICase != ciCaseNotCompleted {
+				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", eventLines(started), ciCaseNotCompleted)
+			}
+			wantQuiet(t, "k3 at H1 while its run goes on", started, true)
+			rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
+			rig.owe(t, rig.issue)
+			events := settleOwed(t, rig)
+			wantEvents(t, "k3's run concluded", events, stateWant{"k3", eachHeadH1, ended.state, ended.reason})
+			if !slices.Equal(events[0].Payload.Roles, ended.roles) || events[0].Payload.CICase != ended.conclusion {
+				t.Fatalf("k3 at H1 once its run concluded: roles %v, ci_case %q, want %v and %s", events[0].Payload.Roles, events[0].Payload.CICase, ended.roles, ended.conclusion)
+			}
+			wantQuiet(t, "k3's run concluded", events, false)
+		})
+	}
+	t.Run("an added check", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesWithCI)
-		owner, name, _ := strings.Cut(ciJobRepository, "/")
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "in_progress", "", "")
+		rig := newCheckStatesRig(t, checkStatesTwoChecks)
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		started := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
-		if len(started) != 1 || started[0].state() != "no" || started[0].Payload.CICase != ciCaseNotCompleted {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", eventLines(started), ciCaseNotCompleted)
-		}
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
-		rig.owe(t, rig.issue)
+		settleOwed(t, rig)
+		rig.upload(t, rig.issue, checkStatesTwoChecks+"\n"+checkStatesBlock("k3", ciCheckOrdinary, "The server answers a read of one check."))
 		events := settleOwed(t, rig)
-		wantEvents(t, "k3's run concluded", events, stateWant{"k3", eachHeadH1, "yes", ""})
-		if !slices.Equal(events[0].Payload.Roles, []string{ciResultRole}) || events[0].Payload.CICase != "success" {
-			t.Fatalf("k3 at H1 once its run passed: roles %v, ci_case %q, want [ci] and success", events[0].Payload.Roles, events[0].Payload.CICase)
+		wantEvents(t, "k3 added", events, stateWant{"k3", eachHeadH1, "no", "no_result"})
+		if !slices.Equal(events[0].Payload.Checks, []string{"k1", "k2", "k3"}) {
+			t.Fatalf("k3's event names the checks %v, want [k1 k2 k3]", events[0].Payload.Checks)
 		}
+		wantQuiet(t, "k3 added", events, false)
 	})
 	t.Run("a removed check", func(t *testing.T) {
 		t.Parallel()
@@ -719,17 +684,21 @@ func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 // TestABacklogWaitsWhileAProcessOfAnotherBuildLives: the outbox's publisher marks an event quiet on
 // the wire by its own build's events.Quiet, and a build that withholds check.state_changed reads
 // no Quiet of it, so while a process of another build lives, a pass leaves an issue the backlog
-// holds. ACME-1's states at H1 settle, and their rows are written as a release that withheld the
-// event leaves them. A process of another build is registered live, and a process of this build
-// starts. Its pass publishes nothing, and ACME-1 still holds its rows with no event. Once the
-// other build's process is gone, the next pass publishes k1 and k2, both quiet. It fails at a pass
-// that settles the backlog whatever builds the fleet serves: its first pass publishes both.
+// holds. ACME-1's states at H1 settle, the implementer's pass of k1 settles k1 yes, and their rows
+// are written as a release that withheld the event leaves them. A process of another build is
+// registered live, and a process of this build starts. Its pass publishes nothing, and ACME-1
+// still holds its rows with no event. Once the other build's process is gone, the next pass
+// publishes k1 yes and k2 no for no_result, both quiet; k1 holds a pass, so only the backlog marks
+// it quiet. It fails at a pass that settles the backlog whatever builds the fleet serves: its
+// first pass publishes both; and at a settler that marks no backlog state quiet (k1).
 func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+	wantEvents(t, "the implementer's pass of k1 at H1", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "yes", ""})
 	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
 	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
 	rig.exec(t, `insert into server_processes (instance, commit, signing_keys, heartbeat_at)
@@ -750,7 +719,7 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	started.pass(ctx)
 	published := checkStateEventsAfter(t, rig.database, after)
 	wantEvents(t, "the pass once every process serves this build", published,
-		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+		stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k2", eachHeadH1, "no", "no_result"})
 	wantQuiet(t, "the pass once every process serves this build", published, true, true)
 }
 
