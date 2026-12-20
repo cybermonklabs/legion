@@ -1,13 +1,16 @@
 -- 20261102110000_artifact_document_roles.up.sql
+-- replaces: 20261102110000_artifact_document_roles.up.sql sha256:06a3953573459043a9f1fb1415135d982efa5dad9f5de36c6a195e706222bf19
 --
 -- The role an issue's document plays, beside is_primary, which keeps naming the spec. A document
 -- an issue holds under one of two reserved names is the issue's Verification document or its
 -- Plan, and the tabs that show each find it by this column rather than by reading names back:
 --   role  'verification' for the document created as verification.md, 'plan' for the one created
 --         as plan.md, null for every other document. The upload route sets it from the slug the
---         name gives when it creates the row (api/artifacts.go) and never changes it, as
+--         name gives when it creates the row (api/artifacts.go), and a later upload sets it from
+--         the row's slug where the row holds none; it never replaces a role a row holds, as
 --         is_primary never changes: a second upload of the same name is that document's next
---         version, under the row this one already made.
+--         version, under the row this one already made. A retirement clears it
+--         (docs.RetireDocument).
 -- Its two checks hold the column to what that writer can produce: one of the two roles, and only
 -- on a markdown document of an issue (a project document and a conversation's file have no
 -- issue to play a role for). The partial unique index holds an issue to one document per role.
@@ -20,10 +23,18 @@
 -- this deploy. It reads the slug, not the name, because the slug is what the upload route holds
 -- unique within an issue and what it derives the role from.
 --
--- The column is nullable with no default: the release before this one neither reads nor writes
--- it and goes on writing documents with no role, which this schema admits, so it rolls beside
--- this one (cmd/dispatch/README.md, "Database migrations"). The add and the backfill each take
--- artifacts' ACCESS EXCLUSIVE lock in this transaction, and the census answers 0.
+-- The column is nullable with no default: the release before this one neither reads nor writes it
+-- and goes on writing documents with no role, which this schema admits, so it rolls beside this
+-- one (`internal/dispatch/store/README.md`). The add and the backfill
+-- each take artifacts' ACCESS EXCLUSIVE lock in this transaction.
+-- replaces: 20261102110000_artifact_document_roles.up.sql sha256:c1baf6dd0b73518908dcb2ea3e1c75266785ddd26f4cfdfd2f6c7d40071beeec
+-- replaces: 20261102110000_artifact_document_roles.up.sql sha256:e115a323a6bb24d737ca4996fe74e79c13c54b644b792c31996b12111dff2ae0
+-- replaces: 20261102110000_artifact_document_roles.up.sql sha256:b5a52d598ebf3d4ce72c8f515f8d1fbda1226deee235d220b4426b71f4f72564
+--
+-- `artifacts_issue_role` is the partial unique index. A later Markdown upload can also turn an
+-- older file or image at a
+-- reserved slug into a role-bearing document. Adding the column does not rewrite the table; the
+-- backfill updates only matching documents, and no existing row is refused.
 alter table artifacts
     add column role text,
     add constraint artifacts_role_check check (role is null or role in ('verification', 'plan')),

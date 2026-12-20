@@ -67,6 +67,8 @@ func behindTheWebhookCheck(t *testing.T, scratch *scratchDispatch) *scratchDispa
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(front.Close)
+	// The daemon signs its broker token's proof for the front's URL, which Dispatch takes once told.
+	scratch.acceptProofsAt(front.URL)
 	through := *scratch
 	through.base = front.URL
 	return &through

@@ -472,6 +472,16 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
+	// BrokerUrl, brokerProxyUrl and brokerCaConfigMap give the merge bot the secrets broker it
+	// takes its GitHub profiles from, set together or not at all, and none by default: the app's
+	// DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL as given, and the ConfigMap in Dispatch's
+	// namespace whose key ca.crt is the airlock authority's certificate, which alone is mounted
+	// read-only at /etc/dispatch/broker-ca/ca.crt, the app's DISPATCH_BROKER_CA_FILE. Each URL is
+	// an absolute http(s) URL with no credential. Refused with clusterOnly.
+	BrokerUrl         string `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+
 	// OidcAudience turns on Dispatch's own service-account verifier, the one the secrets
 	// broker's judge reads Dispatch with: DISPATCH_OIDC_AUDIENCE is the audience a projected
 	// ServiceAccount token must carry, and DISPATCH_OIDC_ISSUER the issuers that sign one,
@@ -1020,6 +1030,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
+		{"brokerUrl", args.BrokerUrl},
+		{"brokerProxyUrl", args.BrokerProxyUrl},
+		{"brokerCaConfigMap", args.BrokerCaConfigMap},
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
 		{"projectOwnerFallback", args.ProjectOwnerFallback},
@@ -1316,6 +1329,7 @@ type dispatchSettings struct {
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	broker                                      dispatchBroker
 	natsAudience                                string
 	oidcAudience, oidcIssuer                    string
 	projectOwnerFallback                        string
@@ -1710,6 +1724,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsAudience", args.NatsAudience != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"brokerUrl", args.BrokerUrl != ""},
+		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
+		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
@@ -2845,6 +2862,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
 		}
 	}
+	broker, err := resolveDispatchBroker(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	// The service-account verifier is one required input and one override, not a group: the
 	// audience turns it on and the issuer defaults to the cluster's own, so an issuer sent
 	// without an audience would configure nothing and is refused rather than dropped. Dispatch
@@ -2983,6 +3004,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
