@@ -2559,6 +2559,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	// claim's adoption holds is not started; the task waits, unsent and charged nothing, for that
 	// adoption's end, which wakes it (Deps.ReleaseAdoption), or for the next sweep.
 	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: d.BranchOf(m.claim.Issue), Claim: token}
+	if repo := m.claim.WorkingRepository; repo != nil {
+		adoption.Repository = repo.StringOrEmpty()
+	}
 	took := adopting || starting
 	if took {
 		if holder, taken := m.takeAdoption(adoption); !taken {

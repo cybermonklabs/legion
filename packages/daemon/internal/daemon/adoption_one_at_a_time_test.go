@@ -318,3 +318,30 @@ func TestAnAdoptingSendPromptsWhileAnAdmissionHoldsTheSupervisorsLock(t *testing
 		t.Fatalf("prompts written within 3s while an admission held the supervisor's lock = %d (adoptions made: %d), want 1", sent, adopted)
 	}
 }
+
+// An operator suspends a claim while its adoption runs. The suspension lets the process go and
+// clears the repository its launch recorded, before the adoption ends and gives its slot back. The
+// slot is the clone's the send named when it took it, so the release gives back that slot, and the
+// claim of another issue of the same repository that waits for it is sent its task.
+func TestASuspensionDuringAnAdoptionLeavesTheCloneFree(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	gate := rig.gateAdoptions()
+	widgets := ghrepo.MustParse("acme/widgets")
+	workers := sendTwoIssues(t, rig, repositorySpecs{"LEGION-209": widgets, "LEGION-210": widgets})
+	first := testwait.Receive(t, "the first adoption to reach the runtime", gate.entered)
+	adopting, waiting := workers[0], workers[1]
+	if first != adopting.branch {
+		adopting, waiting = waiting, adopting
+	}
+	if err := adopting.machine.Handle(rig.ctx, supervise.RequestSuspend{Claim: adopting.token, By: supervise.SuspendedByOperator,
+		Reason: "the operator stops it"}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
+		t.Fatalf("suspend %s during its adoption: %v", adopting.role, err)
+	}
+	gate.release <- struct{}{}
+	if got := testwait.Receive(t, "the waiting claim's adoption once the suspended one's ended", gate.entered); got != waiting.branch {
+		t.Fatalf("the next adoption is of %s, want the waiting claim's %s", got, waiting.branch)
+	}
+	gate.release <- struct{}{}
+	testwait.Eventually(t, "the waiting claim to be sent its task", func() bool { return len(waiting.conn.Prompts()) == 1 })
+}

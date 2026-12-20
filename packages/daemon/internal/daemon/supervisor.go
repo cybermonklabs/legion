@@ -237,16 +237,12 @@ func (s *supervisor) releaseAdoption(adoption supervise.AdoptionCopy) {
 // provisions each issue's workspaces in a pod of its own, the issue's pod volume holds a clone of
 // its own: the issue names it. Elsewhere, on the tmux runtime, every issue of a repository works
 // one clone of that repository under the daemon's state directory: the repository the adopting
-// claim's process works (supervise.Claim.WorkingRepository) names it, so two issues of one
-// repository take turns as two tasks of one issue do. A claim whose launch recorded no repository
-// is named by its issue.
+// claim's process works names it (supervise.AdoptionCopy.Repository, which the send read once
+// and hands to its take and its release alike), so two issues of one repository take turns as
+// two tasks of one issue do. A claim whose launch recorded no repository is named by its issue.
 func (s *supervisor) adoptionClone(adoption supervise.AdoptionCopy) string {
-	if s.deps.Runtime != nil && !s.deps.Runtime.ProvisionsWorkspaces() {
-		if m, ok := s.supervisedMember(adoption.Claim); ok {
-			if repo := m.machine.View().WorkingRepository; repo != nil && repo.StringOrEmpty() != "" {
-				return "repository " + repo.StringOrEmpty()
-			}
-		}
+	if s.deps.Runtime != nil && !s.deps.Runtime.ProvisionsWorkspaces() && adoption.Repository != "" {
+		return "repository " + adoption.Repository
 	}
 	return "issue " + adoption.Issue
 }
