@@ -1,5 +1,9 @@
 ## In cybermonklabs/legion
 
+| Kind of issue | Invoke |
+| --- | --- |
+| A merge group or a required check that fails | `skill://systematic-debugging` |
+
 - **`main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
 
