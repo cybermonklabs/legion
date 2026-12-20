@@ -281,16 +281,17 @@ A command that cannot keep the sign-in renewed says so on stderr, for each enrol
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
 
 Every session of a sign-in signs with its one enrollment, and the broker keeps one pending
-request for each name of an enrollment, so while one session's request waits for its person the
-broker refuses another session's ask for the same name for another `--ttl` (`REQUEST_PENDING`).
-The note a command leaves in the renewal directory's `pending/` for each request names what it
-asked for, the enrollment it signed as and a hash of the broker address it asked, and the use form
-reads the notes of its own enrollment and broker address before it asks: a pending request that
-asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
-approval runs the command with that request's grant, and if it ends expired or cancelled the
-command asks once for its own; one that holds one of its names and asked for anything else, or
-that the broker names in a `REQUEST_PENDING` refusal with no such note, is waited out with no ask,
-and the command asks for its own once it is decided. Both waits count against the one `--wait`.
+request for each name of an enrollment. The use form asks the broker before anything else, and
+the broker answers in this order: a live grant of the same names, `--target` and `--ttl`, which
+runs the command whatever another session left pending; else the pending request of the same
+names, `--target` and `--ttl`, which it joins the ask to, so that request's approval runs the
+command, and if it ends expired or cancelled the command asks once for its own; else, while a
+request for one of the names waits for its person, a `REQUEST_PENDING` refusal naming it. On that
+refusal the command asks nothing more until that request is decided, since its grant lasts
+another lifetime or releases other names or another target, and then asks for its own. Both waits
+count against the one `--wait`. A command records each request it leaves or finds waiting in the
+renewal directory's `pending/`, by its id alone, so the sign-in's renewer keeps the enrollment
+while it waits.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,

@@ -1857,15 +1857,19 @@ The broker evaluates every name
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to
-  decide. A session has at most one pending request for each secret: an identical request from the
-  same session while one is pending (the same names and the same lifetime, or none) joins it
-  rather than asking twice, and any other request naming one of its secrets, with or without
-  `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
-  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
-  waits: its decision is the command's where this machine's note of it says it asks for the same
-  names and target, made by any session of the same sign-in, and otherwise the command asks once
-  it is decided. The one exception
+  decide. A session has at most one pending request for each secret, and so has each enrollment,
+  which every session of one person's sign-in on a machine signs as. An ask a live grant answers
+  (one of the same names, target and lifetime, as the paragraph after this list says) gets that
+  grant whatever is pending. Otherwise an identical request while one is pending (the same names,
+  target and lifetime, or no lifetime in both) joins it rather than asking twice, and any other
+  request naming one of its secrets, with or without `--ttl`, is refused `REQUEST_PENDING`, naming
+  the pending request. The session waits for that request to be decided, or cancels it
+  (`agent-secrets cancel`) and asks again. The use form (`agent-secrets NAME -- <command>`) asks
+  the broker before anything else, so a live grant of its names, target and lifetime runs it
+  whatever another session left pending, and it waits on a joined request as on its own. On the
+  refusal it does the wait itself: it asks nothing more while the named request waits, since that
+  request's grant lasts another lifetime or releases other names or another target, and asks for
+  its own once it is decided. The one exception
   is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
@@ -1899,8 +1903,9 @@ not the box the request came from.
 Any other value of `default-grant` is refused
 (`default-grant-malformed`). A secret with `max-grant` requires that shorter
 lifetime and bounds it. The approver sees the lifetime the request asked for before deciding it.
-While a grant lives, a new request from the same session for exactly the same names and the same
-lifetime gets the same grant back, without asking anyone again, as long as the current policy still
+While a grant lives, a new request of the same enrollment, from the same session or another session
+of the same sign-in, for exactly the same names, target and lifetime gets the same grant back,
+without asking anyone again and whatever request is pending, as long as the current policy still
 allows it.
 `GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
 lease-outage rule as a release. One statement judges both, and checks each grant's expiry

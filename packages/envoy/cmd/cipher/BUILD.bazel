@@ -361,7 +361,6 @@ go_test(
         "out_printed_test.go",
         "pending_join_linux_test.go",
         "pending_join_test.go",
-        "pending_note_unix_test.go",
         "pod_broker_test.go",
         "pod_concurrent_e2e_test.go",
         "pod_enroll_test.go",
