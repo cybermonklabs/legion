@@ -1,12 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { AGENT_STREAM_PROTOCOL } from "@legion/contracts";
-import type {
-  AgentStreamSubagent,
-  AgentStreamToolStatus,
-} from "@legion/contracts/agent-stream-tools";
+import type { AgentStreamToolStatus } from "@legion/contracts/agent-stream-tools";
 
-import { fitSubagents } from "./agent-stream";
 import {
   AgentWork,
   type AgentWorkEnd,
@@ -36,9 +31,8 @@ type Step =
     }
   | { readonly linked: string }
   | { readonly resumed: string; readonly call: string; readonly at?: number }
-  /** The kept children as a `subagents` frame lists them, each with an outcome of this many
-   *  characters, fitted to the frame's bound. */
-  | { readonly fit: number }
+  /** The runtime judged the completed child's run to have ended so. */
+  | { readonly judged: string; readonly end: "failed" | "incomplete"; readonly at?: number }
   | "processGone"
   /** The process ended at this time. */
   | { readonly processGone: number }
@@ -47,8 +41,7 @@ type Step =
 interface Row {
   readonly limit?: number;
   readonly steps: readonly Step[];
-  /** Each step's answer: whether `child` kept a child, `fit`'s counts, else the event's own
-   *  answer. */
+  /** Each step's answer: whether `child` kept a child, else the event's own answer. */
   readonly returned?: readonly unknown[];
   readonly calls: Readonly<Record<string, AgentStreamToolStatus | undefined>>;
   readonly states?: Readonly<Record<string, AgentWorkState | undefined>>;
@@ -64,29 +57,6 @@ interface Row {
   readonly open?: readonly string[];
   /** The calls each report of the change hook named, in order. */
   readonly moved?: readonly (readonly string[])[];
-}
-
-function fit(work: AgentWork<Facts>, outcomeChars: number) {
-  const subagents: AgentStreamSubagent[] = work.children().map((child) => ({
-    id: child.id,
-    outcome: "x".repeat(outcomeChars),
-    state: child.state,
-    title: child.facts.title,
-    toolCallId: child.toolCallId,
-  }));
-  const { omitted, runningOmitted } = fitSubagents(
-    subagents,
-    work.omitted,
-    work.runningOmitted,
-    (listed, left, running) => ({
-      kind: "subagents",
-      seq: 1,
-      subagents: listed,
-      v: AGENT_STREAM_PROTOCOL,
-      ...(left === 0 ? {} : { omitted: left, runningOmitted: running }),
-    })
-  );
-  return { omitted, runningOmitted };
 }
 
 function apply(work: AgentWork<Facts>, step: Step): unknown {
@@ -108,7 +78,7 @@ function apply(work: AgentWork<Facts>, step: Step): unknown {
   if ("linked" in step) return work.linked(step.linked);
   if ("resumed" in step) return work.resumed(step.resumed, step.call, step.at);
   if ("processGone" in step) return work.processGone(step.processGone);
-  return fit(work, step.fit);
+  return work.endJudged(step.judged, step.end, step.at);
 }
 
 /** More children than the module remembers by id, each running, started by the call `S`. */
@@ -283,21 +253,6 @@ const ROWS: readonly (readonly [string, Row])[] = [
       omitted: 1,
       runningOmitted: 1,
       open: ["c1"],
-    },
-  ],
-  [
-    "a child the frame's bound drops while it runs keeps its call in progress and counts among the running left out",
-    {
-      steps: [
-        { at: 1, call: "A1", child: "c1" },
-        { at: 2, call: "A2", child: "c2" },
-        { at: 3, call: "A3", child: "c3" },
-        { fit: 20_000 },
-      ],
-      returned: [true, true, true, { omitted: 1, runningOmitted: 1 }],
-      calls: { A1: "in_progress", A2: "in_progress", A3: "in_progress" },
-      states: { c1: { startedAt: 1, state: "running" } },
-      kept: ["c1", "c2", "c3"],
     },
   ],
   [
@@ -799,6 +754,71 @@ const ROWS: readonly (readonly [string, Row])[] = [
       listed: { A: [["c1"], []], B: [["c1"], ["c1"]] },
     },
   ],
+  [
+    "a completed child its runtime judged stopped after its run reads incomplete at its old end, with its message",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, ended: "c1", message: "done", state: "completed" },
+        { at: 7, end: "incomplete", judged: "c1" },
+      ],
+      returned: [true, true, true],
+      calls: { A: "incomplete" },
+      states: { c1: { endedAt: 5, message: "done", startedAt: 1, state: "incomplete" } },
+    },
+  ],
+  [
+    "a judgment of a child's run read after a later run of it started changes nothing",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 8, running: "c1" },
+        { at: 9, end: "failed", judged: "c1" },
+      ],
+      returned: [true, true, true, false],
+      calls: { A: "in_progress" },
+      states: { c1: { startedAt: 1, state: "running" } },
+    },
+  ],
+  [
+    "a job of an earlier process kept apart under the id of a job that runs is no open work of its own",
+    {
+      steps: [
+        { at: 5, call: "B", job: "bg" },
+        { at: 1, call: "A", job: "bg" },
+      ],
+      calls: { A: "in_progress", B: "in_progress" },
+      open: ["bg"],
+    },
+  ],
+  [
+    "a job of an earlier process read after the job that took its id counts once however often its start is read, and takes an end older than the new job",
+    {
+      steps: [
+        { at: 5, call: "B", job: "bg" },
+        { at: 1, call: "A", job: "bg" },
+        { at: 1, call: "A", job: "bg" },
+        { at: 2, ended: "bg", state: "completed" },
+      ],
+      returned: [true, true, false, true],
+      calls: { A: "completed", B: "in_progress" },
+      states: { bg: { startedAt: 5, state: "running" } },
+    },
+  ],
+  [
+    "a child's end ends the job of an earlier process it owns, kept apart, and not the job that took its id",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, call: "K", job: "bg" },
+        { at: 2, call: "J", job: "bg", owner: "c1" },
+        { at: 10, ended: "c1", state: "completed" },
+      ],
+      calls: { A: "completed", J: "completed", K: "in_progress" },
+      states: { bg: { startedAt: 5, state: "running" } },
+    },
+  ],
 ];
 
 describe("the state of a session's work, from its lifecycle events", () => {
@@ -1073,6 +1093,84 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect([...work.openScopes()]).toEqual(["parent"]);
     work.processGone(10, "parent");
     expect([...work.openScopes()]).toEqual([]);
+  });
+
+  test("a take-up that lists a job's id leaves the job that holds it and ends an earlier process's job kept apart under it", () => {
+    const work = new AgentWork<Facts>();
+    work.jobStarted("bg", "B", { at: 5 });
+    work.jobStarted("bg", "A", { at: 1 });
+    work.takeUp(["bg"], 10, () => false);
+    expect([work.callStatus("A"), work.callStatus("B")]).toEqual(["incomplete", "in_progress"]);
+  });
+
+  test("a take-up after a read again ends an earlier process's job at the newest record the first take-up found", () => {
+    const work = new AgentWork<Facts>();
+    work.jobStarted("bg_1", "b0", { at: 1 });
+    work.takeUp([], 100, () => false, 50);
+    const first = work.state("bg_1");
+    work.clear();
+    work.jobStarted("bg_1", "b0", { at: 1 });
+    work.takeUp([], 200, () => false, 150);
+    expect([first, work.state("bg_1")]).toEqual([
+      { endedAt: 50, startedAt: 1, state: "incomplete" },
+      { endedAt: 50, startedAt: 1, state: "incomplete" },
+    ]);
+  });
+
+  test("an earlier process's open job whose id a later job takes ends at the newest record the first take-up found, live and in a read again", () => {
+    const work = new AgentWork<Facts>();
+    const served = (_ids: readonly string[], rootCall: string | undefined) => rootCall === "b1";
+    const calls = () => [work.result("b0", { status: "completed" }), work.callStatus("b1")];
+    work.jobStarted("bg_1", "b0", { at: 1 });
+    work.takeUp([], 100, served, 50);
+    work.jobStarted("bg_1", "b1", { at: 110 });
+    const live = calls();
+    work.clear();
+    work.jobStarted("bg_1", "b0", { at: 1 });
+    work.jobStarted("bg_1", "b1", { at: 110 });
+    work.takeUp(["bg_1"], 200, served, 150);
+    expect([live, calls()]).toEqual([
+      [{ endedAt: 50, status: "incomplete" }, "in_progress"],
+      [{ endedAt: 50, status: "incomplete" }, "in_progress"],
+    ]);
+  });
+
+  test("a job of an earlier process read late from its child's file ends at that process's newest record, not at its own start", () => {
+    const work = new AgentWork<Facts>();
+    work.child("p1", "T", () => ({ title: "p1" }), { at: 1 });
+    work.takeUp([], 100, () => false, 50);
+    work.jobStarted("bg_1", "c1", { at: 10, scope: ["p1"] });
+    expect(work.state("bg_1")).toEqual({ endedAt: 50, startedAt: 10, state: "incomplete" });
+  });
+
+  test("a reader that starts from an earlier reader's take-up ends a replaced job and a job read late at that take-up's newest record", () => {
+    const work = new AgentWork<Facts>({ takenUp: { at: 100, lastAt: 50 } });
+    work.jobStarted("bg_1", "b0", { at: 1 });
+    work.jobStarted("bg_1", "b1", { at: 110 });
+    work.takeUp(["bg_1"], 200, (_ids, rootCall) => rootCall === "b1", 150);
+    work.jobStarted("bg_2", "b2", { at: 20 });
+    expect([work.callEndedAt("b0"), work.state("bg_2")]).toEqual([
+      50,
+      { endedAt: 50, startedAt: 20, state: "incomplete" },
+    ]);
+  });
+
+  test("a child waiting on its running grandchild when the earlier process was killed ends at that process's newest record, not at its own pause", () => {
+    const work = new AgentWork<Facts>();
+    work.child("p1", "T", () => ({ title: "p1" }), { at: 1 });
+    work.child("g1", "U", () => ({ title: "g1" }), { at: 5, scope: ["p1"] });
+    work.running("p1", 10);
+    work.ended("g1", { at: 80, state: "completed" });
+    work.takeUp([], 200, () => false, 90);
+    expect(work.state("p1")).toEqual({ endedAt: 90, startedAt: 1, state: "incomplete" });
+  });
+
+  test("work a process end ends takes no take-up's end where a take-up at that time leaves it", () => {
+    const work = new AgentWork<Facts>();
+    work.processGone(20);
+    work.takeUp(["late"], 20, () => false, 15);
+    work.jobStarted("late", "L", { at: 5 });
+    expect(work.state("late")).toEqual({ startedAt: 5, state: "incomplete" });
   });
 });
 

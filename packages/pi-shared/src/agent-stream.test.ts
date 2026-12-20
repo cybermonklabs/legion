@@ -26,6 +26,7 @@ import {
   type AgentStreamSettingsState,
   agentStreamCard,
   agentStreamKey,
+  fitSubagents,
 } from "./agent-stream";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 import { messageTag } from "./injected-user-turns";
@@ -1707,6 +1708,26 @@ describe("the session's plan and subagents", () => {
     publisher.setSubagents(SUBJECT, [child], 0, 0);
     expect(subagentsFrame()).not.toHaveProperty("omitted");
     expect(subagentsFrame()).not.toHaveProperty("runningOmitted");
+  });
+
+  test("a child the frame's bound drops while it runs counts among the running left out", () => {
+    const subagents = ["c1", "c2", "c3"].map((id) => ({
+      ...child,
+      id,
+      outcome: "x".repeat(20_000),
+    }));
+    const fitted = fitSubagents(subagents, 0, 0, (listed, left, running) => ({
+      kind: "subagents",
+      seq: 1,
+      subagents: listed,
+      v: AGENT_STREAM_PROTOCOL,
+      ...(left === 0 ? {} : { omitted: left, runningOmitted: running }),
+    }));
+    expect(fitted).toEqual({
+      omitted: 1,
+      runningOmitted: 1,
+      subagents: subagents.slice(1),
+    });
   });
 
   test("a cleared conversation's plan and subagents leave every replay, and the next list goes out even when empty", () => {
