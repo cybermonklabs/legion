@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -20,10 +22,10 @@ const nextBranch = "legion/ACME-1"
 
 // branchFixture is a remote and a role's workspace laid out as provisioning lays them out: a
 // colocated clone that tracks the remote's main and the issue's branch and keeps unreachable
-// commits, and the issue's workspace added to it, whose working copy stands on the issue's pushed
-// commit O and holds nothing of its own yet. The seed is the repository that writes the remote, as
-// GitHub's merge and a move of the branch for the next change write it. Every command is the real
-// git or jj under the fixture's own home.
+// commits, and the issue's workspace added to it, both where Location puts them, whose working copy
+// stands on the issue's pushed commit O and holds nothing of its own yet. The seed is the
+// repository that writes the remote, as GitHub's merge and a move of the branch for the next change
+// write it. Every command is the real git or jj under the fixture's own home.
 type branchFixture struct {
 	t                               *testing.T
 	jj                              string
@@ -39,13 +41,19 @@ type branchFixture struct {
 func newBranchFixture(t *testing.T) *branchFixture {
 	t.Helper()
 	root := t.TempDir()
+	located, err := Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &branchFixture{
 		t: t, jj: fixturegit.CompiledJJ(t), root: root, home: filepath.Join(root, "home"),
 		remote: filepath.Join(root, "remote.git"), seed: filepath.Join(root, "seed"),
-		clone: filepath.Join(root, "clone"), ws: filepath.Join(root, "ws"),
+		clone: located.Clone, ws: located.Dir,
 	}
-	if err := os.MkdirAll(f.home, 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{f.home, filepath.Dir(f.clone), filepath.Dir(f.ws)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.run = fixturegit.Isolated(t, f.home)
 	f.run.Run(root, fixturegit.InitBare(f.remote, "main")...)
@@ -184,6 +192,32 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	}
 }
 
+// The start's fetch takes no snapshot, so it must not rewrite the working-copy commit either: a
+// rewrite would leave the working copy stale, and `jj new` and every later jj command of the
+// workspace would fail. With jj's default git.abandon-unreachable-commits, a fetch that moves the
+// branch off the merged head O abandons O and rebases the working copy off it. Provisioning turns
+// that setting off on the clone, but the clone's configuration is the roles' to change, so the
+// start turns it off for its own fetch. Here the clone has jj's default, and the start still moves
+// and leaves the working copy current.
+func TestStartAtBranchMovesUnderJJsDefaultForUnreachableCommits(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	f.run.Run(f.clone, f.jj, "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "true")
+	old := f.workingCopy()
+	merged := f.squashMerge()
+
+	started, err := f.start()
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	if got := f.inWorkspace("log", "-r", "parents(@)", "--no-graph", "-T", "commit_id"); got != merged {
+		t.Fatalf("the working copy's parents, read with a snapshot, are %q, want main's head %s", got, merged)
+	}
+}
+
 // A bookmark or a tag named with the branch's commit id, on another commit, takes no part in the
 // start: jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here the ref
 // stands on main's commit before the squash merge, an ancestor of the branch's commit M, which is
@@ -280,6 +314,24 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 			t.Fatalf("the work ReadWork counts after the move is %v, want the bookmarked commit %s in it", counted, kept)
 		}
 	})
+}
+
+// An edit no snapshot has read when the start begins is work a move would leave behind: the
+// start's first read snapshots it, so the start refuses to move and names it. Unlike the subtests
+// above, nothing here snapshots the edit before the start does, so the test fails if that read
+// stops snapshotting.
+func TestStartAtBranchRefusesAnEditNoSnapshotHasRead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	f.squashMerge()
+	f.writeIn(f.ws, "unsnapshotted.txt")
+	started, err := f.start()
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want a refusal of the edit no snapshot had read", started)
+	}
+	if !strings.Contains(err.Error(), "reaches work that no bookmark and no tag holds") {
+		t.Fatalf("StartAtBranch = %v, want the refusal of work the move would leave behind", err)
+	}
 }
 
 // A bookmark whose commit origin does not hold is refused, and the working copy does not move: a
@@ -408,6 +460,85 @@ func TestStartAtBranchChangesNothingWhereTheWorkspaceIsAtTheBranch(t *testing.T)
 	if got := f.read("visible_heads()"); got != heads {
 		t.Fatalf("the visible heads are %q after the second call, want %q: it made a commit", got, heads)
 	}
+}
+
+// Each jj command run without --ignore-working-copy first snapshots the working copy, and a
+// snapshot reads every file of it: on the checkout of a large repository under a slow filesystem
+// one takes about a minute, so a start whose fetch snapshots too spends its budget before it moves.
+// The start snapshots the working copy to read it, at its first command, and `jj new` snapshots it
+// again to move it. No other command of the start snapshots: the fetch, the track and the reads
+// that follow the first one leave the working copy alone.
+func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T) {
+	t.Parallel()
+	t.Run("a start that changes nothing snapshots at its first read alone", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		started, snapshots, err := f.snapshotsOfStart(0)
+		if err != nil || started.Moved {
+			t.Fatalf("StartAtBranch = %+v, %v; want no move: the working copy already stands at the branch", started, err)
+		}
+		if snapshots != 1 {
+			t.Fatalf("the start took %d snapshots of the working copy, want 1, its first read's", snapshots)
+		}
+	})
+	// A move refuses to leave an edit its first read snapshots, so the edits begin after that read,
+	// whose snapshot then reads no change and records nothing.
+	t.Run("a move snapshots after its first read only to move", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		f.squashMerge()
+		started, snapshots, err := f.snapshotsOfStart(1)
+		if err != nil || !started.Moved {
+			t.Fatalf("StartAtBranch = %+v, %v; want a move to the moved branch", started, err)
+		}
+		if snapshots != 1 {
+			t.Fatalf("the start took %d snapshots of the working copy after its first read, want 1, its move's", snapshots)
+		}
+	})
+	t.Run("a move that tracks the recreated branch snapshots after its first read only to move", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		f.recreateBranch()
+		started, snapshots, err := f.snapshotsOfStart(1)
+		if err != nil || !started.Moved {
+			t.Fatalf("StartAtBranch = %+v, %v; want a move to the recreated branch", started, err)
+		}
+		if snapshots != 1 {
+			t.Fatalf("the start took %d snapshots of the working copy after its first read, want 1, its move's", snapshots)
+		}
+	})
+}
+
+// snapshotsOfStart is StartAtBranch of the issue's branch in which each command from the first-th
+// on (0 for every one) runs with a file in the working copy that no snapshot has read, and how
+// many snapshots of the working copy those commands took: jj records an operation for each
+// snapshot that reads a change, so each such command that snapshots records one.
+func (f *branchFixture) snapshotsOfStart(first int) (runtime.StartedAt, int, error) {
+	f.t.Helper()
+	run, ran := f.runner(), 0
+	edited := func(args ...string) (string, error) {
+		if ran >= first {
+			f.writeIn(f.ws, fmt.Sprintf("edit-%d.txt", ran))
+		}
+		ran++
+		return run(args...)
+	}
+	before := f.snapshots()
+	started, err := StartAtBranch(edited, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	return started, f.snapshots() - before, err
+}
+
+// snapshots is how many snapshots that read a change the clone's operation log holds.
+func (f *branchFixture) snapshots() int {
+	f.t.Helper()
+	ops := OutputLines(f.inWorkspace("op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy"))
+	count := 0
+	for _, op := range ops {
+		if op == "snapshot working copy" {
+			count++
+		}
+	}
+	return count
 }
 
 // A base that moved on after the branch moved, by a later merge of another issue, holds commits the
@@ -631,19 +762,7 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
 	old := f.workingCopy()
-	f.writeIn(f.seed, "feature.txt")
-	f.git("add", "-A")
-	f.git("commit", "--quiet", "-m", "feat: the change (#1)")
-	f.git("push", "--quiet", "origin", "main")
-	f.git("push", "--quiet", "origin", "--delete", nextBranch)
-	recreated := f.git("rev-parse", "HEAD")
-	// An earlier fetch deletes the local bookmark the deleted branch tracked.
-	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
-	// The daemon recreates the branch at the base for the next change, and the fetch on the next line
-	// brings it back as an untracked origin row with no local row. The start tracks it itself before
-	// it moves.
-	f.git("push", "--quiet", "origin", "main:refs/heads/"+nextBranch)
-	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	recreated := f.recreateBranch()
 
 	started, err := f.start()
 	if err != nil {
@@ -655,6 +774,24 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	if got := f.read("parents(@)"); got != recreated {
 		t.Fatalf("the working copy's parent is %q after the move, want the recreated branch's head %s", got, recreated)
 	}
+}
+
+// recreateBranch is GitHub's merge of the branch into main, which deletes the branch, then an
+// earlier fetch that deletes the local bookmark the branch tracked, then the daemon's recreation of
+// the branch at main's head for the next change, which a second fetch brings back as an untracked
+// origin row with no local row. It answers main's head.
+func (f *branchFixture) recreateBranch() string {
+	f.t.Helper()
+	f.writeIn(f.seed, "feature.txt")
+	f.git("add", "-A")
+	f.git("commit", "--quiet", "-m", "feat: the change (#1)")
+	f.git("push", "--quiet", "origin", "main")
+	f.git("push", "--quiet", "origin", "--delete", nextBranch)
+	recreated := f.git("rev-parse", "HEAD")
+	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	f.git("push", "--quiet", "origin", "main:refs/heads/"+nextBranch)
+	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	return recreated
 }
 
 // An empty merged head is refused before the start fetches or runs any jj command: without the

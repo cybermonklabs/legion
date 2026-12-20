@@ -1,4 +1,5 @@
 -- 20261202061244_pull_request_closes.up.sql
+-- replaces: 20261202061244_pull_request_closes.up.sql sha256:b9b8793a7e46d93810448d55b6b0a4288bf405d20b3a9061ad2d2fe98db91638
 --
 -- One row per pull request, issue, rule and entry. The stale pull request close
 -- pass (internal/dispatch/prclose) keeps the attempt state. The status is what
@@ -21,13 +22,19 @@
 -- After a pass finds that an installation lacks the write grant, it reads
 -- only stored closed heads and sent attempts. An unapplied sent close costs
 -- one fresh read and one issue-events lookup before Dispatch clears the marker.
--- The boot's repository rename pass rewrites repo so attempts follow the pull
--- request under its new name.
+-- Until a later release removed it, the boot's repository rename pass rewrote repo
+-- so attempts followed the pull request under its new name.
 --
 -- Creating the table and its indexes locks only the new relations and takes
 -- SHARE ROW EXCLUSIVE on issues for the foreign key, until the transaction
--- commits. It reads, rewrites and backfills no stored rows. The census answers
--- zero, and the previous release neither reads nor writes the new table.
+-- commits. It reads, rewrites and backfills no stored rows.
+-- The previous release neither reads nor writes the new table.
+-- replaces: 20261202061244_pull_request_closes.up.sql sha256:7ee6a5175f31572fe6c95a03061a3a573fe7aae6690b6dbf7d341baaf5f6006d
+-- replaces: 20261202061244_pull_request_closes.up.sql sha256:a1344d0d859780ebfb9d06fc5f629a97dcca342270154c7c2e8f4b54ed7d80ca
+-- replaces: 20261202061244_pull_request_closes.up.sql sha256:2fa48f6f99d3383492ac0c7980ea127c7ed095930ab40bf0948dc703c0bb66e8
+--
+-- The attempt also records the comment ID (`comment_id`) and when it was refused, dropped or
+-- recorded closed (`refused_at`, `dropped_at`, `closed_at`).
 create table pull_request_closes (
     id bigint generated always as identity primary key,
     repo text not null,
