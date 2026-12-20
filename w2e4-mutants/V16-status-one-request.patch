@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 28306b3f46e..e53be5f6e83 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -294,7 +294,7 @@ need5 as (
+     where s.body_omitted
+     union all
+     select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0, 5,
+-        coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 10
++        coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 1
+     from askable a
+     join ci_commit_statuses c on lower(c.repo) = a.repo and c.head_sha = a.head_sha
+     where c.body_omitted

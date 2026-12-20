@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_repair_nohooks.go b/packages/envoy/cmd/dispatch/ci_repair_nohooks.go
+index 11d3063f1f3..2f062c32c7f 100644
+--- a/packages/envoy/cmd/dispatch/ci_repair_nohooks.go
++++ b/packages/envoy/cmd/dispatch/ci_repair_nohooks.go
+@@ -6,4 +6,10 @@ import "github.com/sjawhar/envoy/internal/dispatch/cievents"
+ 
+ // ciRepairWaits are production's CI repair waits (cievents.DefaultWaits), whatever a test setting
+ // says: the production build shortens no wait of the repair.
+-func ciRepairWaits(bootConfig) cievents.Waits { return cievents.DefaultWaits }
++func ciRepairWaits(boot bootConfig) cievents.Waits {
++	w := cievents.DefaultWaits
++	if boot.CIOverdueAfter > 0 {
++		w.W, w.G, w.GJob = boot.CIOverdueAfter, boot.CIOverdueAfter, boot.CIOverdueAfter
++	}
++	return w
++}

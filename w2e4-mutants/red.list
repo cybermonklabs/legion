@@ -1,0 +1,12 @@
+# W2-E4's new tests, each at W2-E4's base 7fb78b45d29 (W2-E3 a9c6f5ed with #10333).
+go packages/envoy/internal/dispatch/cievents ^TestALongRunningJobIsNeverRead$ packages/envoy/internal/dispatch/cievents/repair_needs_test.go packages/envoy/internal/dispatch/cievents/repair_seed_test.go
+go packages/envoy/internal/dispatch/cievents ^TestQueuedAndInProgressObjectsStoreAfterTheStubMigration$ packages/envoy/internal/dispatch/cievents/stubs_test.go packages/envoy/internal/dispatch/cievents/helpers_test.go packages/envoy/internal/dispatch/cievents/suites_helpers_test.go
+go packages/envoy/internal/dispatch/cievents ^TestTheStatusReadAnswersEachCreatorsNewestStatusOfTheContext$ packages/envoy/internal/dispatch/cievents/repair_readers_test.go
+go packages/envoy/internal/dispatch/cievents ^TestTheBuildRegistersEachCIHandler$ packages/envoy/internal/dispatch/cievents/runs_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAWorkflowJobMessageIsAppliedToItsJobRow$ packages/envoy/internal/dispatch/delivery/ci_event_intake_apply_test.go
+go packages/envoy/internal/dispatch/delivery ^TestARunStillOpenAfterItsSuiteCompletedIsReadOnceThroughTheLane$ packages/envoy/internal/dispatch/delivery/ci_repair_step_test.go packages/envoy/internal/dispatch/delivery/ci_repair_rig_test.go
+go packages/envoy/cmd/dispatch ^TestNoResultsReadOrWindowReadStartsARepair$ packages/envoy/cmd/dispatch/ci_repair_wiring_test.go
+go packages/envoy/cmd/dispatch ^TestOnlyTheTestBuildShortensTheOverdueWait$ packages/envoy/cmd/dispatch/ci_repair_nohooks_test.go
+go packages/envoy/cmd/dispatch ^TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole$ packages/envoy/cmd/dispatch/ci_backfill_test.go packages/envoy/cmd/dispatch/ci_backfill_rig_test.go
+go packages/envoy/cmd/dispatch ^TestEveryGitHubCallerCountsUnderItsOwnKind$ packages/envoy/cmd/dispatch/github_callers_test.go
+go packages/envoy/cmd/dispatch ^TestAnEarlyStoppedStatusListPublishesEachContextsNewestStatusOnly$ packages/envoy/cmd/dispatch/ci_backfill_test.go packages/envoy/cmd/dispatch/ci_backfill_rig_test.go

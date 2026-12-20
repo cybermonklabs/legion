@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 65a0c8bb33c..03fc0320d20 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -274,9 +274,8 @@ func choose(due []owed) []owed {
+ 			continue
+ 		}
+ 		head := strings.ToLower(n.object.Repo) + "@" + n.object.HeadSHA
+-		if held, ok := quiet[head]; !ok || quietFirst(n, held) {
+-			quiet[head] = n
+-		}
++		_ = head
++		chosen = append(chosen, n)
+ 	}
+ 	for _, n := range quiet {
+ 		chosen = append(chosen, n)

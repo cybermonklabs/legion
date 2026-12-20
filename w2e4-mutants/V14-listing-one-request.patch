@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 65a0c8bb33c..32099283a46 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -169,10 +169,11 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
+ func withinBudget(chosen []owed) []owed {
+ 	spent := 0
+ 	for i, n := range chosen {
+-		if spent+n.requests > CIRepairReadsPerPass {
++		if spent+1 > CIRepairReadsPerPass {
+ 			return chosen[:i]
+ 		}
+-		spent += n.requests
++		_ = n
++		spent++
+ 	}
+ 	return chosen
+ }

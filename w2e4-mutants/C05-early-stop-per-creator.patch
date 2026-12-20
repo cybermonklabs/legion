@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_run.go b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+index 1a59b8e4d03..a01bf88a102 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_run.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+@@ -321,7 +321,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
+ 		held := statuses[i].GetContext()
+ 		seen[held] = true
+ 		key := [2]string{held, ""}
+-		if end && statuses[i].Creator != nil {
++		if statuses[i].Creator != nil {
+ 			key[1] = strconv.FormatInt(statuses[i].Creator.GetID(), 10)
+ 		}
+ 		if published[key] {

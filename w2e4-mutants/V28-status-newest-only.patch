@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair_readers.go b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+index 35f7c26770b..312f26b1474 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair_readers.go
++++ b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+@@ -101,7 +101,7 @@ func readStatusCreators(ctx context.Context, client *githubapp.Client, token str
+ 			if by, ok := listed["creator"].(map[string]any); ok {
+ 				creator = fmt.Sprint(by["id"])
+ 			}
+-			if seen[creator] {
++			if len(found) > 0 {
+ 				continue
+ 			}
+ 			seen[creator] = true

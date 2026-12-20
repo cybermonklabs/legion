@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair_readers.go b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+index 35f7c26770b..8148389584c 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair_readers.go
++++ b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+@@ -75,7 +75,7 @@ func readStatusCreators(ctx context.Context, client *githubapp.Client, token str
+ 	var found []map[string]any
+ 	seen := map[string]bool{}
+ 	complete := false
+-	for page := 1; page <= statusListMaxPages; page++ {
++	for page := 1; page <= 1; page++ {
+ 		body, status, err := client.CommitStatusesPageJSON(ctx, token, owner, repo, o.HeadSHA, page)
+ 		pageAnswer, err := lanerepair.AnswerOf(contracts.GithubStatusKind, 0, body, status, err)
+ 		if err != nil {
