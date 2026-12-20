@@ -113,7 +113,7 @@ theorem late_review_reports_step :
       [EffectLateReview, EffectReadInputs, EffectJoin] := by
   decide +kernel
 
-/-! ## A report whose task gives its role no place completes that role's latest run -/
+/-! ## A report whose task gives its role no place reads no run of another task -/
 
 def rowState : State := { (default : State) with
   tasks := [{ (default : Task) with
@@ -122,10 +122,12 @@ def rowState : State := { (default : State) with
 
 def rowReport : Report := { (default : Report) with task := "a", role := Reviewer }
 
-/-- The completed row is the role's latest run (task `b`, place 1), not a row of task `a`. -/
-theorem row_falls_back_to_latest_run :
+/-- The row the report reads is task `a`'s at place 0, not the row of the role's only run, task `b`'s, whether the
+report names no claim or the claim of `b`'s run. -/
+theorem row_reads_own_task :
     (Case.task rowState rowReport).id = "a" ∧ Case.place rowState rowReport = 0 ∧
-    (Case.row rowState rowReport).task = "b" ∧ (Case.row rowState rowReport).place = 1 := by
+    (Case.row rowState rowReport).task = "a" ∧ (Case.row rowState rowReport).place = 0 ∧
+    (Case.row rowState { rowReport with claim := "v" }).task = "a" := by
   decide +kernel
 
 /-! ## A retro that waits for its agent (`busy_entry_told_record_test.go`, `busy_reentry_hold_test.go`) -/
@@ -177,8 +179,8 @@ theorem busy_retro_start_holds_for_open_child :
 #guard_msgs in #print axioms held_pass_ends_run
 /-- info: 'Workflow.Witnesses.late_review_reports_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms late_review_reports_step
-/-- info: 'Workflow.Witnesses.row_falls_back_to_latest_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms row_falls_back_to_latest_run
+/-- info: 'Workflow.Witnesses.row_reads_own_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms row_reads_own_task
 /-- info: 'Workflow.Witnesses.busy_retro_start_empties_told_record' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms busy_retro_start_empties_told_record
 /-- info: 'Workflow.Witnesses.busy_retro_start_holds_for_open_child' depends on axioms: [propext, Classical.choice, Quot.sound] -/
