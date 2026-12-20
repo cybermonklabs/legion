@@ -218,10 +218,6 @@ type Step struct {
 	MadeBy                                                                                               model.Actor
 }
 
-// MadeByPerson says whether a person made the run: an acceptance the issue's assignee recorded
-// (PutOwnAcceptance), never a run of the plan, which the daemon alone records.
-func (step Step) MadeByPerson() bool { return step.MadeBy.Kind == "user" }
-
 // MadeByDaemon says whether a Legion daemon made the run: its session, legion-daemon:<P>, wrote the
 // node's first write. Only such a run is a run of a plan's step.
 func (step Step) MadeByDaemon() bool {

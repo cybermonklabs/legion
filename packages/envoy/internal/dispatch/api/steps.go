@@ -109,8 +109,11 @@ func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 // no call (workflowstore.StepWrite). repo and pull_request are the pull request the run worked on,
 // stated together (workflowstore.StepPullRequest): a Dispatch of the release before ignores both,
 // as decodeJSON ignores a member a body's route does not declare, and a daemon of the release
-// before sends neither, which states none. The result's enum tag is the words of contracts'
-// STEP_RESULTS, which a tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
+// before sends neither, which states none. end_commit is the commit the run's task's head was at
+// when the run ended, as the commits write sets it: a person's acceptance names the head it accepts
+// in the write that makes it, so its acceptance id (workflowstore.AcceptanceStepID) is judged
+// against it there. The result's enum tag is the words of contracts' STEP_RESULTS, which a tag
+// cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
 	stepIdentityInput
 	Session     *string            `json:"session"`
@@ -125,6 +128,7 @@ type stepRecordInput struct {
 	Report      *string            `json:"report"`
 	Repo        *string            `json:"repo"`
 	PullRequest *int               `json:"pull_request"`
+	EndCommit   *string            `json:"end_commit"`
 }
 
 // stepAnswerInput is one entry of a step write's answers: a model that answered the run's agent
@@ -145,7 +149,7 @@ func (input stepRecordInput) write() workflowstore.StepWrite {
 	write := input.identityWrite()
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
 	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
-	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
+	write.StartedAt, write.EndedAt, write.EndCommit = input.StartedAt, input.EndedAt, input.EndCommit
 	if input.Answers != nil {
 		answers := make([]workflowstore.StepAnswer, len(*input.Answers))
 		for index, answer := range *input.Answers {
@@ -449,10 +453,14 @@ func issueDaemonText(record, key string) string {
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
 	"that holds person, writes only a run of role acceptance and kind step, and only as the issue's assignee, on " +
 	"any issue, Legion's included: the run records that person as its maker, with the session the credential " +
-	"acted through, and the person writes only a run it made, under an id of its own, a random (version 4) uuid, " +
-	"a version 5 id being 400 STEP_INPUT; the issue's claim confers nothing, and the merge bot's gate counts no " +
-	"such run. Another person, an issue with no assignee, a run another writer made, a run of another role or " +
-	"kind and any other route of the run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
+	"acted through, and the person writes only a run it made. Its id is a random (version 4) uuid, or its " +
+	"acceptance id: the version 5 uuid, in the namespace defc261e-1c99-5eb3-8b55-0df00d117e45, of the name " +
+	"<issue>/<repo>/<pull_request>/<end_commit> of the record's own values, so the write that makes it names its " +
+	"repo, pull_request and end_commit; any other id is 400 STEP_INPUT. It states no session, agent, model, " +
+	"set_model, profile, answers, returned_to or fix_check. The issue's claim confers nothing, and the merge " +
+	"bot's gate counts no such run. Another person, an issue with no assignee, a run another writer made, a run " +
+	"of another role or kind, a field only the daemon states and any other route of the run are 403 STEP_WRITER, " +
+	"even where the body changes nothing the run holds. "
 
 // requireStepWriter is the prelude of the step write and the commits write. A credential that
 // holds the person scope writes as the person it acts for (actingPerson), the session it acted

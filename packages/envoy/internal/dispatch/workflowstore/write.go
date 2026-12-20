@@ -96,13 +96,23 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 // run; actors are the same where model.Actor.SameAs says so (a person by the canonical login,
 // whatever session it acted through). A write that names another role than RoleAcceptance or
 // another kind than StepKindStep is refused ErrStepOtherWriter too: such a run is the daemon's
-// record alone. Its id must be a random (version 4) uuid, or it is refused ErrStepInput and writes
-// nothing: the daemon derives each run's id as a version 5 uuid of public values, so a person who
-// made a node at that id first would be the maker of the daemon's later run, which keeps the
-// attributes its node holds.
+// record alone, and so is a write that states a field only the daemon's run of an agent has
+// (daemonFields).
+//
+// Its id is a random (version 4) uuid, or the acceptance id of the record's own pull request and
+// head (AcceptanceStepID), a version 5 uuid, so a client's retry of one acceptance is the same
+// record. Any other id is refused ErrStepInput and writes nothing: the daemon derives each run's id
+// as a version 5 uuid of public values in its own namespace, so a person who made a node at that id
+// first would be the maker of the daemon's later run, which keeps the attributes its node holds. The
+// acceptance id is judged against the pull request and the head the record holds after the write,
+// each the node's where it holds it and else the write's, so the write that makes the run names
+// both (ownAcceptanceID).
 func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
-	if parsed, err := uuid.Parse(write.ID); err == nil && parsed.Version() != 4 {
-		return Step{}, refusal(ErrStepInput, "id %s is a version %d uuid: an acceptance a person records takes a random (version 4) uuid, and version 5 ids are the daemon's derived run ids", parsed, parsed.Version())
+	if stated := write.daemonFields(); len(stated) > 0 {
+		return Step{}, fmt.Errorf("%w: this writer states no %s: only the Legion daemon's run of an agent has them", ErrStepOtherWriter, strings.Join(stated, ", "))
+	}
+	if parsed, err := uuid.Parse(write.ID); err == nil && parsed.Version() != 4 && parsed.Version() != 5 {
+		return Step{}, refusal(ErrStepInput, "id %s is a version %d uuid: an acceptance a person records takes a random (version 4) uuid, or its acceptance id, a version 5 uuid (AcceptanceStepID)", parsed, parsed.Version())
 	}
 	if write.Role != nil && *write.Role != "" && *write.Role != RoleAcceptance {
 		return Step{}, fmt.Errorf("%w: role %q is not %s: this writer records an acceptance alone, and a run of any other role is the daemon's record", ErrStepOtherWriter, *write.Role, RoleAcceptance)
@@ -113,17 +123,92 @@ func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor mod
 	return putStep(ctx, tx, write, actor, at, true)
 }
 
-// putStep is the write PutStep and PutOwnAcceptance make: own holds the write to a node actor made.
+// daemonFields names each field the write states that only the Legion daemon's run of an agent
+// has: the agent's session, agent, model, set model and profile, the models that answered it, the
+// step the work returned to and the CI check a fix run fixes. A text sent "" states nothing.
+func (write StepWrite) daemonFields() []string {
+	var stated []string
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{AttributeSession, write.Session}, {AttributeAgent, write.Agent}, {AttributeModel, write.Model},
+		{AttributeSetModel, write.SetModel}, {AttributeProfile, write.Profile}, {AttributeFixCheck, write.FixCheck},
+	} {
+		if field.value != nil && *field.value != "" {
+			stated = append(stated, field.name)
+		}
+	}
+	if write.Answers != nil {
+		stated = append(stated, AttributeAnswers)
+	}
+	if write.ReturnedTo != nil {
+		stated = append(stated, AttributeReturnedTo)
+	}
+	return stated
+}
+
+// ownAcceptanceID refuses ErrStepInput a person's write of id, a version 5 uuid, unless id is the
+// acceptance id (AcceptanceStepID) of the write's issue and the pull request and head the record
+// holds after the write: each the node's where held holds it, since a write sets neither once the
+// node holds it, and else the write's. A write that leaves either unknown is refused too, so the
+// node of such an id is never made before its id is judged.
+func ownAcceptanceID(id string, write StepWrite, held map[string]json.RawMessage) error {
+	repo, err := heldString(held, AttributeRepo)
+	if err != nil {
+		return fmt.Errorf("decode the repo of step %s: %w", id, err)
+	}
+	number, _, err := heldNumber(held, AttributePullRequest)
+	if err != nil {
+		return fmt.Errorf("decode the pull request of step %s: %w", id, err)
+	}
+	head, err := heldString(held, AttributeEndCommit)
+	if err != nil {
+		return fmt.Errorf("decode the end commit of step %s: %w", id, err)
+	}
+	if repo == "" && write.PullRequest != nil {
+		repo, number = write.PullRequest.Repo, int64(write.PullRequest.Number)
+	}
+	if head == "" && write.EndCommit != nil {
+		head = *write.EndCommit
+	}
+	var unknown []string
+	if repo == "" || number == 0 {
+		unknown = append(unknown, "repo and pull_request")
+	}
+	if head == "" {
+		unknown = append(unknown, AttributeEndCommit)
+	}
+	if len(unknown) > 0 {
+		return refusal(ErrStepInput, "id %s is a version 5 uuid, which a person's acceptance takes only as the acceptance id of its own pull request and head, and this write leaves its %s unknown: the write that makes it names both", id, strings.Join(unknown, " and "))
+	}
+	if want := AcceptanceStepID(write.Issue, repo, int(number), head); want != id {
+		return refusal(ErrStepInput, "id %s is not the acceptance id of %s's pull request %s#%d at %s, which is %s (AcceptanceStepID): a person's acceptance takes a random (version 4) uuid or that id", id, write.Issue, repo, number, head, want)
+	}
+	return nil
+}
+
+// putStep is the write PutStep and PutOwnAcceptance make: own holds the write to a node actor made,
+// and a version 5 id of such a write to its acceptance id (ownAcceptanceID).
 func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time, own bool) (Step, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
 		return Step{}, err
+	}
+	byAcceptanceID := false
+	if parsed, err := uuid.Parse(id); own && err == nil && parsed.Version() == 5 {
+		byAcceptanceID = true
 	}
 	missing := write.missingIdentity()
 	written, appended, err := putNode(ctx, tx, nodeWrite{
 		kind: KindStep, id: id, issue: write.Issue, stated: stated, makes: len(missing) == 0,
 		actor: actor, at: at, ownOnly: own,
 		check: func(held map[string]json.RawMessage) error {
+			if byAcceptanceID {
+				if err := ownAcceptanceID(id, write, held); err != nil {
+					return err
+				}
+			}
 			fixes := write.FixCheck != nil && *write.FixCheck != ""
 			if write.Type == nil && write.Rating == nil && !fixes {
 				return nil

@@ -1402,6 +1402,7 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	held.Profile = heldText(sent.Profile, stored.Profile)
 	held.Result = heldText(sent.Result, stored.Result)
 	held.Report = heldText(sent.Report, stored.Report)
+	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
 	if sent.StartedAt != nil {
 		held.StartedAt = stored.StartedAt
 	}
