@@ -227,8 +227,11 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	r.implement()
 	tester := r.worker(claim.RoleTester)
 	tester.take()
+	// On joined steps the reviewer is at work beside the tester when the daemon stops.
+	var reviewer *stepClaimant
 	if r.runsTogether() {
-		r.worker(claim.RoleReviewer)
+		reviewer = r.worker(claim.RoleReviewer)
+		reviewer.take()
 	}
 	var started stepRecordsRead
 	r.waitSteps("the start of testing", func(got stepRecordsRead) error {
@@ -241,8 +244,18 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
+	if reviewer != nil {
+		reviewer.ownTurn()
+	}
 	r.finish(tester, "test", testCompletion(stepRecordsHead), r.testedPhase())
-	r.review("APPROVED", phase.Accepting)
+	if reviewer == nil {
+		r.review("APPROVED", phase.Accepting)
+	} else {
+		// The review the joined reviewer took before the stop, ended and approved as review does.
+		reviewer.endTurn()
+		r.approve(reviewer, r.number)
+		r.waitPhase(phase.Accepting)
+	}
 	r.accept()
 	r.retro()
 	r.merge()
