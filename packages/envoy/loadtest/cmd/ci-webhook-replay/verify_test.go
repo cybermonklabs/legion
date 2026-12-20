@@ -135,11 +135,11 @@ func TestACopyIsTheCopyOfOneDelivery(t *testing.T) {
 		t.Errorf("the copy reads as %+v", c)
 	}
 	for name, bad := range map[string]copyLine{
-		"another topic":            copyFromMessage(subject, envelope("github", "github-ci.guid-1", "notifications.github.o.r.ci.check_run.created"), 7),
+		"another topic":             copyFromMessage(subject, envelope("github", "github-ci.guid-1", "notifications.github.o.r.ci.check_run.created"), 7),
 		"the normalized dedupe key": copyFromMessage(subject, envelope("github", "github.guid-1", subject), 7),
-		"another source":           copyFromMessage(subject, envelope("dispatch-repair", "github-ci.guid-1", subject), 7),
-		"a short subject":          copyFromMessage("notifications.github.o.r.ci.check_run", envelope("github", "github-ci.guid-1", "notifications.github.o.r.ci.check_run"), 7),
-		"no envelope":              copyFromMessage(subject, []byte("not json"), 7),
+		"another source":            copyFromMessage(subject, envelope("dispatch-repair", "github-ci.guid-1", subject), 7),
+		"a short subject":           copyFromMessage("notifications.github.o.r.ci.check_run", envelope("github", "github-ci.guid-1", "notifications.github.o.r.ci.check_run"), 7),
+		"no envelope":               copyFromMessage(subject, []byte("not json"), 7),
 	} {
 		if bad.Invalid == "" {
 			t.Errorf("%s: the copy %+v reads as valid", name, bad)
