@@ -713,16 +713,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				// issue exists, so a status write or a comment naming this key while the create runs
 				// holds it: it is tried here, and a holder sends the attempt back to wait for it outside
 				// any transaction (below) and begin again.
-				try, err := store.TryOwnerLocks(r.Context(), tx, store.IssueOwner(key))
-				if err != nil {
+				if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
 					s.writeHandlerError(w, r, err)
 					return false
-				}
-				if len(try.Taken) == 0 {
-					held := store.IssueOwner(key)
-					heldOwner = &held
-					_ = rollbackOnItsOwnContext(r.Context(), tx)
-					return true
 				}
 				outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
 				if err != nil {
