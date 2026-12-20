@@ -2,10 +2,11 @@
 
 // Command split splits a Go file into part files in its own directory, each a Go file of the
 // shared file's package, and a skeleton the shared file keeps, so the parts and the skeleton
-// compile together: the splitter of a file_split map, whose joiner is join.go. A map copies both
-// into its registry directory beside its table (tools/moves/README.md, "A Go file split").
+// compile together: the splitter of a file_split map, whose joiner is join.go. A map copies both,
+// and common.go, which both build from, into its registry directory beside its table
+// (tools/moves/README.md, "A Go file split").
 //
-// Usage: go run split.go -local <module path prefix> <table> <shared path>
+// Usage: go run split.go common.go -local <module path prefix> <table> <shared path>
 //
 // It reads the shared file on standard input and writes, each path and each content followed by
 // a NUL byte, one <path> <content> pair for each part, in the order of the part's first run in
@@ -38,32 +39,17 @@
 // package clause and a blank line, with the standard library's paths, then the other paths, then
 // the paths under -local, each group sorted by path, then name, and the groups separated by a
 // blank line. The skeleton and each part hold the canonical block of the imports their code uses;
-// the skeleton also keeps each blank import and each import no code uses. Code uses an import
-// where it selects from an identifier that names no object of the file and is the import's name:
-// its explicit name, or the name goimports assumes from its path.
+// the skeleton also keeps each import no code uses. Code uses an import where it selects from an
+// identifier that names no object of the file and is the import's name: its explicit name, or the
+// name goimports assumes from its path. A declaration whose doc comment holds a //go:embed
+// directive uses the blank import of embed.
 //
-// It refuses, naming every problem on standard error and exiting 1: input that is no whole Go
-// file, a file that go/format would change (naming its first line that differs), a NUL byte, a
-// build constraint (a //go:build or // +build line, or a file name that only some systems build),
-// cgo, a dot import, an import declaration that is not the canonical one (naming its first line
-// that differs), a table line that is not two fields, a part file name that is not a Go file name
-// of the shared file's directory that every system builds, that is the shared file's own name, or
-// that is a test file's where the shared file is none (or the other way), a start of two table
-// lines, a start that names two declarations, two starts of one declaration, a //carry:part line
-// in a file it splits runs from, a run of a part, or a run after one, that does not begin after a
-// blank line (a //carry:part line has the form of a directive, which gofmt moves to the end of a
-// doc comment it touches outside a block, so each one outside a block keeps a blank line on both
-// sides), a const block it cuts where a value uses iota or a spec repeats the values above it, and
-// a block with no doc comment that a part holds whole beside a run of that part inside a cut block
-// of the same kind, which the part file could not tell apart.
-//
-// join.go holds a copy of each helper below the split function that it also needs: go run builds
-// each program from its one file.
+// It refuses a file or a table that it cannot split into parts that join back into the file's
+// bytes, naming each problem on standard error and exiting 1.
 package main
 
 import (
 	"bytes"
-	"cmp"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -82,11 +68,13 @@ import (
 	"unicode/utf8"
 )
 
+const command = "split"
+
 func main() {
 	local := flag.String("local", "", "the module path prefix whose imports form the last import group")
 	flag.Parse()
 	if flag.NArg() != 2 {
-		fail("usage: go run split.go -local <module path prefix> <table> <shared path>")
+		fail("usage: go run split.go common.go -local <module path prefix> <table> <shared path>")
 	}
 	input, err := io.ReadAll(os.Stdin)
 	if err != nil {
@@ -119,9 +107,52 @@ type piece struct {
 	block *ast.GenDecl
 }
 
+// sharedFile is the shared file a split reads: its path, its lines, its syntax tree and the file
+// set of its positions, the indexes of the lines after its package clause and after its import
+// declarations, its imports, and the -local prefix of its last import group.
+type sharedFile struct {
+	path     string
+	lines    []string
+	fset     *token.FileSet
+	file     *ast.File
+	pkg, end int
+	specs    []spec
+	local    string
+}
+
+func (f *sharedFile) line(p token.Pos) int { return lineIndex(f.fset, p) }
+
+// layout is how a split lays the shared file out: its declarations other than its imports, the
+// part of each of their units, the pieces they make in file order, and the blocks the table cuts
+// between parts.
+type layout struct {
+	decls  []ast.Decl
+	partOf map[ast.Node]string
+	pieces []piece
+	cut    []*ast.GenDecl
+}
+
 // split splits src, the shared file at shared, by the table's rows, into the protocol's output,
 // or returns the problems that refuse the split.
 func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
+	f, problems := readShared(src, shared, local)
+	if f == nil {
+		return nil, problems
+	}
+	claimed, more := f.claim(rows)
+	l := f.assign(claimed)
+	l.pieces, l.cut = f.cutPieces(l)
+	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.doclessWholeBlocks(l))
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return f.write(l, f.importsOf(l))
+}
+
+// readShared reads src, the shared file at shared, and returns the problems that keep its parts
+// from compiling or joining back into its bytes, with no file where it holds a NUL byte or does
+// not parse.
+func readShared(src []byte, shared, local string) (*sharedFile, []string) {
 	if i := bytes.IndexByte(src, 0); i >= 0 {
 		return nil, []string{fmt.Sprintf("%s: a NUL byte at offset %d, which the protocol cannot carry", shared, i)}
 	}
@@ -130,8 +161,8 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	if err != nil {
 		return nil, []string{fmt.Sprintf("%s is no whole Go file: %v", shared, err)}
 	}
-	lines := splitLines(string(src))
-	line := func(p token.Pos) int { return fset.Position(p).Line - 1 }
+	f := &sharedFile{path: shared, lines: splitLines(string(src)), fset: fset, file: file, specs: specsOf(fset, file, src), local: local}
+	f.pkg, f.end = importLines(fset, file)
 
 	var problems []string
 	if formatted, err := format.Source(src); err != nil || !bytes.Equal(formatted, src) {
@@ -140,7 +171,7 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	for _, g := range file.Comments {
 		for _, c := range g.List {
 			if c.Pos() < file.Package && (constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text)) {
-				problems = append(problems, fmt.Sprintf("%s:%d: a build constraint, which no part would keep", shared, line(c.Pos())+1))
+				problems = append(problems, fmt.Sprintf("%s:%d: a build constraint, which no part would keep", shared, f.line(c.Pos())+1))
 			}
 		}
 	}
@@ -150,21 +181,25 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	for _, s := range file.Imports {
 		switch {
 		case s.Path.Value == `"C"`:
-			problems = append(problems, fmt.Sprintf("%s:%d: cgo, whose preamble no part would share", shared, line(s.Pos())+1))
+			problems = append(problems, fmt.Sprintf("%s:%d: cgo, whose preamble no part would share", shared, f.line(s.Pos())+1))
 		case s.Name != nil && s.Name.Name == ".":
-			problems = append(problems, fmt.Sprintf("%s:%d: a dot import, of which no selector shows the names a run uses", shared, line(s.Pos())+1))
+			problems = append(problems, fmt.Sprintf("%s:%d: a dot import, of which no selector shows the names a run uses", shared, f.line(s.Pos())+1))
 		}
 	}
-	pkg, end := importLines(fset, file)
-	specs := specsOf(fset, file, src)
-	if diff := importDifference(lines[pkg:end], pkg+1, importRegion(specs, local)); diff != "" {
+	if diff := importDifference(f.lines[f.pkg:f.end], f.pkg+1, importRegion(f.specs, local)); diff != "" {
 		problems = append(problems, fmt.Sprintf("%s: the import declaration is not the canonical one (-local %q): %s", shared, local, diff))
 	}
+	return f, problems
+}
 
-	unitsOf := unitsByName(file)
+// claim gives each unit that a row of the table names to that row, and returns the problems of the
+// rows.
+func (f *sharedFile) claim(rows []row) (map[ast.Node]row, []string) {
+	unitsOf := unitsByName(f.file)
 	claimed := map[ast.Node]row{}
+	var problems []string
 	for i, r := range rows {
-		if problem := partProblem(r.part, shared); problem != "" {
+		if problem := partProblem(r.part, f.path); problem != "" {
 			problems = append(problems, fmt.Sprintf("table line %d: part %s %s", r.line, r.part, problem))
 		}
 		if j := slices.IndexFunc(rows[:i], func(o row) bool { return o.start == r.start }); j >= 0 {
@@ -175,7 +210,7 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 		if len(units) > 1 {
 			var at []string
 			for _, u := range units {
-				at = append(at, strconv.Itoa(line(u.node.Pos())+1))
+				at = append(at, strconv.Itoa(f.line(u.node.Pos())+1))
 			}
 			problems = append(problems, fmt.Sprintf("table line %d: start %s names %d declarations, at lines %s", r.line, r.start, len(units), strings.Join(at, ", ")))
 			continue
@@ -184,22 +219,25 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 			continue
 		}
 		if o, ok := claimed[units[0].node]; ok {
-			problems = append(problems, fmt.Sprintf("table line %d: start %s names the declaration at line %d, which start %s of table line %d names", r.line, r.start, line(units[0].node.Pos())+1, o.start, o.line))
+			problems = append(problems, fmt.Sprintf("table line %d: start %s names the declaration at line %d, which start %s of table line %d names", r.line, r.start, f.line(units[0].node.Pos())+1, o.start, o.line))
 			continue
 		}
 		claimed[units[0].node] = r
 	}
+	return claimed, problems
+}
 
-	// Each unit belongs to its start's part, or to the part of the unit above it, and the units
-	// before the first start to the skeleton.
-	partOf := map[ast.Node]string{}
+// assign lays out the file's declarations other than its imports, and gives each of their units to
+// the part of its row in claimed, or to the part of the unit above it, and the units before the
+// first start to the skeleton.
+func (f *sharedFile) assign(claimed map[ast.Node]row) *layout {
+	l := &layout{partOf: map[ast.Node]string{}}
 	current := "-"
-	var decls []ast.Decl
-	for _, d := range file.Decls {
+	for _, d := range f.file.Decls {
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
 			continue
 		}
-		decls = append(decls, d)
+		l.decls = append(l.decls, d)
 		nodes := []ast.Node{d}
 		if isBlock(d) {
 			nodes = nil
@@ -211,65 +249,99 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 			if r, ok := claimed[n]; ok {
 				current = r.part
 			}
-			partOf[n] = current
+			l.partOf[n] = current
 		}
 	}
+	return l
+}
+
+// cutPieces cuts the file into its pieces by the parts of l, adjacent pieces of one part made one,
+// and returns the blocks it cuts: each block whose specs belong to more than one part, or to a
+// part and the skeleton.
+func (f *sharedFile) cutPieces(l *layout) ([]piece, []*ast.GenDecl) {
 	// below is the line at which a spec of a cut block begins that the spec above it ends at line
 	// above, and whose doc comment, or itself, begins at line own: the first comment group between
 	// the two with a blank line above it, which stands alone, goes with the spec below it.
 	below := func(above, own int) int {
-		for _, c := range file.Comments {
-			if l := line(c.Pos()); l > above && l < own && isBlank(lines[l-1]) {
-				return l
+		for _, c := range f.file.Comments {
+			if at := f.line(c.Pos()); at > above && at < own && isBlank(f.lines[at-1]) {
+				return at
 			}
 		}
 		return own
 	}
 	var pieces []piece
 	var cut []*ast.GenDecl
-	for _, d := range decls {
+	for _, d := range l.decls {
 		if !isBlock(d) {
-			pieces = append(pieces, piece{start: line(firstPos(d)), part: partOf[d]})
+			pieces = append(pieces, piece{start: f.line(firstPos(d)), part: l.partOf[d]})
 			continue
 		}
 		g := d.(*ast.GenDecl)
-		first := partOf[g.Specs[0]]
-		if !slices.ContainsFunc(g.Specs, func(s ast.Spec) bool { return partOf[s] != first }) {
-			pieces = append(pieces, piece{start: line(firstPos(g)), part: first})
+		first := l.partOf[g.Specs[0]]
+		if !slices.ContainsFunc(g.Specs, func(s ast.Spec) bool { return l.partOf[s] != first }) {
+			pieces = append(pieces, piece{start: f.line(firstPos(g)), part: first})
 			continue
 		}
 		cut = append(cut, g)
-		pieces = append(pieces, piece{start: line(firstPos(g)), part: "-", kind: header})
+		pieces = append(pieces, piece{start: f.line(firstPos(g)), part: "-", kind: header})
 		for k, s := range g.Specs {
-			start := line(firstPos(s))
+			start := f.line(firstPos(s))
 			if k > 0 {
-				start = below(line(g.Specs[k-1].End()), start)
+				start = below(f.line(g.Specs[k-1].End()), start)
 			}
-			pieces = append(pieces, piece{start: start, part: partOf[s], kind: inside, block: g})
+			pieces = append(pieces, piece{start: start, part: l.partOf[s], kind: inside, block: g})
 		}
-		pieces = append(pieces, piece{start: line(g.Rparen), part: "-", kind: closer})
+		pieces = append(pieces, piece{start: f.line(g.Rparen), part: "-", kind: closer})
 	}
-	pieces = slices.CompactFunc(pieces, func(a, b piece) bool { return a.part == b.part })
+	return slices.CompactFunc(pieces, func(a, b piece) bool { return a.part == b.part }), cut
+}
 
-	splits := false
-	for i, pc := range pieces {
-		splits = splits || pc.part != "-"
-		if (pc.kind == outside || pc.kind == header) && (pc.part != "-" || i > 0 && pieces[i-1].part != "-") && !isBlank(lines[pc.start-1]) {
-			problems = append(problems, fmt.Sprintf("%s:%d: a run that follows line %d with no blank line between, so a //carry:part line, which gofmt moves as a directive, would touch a declaration: start the run at a declaration after a blank line", shared, pc.start+1, pc.start))
+// runsAfterBlankLines refuses each run of a part, and each run after one, outside a cut block that
+// does not begin after a blank line: its //carry:part line has the form of a directive, which gofmt
+// moves to the end of a doc comment that it touches outside a block.
+func (f *sharedFile) runsAfterBlankLines(l *layout) []string {
+	var problems []string
+	for i, pc := range l.pieces {
+		if (pc.kind == outside || pc.kind == header) && (pc.part != "-" || i > 0 && l.pieces[i-1].part != "-") && !isBlank(f.lines[pc.start-1]) {
+			problems = append(problems, fmt.Sprintf("%s:%d: a run that follows line %d with no blank line between, so a //carry:part line, which gofmt moves as a directive, would touch a declaration: start the run at a declaration after a blank line", f.path, pc.start+1, pc.start))
 		}
 	}
-	for i, l := range lines {
-		if splits && strings.HasPrefix(strings.TrimSpace(l), "//carry:part") {
-			problems = append(problems, fmt.Sprintf("%s:%d: a //carry:part line, which the joiner would read as the place of a part", shared, i+1))
+	return problems
+}
+
+// partLines refuses each //carry:part line of a file that the split takes runs from: the joiner
+// would read it as the place of a part.
+func (f *sharedFile) partLines(l *layout) []string {
+	if !slices.ContainsFunc(l.pieces, func(pc piece) bool { return pc.part != "-" }) {
+		return nil
+	}
+	var problems []string
+	for i, line := range f.lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "//carry:part") {
+			problems = append(problems, fmt.Sprintf("%s:%d: a //carry:part line, which the joiner would read as the place of a part", f.path, i+1))
 		}
 	}
-	for _, g := range cut {
+	return problems
+}
+
+// placeBoundCuts refuses each const block that the table cuts where a value depends on its place
+// in the block.
+func (f *sharedFile) placeBoundCuts(l *layout) []string {
+	var problems []string
+	for _, g := range l.cut {
 		if g.Tok == token.CONST && slices.ContainsFunc(g.Specs, placeBound) {
-			problems = append(problems, fmt.Sprintf("%s:%d: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it: such a value depends on its place in the block", shared, line(g.Pos())+1))
+			problems = append(problems, fmt.Sprintf("%s:%d: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it: such a value depends on its place in the block", f.path, f.line(g.Pos())+1))
 		}
 	}
+	return problems
+}
+
+// doclessWholeBlocks refuses each block with no doc comment that a part holds whole beside a run
+// of that part inside a cut block of the same kind: the part file could not tell the two apart.
+func (f *sharedFile) doclessWholeBlocks(l *layout) []string {
 	cutKinds := map[string]map[token.Token]bool{}
-	for _, pc := range pieces {
+	for _, pc := range l.pieces {
 		if pc.kind == inside && pc.part != "-" {
 			if cutKinds[pc.part] == nil {
 				cutKinds[pc.part] = map[token.Token]bool{}
@@ -277,54 +349,76 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 			cutKinds[pc.part][pc.block.Tok] = true
 		}
 	}
-	for _, d := range decls {
-		if g, ok := d.(*ast.GenDecl); ok && isBlock(g) && g.Doc == nil && !slices.Contains(cut, g) && cutKinds[partOf[g.Specs[0]]][g.Tok] {
-			problems = append(problems, fmt.Sprintf("%s:%d: a %s block with no doc comment that part %s holds whole, beside a run of that part inside a %s block the table cuts: its part file could not tell the two apart, so give the block a doc comment", shared, line(g.Pos())+1, g.Tok, partOf[g.Specs[0]], g.Tok))
+	var problems []string
+	for _, d := range l.decls {
+		if g, ok := d.(*ast.GenDecl); ok && isBlock(g) && g.Doc == nil && !slices.Contains(l.cut, g) && cutKinds[l.partOf[g.Specs[0]]][g.Tok] {
+			problems = append(problems, fmt.Sprintf("%s:%d: a %s block with no doc comment that part %s holds whole, beside a run of that part inside a %s block the table cuts: its part file could not tell the two apart, so give the block a doc comment", f.path, f.line(g.Pos())+1, g.Tok, l.partOf[g.Specs[0]], g.Tok))
 		}
 	}
-	if len(problems) > 0 {
-		return nil, problems
-	}
+	return problems
+}
 
-	owner := make([]string, len(lines))
+// importsOf finds the imports that the code of each part, and of the skeleton ("-"), uses, and
+// returns a function that gives a part's in the file's order: the skeleton's also hold each import
+// that no code uses. Code uses an import where it selects from an identifier that no declaration
+// of the file shadows and that is the import's localName, and a declaration or spec whose doc
+// comment holds a //go:embed directive uses the blank import of embed.
+func (f *sharedFile) importsOf(l *layout) func(part string) []spec {
+	owner := make([]string, len(f.lines))
 	for i := range owner {
 		owner[i] = "-"
 	}
-	for i, pc := range pieces {
-		e := len(lines)
-		if i+1 < len(pieces) {
-			e = pieces[i+1].start
+	for i, pc := range l.pieces {
+		e := len(f.lines)
+		if i+1 < len(l.pieces) {
+			e = l.pieces[i+1].start
 		}
-		for l := pc.start; l < e; l++ {
-			owner[l] = pc.part
+		for at := pc.start; at < e; at++ {
+			owner[at] = pc.part
 		}
 	}
 	byName := map[string][]int{}
-	for i, s := range specs {
-		if s.name != "_" {
+	var embed []int
+	for i, s := range f.specs {
+		switch {
+		case s.name != "_":
 			byName[localName(s)] = append(byName[localName(s)], i)
+		case s.path == "embed":
+			embed = append(embed, i)
 		}
 	}
 	uses := map[string]map[int]bool{}
 	used := map[int]bool{}
 	inspect := func(n ast.Node) {
-		part := owner[line(n.Pos())]
+		part := owner[f.line(n.Pos())]
+		use := func(imports []int) {
+			for _, i := range imports {
+				if uses[part] == nil {
+					uses[part] = map[int]bool{}
+				}
+				uses[part][i], used[i] = true, true
+			}
+		}
 		ast.Inspect(n, func(n ast.Node) bool {
-			if sel, ok := n.(*ast.SelectorExpr); ok {
-				if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
-					for _, i := range byName[id.Name] {
-						if uses[part] == nil {
-							uses[part] = map[int]bool{}
-						}
-						uses[part][i], used[i] = true, true
-					}
+			switch n := n.(type) {
+			case *ast.GenDecl:
+				if embeds(n.Doc) {
+					use(embed)
+				}
+			case *ast.ValueSpec:
+				if embeds(n.Doc) {
+					use(embed)
+				}
+			case *ast.SelectorExpr:
+				if id, ok := n.X.(*ast.Ident); ok && id.Obj == nil {
+					use(byName[id.Name])
 				}
 			}
 			return true
 		})
 	}
-	for _, d := range decls {
-		if g, ok := d.(*ast.GenDecl); ok && slices.Contains(cut, g) {
+	for _, d := range l.decls {
+		if g, ok := d.(*ast.GenDecl); ok && slices.Contains(l.cut, g) {
 			for _, s := range g.Specs {
 				inspect(s)
 			}
@@ -332,36 +426,41 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 		}
 		inspect(d)
 	}
-	importsOf := func(part string) []spec {
+	return func(part string) []spec {
 		var out []spec
-		for i, s := range specs {
-			if uses[part][i] || part == "-" && (s.name == "_" || !used[i]) {
+		for i, s := range f.specs {
+			if uses[part][i] || part == "-" && !used[i] {
 				out = append(out, s)
 			}
 		}
 		return out
 	}
+}
 
+// write writes the protocol's output for l: each part, in the order of its first run, beside the
+// shared file, and last the skeleton at the shared path, each with the imports importsOf gives it
+// and as go/format writes it. It returns the problems of a file that go/format cannot format.
+func (f *sharedFile) write(l *layout, importsOf func(part string) []spec) ([]byte, []string) {
 	var skeleton strings.Builder
-	skeleton.WriteString(strings.Join(lines[:pkg], ""))
-	skeleton.WriteString(importRegion(importsOf("-"), local))
-	first := len(lines)
-	if len(pieces) > 0 {
-		first = pieces[0].start
+	skeleton.WriteString(strings.Join(f.lines[:f.pkg], ""))
+	skeleton.WriteString(importRegion(importsOf("-"), f.local))
+	first := len(f.lines)
+	if len(l.pieces) > 0 {
+		first = l.pieces[0].start
 	}
-	skeleton.WriteString(strings.Join(lines[end:first], ""))
+	skeleton.WriteString(strings.Join(f.lines[f.end:first], ""))
 	var parts []string
 	bodies := map[string][]string{}
-	for i, pc := range pieces {
-		e := len(lines)
-		if i+1 < len(pieces) {
-			e = pieces[i+1].start
+	for i, pc := range l.pieces {
+		e := len(f.lines)
+		if i+1 < len(l.pieces) {
+			e = l.pieces[i+1].start
 		}
 		if pc.part == "-" {
-			skeleton.WriteString(strings.Join(lines[pc.start:e], ""))
+			skeleton.WriteString(strings.Join(f.lines[pc.start:e], ""))
 			continue
 		}
-		content, trailing := trimBlank(lines[pc.start:e])
+		content, trailing := trimBlank(f.lines[pc.start:e])
 		place := "//carry:part " + pc.part + "\n"
 		if pc.kind == inside {
 			place = "\t" + place
@@ -375,22 +474,23 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	}
 
 	var out bytes.Buffer
-	write := func(p, content string) []string {
+	var problems []string
+	emit := func(p, content string) {
 		formatted, err := format.Source([]byte(content))
 		if err != nil {
-			return []string{fmt.Sprintf("%s: go/format does not format the file it would write at %s: %v", shared, p, err)}
+			problems = append(problems, fmt.Sprintf("%s: go/format does not format the file it would write at %s: %v", f.path, p, err))
+			return
 		}
 		fmt.Fprintf(&out, "%s\x00%s\x00", p, formatted)
-		return nil
 	}
 	for _, part := range parts {
-		content := "package " + file.Name.Name + "\n\n"
-		if block := importBlock(importsOf(part), local); block != "" {
+		content := "package " + f.file.Name.Name + "\n\n"
+		if block := importBlock(importsOf(part), f.local); block != "" {
 			content += block + "\n"
 		}
-		problems = append(problems, write(path.Join(path.Dir(shared), part), content+strings.Join(bodies[part], "\n"))...)
+		emit(path.Join(path.Dir(f.path), part), content+strings.Join(bodies[part], "\n"))
 	}
-	problems = append(problems, write(shared, skeleton.String())...)
+	emit(f.path, skeleton.String())
 	if len(problems) > 0 {
 		return nil, problems
 	}
@@ -409,6 +509,15 @@ func placeBound(s ast.Spec) bool {
 			return !uses
 		})
 		return uses
+	})
+}
+
+// embeds reports whether doc holds a //go:embed directive, which only a file that imports "embed"
+// may hold.
+func embeds(doc *ast.CommentGroup) bool {
+	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool {
+		rest, ok := strings.CutPrefix(c.Text, "//go:embed")
+		return ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t')
 	})
 }
 
@@ -472,252 +581,4 @@ func localName(s spec) string {
 		base = base[:i]
 	}
 	return base
-}
-
-// row is one line of the table: a part file name, or "-", and a start declaration.
-type row struct {
-	line        int
-	part, start string
-}
-
-// readTable reads the table file, or returns the problems of its lines.
-func readTable(file string) ([]row, []string) {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil, []string{"read the table: " + err.Error()}
-	}
-	var rows []row
-	var problems []string
-	for i, text := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(text)
-		switch {
-		case len(fields) == 0 || strings.HasPrefix(fields[0], "#"):
-		case len(fields) != 2:
-			problems = append(problems, fmt.Sprintf("table line %d: %q is not <part file name> <start declaration>", i+1, text))
-		default:
-			rows = append(rows, row{line: i + 1, part: fields[0], start: fields[1]})
-		}
-	}
-	return rows, problems
-}
-
-// unit is a declaration a start may name: a top-level declaration other than an import, or a spec
-// of a parenthesized var or const block, its block.
-type unit struct {
-	node  ast.Node
-	block *ast.GenDecl
-}
-
-// isBlock reports whether d is a parenthesized var or const declaration of at least one spec,
-// whose specs are each a unit.
-func isBlock(d ast.Decl) bool {
-	g, ok := d.(*ast.GenDecl)
-	return ok && g.Lparen.IsValid() && (g.Tok == token.VAR || g.Tok == token.CONST) && len(g.Specs) > 0
-}
-
-// unitsByName indexes the units of file by each name a start may give them: a func's name, a
-// method's T.M, each name a type declaration or group, or a const or var declaration that is no
-// block, declares, and the first name of a spec of a block.
-func unitsByName(file *ast.File) map[string][]unit {
-	out := map[string][]unit{}
-	for _, d := range file.Decls {
-		switch d := d.(type) {
-		case *ast.FuncDecl:
-			name := d.Name.Name
-			if d.Recv != nil && len(d.Recv.List) > 0 {
-				name = receiver(d.Recv.List[0].Type) + "." + name
-			}
-			out[name] = append(out[name], unit{node: d})
-		case *ast.GenDecl:
-			for _, s := range d.Specs {
-				switch s := s.(type) {
-				case *ast.TypeSpec:
-					out[s.Name.Name] = append(out[s.Name.Name], unit{node: d})
-				case *ast.ValueSpec:
-					if isBlock(d) {
-						out[s.Names[0].Name] = append(out[s.Names[0].Name], unit{node: s, block: d})
-						continue
-					}
-					for _, n := range s.Names {
-						out[n.Name] = append(out[n.Name], unit{node: d})
-					}
-				}
-			}
-		}
-	}
-	return out
-}
-
-// receiver is the name of a method's receiver type, without its * and type parameters.
-func receiver(e ast.Expr) string {
-	for {
-		switch t := e.(type) {
-		case *ast.StarExpr:
-			e = t.X
-		case *ast.ParenExpr:
-			e = t.X
-		case *ast.IndexExpr:
-			e = t.X
-		case *ast.IndexListExpr:
-			e = t.X
-		case *ast.Ident:
-			return t.Name
-		default:
-			return ""
-		}
-	}
-}
-
-// firstPos is where n, a declaration or a spec, begins as a start: at its doc comment, or at n
-// where it has none.
-func firstPos(n ast.Node) token.Pos {
-	var doc *ast.CommentGroup
-	switch n := n.(type) {
-	case *ast.FuncDecl:
-		doc = n.Doc
-	case *ast.GenDecl:
-		doc = n.Doc
-	case *ast.ValueSpec:
-		doc = n.Doc
-	}
-	if doc != nil {
-		return doc.Pos()
-	}
-	return n.Pos()
-}
-
-// spec is an import spec: its path, its explicit name ("" for none), and its text, from its name
-// or path to the end of its trailing comment.
-type spec struct {
-	path, name, text string
-}
-
-// specsOf is the import specs of file, whose source is src, in file order.
-func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
-	var out []spec
-	for _, s := range file.Imports {
-		p, _ := strconv.Unquote(s.Path.Value)
-		end := s.End()
-		if s.Comment != nil {
-			end = s.Comment.End()
-		}
-		name := ""
-		if s.Name != nil {
-			name = s.Name.Name
-		}
-		out = append(out, spec{path: p, name: name, text: string(src[fset.Position(s.Pos()).Offset:fset.Position(end).Offset])})
-	}
-	return out
-}
-
-// importRegion is what a file whose imports are specs holds between its package clause and its
-// other lines: a blank line and the canonical import declaration of specs, or nothing for none.
-func importRegion(specs []spec, local string) string {
-	if block := importBlock(specs, local); block != "" {
-		return "\n" + block
-	}
-	return ""
-}
-
-// importBlock is the canonical import declaration of specs, each text once, and "" for none: one
-// parenthesized block, with the standard library's paths (whose first element holds no dot), then
-// the other paths, then the paths under local, each group sorted by path, then name, then text,
-// and the groups separated by a blank line.
-func importBlock(specs []spec, local string) string {
-	var groups [3][]spec
-	seen := map[string]bool{}
-	for _, s := range specs {
-		if seen[s.text] {
-			continue
-		}
-		seen[s.text] = true
-		first, _, _ := strings.Cut(s.path, "/")
-		switch {
-		case local != "" && (s.path == local || strings.HasPrefix(s.path, local+"/")):
-			groups[2] = append(groups[2], s)
-		case !strings.Contains(first, "."):
-			groups[0] = append(groups[0], s)
-		default:
-			groups[1] = append(groups[1], s)
-		}
-	}
-	var b strings.Builder
-	for _, g := range groups {
-		if len(g) == 0 {
-			continue
-		}
-		if b.Len() > 0 {
-			b.WriteString("\n")
-		}
-		slices.SortFunc(g, func(x, y spec) int {
-			return cmp.Or(strings.Compare(x.path, y.path), strings.Compare(x.name, y.name), strings.Compare(x.text, y.text))
-		})
-		for _, s := range g {
-			b.WriteString("\t" + s.text + "\n")
-		}
-	}
-	if b.Len() == 0 {
-		return ""
-	}
-	return "import (\n" + b.String() + ")\n"
-}
-
-// importLines is where file's package clause ends and its import declarations end: pkg is the
-// 0-based index of the line after the package clause, and end the index of the line after the
-// last import declaration, or pkg where file has none.
-func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {
-	pkg = fset.Position(file.Name.End()).Line
-	end = pkg
-	for _, d := range file.Decls {
-		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
-			end = fset.Position(g.End()).Line
-		}
-	}
-	return pkg, end
-}
-
-// importDifference names the first line at which region, the lines of a file from its line first
-// (1-based) on, differ from want, or is "" where they are want.
-func importDifference(region []string, first int, want string) string {
-	wanted := splitLines(want)
-	for i := range max(len(region), len(wanted)) {
-		switch {
-		case i >= len(region):
-			return fmt.Sprintf("the import declaration ends before line %d, and the canonical form goes on with %q", first+i, strings.TrimSuffix(wanted[i], "\n"))
-		case i >= len(wanted):
-			return fmt.Sprintf("line %d holds %q, and the canonical form ends before it", first+i, strings.TrimSuffix(region[i], "\n"))
-		case region[i] != wanted[i]:
-			return fmt.Sprintf("line %d holds %q, and the canonical form holds %q there", first+i, strings.TrimSuffix(region[i], "\n"), strings.TrimSuffix(wanted[i], "\n"))
-		}
-	}
-	return ""
-}
-
-// splitLines is s's lines, each with its newline, the last one without where s does not end in
-// one.
-func splitLines(s string) []string {
-	lines := strings.SplitAfter(s, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines
-}
-
-func isBlank(line string) bool { return strings.TrimSpace(line) == "" }
-
-// trimBlank is lines joined, without their trailing blank lines, and those blank lines.
-func trimBlank(lines []string) (content, trailing string) {
-	n := len(lines)
-	for n > 0 && isBlank(lines[n-1]) {
-		n--
-	}
-	return strings.Join(lines[:n], ""), strings.Join(lines[n:], "")
-}
-
-// fail names each problem on standard error and exits 1.
-func fail(problems ...string) {
-	for _, p := range problems {
-		fmt.Fprintln(os.Stderr, "split: "+p)
-	}
-	os.Exit(1)
 }

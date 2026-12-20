@@ -1,7 +1,6 @@
 package carry_test
 
 import (
-	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -17,30 +16,6 @@ import (
 // destination docs/entry-* selects, among docs' other files.
 func besideGuideMap() manifest.Manifest {
 	return splittest.Beside(splittest.JoinedMap(splitID, splitShared, "docs", "^entry "), "docs/entry-*")
-}
-
-// newBesideSplit builds the history of a split by m in a git repository, with main at U and the
-// branch checked out at H: B holds files; main is m's move, then the move of each map of later,
-// then main's edits of m's split files, as the split of mainWhole; H writes branch over B.
-func newBesideSplit(t *testing.T, m manifest.Manifest, later []manifest.Manifest, files, branch map[string]string, mainWhole string) split {
-	t.Helper()
-	dir := testrepo.Init(t, files)
-	r := openRepo(t, dir)
-	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
-	moved := splittest.MoveCommit(t, r, s.base, m)
-	for _, l := range later {
-		moved = testrepo.MoveCommit(t, r, moved, l)
-	}
-	upstream, err := r.CommitTree(context.Background(), nil, splitTreeOf(t, r, moved, m, mainWhole), []string{moved}, "main edits the split files\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.upstream = upstream
-	testrepo.Git(t, dir, "checkout", "-q", "--detach")
-	testrepo.Git(t, dir, "update-ref", "refs/heads/main", s.upstream)
-	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", s.base)
-	s.head = testrepo.Commit(t, dir, branch, nil, "branch work")
-	return s
 }
 
 // docsFiles is every file under docs at rev, with its content.
@@ -68,9 +43,9 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 	t.Run("entry by entry", func(t *testing.T) {
 		_, onBranch := splitBranchWork()
 		onBranch["docs/index.md"] = "index, by the branch\n"
-		s := newBesideSplit(t, m, nil,
+		s := newSplitHistory(t,
 			map[string]string{splitShared: splitGuide, "docs/index.md": "index\n", "README.md": "readme\n"},
-			onBranch, edited(t, splitGuide, "  value 1\n", "  value 1 on main\n"))
+			onBranch, []wholeMap{{m: m, main: edited(t, splitGuide, "  value 1\n", "  value 1 on main\n")}}, nil)
 		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
 			t.Fatalf("the carry did not carry clean:\n%s", o)
@@ -95,9 +70,9 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 	boundaryBranch := edited(t, wholeGuide, "  value 1c\n", "  value 1c by the branch\n")
 
 	t.Run("merged whole", func(t *testing.T) {
-		s := newBesideSplit(t, m, nil,
+		s := newSplitHistory(t,
 			map[string]string{splitShared: wholeGuide, "docs/index.md": "index\n", "README.md": "readme\n"},
-			map[string]string{splitShared: boundaryBranch, "docs/index.md": "index, by the branch\n"}, boundaryMain)
+			map[string]string{splitShared: boundaryBranch, "docs/index.md": "index, by the branch\n"}, []wholeMap{{m: m, main: boundaryMain}}, nil)
 		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
 			t.Fatalf("the carry did not merge clean:\n%s", o)
@@ -121,9 +96,9 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 			Sources: []string{"lib/zeta"}, Destinations: []string{"docs/entry-zeta"},
 			Writes: []string{"lib/zeta", "docs/entry-zeta"},
 		}
-		s := newBesideSplit(t, m, []manifest.Manifest{later},
+		s := newSplitHistory(t,
 			map[string]string{splitShared: wholeGuide, "lib/zeta/notes.md": "zeta\n", "README.md": "readme\n"},
-			map[string]string{splitShared: boundaryBranch}, boundaryMain)
+			map[string]string{splitShared: boundaryBranch}, []wholeMap{{m: m, main: boundaryMain}}, []manifest.Manifest{later})
 		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		if o.err != nil || o.code != 2 || !slices.Contains(o.result.Conflicted, "docs/entry-alpha") {
 			t.Fatalf("want exit 2 with docs/entry-alpha in conflict, as the merge entry by entry leaves it:\n%s\nConflicted: %v", o, o.result.Conflicted)

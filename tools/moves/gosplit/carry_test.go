@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"go/format"
 	"maps"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -33,10 +31,10 @@ const (
 )
 
 // modelMap splits pkg/model/model.go into part files beside the package's other files, which
-// pkg/model/model_*.go selects, with split.go and join.go.
+// pkg/model/model_*.go selects, with split.go and join.go, each built with common.go.
 func modelMap() manifest.Manifest {
 	program := func(name string) []string {
-		return []string{"go", "run", name, "-local", "example.com/m", "table", modelFile}
+		return []string{"go", "run", name, "common.go", "-local", "example.com/m", "table", modelFile}
 	}
 	return manifest.Manifest{
 		ID: moveID, Kind: manifest.FileSplit,
@@ -47,9 +45,9 @@ func modelMap() manifest.Manifest {
 	}
 }
 
-// commitMove commits, on the branch checked out in dir, modelMap with split.go, join.go and the
-// table tab in its registry directory, as a map author copies them there, then the move that
-// applies it, and checks the move out.
+// commitMove commits, on the branch checked out in dir, modelMap with split.go, join.go,
+// common.go and the table tab in its registry directory, as a map author copies them there, then
+// the move that applies it, and checks the move out.
 func commitMove(t *testing.T, dir, tab string) {
 	t.Helper()
 	ctx := context.Background()
@@ -63,6 +61,7 @@ func commitMove(t *testing.T, dir, tab string) {
 		registry + "/manifest.json": string(data) + "\n",
 		registry + "/split.go":      string(splitSource),
 		registry + "/join.go":       string(joinSource),
+		registry + "/common.go":     string(commonSource),
 		registry + "/table":         tab,
 	}, nil, "the map")
 	r, err := gitx.Open(ctx, dir)
@@ -118,10 +117,7 @@ func carried(t *testing.T, dir string, want map[string]string) {
 // vetCarried runs go vet on the carried packages of dir, so they compile.
 func vetCarried(t *testing.T, dir string) {
 	t.Helper()
-	vet := exec.Command("go", "vet", "./pkg/...")
-	vet.Dir = dir
-	vet.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local")
-	if out, err := vet.CombinedOutput(); err != nil {
+	if out, err := goVet(dir, "./pkg/...").CombinedOutput(); err != nil {
 		t.Fatalf("go vet of the carried package: %v\n%s", err, out)
 	}
 }

@@ -275,7 +275,8 @@ func TestSplitTransform(t *testing.T) {
 
 // A joiner names a start for each run of an entry: an entry of several runs names its path once
 // per run, in ascending line order, and the join gives back every start. Starts of one path out of
-// that order, and a path the starts name again after another path, fail the join.
+// that order, a path the starts name again after another path, and a start after the shared file's
+// last line fail the join.
 func TestJoinNamesAStartForEachRun(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -315,6 +316,8 @@ func TestJoinNamesAStartForEachRun(t *testing.T) {
 			says: "start 2 (docs/entry-alpha): line 1 does not follow line 3, the start of docs/entry-alpha before it"},
 		{name: "a path named again after another path", starts: []string{"docs/entry-alpha", "1", "docs/entry-beta", "2", "docs/entry-alpha", "3"},
 			says: `the starts name the entries ["docs/entry-alpha", "docs/entry-beta", "docs/entry-alpha"], and the joiner was given ["docs/entry-alpha", "docs/entry-beta"], in that order`},
+		{name: "a start after the last line", starts: []string{"docs/entry-alpha", "1", "docs/entry-alpha", "3", "docs/entry-beta", "4"},
+			says: "start 3 (docs/entry-beta): line 4 is outside the shared file's 3 lines"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := join(t, tc.starts...)

@@ -167,8 +167,7 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 
 - `destinations` names where the entries go, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
   A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as Go's `path.Match` reads `*`, `?` and `[...]`, the shared file excepted.
-  A glob destination puts the entries among the directory's other files: `pkg/model/model_*.go` for `pkg/model/model.go`.
-  Choose a pattern the directory's other files do not match: `model_*.go` also selects a test file `model_store_test.go`, which the split then refuses as an occupied destination.
+  A glob destination puts the entries among the directory's other files: `pkg/model/*_model.go` for `pkg/model/model.go`.
   A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that matches the shared file's own name or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
 
 - `splitter` is the command that splits the file.
@@ -259,23 +258,24 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
 #### A Go file split
 
 `tools/moves/gosplit/split.go` and `tools/moves/gosplit/join.go` split a Go file into part files beside the package's other files, and join them back.
-A map copies both into its registry directory beside `manifest.json` and a table, and names them with a glob destination:
+Both build with `tools/moves/gosplit/common.go`, which holds the code they share.
+A map copies all three into its registry directory beside `manifest.json` and a table, and names them with a glob destination:
 
 ```json
 {
   "id": "20261220120000-model-modules",
   "kind": "file_split",
   "sources": ["pkg/model/model.go"],
-  "destinations": ["pkg/model/model_*.go"],
-  "splitter": ["go", "run", "split.go", "-local", "example.com/m", "table", "pkg/model/model.go"],
-  "joiner": ["go", "run", "join.go", "-local", "example.com/m", "table", "pkg/model/model.go"],
+  "destinations": ["pkg/model/*_model.go"],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "example.com/m", "table", "pkg/model/model.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "example.com/m", "table", "pkg/model/model.go"],
   "reads": ["pkg/model/model.go"],
-  "writes": ["pkg/model/model.go", "pkg/model/model_*.go"]
+  "writes": ["pkg/model/model.go", "pkg/model/*_model.go"]
 }
 ```
 
-`go run` builds each leading argument that ends in `.go`, so `-local` and the table come before the shared path.
-Each program starts with `//go:build ignore`: no package of the `tools` module builds the copy in a registry directory, and `go run` of the file still builds it.
+`go run` builds each leading argument that ends in `.go`, so it builds `common.go` with the program, and `-local` and the table come before the shared path.
+Each of the three files starts with `//go:build ignore`: no package of the `tools` module builds the copies in a registry directory, and `go run` of the files still builds them.
 
 The table is a file of the registry directory with one line per start, `<part file name> <start declaration>`; blank lines and lines that start with `#` are left out.
 A start declaration is the name of a top-level func, type, const or var, or `T.M` for the method `M` of the type `T`; any name of a parenthesized `type` group names the whole group.
@@ -305,20 +305,22 @@ It puts a part's k-th run in place of the part's k-th `//carry:part` line, forma
 A split joins back into the shared file's bytes, and the skeleton split again is the skeleton alone.
 A copy whose declarations are not in the table's order, such as a branch's copy that moves a declaration past one of another part, may not join back: the carry then refuses its split as `malformed-split`.
 
+The go command presents a package's files to the compiler sorted by name, so part files, whose names sort apart from the shared file's, can change the order in which Go initializes the package's independent variables and runs its `init` functions.
+Check that the split file's initializers and `init` functions do not depend on that order.
+
 The shared file's import declaration must be the canonical one, which `split.go` checks before it splits, naming the first line that differs, so you can fix the file before the move.
 The canonical import declaration is one parenthesized `import (...)` block after the package clause and a blank line, with the standard library's paths (whose first element holds no dot), then the other paths, then the paths under `-local`, each group sorted by path and then by name, and a blank line between two groups; each import keeps its own line text, a trailing comment included.
 The skeleton and each part hold the canonical block of the imports their own code uses, and the joiner rebuilds the shared file's from all of them, each line once.
-A blank `_` import, and an import no code uses, stays in the skeleton.
+Any blank `_` import but `embed`'s, and an import no code uses, stays in the skeleton.
 Code uses an import where it selects a name from an identifier that no declaration of the file shadows and that is the import's name: its explicit name, or the name `goimports` assumes from its path.
 A wrong guess, such as a package whose name is not the one its path suggests, shows as a compile error of a part, not as a silent change.
+A `//go:embed` directive in the doc comment of a declaration or spec uses the blank import of `embed`: a part that takes such a declaration imports it, and the skeleton keeps it only while it holds one too.
 
-`split.go` also refuses a file that does not parse, a file that `go/format` would change (naming the first line that differs), a NUL byte, a build constraint (a `//go:build` line, or a file name that only some systems build), cgo, a dot import, a table line that is not two fields, a part file name that is no Go file name every system builds, the shared file's own name, or a test file's where the shared file is none (or the other way), a start of two table lines, a start that names two declarations, two starts of one declaration or group, a `//carry:part` line in a file it takes runs from, and a run of a part, or a run after one, that does not begin after a blank line.
-A `//carry:part` line has the form of a directive, which gofmt moves to the end of a doc comment that it touches outside a block, so each one outside a block keeps a blank line on both sides; inside a block, gofmt leaves it in place.
-It refuses a `const` block that the table cuts where a value uses `iota` or a spec repeats the values above it, naming the block's line: such a value depends on its place in the block.
+A run of a part, and a run after one, must begin after a blank line: a `//carry:part` line has the form of a directive, which gofmt moves to the end of a doc comment that it touches outside a block, so each one outside a block keeps a blank line on both sides; inside a block, gofmt leaves it in place.
+`split.go` refuses a `const` block that the table cuts where a value uses `iota` or a spec repeats the values above it, naming the block's line: such a value depends on its place in the block.
 It refuses a block with no doc comment that a part holds whole beside a run of that part inside a cut block of the same kind, since the part file could not tell the two apart: give that block a doc comment.
 It names every problem on standard error and exits 1, so the carry refuses the split as `splitter-failed`.
 A part whose header is not the form above, or whose runs and `//carry:part` lines differ in number or in which of them stand inside a block, fails the join: an edit of a part on `main` can do that, and the carry then merges that map's files one by one (above), while `legion-carry apply` refuses it as `malformed-split`.
-Their tests, `go -C tools test ./moves/gosplit`, split, join and compile two fixtures, and carry branches across moves made with them.
 
 ### A `go_decl_extract` map
 

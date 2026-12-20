@@ -8,6 +8,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embedsrcs = [
+        "common.go",
         "join.go",
         "split.go",
         "testdata/blocks.go",

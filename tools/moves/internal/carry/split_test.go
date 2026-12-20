@@ -222,12 +222,24 @@ func newWholeSplits(t *testing.T, whole ...wholeMap) split {
 		files[w.m.Sources[0]] = w.base
 		branch[w.m.Sources[0]] = w.branch
 	}
+	return newSplitHistory(t, files, branch, whole, nil)
+}
+
+// newSplitHistory builds the history of the splits of whole in a git repository, with main at U
+// and the branch checked out at H: B holds files; main is the move of each map of whole, then the
+// move of each map of later, then main's edits of each map's split files, as the split of its
+// main; H writes branch over B. It reads only the map and the main of each of whole.
+func newSplitHistory(t *testing.T, files, branch map[string]string, whole []wholeMap, later []manifest.Manifest) split {
+	t.Helper()
 	dir := testrepo.Init(t, files)
 	r := openRepo(t, dir)
 	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
 	moved := s.base
 	for _, w := range whole {
 		moved = splittest.MoveCommit(t, r, moved, w.m)
+	}
+	for _, l := range later {
+		moved = testrepo.MoveCommit(t, r, moved, l)
 	}
 	tree := moved
 	for _, w := range whole {

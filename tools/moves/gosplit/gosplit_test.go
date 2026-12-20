@@ -20,6 +20,8 @@ import (
 )
 
 var (
+	//go:embed common.go
+	commonSource []byte
 	//go:embed join.go
 	joinSource []byte
 	//go:embed split.go
@@ -34,7 +36,8 @@ var (
 	blocksTable string
 )
 
-// splitBin and joinBin are split.go and join.go, each built once for the package's tests.
+// splitBin and joinBin are split.go and join.go, each built once with common.go for the package's
+// tests.
 var splitBin, joinBin string
 
 func TestMain(m *testing.M) {
@@ -43,7 +46,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	splitBin, err = build(dir, "split.go", splitSource)
+	err = os.WriteFile(filepath.Join(dir, "common.go"), commonSource, 0o644)
+	if err == nil {
+		splitBin, err = build(dir, "split.go", splitSource)
+	}
 	if err == nil {
 		joinBin, err = build(dir, "join.go", joinSource)
 	}
@@ -57,14 +63,14 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// build builds the program source, named name, in dir as the carry runs a map's programs: from
-// the standard library alone, downloading nothing.
+// build builds the program source, named name, with common.go in dir as the carry runs a map's
+// programs: from the standard library alone, downloading nothing.
 func build(dir, name string, source []byte) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, name), source, 0o644); err != nil {
 		return "", err
 	}
 	bin := filepath.Join(dir, strings.TrimSuffix(name, ".go"))
-	cmd := exec.Command("go", "build", "-o", bin, name)
+	cmd := exec.Command("go", "build", "-o", bin, name, "common.go")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=-trimpath")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -395,12 +401,17 @@ func vet(t *testing.T, files map[string]string) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("go", "vet", "./...")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := goVet(dir, "./...").CombinedOutput(); err != nil {
 		t.Fatalf("go vet of %v: %v\n%s", slices.Sorted(maps.Keys(files)), err, out)
 	}
+}
+
+// goVet is go vet of the packages pattern selects in the module at dir, which downloads nothing.
+func goVet(dir, pattern string) *exec.Cmd {
+	cmd := exec.Command("go", "vet", pattern)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local")
+	return cmd
 }
 
 // compiles checks that each of records is a whole Go file as go/format writes it, and that they
@@ -682,6 +693,72 @@ func TestJoinKeepsARunReorderedInItsPart(t *testing.T) {
 	}
 	if whole, _ := joinOf(t, everyTable, shared, records); whole != reorder(model) {
 		t.Fatalf("join.go wrote\n%s\nwant\n%s", whole, reorder(model))
+	}
+}
+
+// A //line directive changes the line that each position after it reports, so both programs read
+// a position's line in the file itself: a file that holds such directives, one above the package
+// clause and one above a run, splits into parts that compile and joins back into its bytes.
+func TestALineDirectiveMovesNoLine(t *testing.T) {
+	const (
+		src = "//line generated.go:1000\n\n// Package model holds two line directives.\npackage model\n\nimport (\n\t\"fmt\"\n)\n\n" +
+			"// A is a.\nfunc A() string { return fmt.Sprint(\"a\") }\n\n//line generated.go:2000\n\n" +
+			"// B is b.\nfunc B() string { return fmt.Sprint(\"b\") }\n\n" +
+			"// C is c.\nfunc C() string { return fmt.Sprint(\"c\") }\n"
+		header = "package model\n\nimport (\n\t\"fmt\"\n)\n\n"
+	)
+	want := []record{
+		{"pkg/model/a.go", header + "// A is a.\nfunc A() string { return fmt.Sprint(\"a\") }\n\n//line generated.go:2000\n\n" +
+			"// C is c.\nfunc C() string { return fmt.Sprint(\"c\") }\n"},
+		{"pkg/model/b.go", header + "// B is b.\nfunc B() string { return fmt.Sprint(\"b\") }\n"},
+		{shared, "//line generated.go:1000\n\n// Package model holds two line directives.\npackage model\n\n" +
+			"//carry:part a.go\n\n//carry:part b.go\n\n//carry:part a.go\n"},
+	}
+	splitsAndJoins(t, "a.go A\nb.go B\na.go C\n", src, want, []start{{"pkg/model/a.go", 10}, {"pkg/model/a.go", 18}, {"pkg/model/b.go", 15}})
+	compiles(t, want)
+}
+
+// A //go:embed directive in the doc comment of a var needs its file to import "embed": the part
+// that takes such a var holds the blank embed import, and the skeleton keeps that import only while
+// it holds such a var too. The split compiles, with the embedded files beside it, and joins back
+// into the file's bytes.
+func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
+	const head = "package model\n\nimport (\n\t_ \"embed\"\n\t\"fmt\"\n)\n\n" +
+		"// Keep stays in the skeleton.\nfunc Keep() string { return fmt.Sprint(\"keep\") }\n\n"
+	for _, tc := range []struct {
+		name, tab, src string
+		want           []record
+		starts         []start
+	}{
+		{
+			name: "a part takes the only embedded var",
+			tab:  "v.go Version\n",
+			src:  head + "// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n",
+			want: []record{
+				{"pkg/model/v.go", "package model\n\nimport (\n\t_ \"embed\"\n)\n\n// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n"},
+				{shared, "package model\n\nimport (\n\t\"fmt\"\n)\n\n// Keep stays in the skeleton.\nfunc Keep() string { return fmt.Sprint(\"keep\") }\n\n//carry:part v.go\n"},
+			},
+			starts: []start{{"pkg/model/v.go", 11}},
+		},
+		{
+			name: "the skeleton keeps an embedded var of a cut block",
+			tab:  "v.go Version\n- Notes\n",
+			src:  head + "// The embedded files.\nvar (\n\t//go:embed version.txt\n\tVersion string\n\t//go:embed notes.txt\n\tNotes string\n)\n",
+			want: []record{
+				{"pkg/model/v.go", "package model\n\nimport (\n\t_ \"embed\"\n)\n\nvar (\n\t//go:embed version.txt\n\tVersion string\n)\n"},
+				{shared, head + "// The embedded files.\nvar (\n\t//carry:part v.go\n\t//go:embed notes.txt\n\tNotes string\n)\n"},
+			},
+			starts: []start{{"pkg/model/v.go", 13}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			splitsAndJoins(t, tc.tab, tc.src, tc.want, tc.starts)
+			files := map[string]string{"pkg/model/version.txt": "1\n", "pkg/model/notes.txt": "notes\n"}
+			for _, r := range tc.want {
+				files[r.path] = r.content
+			}
+			vet(t, files)
+		})
 	}
 }
 

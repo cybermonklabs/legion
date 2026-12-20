@@ -250,7 +250,7 @@ func checkSplitMap(m manifest.Manifest) error {
 		problems = append(problems, fmt.Sprintf("sources names %d paths, and a file_split splits one shared file", len(m.Sources)))
 	}
 	for _, source := range m.Sources {
-		if strings.ContainsAny(source, "*?[") {
+		if manifest.IsGlob(source) {
 			problems = append(problems, fmt.Sprintf("source %s holds a glob character (*, ? or [), and a file_split names its shared file", source))
 		}
 	}
@@ -289,10 +289,10 @@ func globDestinationProblems(shared string, destinations []string) []string {
 		dir, pattern := path.Split(d)
 		dir = path.Clean(dir)
 		switch {
-		case !strings.ContainsAny(d, "*?["):
+		case !manifest.IsGlob(d):
 		case strings.Contains(d, "**"):
 			problems = append(problems, fmt.Sprintf("destination %s holds **, and a glob destination selects files of the shared file's directory alone", d))
-		case strings.ContainsAny(dir, "*?["):
+		case manifest.IsGlob(dir):
 			problems = append(problems, fmt.Sprintf("destination %s holds a glob outside its last segment, and a glob destination selects files of the shared file's directory alone", d))
 		case dir != path.Dir(shared):
 			problems = append(problems, fmt.Sprintf("destination %s is a glob outside %s, the shared file's directory: a glob destination selects files beside the shared file", d, path.Dir(shared)))
@@ -416,10 +416,10 @@ func (f *JoinFailure) Error() string { return f.Reason }
 // Join runs m's joiner on records, in the splitter's form: each entry in the order given, then,
 // last, the skeleton at the shared path. The joiner writes, each part followed by a NUL byte, the
 // shared file, then, for each entry in the order of records, one <path> <start line> pair for each
-// run of the entry, in ascending line order, the start line 1-based and decimal. Join returns the
-// shared file and the runs' starts. A joiner that exits non-zero, writes output that is not this
-// form, or names other entries than records', in their order, has failed the join: a
-// *JoinFailure. One that cannot start is an error naming its command.
+// run of the entry, in ascending line order, the start line a line of the shared file, 1-based and
+// decimal. Join returns the shared file and the runs' starts. A joiner that exits non-zero, writes
+// output that is not this form, or names other entries than records', in their order, has failed
+// the join: a *JoinFailure. One that cannot start is an error naming its command.
 func Join(ctx context.Context, r *gitx.Repo, m manifest.Manifest, records []Record) ([]byte, []EntryStart, error) {
 	if len(records) == 0 {
 		return nil, nil, fmt.Errorf("join map %s's split: the records end with the skeleton, and there are none", m.ID)
@@ -476,7 +476,7 @@ func parseJoin(out []byte, entries []Record) (whole []byte, starts []EntryStart,
 		switch {
 		case err != nil || strconv.Itoa(number) != line:
 			problems = append(problems, fmt.Sprintf("%s: %q is no decimal line number", name, line))
-		case number < 1 || number > lines+1:
+		case number < 1 || number > lines:
 			problems = append(problems, fmt.Sprintf("%s: line %d is outside the shared file's %d lines", name, number, lines))
 		case number <= last[p]:
 			problems = append(problems, fmt.Sprintf("%s: line %d does not follow line %d, the start of %s before it", name, number, last[p], p))
