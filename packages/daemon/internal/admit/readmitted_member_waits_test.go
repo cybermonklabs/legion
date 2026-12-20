@@ -2,6 +2,8 @@ package admit
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"reflect"
 	"slices"
 	"testing"
@@ -11,10 +13,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // assertMembersOwedAndWaiting fails unless rmRoot still owes its members their return, no member
@@ -139,4 +144,72 @@ func TestReadmittedMembersOfARootOnATreeTheOperatorHoldsComeBackAfterTheOperator
 		t.Fatalf("the slots after the operator's close = %#v, want %s promoted onto the free slot", slots(t, pool), rmRoot)
 	}
 	assertMembersBack(t, pool, admission, lines)
+}
+
+// INFRA-6532, case 4: can a re-admitted root stand at held, carrying a run of its own (Issue.CarriesRun),
+// while members of its tree are owed their return? Only a carried orphan's re-admission keeps a phase
+// other than admitted (readmit, admit.go's !orphan branch releases every hold), and it moves the orphan
+// alone into the tree it roots (leaveTree moves no tree; readmit writes the orphan's Tree as its own
+// key): its descendants stay in the tree it left. So its mark (Issue.MembersOwed, which readmit writes
+// on every re-admission) owes no member anything. Here a child stopped by its owner (a task-stopped
+// hold) is handed over as a carried orphan, beside a grandchild mid-phase under it, while another tree
+// holds the one slot.
+func TestACarriedOrphanHeldAtItsHandOverRootsATreeWithNoMemberToOwe(t *testing.T) {
+	t.Parallel()
+	const grandchild = "LEGION-210"
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	until := fixedNow.Add(time.Hour)
+	putIssue(t, pool, record.Issue{Key: apartRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: "root", Tree: apartRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1,
+		LingerUntil: &until})
+	root, child := apartRoot, apartChild
+	putIssue(t, pool, record.Issue{Key: apartChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: "stopped child", Tree: apartRoot, Parent: &root, Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+	putIssue(t, pool, record.Issue{Key: grandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: "grandchild", Tree: apartRoot, Parent: &child, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: apartChild, Tree: apartRoot, Generation: 1}); err != nil {
+			t.Fatalf("record the hand-over of %s: %v", apartChild, err)
+		}
+	})
+	seedSlotted(t, pool, apartFiller, "0")
+
+	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: apartChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: "stopped child", Parent: apartRoot, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+
+	orphan := issue(t, pool, apartChild)
+	t.Logf("the handed-over %s: tree %s, generation %d, phase %s, hold %+v, members owed %t, carries a run %t",
+		apartChild, orphan.Tree, orphan.Generation, orphan.Phase, orphan.Hold, orphan.MembersOwed, orphan.CarriesRun())
+	if orphan.Tree != apartChild || orphan.Generation != 2 {
+		t.Fatalf("handed-over %s = tree %s at generation %d, want a root of its own at generation 2: the fixture's premise",
+			apartChild, orphan.Tree, orphan.Generation)
+	}
+	var members []string
+	inTx(t, pool, func(tx pgx.Tx) {
+		issues, err := record.NewStore().TreeIssues(context.Background(), tx, apartChild)
+		if err != nil {
+			t.Fatalf("read the tree of %s: %v", apartChild, err)
+		}
+		for _, member := range issues {
+			if member.Key != apartChild {
+				members = append(members, member.Key)
+			}
+		}
+	})
+	if len(members) != 0 {
+		t.Fatalf("the tree the orphan %s roots holds the members %v, want none: the re-admission moves the orphan alone", apartChild, members)
+	}
+	if got := issue(t, pool, grandchild); got.Tree != apartRoot {
+		t.Fatalf("the grandchild %s after its parent's hand-over = tree %s, want it still in %s", grandchild, got.Tree, apartRoot)
+	}
+	if !orphan.MembersOwed || !orphan.CarriesRun() {
+		t.Fatalf("the orphan %s = members owed %t, carrying a run %t (phase %s), want both: the state whose members are asked after",
+			apartChild, orphan.MembersOwed, orphan.CarriesRun(), orphan.Phase)
+	}
 }
