@@ -1,13 +1,17 @@
 -- 20261216202029_delivery_runs_jobs_complete_attempt.up.sql
+-- replaces: 20261216202029_delivery_runs_jobs_complete_attempt.up.sql sha256:f65913a1c546374a568e37ce8316d1e5a999349a9a67860c24ca59a73bfcadb5
 --
 -- delivery_runs.jobs_complete_attempt is the attempt (GitHub's run_attempt) whose jobs the row's
 -- stored jobs were last written from: the jobs write sets it, under the run's row lock, only where
--- the attempt it read is still the row's run_attempt, and writes no job where it is not
--- (delivery.UpsertRunJobs). It is null where no such write has landed since run_attempt last
--- changed, since the run's write clears it and jobs_complete whenever run_attempt changes
--- (delivery.UpsertRun), and on every row stored before this migration.
+-- the attempt it read is still the row's run_attempt, and writes no job where it is not, answering
+-- delivery.ErrRunAttemptMoved (delivery.UpsertRunJobs). The intake and the reconcile name the
+-- attempt of the run they read from GitHub, and the job intake, whose events name no attempt, the
+-- row's run_attempt as its read begins. It is null where no such write has landed since
+-- run_attempt last changed, since the run's write clears it and jobs_complete whenever run_attempt
+-- changes (delivery.UpsertRun), and on every row stored before this migration.
 --
--- The release that adds it writes it and reads it nowhere, so it skips no read of GitHub. The
+-- The release that adds it writes it and reads it nowhere, so it skips no read of GitHub: every
+-- concluded run's jobs are still listed on every reconcile pass. The
 -- release before it writes a run's jobs with no attempt and keeps jobs_complete across a re-run, so
 -- while both builds run, a replica of the release before can write one attempt's jobs over
 -- another's, and no column of this release would show it. A release that skips a run's jobs read
@@ -18,8 +22,8 @@
 -- ALTER takes ACCESS EXCLUSIVE on delivery_runs until the commit, for as long as the catalog change
 -- takes. The release before neither reads nor writes the column, and its writes name their columns,
 -- so it serves beside this one unchanged. Rolling back past this migration is an image rollback
--- alone, with no down step (cmd/dispatch/README.md, "Database migrations"). This migration refuses
--- and rewrites no row.
+-- alone, with no down step (internal/dispatch/store/README.md, "Rolling releases"). This migration
+-- refuses and rewrites no row.
 -- GitHub's run_attempt is a small API counter, stored as delivery_runs.run_attempt is (integer).
 -- squawk-ignore prefer-bigint-over-int
 alter table delivery_runs add column jobs_complete_attempt integer;

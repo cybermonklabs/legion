@@ -2578,9 +2578,11 @@ IFS='|' read -r wait build_limit <<<"$(sed -n 's/^wait //p' <<<"$limits")"
 check "e2e.yaml's head-worker-image build step waits, $wait, the build job's limit and 12 minutes for runners" \
   "$([[ $build_limit =~ ^[0-9]+$ ]] && is "$wait" "$((build_limit + 12))" || echo false)"
 # .github/ci-notes/ci-job-worker-image.md, "Why the build is grouped by commit and never cancelled":
-# every build of one commit, a release's and a dispatch's alike, waits in that commit's one group,
-# never cancelling one that has started, so two never build it at once and push its tag in turn;
-# `queue: max` keeps every waiting build, so no later dispatch replaces a release's waiting build.
+# every build of one commit that publishes, a release's and a publishing dispatch's alike, waits in
+# that commit's one group, never cancelling one that has started, so two never build it at once
+# and push its tag in turn; a probe, which pushes no worker image, takes a group of its own run;
+# and `queue: max` keeps every waiting build, so no later dispatch replaces a release's waiting
+# build.
 grouping=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/worker-image.yaml" <<'PY'
 import sys, yaml
 concurrency = yaml.safe_load(open(sys.argv[1]))["jobs"]["build"].get("concurrency") or {}
@@ -2590,8 +2592,8 @@ print(concurrency.get("queue"))
 PY
 )
 # shellcheck disable=SC2016 # the workflow's own expression, compared as text
-check "every build of one commit, a release's and a dispatch's, waits in that commit's one group, never cancelled once started nor replaced while it waits" \
-  "$(is "$grouping" "$(printf '%s\n' "worker-image-\${{ github.sha }}" False max)")"
+check "every publishing build of one commit, a release's and a dispatch's, waits in that commit's one group, never cancelled once started nor replaced while it waits" \
+  "$(is "$grouping" "$(printf '%s\n' "\${{ inputs.publish && format('worker-image-{0}', github.sha) || format('worker-image-probe-{0}', github.run_id) }}" False max)")"
 
 echo
 echo "Case: release-push.sh linked-pair and npm-publish, two publish steps' bodies"

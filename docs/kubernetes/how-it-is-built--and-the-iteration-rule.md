@@ -9,7 +9,7 @@ It runs (1) from `release.yaml` on every `main` run (its push paths include ever
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
 and (2) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
-Builds of one commit share one concurrency group, `release.yaml`'s and dispatched ones alike, and no run cancels a build that has started or replaces one that waits (`queue: max`).
+Builds of one commit that publish share one concurrency group, `release.yaml`'s and dispatched ones alike, and no run cancels a build that has started or replaces one that waits (`queue: max`); a probe build, which pushes no worker image, takes a group of its own.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says why.
 `ci.yaml` does not call this workflow.
 CI builds the image as the test target `//packages/daemon:worker_image`, which builds the run's commit with `docker buildx build` for linux/amd64, probes it in the Dockerfile's last step, and pushes and attests nothing (`.github/ci-notes/ci-job-worker-image.md`, "Where CI builds the worker image").
@@ -55,7 +55,7 @@ Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
 A dispatched build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all"), a download that still failed after its retries, or a step that hung until its own `timeout-minutes`, is re-run once with `gh run rerun <run-id> --failed`; a `release.yaml` run is re-run whole instead, as the sentence below about `worker_image_named` says, and as `.github/ci-notes/release.md`, "What repairs a legion release that names no worker image", gives it, since `--failed` keeps the outputs of every job that succeeded;
 a failure the change caused needs a fix and a new build.
-A merge group's build is never re-run: ci-ok fails a re-run attempt of a merge-group run, and the queue tests the change again only in a new group, which builds the image again.
+A merge group's failed build may be re-run on the same commit the same way, GitHub's standard retry, while the queue still holds the group; a group the queue let go gets no verdict, and the queue tests the change again in a new group, which builds the image again.
 In a `release.yaml` run, `--failed` keeps the outputs of every job that succeeded, the build jobs' and `publish`'s among them, and a failed or cancelled `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, the tag push pushes nothing new once GitHub holds that tag, and the release step reuses a published release.
 A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;

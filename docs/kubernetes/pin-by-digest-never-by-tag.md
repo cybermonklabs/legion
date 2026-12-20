@@ -17,11 +17,11 @@ A run that pushes the worker image publishes its `sha-<12 hex of the built commi
 This includes `release.yaml` runs and dispatched `Worker Image` runs.
 Every run with `publish` enabled reads a tag before it builds: a release build reads `<image>:<its legion version>` first and, where the registry holds it, keeps that image; every other run, and a release whose version tag the registry does not hold, reads the commit's tag.
 A non-release run that finds the tag reads only its digest, keeps that image and attests nothing: it reads no attestations or labels, even on `main`.
-Only a release's own build, and its `worker_image_release`, which points the tag at the image the release names, may move an existing tag; builds of one commit wait in one group, so no dispatch builds beside a release's build and moves the tag after it (`.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled").
+Only a release's own build, and its `worker_image_release`, which points the tag at the image the release names, may move an existing tag; the builds of one commit that publish wait in one concurrency group, so no dispatch builds beside a release's build and moves the tag after it.
 It keeps the image only when `main`'s attestation for that commit verifies under the command below, its `org.opencontainers.image.version` label equals the release's version and its `org.opencontainers.image.revision` label is the commit; otherwise it builds, pushes and moves the commit's tag, which is the only tag a build pushes.
 A release's version tag moves only in `worker_image_release`, onto a digest whose attestation that job verified.
 With no tag, a run builds, pushes and attests its own image, subject to release.yaml's plugin-pair gate.
-Registry and attestation read failures other than not found fail the job instead of causing a rebuild (`.github/ci-notes/ci-job-worker-image.md`, "Why the build keeps the image its commit's tag already names").
+Registry and attestation read failures other than not found fail the job instead of causing a rebuild.
 A release pushes its image before it attests it.
 A non-release run keeps that image even before its attestation exists, so it cannot replace the image in that interval.
 A merge group's build and the daily CI build publish no tag.

@@ -205,11 +205,11 @@ Job-level concurrency behaves identically for its two triggers, `workflow_call` 
 `BUILT_SHA` is `github.sha`, the commit the build uses and the `sha-` tag names.
 That is the triggering commit for `release.yaml`'s call and for a `workflow_dispatch`.
 
-The build job's `concurrency` is `group: worker-image-${{ github.sha }}` with
+A build that publishes takes the `concurrency` `group: worker-image-${{ github.sha }}` with
 `cancel-in-progress: false` and `queue: max`: one group per built commit, which release.yaml's
-build and every dispatch of that commit share. A run of one commit shares no group with another
-commit's, so a pending run of one commit never drops another's, and no run cancels a build that
-has started. GitHub keeps one running and, by default, one pending run a group, a newer run
+build and every publishing dispatch of that commit share. A run of one commit shares no group with
+another commit's, so a pending run of one commit never drops another's, and no run cancels a build
+that has started. GitHub keeps one running and, by default, one pending run a group, a newer run
 replacing the pending one whatever cancel-in-progress says; `queue: max` keeps up to 100 pending
 runs instead, in the order they began to wait (docs.github.com, "Control the concurrency of
 workflows and jobs"), so no later dispatch replaces a release's build that waits; GitHub cancels a
@@ -220,9 +220,14 @@ While each pull request called the file, its builds shared one group per pull re
 number, with cancel-in-progress on pull_request, so a newer head's build cancelled an older
 head's; no pull request calls the file now.
 
-So two builds of one commit never run at once: the later one reads the commit's `sha-` tag the
+A build with `publish: false`, a probe, takes a group of its own, `worker-image-probe-${{ github.run_id }}`, with the same `cancel-in-progress: false`.
+A probe pushes no worker image and skips the kept step, so no build of its commit needs to wait for it.
+In the commit's group it would hold a release build of the same commit behind it.
+A probe's dispatch is titled `Worker Image probe` by the workflow's `run-name`, and `.github/scripts/dispatch-worker-image.sh` leaves a run of that title out: a probe that succeeded pushed no image for the kind proof to read.
+
+So two publishing builds of one commit never run at once: the later one reads the commit's `sha-` tag the
 earlier one pushed ([the keep rule](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
-A dispatch after a release's build keeps the release's image. A release's build after a dispatch's
+A publishing dispatch after a release's build keeps the release's image. A release's build after a dispatch's
 keeps that image only where its attestation and both labels are the release's, which a
 dispatch's never are, so it builds and pushes its own, and worker_image_release points the
 commit's `sha-` tag and the version tag at it. Nothing pushes the commit's tag after that, so the
@@ -455,6 +460,7 @@ The e2e run of a kind proof makes sure a build of its own commit runs, whether o
 When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the success of the `build` job of the run it took.
 That job builds the image, runs `legion probe-image` on it and pushes its tag, or keeps the image the tag already names, which the build that pushed it probed ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 The script does not wait for the run's `attest` job, which gives the proof nothing it reads: the proof reads the `sha-` tag by digest and verifies no attestation.
+A probe, a run titled `Worker Image probe`, is never reused or waited on: it pushed no image, and its build holds no group of the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)).
 While the run's jobs list a `build` job that has not started, that job waits in its commit's build group or for a runner, and a run of `$SHA` listed completed with success, or the success of the `build` job of the oldest other run of `$SHA` queued or in progress that the script has not waited on, ends the wait with success too, as the end of this section says.
 The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped')`.
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
