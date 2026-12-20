@@ -633,17 +633,6 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	st.s.Linked[li] = pr
 }
 
-// waitOnGitHub asks, where the round of the task at ti waits on GitHub's merge state (roundWaits),
-// the read of its pull request's merge state (read_merge_state, which the daemon's ladder carries;
-// INFRA-3570 spec v109, R27, "A report at a conflicting head" and "The wait on GitHub"; N1 and N11).
-// It opens no obligation of its own: the round's own obligation (openRound) bounds the wait.
-func (st *stepping) waitOnGitHub(ti int) {
-	st.endRound(ti)
-	if roundWaits(st.s, st.s.Tasks[ti]) {
-		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: st.s.PullRequest.Repo, Number: st.s.PullRequest.Number}})
-	}
-}
-
 // summaryOf is the summary of the fact by in a round's notice: the engine's words for a read of
 // GitHub's merge state (byMergeState), any other summary as it is. It names the notice only:
 // roundAfter reads the cause itself to end a deferred technical read.
@@ -656,14 +645,13 @@ func summaryOf(by string) string {
 
 // roundAfter settles, after a pull-request event, the round of the task at ti where it stands
 // (INFRA-3570 spec v109, R27; the engine's re-ask of the round at each fact), with by the fact's
-// summary (summaryOf), and its wait on GitHub follows (N1). A read of GitHub's merge state ends a
-// deferred technical read first where the read itself answers it: it answers MERGEABLE, or CONFLICTING
-// at the head the record holds conflicting with the head's checks concluded (R27, "A report at a
-// conflicting head"), so the round tells its undecided notice once. GitHub's own answer asks no read:
-// at a read of the merge state the round ends its obligation (endRound) and asks no read_merge_state,
-// since the daemon's ladder follows an incomplete answer on its own pacing and an ask at each answer
-// would restart it at once (CoreDeletions gap 9; the deleted engine's askMergeState, 3e5132c7
-// workflow/review.go:1926-1929).
+// summary (summaryOf), and then ends the round's obligation where the round may no longer hold one
+// (endRound: a round that waits on GitHub holds none). A read of GitHub's merge state ends a
+// deferred technical read first where the read itself answers it: it answers MERGEABLE, or
+// CONFLICTING at the head the record holds conflicting with the head's checks concluded (R27, "A
+// report at a conflicting head"), so the round tells its undecided notice once. The core asks no read
+// of the merge state here: the engine's askMergeState asks each read a fact owes until S3b moves
+// the read request to the core (read_merge_state), and two askers would read GitHub twice.
 func (st *stepping) roundAfter(ti int, by string) {
 	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
@@ -686,11 +674,7 @@ func (st *stepping) roundAfter(ti int, by string) {
 		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
 			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 	}
-	if by == CauseMergeState {
-		st.endRound(ti)
-		return
-	}
-	st.waitOnGitHub(ti)
+	st.endRound(ti)
 }
 
 // roundEvent takes the widened pull_request event (S3). At implementing, a change of the task's own

@@ -286,11 +286,16 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		// settle may open a new one, and a round that comes to wait on GitHub holds none.
 		st.clearRound(ti)
 		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)
-		st.waitOnGitHub(ti)
+		st.endRound(ti)
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
+	}
+	// The deferred technical read is the one read of GitHub's merge state the core asks; every other
+	// read stays the engine's (askMergeState) until S3b moves the read request.
+	if deferred {
+		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
 	st.settleAttestations()
 	return st.s, st.effects
