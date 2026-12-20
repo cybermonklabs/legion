@@ -26,8 +26,8 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 		"topic":           topic,
 		"dedupe_key":      "legion-outbox:42",
 		"issued_at":       1790000000000,
-		"payload_summary": "pr-blocked on LEGION-2",
-		"payload":         `{"kind":"pr-blocked"}`,
+		"payload_summary": "pull-request-missing on LEGION-2",
+		"payload":         `{"kind":"pull-request-missing"}`,
 		"trace_id":        "trace-role-field",
 		"holder":          "ses_holder",
 		"holder_state":    "live",
@@ -75,12 +75,12 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 				}))
 				defer server.Close()
 				publisher := New(server.URL, "")
-				payload := map[string]string{"kind": "pr-blocked"}
+				payload := map[string]string{"kind": "pull-request-missing"}
 				var got result
 				if tc.keep {
-					got.kept, err = publisher.PublishKept(context.Background(), topic, "pr-blocked on LEGION-2", payload, "legion-outbox:42")
+					got.kept, err = publisher.PublishKept(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
 				} else {
-					got.holder, err = publisher.Publish(context.Background(), topic, "pr-blocked on LEGION-2", payload, "legion-outbox:42")
+					got.holder, err = publisher.Publish(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
 				}
 				if err != nil {
 					got.err = err.Error()

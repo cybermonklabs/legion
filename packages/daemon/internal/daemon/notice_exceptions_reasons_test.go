@@ -65,9 +65,9 @@ func TestTheDaemonTakesAnUnknownReasonOnTheExceptionSubject(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
 	runner := reportRunner(t, logs)
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	for i, event := range []string{"evt-later", "evt-later-again"} {
-		report := laneReport{event, "a_later_reason", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, "legion-outbox:7", "ses_live"}
+		report := laneReport{event, "a_later_reason", architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}
 		if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 			t.Fatalf("rehold a report of a later reason = %v, want no error", err)
 		}
@@ -97,7 +97,7 @@ func TestTheDaemonTakesAnUnknownReasonOnTheExceptionSubject(t *testing.T) {
 // the copy a re-held reason queues, or logs the line an unfamiliar reason logs.
 func TestALegacyExceptionsReadStateChangesNoOutcome(t *testing.T) {
 	t.Parallel()
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	unknown, unfamiliar, empty := "unknown", "some-future-state", ""
 	for _, tc := range []struct {
 		reason string
@@ -121,7 +121,7 @@ func TestALegacyExceptionsReadStateChangesNoOutcome(t *testing.T) {
 				t.Helper()
 				logs := &syncBuffer{}
 				runner := reportRunner(t, logs)
-				report := laneReport{"evt-read-state", tc.reason, architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", payload, "legion-outbox:7", "ses_live"}
+				report := laneReport{"evt-read-state", tc.reason, architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", payload, "legion-outbox:7", "ses_live"}
 				var got outcome
 				if err := runner.rehold(context.Background(), withReadState(t, report.envelope(t), readState)); err != nil {
 					got.refusal = err.Error()
