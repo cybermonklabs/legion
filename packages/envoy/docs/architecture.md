@@ -543,7 +543,7 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_stream_message_recipients_max` | listener | gauge | `family`; `kind` | the largest recipients observation of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
 | `envoy_stream_message_size_bytes` | listener | histogram | `family` | the stored size of each stored message the census counts: its subject, headers and data; the histogram's count is the count of stored messages a reading takes | sum of the buckets |
 | `envoy_stream_message_size_bytes_max` | listener | gauge | `family` | the largest stored size of the last 2 minutes, 0 for a window with none | maximum |
-| `envoy_stream_message_recipient_bytes_total` | listener | counter | `family`; `kind`: `session`, `role`, `service_durable`, `other` | the stored size of each stored message the census counts times its distinct eligible recipients of the kind, summed: the bytes of the copies those recipients take, which the size and recipients histograms, each holding one factor, cannot give; `other` is never added to | sum |
+| `envoy_stream_message_session_data_bytes_total` | listener | counter | `family` | the data bytes of each stored message the census counts, without its subject and headers, times its distinct eligible session recipients, summed, which the size and recipients histograms, each holding one factor, cannot give; a role or a service durable that reads the message adds nothing | sum |
 | `envoy_stream_messages_uncounted_total` | listener | counter | none | U, the census record's committed count of stream sequences the stream removed before the census read them ("Each batch", below) | maximum across the listeners of one baseline, never the sum ("Reading the census", below) |
 | `envoy_stream_census_baseline_sequence` | listener | gauge | none | the stream sequence at which the committed record's count starts (`baseline_sequence`), served with U from one snapshot | one value for each baseline: a new value names a new baseline |
 | `envoy_stream_census_baseline_timestamp_seconds` | listener | gauge | none | the UTC wall-clock time at which the census wrote the committed record's baseline (`baseline_written_at`), served with U from one snapshot | as the baseline sequence |
@@ -1638,7 +1638,7 @@ U is one committed total that every listener can serve: a reading takes its larg
 Where listeners serve different baselines, a reading does not join their U as one exact total.
 A reading that crosses a new baseline names it, with unknown coverage before it, and never joins the two parts as one exact count.
 
-The histograms and `envoy_stream_messages_stored_total` are each listener's own counts, and a reading sums them across listeners.
+The histograms, `envoy_stream_messages_stored_total` and `envoy_stream_message_session_data_bytes_total` are each listener's own counts, and a reading sums them across listeners.
 That sum counts each stored message once, but for the repeats stated above: at most 256 messages at a change of holder that ends a counted batch before its commit, and the retained messages counted again after a loss of both objects.
 A reading sums `envoy_stream_census_resets_total` across listeners, since only the listener whose new record wins adds to it.
 

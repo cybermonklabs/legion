@@ -66,13 +66,13 @@ const (
 // Every series the stream census writes beside the three of its committed record
 // (censusstate.Store.RegisterCensusSeries).
 const (
-	streamMessagesStoredMetric        = "envoy_stream_messages_stored_total"
-	streamMessageRecipientsMetric     = "envoy_stream_message_recipients"
-	streamMessageSizeMetric           = "envoy_stream_message_size_bytes"
-	streamMessageRecipientBytesMetric = "envoy_stream_message_recipient_bytes_total"
-	streamCensusResetsMetric          = "envoy_stream_census_resets_total"
-	streamCensusPendingMetric         = "envoy_stream_census_pending"
-	streamCensusListReadsMetric       = "envoy_stream_census_list_reads_total"
+	streamMessagesStoredMetric    = "envoy_stream_messages_stored_total"
+	streamMessageRecipientsMetric = "envoy_stream_message_recipients"
+	streamMessageSizeMetric       = "envoy_stream_message_size_bytes"
+	streamSessionDataMetric       = "envoy_stream_message_session_data_bytes_total"
+	streamCensusResetsMetric      = "envoy_stream_census_resets_total"
+	streamCensusPendingMetric     = "envoy_stream_census_pending"
+	streamCensusListReadsMetric   = "envoy_stream_census_list_reads_total"
 )
 
 // censusRecipientBuckets are the bounds of envoy_stream_message_recipients: 0 alone, since a stored
@@ -89,13 +89,13 @@ var censusSizeBuckets = []float64{256, 1024, 4096, 16384, 65536, 262144, 1048576
 // session consumers' calls (censusStore.openOnceGranted). A nil streamCensusSeries records
 // nothing.
 type streamCensusSeries struct {
-	stored         *metrics.FixedCounter
-	recipients     *metrics.FixedHistogram
-	size           *metrics.FixedHistogram
-	recipientBytes *metrics.FixedCounter
-	resets         *metrics.FixedCounter
-	pending        *metrics.FixedGauge
-	listReads      *metrics.FixedCounter
+	stored     *metrics.FixedCounter
+	recipients *metrics.FixedHistogram
+	size       *metrics.FixedHistogram
+	dataBytes  *metrics.FixedCounter
+	resets     *metrics.FixedCounter
+	pending    *metrics.FixedGauge
+	listReads  *metrics.FixedCounter
 }
 
 // registerStreamCensusSeries registers on met every census series of docs/architecture.md's
@@ -115,8 +115,8 @@ func registerStreamCensusSeries(met *metrics.Registry, store *censusstate.Store)
 			"The distinct eligible recipients of each stored message the census counted, observed once for each kind, 0 included", censusRecipientBuckets, nil, family, kind),
 		size: met.NewFixedHistogramWithMax(streamMessageSizeMetric,
 			"The stored size of each stored message the census counted, its subject, headers and data, in bytes; the count is the stored messages counted", censusSizeBuckets, nil, family),
-		recipientBytes: met.NewFixedCounter(streamMessageRecipientBytesMetric,
-			"The stored size of each stored message the census counted times its distinct eligible recipients of the kind, summed, in bytes", family, kind),
+		dataBytes: met.NewFixedCounter(streamSessionDataMetric,
+			"The data bytes of each stored message the census counted, without its subject and headers, times its distinct eligible session recipients, summed", family),
 		resets: met.NewFixedCounter(streamCensusResetsMetric,
 			"New counts the census started after it lost its record, counted by the one listener whose new record won"),
 		pending: met.NewFixedGauge(streamCensusPendingMetric,
@@ -128,9 +128,9 @@ func registerStreamCensusSeries(met *metrics.Registry, store *censusstate.Store)
 
 // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored
 // message once in its family, its recipients once for each kind, 0 included, its stored size, and
-// its stored size times its recipients of each kind. It reads nothing and cannot fail, so a batch
-// is observed whole or not at all: every result was prepared before it, and a batch judged not
-// ready has none.
+// its data bytes times its session recipients. It reads nothing and cannot fail, so a batch is
+// observed whole or not at all: every result was prepared before it, and a batch judged not ready
+// has none.
 func (s *streamCensusSeries) observe(counts []censusCount) {
 	if s == nil {
 		return
@@ -141,9 +141,7 @@ func (s *streamCensusSeries) observe(counts []censusCount) {
 		s.recipients.Observe(float64(count.roles), count.family, censusKindRole)
 		s.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)
 		s.size.Observe(float64(count.size), count.family)
-		s.recipientBytes.Add(int64(count.size*count.sessions), count.family, censusKindSession)
-		s.recipientBytes.Add(int64(count.size*count.roles), count.family, censusKindRole)
-		s.recipientBytes.Add(int64(count.size*count.serviceDurables), count.family, censusKindServiceDurable)
+		s.dataBytes.Add(int64(count.data*count.sessions), count.family)
 	}
 }
 
@@ -175,10 +173,12 @@ func (s *streamCensusSeries) reset() {
 }
 
 // censusCount is one stored message as the census counts it: its family (bus.SubjectFamily), its
-// stored size (bus.CensusMessage.StoredSize), and its distinct eligible recipients of each kind.
+// stored size (bus.CensusMessage.StoredSize), its data bytes (len(bus.CensusMessage.Data)), and its
+// distinct eligible recipients of each kind.
 type censusCount struct {
 	family          string
 	size            int
+	data            int
 	sessions        int
 	roles           int
 	serviceDurables int
@@ -287,7 +287,7 @@ func readCensusLaneHolders(ctx context.Context, d *listenerDeps, batch []bus.Cen
 //     it has a known-session record or an interest row: an unknown subject id makes no session.
 func censusCountOf(d *listenerDeps, holders map[string]store.LaneHolders, listed serviceDurableFilters, message bus.CensusMessage) censusCount {
 	subject := message.Subject
-	count := censusCount{family: bus.SubjectFamily(subject), size: message.StoredSize, serviceDurables: listed.recipientsOf(subject)}
+	count := censusCount{family: bus.SubjectFamily(subject), size: message.StoredSize, data: len(message.Data), serviceDurables: listed.recipientsOf(subject)}
 	if bus.ListenerOwnLaneOf(subject) != "" {
 		if _, _, kept := bus.ParseKeptRoleSubject(subject); kept {
 			count.roles = 1

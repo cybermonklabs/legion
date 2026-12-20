@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The listener's stream census serves `envoy_stream_message_session_data_bytes_total`, by family:
+  each counted message's data bytes, without its subject and headers, times its distinct eligible
+  session recipients, summed. Its rate is the data bytes per second of the copies those sessions
+  take, which the size and recipients histograms, each holding one factor, cannot give.
+time: 2026-12-20T02:15:00Z
+custom:
+  Issue: pr11034

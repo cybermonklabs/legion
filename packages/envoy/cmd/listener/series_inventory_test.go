@@ -21,7 +21,7 @@ var censusSeriesNames = []string{
 	"envoy_stream_message_recipients_max",
 	"envoy_stream_message_size_bytes",
 	"envoy_stream_message_size_bytes_max",
-	"envoy_stream_message_recipient_bytes_total",
+	"envoy_stream_message_session_data_bytes_total",
 	"envoy_stream_messages_uncounted_total",
 	"envoy_stream_census_baseline_sequence",
 	"envoy_stream_census_baseline_timestamp_seconds",
