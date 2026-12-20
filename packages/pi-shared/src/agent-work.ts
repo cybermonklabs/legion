@@ -228,6 +228,9 @@ export class AgentWork<T> {
    *  its scope (`#countOmitted`). */
   readonly #scopeOmitted = new Map<string, { readonly path: readonly string[]; count: number }>();
   #revision = 0;
+  /** `openScopes` as worked out at `revision`, so a pass that finds the work unchanged walks none
+   *  of it. */
+  #openScopes: { readonly revision: number; readonly scopes: ReadonlySet<string> } | undefined;
 
   constructor(options: AgentWorkOptions<T> = {}) {
     this.#limit = options.limit ?? AGENT_STREAM_TOOL_LIMITS.subagents;
@@ -615,7 +618,8 @@ export class AgentWork<T> {
 
   /** The ids of the children whose own records, or those of a file below theirs, started work
    *  that has no end: the children whose files can still record the end of such work. */
-  openScopes(): Set<string> {
+  openScopes(): ReadonlySet<string> {
+    if (this.#openScopes?.revision === this.#revision) return this.#openScopes.scopes;
     const open = new Set<string>();
     for (const work of this.#known()) {
       if (!agentStreamSubagentEnded(work.state)) for (const id of work.scope) open.add(id);
@@ -623,6 +627,7 @@ export class AgentWork<T> {
     for (const call of this.#calls.values()) {
       if (call.counts.pending + call.counts.running > 0) for (const id of call.scope) open.add(id);
     }
+    this.#openScopes = { revision: this.#revision, scopes: open };
     return open;
   }
 
@@ -672,6 +677,7 @@ export class AgentWork<T> {
     call.counts.pending = 0;
     call.counts.running = 0;
     call.forgottenEnded = true;
+    this.#revision += 1;
     return true;
   }
 

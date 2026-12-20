@@ -1034,6 +1034,31 @@ describe("the state of a session's work, from its lifecycle events", () => {
     work.child("late", "L", () => ({ title: "late" }), { at: 5, scope: ["kept"] });
     expect(work.state("late")?.state).toBe("incomplete");
   });
+
+  test("the open scopes are worked out once for each change of the work, so a pass over unchanged work walks none of it", () => {
+    const work = new AgentWork<Facts>();
+    work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
+    work.jobStarted("job", "J", { at: 2, scope: ["parent"] });
+    const open = work.openScopes();
+    expect([...open]).toEqual(["parent"]);
+    expect(work.openScopes()).toBe(open);
+    work.ended("job", { at: 3, state: "completed" });
+    expect([...work.openScopes()]).toEqual([]);
+  });
+
+  test("a process end that ends only work whose ids passed memory leaves no scope open", () => {
+    const work = new AgentWork<Facts>({ limit: 1 });
+    work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
+    for (let index = 0; index < 4_100; index += 1) {
+      work.child(`run${index}`, "N", () => ({ title: "run" }), { at: 3, scope: ["parent"] });
+    }
+    for (let index = 0; index < 4_100; index += 1) {
+      work.ended(`run${index}`, { at: 4, state: "completed" });
+    }
+    expect([...work.openScopes()]).toEqual(["parent"]);
+    work.processGone(10, "parent");
+    expect([...work.openScopes()]).toEqual([]);
+  });
 });
 
 describe("the status and end of a call's result", () => {

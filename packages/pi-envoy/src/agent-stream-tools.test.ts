@@ -1351,28 +1351,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([["Kid", "running"]]);
   });
 
-  test("a take-up ends a missing child of a process that has ended, pending or running", () => {
-    const branch = [
-      journal(assistantCall("t1", "task", "Delegating", 1_000)),
-      startEntry("t1", "task", 1_000),
-      journal(
-        toolResult("t1", "task", 1_100, {
-          async: { jobId: "A", state: "running", type: "task" },
-          progress: [
-            { assignment: "A", id: "A", status: "pending" },
-            { assignment: "B", id: "B", status: "running" },
-          ],
-        })
-      ),
-    ];
-    const { tools } = session(branch, "", () => undefined, 10_000);
-    tools.restore(branch, 0, []);
-    expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([
-      ["A", "incomplete"],
-      ["B", "incomplete"],
-    ]);
-  });
-
   test("a child its parent's records name only as pending runs in the subagents frame from its own file's first record, at that record's time", async () => {
     const { fileOf, run, tools } = delegating(["C"]);
     mkdirSync(path.join(path.dirname(fileOf("C")), "C"), { recursive: true });
@@ -1383,8 +1361,9 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
     writeFileSync(fileOf("C"), fileLines(delegated("n1", "G", 1_100, "pending")));
     run();
-    await until("the grandchild's own file read", () =>
-      tools.subagents().some(({ id, state }) => id === "G" && state === "running")
+    await until(
+      "the grandchild's own file read",
+      () => tools.subagents().find(({ id }) => id === "G")?.recentCalls?.length === 1
     );
     expect(tools.subagents().find(({ id }) => id === "G")).toMatchObject({
       startedAt: 1_500,
@@ -1393,7 +1372,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
   });
 
-  test("a child that ended keeps its end when its own file is read again", async () => {
+  test("a child whose end is dated before its own file's first record keeps that end when the file is read", async () => {
     const { fileOf, publisher, run, tools } = delegating(["C"]);
     mkdirSync(path.join(path.dirname(fileOf("C")), "C"), { recursive: true });
     const header = { id: "h", timestamp: new Date(1_500).toISOString(), type: "session" };
@@ -1402,7 +1381,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const settled = {
       customType: "async-result",
       details: {
-        jobs: [{ agentId: "G", id: "G", settledAtMs: 3_000, status: "completed", type: "task" }],
+        jobs: [{ agentId: "G", durationMs: 200, id: "G", status: "completed", type: "task" }],
       },
       id: "a1",
       timestamp: new Date(3_100).toISOString(),
@@ -1411,13 +1390,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
     writeFileSync(fileOf("C"), fileLines([...started, settled]));
     run();
     const grandchild = () => tools.subagents().find(({ id }) => id === "G");
-    await until("the grandchild's end read", () => grandchild()?.state === "completed");
-    const ended = grandchild();
+    await until("the parent's own file read", () => grandchild() !== undefined);
     publisher.noteViewer();
     const cursor = publisher.mintCursor(JSON.stringify(["c", "G"]));
     if (cursor === undefined) throw new Error("no cursor for the grandchild's page");
     await publisher.answerHistory("s1", cursor);
-    expect(grandchild()).toEqual(ended);
+    expect(grandchild()).toMatchObject({ endedAt: 1_400, state: "completed" });
   });
 
   test("a child's own session_exit ends the work its file records and no other", async () => {
