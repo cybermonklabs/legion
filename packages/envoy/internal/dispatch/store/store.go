@@ -54,10 +54,11 @@ type Store struct {
 	// hooks above, it can compare the version row with the migration's identity and bytes.
 	afterMigrationRecord func(context.Context, pgmigrate.Migration, *pgx.Conn) error
 	// beforeMigrationTransaction runs on the connection that holds the migration key, after the
-	// key is granted and immediately before the runner opens its transaction under it
-	// (inMigrationLockTx). Nil in production. Its error fails that step. The carry-over test
-	// commits a transaction here, so its counts are still pending on the backend when the
-	// migration's transaction opens: a backend flushes no pending counters inside a transaction.
+	// key is granted and immediately before each transaction inMigrationLockTx opens under it:
+	// the version table's preparation and each transactional migration's. Nil in production.
+	// Its error fails that step. The carry-over test commits a transaction here, so its counts
+	// are still pending on the backend when the migration's transaction opens: a backend flushes
+	// no pending counters inside a transaction.
 	beforeMigrationTransaction func(context.Context, *pgx.Conn) error
 	// retirementHooks are the test hooks RetireIndexes runs (retirementHooks says when). Only a test
 	// sets them; the zero value, as Open leaves it, runs nothing.

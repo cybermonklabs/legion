@@ -267,9 +267,10 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	if got := graphmigrationtest.GraphMigrationRefusals(ordinary, graphProtocolFoundation, false, historical); len(got) != 0 {
 		t.Fatalf("unlisted non-graph file refusals=%q; want none", got)
 	}
-	// A writer landed before the protocol is admitted by its name and its landed bytes alone: the
-	// same statements under a new file above the foundation, and the pinned file with changed
-	// bytes, are each refused as an unprotocolled graph write.
+	// A writer landed before the protocol is admitted by its name and a receipt of its landed
+	// bytes (graphmigrationtest.ReceiptAdmits): the same statements under a new file above the
+	// foundation, and the pinned file with changed bytes and no replaces line, are each refused as
+	// an unprotocolled graph write.
 	for name := range landedBeforeProtocolGraphMigrations {
 		landed := byName[name]
 		same := pgmigrate.Migration{Version: landed.Version + 1, Name: fmt.Sprintf("%d_same_shape.up.sql", landed.Version+1), SQL: landed.SQL}
