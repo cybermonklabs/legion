@@ -437,6 +437,13 @@ const itemOrder = ` order by at desc, id desc`
 // items are returned.
 var ErrPublicationAtCutUnknown = errors.New("session answers publication at the cut is unknown")
 
+// Window is the window a full read of a session's answers reads when it names no start (api's
+// sessionAnswersWindow). An after read re-reads the publications it may have missed
+// (touchedQuery's destination arm) from no further back than Window before its cursor's event:
+// an event the outbox has not settled for longer reads as one the session's default list no
+// longer holds.
+const Window = 72 * time.Hour
+
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment or a message at its current
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).

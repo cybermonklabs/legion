@@ -179,8 +179,8 @@ const cursorCheckQuery = `
 // follows it with no ask.follower_added either, so each of the session's own events of an ask
 // names the ask's thread; and a session's reply to a mention brings the mentioned comment into
 // its list (the reply route pins the mention's attempt to the session and marks it sent), which
-// its comment.answered names only as answers. These arms read own, the walked events whose actor
-// is the session.
+// its comment.answered names only as answers. These arms read own, the walked events of the types
+// they read whose actor is the session.
 //
 // The destination arm's events at or below the cursor's event whose publication was not settled
 // at the cursor's read, from their created_at $3 (Position.Unsettled, held to Window before the
@@ -379,16 +379,10 @@ func Changes(ctx context.Context, pool *store.Pool, session string, after Positi
 // ids are sparse, about a hundred to an event, but come in dense bursts. Measured on production's
 // event mix, a walk of 250 events cost at most half the cheapest full read of a session's list,
 // whether one event in three named an item, as in a burst of comments, or almost none; 500 events
-// cost about as much as that full read. Where three events in four name an item, 250 events cost
-// about what the full read of the fixture's list does (18.0 ms against 16.9 ms), so the bound
-// must not be raised.
+// cost about as much as that full read. In a unit test on this package's answers fixture, where
+// three events in four named an item, 250 events cost about what the full read of the fixture's
+// reader did (18.0 ms against 16.9 ms), so the bound must not be raised.
 const maxAfterEvents = 250
-
-// Window is the window a full read of a session's answers reads when it names no start. An
-// after read re-reads the publications it may have missed (touchedQuery's destination arm) from
-// no further back than Window before its cursor's event: an event the outbox has not settled for
-// longer reads as one the session's default list no longer holds.
-const Window = 72 * time.Hour
 
 // checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
 // events follow it up to upTo (ErrCursorStale).
