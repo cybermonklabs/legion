@@ -8,7 +8,6 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
@@ -4235,15 +4234,7 @@ async function expectWideMovedBox(host: LabelLine) {
   }
 }
 
-// The row drives the grid of the label line (`expectLabelGrid`): 3,744 states, each a render of
-// the header and its frames, which take longer than the guard of `test:web`, the command that runs
-// it. So the row keeps a guard of its own, and gives it to its waits (`useRowGuard`): its
-// `findByTestId` then ends a margin before this guard, naming what it waited for, rather than at
-// `test:web`'s.
-const LABEL_GRID_ROW_GUARD_MS = 300_000;
-
 async function expectLabelsFitAfterInFrameChange() {
-  useRowGuard(LABEL_GRID_ROW_GUARD_MS);
   performance.clearMeasures(LABELS_MEASURE);
   const sizes = installLabelResizeObserver();
   const room = { width: 150, narrowWhenDrawn: 0 };
@@ -4478,8 +4469,7 @@ async function expectLabelsFitAfterInFrameChange() {
 
 test(
   "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
-  expectLabelsFitAfterInFrameChange,
-  LABEL_GRID_ROW_GUARD_MS
+  expectLabelsFitAfterInFrameChange
 );
 
 // The label grid, a row for each drive and part, so each row's states take a part of the
