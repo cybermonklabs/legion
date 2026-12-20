@@ -1015,6 +1015,12 @@ type Store interface {
 	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
 	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
 	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
+	// RewriteRunTask writes task and its composed selection as the work of the entry of the open run
+	// ref names, both the text a claim behind that entry is sent again and the task its role was
+	// given for it (RunEntry.Task, Given and GivenPull), for a merger whose task's own pull request
+	// changed while it runs (workflow's renameMergeRun); a run that has ended changes nothing and is
+	// answered ErrRunEnded, and a run the store does not hold is refused (Postgres.RewriteRunTask).
+	RewriteRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
 	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with
 	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
 	// keeps. Its generation comes from the stored task. The next start of the place clears it.

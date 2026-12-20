@@ -1198,6 +1198,9 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 				{"GiveRunTask", func(tx pgx.Tx) error {
 					return store.GiveRunTask(t.Context(), tx, ref, "given task", PullRequestSnapshot{})
 				}},
+				{"RewriteRunTask", func(tx pgx.Tx) error {
+					return store.RewriteRunTask(t.Context(), tx, ref, "rewritten task", PullRequestSnapshot{})
+				}},
 				{"PullRequestOfRun", func(tx pgx.Tx) error {
 					_, err := store.PullRequestOfRun(t.Context(), tx, ref)
 					return err
@@ -1228,6 +1231,69 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 		}
 		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref, ""); err != nil || !ended {
 			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the references alone", ended, err)
+		}
+	})
+}
+
+// A rewrite of a run's task writes the open run's entry text, its given task and its selection,
+// and nothing else of the run. A run that has ended keeps the task it ran on: the same rewrite of it
+// changes nothing of it and answers ErrRunEnded, before and after the open run's rewrite, which is
+// the control that the rewrite writes. A run the store does not hold is refused, and is no ended
+// run.
+func TestARewriteOfARunsTaskWritesAnOpenRunAlone(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	merge := StepPlace{Task: "default", Kind: "merge", Place: 0}
+	const merger claim.Token = "legion-legion-legion-1-merger"
+	at := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	given := RunEntry{Entry: 1, Task: "merge #45", Given: "merge #45", GivenPull: PullRequestSnapshot{Known: true, Repo: "sjawhar/legion", Number: 45},
+		From: "accepting"}
+	sixty := PullRequestSnapshot{Known: true, Repo: "sjawhar/legion", Number: 60}
+	inTx(t, st, func(tx pgx.Tx) {
+		begin := func() Run {
+			t.Helper()
+			start := runStart(merge, merger, at)
+			start.Entry = given
+			run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, merge.Task), TaskPlace{Kind: merge.Kind, Position: merge.Place}, start)
+			if err != nil {
+				t.Fatalf("StartRun of the merge: %v", err)
+			}
+			return run
+		}
+		read := func(ref StepRef) Run {
+			t.Helper()
+			run, found, err := store.Run(t.Context(), tx, ref)
+			if err != nil || !found {
+				t.Fatalf("Run of %+v = %t, %v; want the stored run", ref, found, err)
+			}
+			return run
+		}
+		ended := end(t, tx, begin().Ref)
+		kept := read(ended.Ref)
+		rewriteEnded := func(when string) {
+			t.Helper()
+			if err := store.RewriteRunTask(t.Context(), tx, ended.Ref, "merge #60", sixty); !errors.Is(err, ErrRunEnded) {
+				t.Fatalf("RewriteRunTask of the ended run %s = %v; want ErrRunEnded", when, err)
+			}
+			if got := read(ended.Ref); !reflect.DeepEqual(got, kept) {
+				t.Fatalf("the ended run after its rewrite %s = %+v; want it as it ended: %+v", when, got, kept)
+			}
+		}
+		rewriteEnded("before the open run's")
+		open := begin()
+		want := read(open.Ref)
+		if err := store.RewriteRunTask(t.Context(), tx, open.Ref, "merge #60", sixty); err != nil {
+			t.Fatalf("RewriteRunTask of the open run = %v; want it written", err)
+		}
+		want.Entry.Task, want.Entry.Given, want.Entry.GivenPull = "merge #60", "merge #60", sixty
+		if got := read(open.Ref); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the open run after its rewrite = %+v; want %+v", got, want)
+		}
+		rewriteEnded("after the open run's")
+		missing := open.Ref
+		missing.starts = 9
+		if err := store.RewriteRunTask(t.Context(), tx, missing, "merge #60", sixty); err == nil || errors.Is(err, ErrRunEnded) {
+			t.Fatalf("RewriteRunTask of a run the store does not hold = %v; want it refused, as no ended run", err)
 		}
 	})
 }

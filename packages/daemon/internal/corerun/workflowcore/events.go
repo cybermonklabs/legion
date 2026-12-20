@@ -36,10 +36,10 @@ func NewEvents(runner EventsRunner, c Core) Events {
 }
 
 // PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
-// pull request, and tells that a head other than the commit of the implementer's held completion is
-// told to the architect. at is GitHub's clock of the fact that observed pr, the event's source
-// time.
+// it, opened, reopened or moved while task stands in implementing, or opened, reopened or merged
+// into another issue's branch while task stands at its merge; own says pr is the task's own pull
+// request, and tells that a head other than the commit of the implementer's held completion is told
+// to the architect. at is GitHub's clock of the fact that observed pr, the event's source time.
 func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {

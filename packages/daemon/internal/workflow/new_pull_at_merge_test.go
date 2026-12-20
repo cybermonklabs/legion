@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,13 +20,12 @@ import (
 
 // M merges and waits at its merge's gate for X; X's report moves M into its merge and the outbox
 // runs its merger's start. M's own pull request then merges, but into LEGION-209's branch, which is
-// no merge of the issue (record.PullRequest.MergedIntoIssueBase): M stays at its merge, and its
-// merger's run stays open, since nothing ends it there (the merged handler only tells the
-// architect, and a merger's report in merging ends no run). A new pull request of M's branch onto
-// main opens and takes the place of M's own (pullrequest.go's merged and pickOwnRow). The open
-// merger run is told of that pull request: the open queues a row that names #60, or starts the
+// no merge of the issue (record.PullRequest.MergedIntoIssueBase): M stays at its merge, and that
+// merge ends its merger's run, which has nothing left to merge. A new pull request of M's branch onto
+// main opens and takes the place of M's own (pullrequest.go's merged and pickOwnRow). M's merger is
+// told of that pull request or started on it: the open queues a row that names #60, or starts the
 // merger again. The fault it catches is a merger left working a pull request that merged elsewhere
-// while its task's own pull request is #60 (pullRequestOpened answers nothing outside
+// while its task's own pull request is #60 (pullRequestOpened answering nothing outside
 // implementing).
 func TestANewPullRequestOfATaskAtItsMergeStartsItsMerger(t *testing.T) {
 	t.Parallel()
@@ -141,6 +141,87 @@ func TestANewPullRequestOfATaskAtItsMergeWithNoMergerRunStartsItsMergerOnIt(t *t
 	if len(starts)-queuedBefore != 1 || onSixty != 1 || len(runs) > 1 {
 		t.Fatalf("with no merger run open, the new pull request #60 queued %d merger starts of M, %d naming #60, with merger runs open %v; "+
 			"want one start on #60 and at most one open run", len(starts)-queuedBefore, onSixty, runs)
+	}
+}
+
+// M stands at its merge with its merger's run open on #45 (mergeTaskAtItsMerge). In "replaced", #45
+// closes unmerged and #60 of M's branch opens onto main, so #60 takes the place of M's own
+// (pickOwnRow) while the run is open: the run's merger is told of #60 (one role message to the run's
+// claim), no merger starts, and the run's task names #60, so the merger, its claim ready again behind
+// the run's entry, is sent the work of #60 (sendOwedEntry), not of #45. The control, "not replaced",
+// opens #60 onto another base while #45 stays open and M's own: nobody is told, and the same ready
+// sends the work of #45. The fault it catches is the run's task left naming #45, which a claim behind
+// the run's entry is sent again however its merger was told.
+func TestAReplacedPullRequestAtAMergeIsTheWorkOfItsOpenMergerRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		replaced bool
+	}{{name: "replaced", replaced: true}, {name: "not replaced"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := mergeTaskAtItsMerge(t)
+			deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleMerger)
+			own, key := f.pulls["m"], f.issue.Key
+			old, sixty := fmt.Sprintf("#%d", own.Number), "#60"
+			run := taskRoleRun(t, f.pool, f.engine, key, "m", claim.RoleMerger)
+			if run.Mark != record.RunOpen || !strings.Contains(run.Entry.Task, old) {
+				t.Fatalf("M's merger's run = %+v; want it open on a task that names %s", run, old)
+			}
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			base := "release"
+			if tc.replaced {
+				mustTake(t, "M's pull request closed unmerged", apply("closed-own", intake.PullRequestClosed{Repo: own.Repo, Number: own.Number,
+					HeadSHA: own.HeadSHA, UpdatedAt: stepClock.Add(time.Hour), ClosedAt: stepClock.Add(time.Hour)}))
+				base = "main"
+			}
+			since := newPullOutboxTop(t, f.pool, key)
+			mustTake(t, "a new pull request of M's branch", apply("opened-new", intake.PullRequestOpened{Repo: own.Repo, Number: 60, Branch: own.Branch,
+				Base: base, HeadSHA: "head-m2", UpdatedAt: stepClock.Add(2 * time.Hour)}))
+			told := 0
+			for _, row := range newPullOutboxSince(t, f.pool, key, since) {
+				if row.kind != string(record.OutboxKindRoleMessage) {
+					continue
+				}
+				var message record.RoleMessage
+				if err := json.Unmarshal([]byte(row.payload), &message); err != nil {
+					t.Fatalf("decode the role message %s: %v", row.payload, err)
+				}
+				if message.Role == string(run.Claim) && strings.Contains(message.Body, sixty) {
+					told++
+				}
+			}
+			now := taskRoleRun(t, f.pool, f.engine, key, "m", claim.RoleMerger)
+			runs, queued := newPullMergerRuns(t, f.pool, key), len(startsOfTask(t, f.pool, key, claim.RoleMerger, "m"))
+			t.Logf("after #60 opened onto %s: the merger told of #60 %d times; merger runs open %v, starts queued %d; the run's task names %s %t and %s %t, its selection %+v",
+				base, told, runs, queued, old, strings.Contains(now.Entry.Task, old), sixty, strings.Contains(now.Entry.Task, sixty), now.Entry.GivenPull)
+			wantTold, names, absent := 0, old, sixty
+			if tc.replaced {
+				wantTold, names, absent = 1, sixty, old
+			}
+			if told != wantTold {
+				t.Errorf("the merger of the open run was told of #60 %d times, want %d", told, wantTold)
+			}
+			if len(runs) != 1 || runs[0] != run.Entry.Entry || queued != 0 {
+				t.Errorf("merger runs open %v and merger starts queued %d; want the run of entry %d alone and no start", runs, queued, run.Entry.Entry)
+			}
+			// The merger's claim never took its entry, so, ready again, it is behind that entry
+			// (OwedEntry) and is sent the entry's work as its run keeps it.
+			if token := seedPhaseWorker(t, f.pool, key, claim.RoleMerger, ""); token != run.Claim {
+				t.Fatalf("the merger's claim is %s; want the run's, %s", token, run.Claim)
+			}
+			if _, err := f.pool.Exec(t.Context(), `update claims set given_entry = 0 where token = $1`, string(run.Claim)); err != nil {
+				t.Fatalf("leave the merger's claim behind its entry: %v", err)
+			}
+			mustTake(t, "the ready of M's merger", apply("merger-ready", intake.ClaimReady{Issue: key, Role: claim.RoleMerger, Launch: 2}))
+			starts := startsOfTask(t, f.pool, key, claim.RoleMerger, "m")
+			if len(starts) != 1 || starts[0].Entry != run.Entry.Entry {
+				t.Fatalf("the ready of the merger behind its entry queued %+v; want one start at entry %d", starts, run.Entry.Entry)
+			}
+			if sent := starts[0].Task; !strings.Contains(sent, names) || strings.Contains(sent, absent) {
+				t.Fatalf("the merger behind its entry is sent %q; want the work of %s and not of %s", sent, names, absent)
+			}
+		})
 	}
 }
 

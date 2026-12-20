@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -60,6 +61,42 @@ func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
+}
+
+// ErrRunEnded is RewriteRunTask's answer for a run that is no longer open: an ended run keeps the
+// task it ran on.
+var ErrRunEnded = errors.New("the run is no longer open, and it keeps the task it ran on")
+
+// RewriteRunTask writes task on the open run ref names as the work of the entry its start raised:
+// the text a claim behind that entry is sent again (RunEntry.Task, workflow's sendOwedEntry) and the
+// task its role was given for it (RunEntry.Given), the two alike, with the selection composed with
+// it (RunEntry.GivenPull). It is for a run whose work changed while it runs: a merger's, whose
+// task's own pull request changed at its merge (workflow's renameMergeRun), whose task its role is
+// sent as it stands. It writes nothing else of the run. A run that is no longer open keeps the task
+// it ran on: the write changes nothing and answers ErrRunEnded. A run the store does not hold is
+// refused.
+func (s *Postgres) RewriteRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error {
+	if ref.zero() {
+		return fmt.Errorf("rewrite the task of %s: %w", ref.describe(), errNoRun)
+	}
+	tag, err := tx.Exec(ctx, `update step_starts set entry_task = $7, given_task = $7,
+		given_pull_known = $8, given_pull_repo = $9, given_pull_number = $10 where `+runKey+` and run = 'open'`,
+		ref.keyArgs(storetext.Text(task), pull.Known, pull.Repo, pull.Number)...)
+	if err != nil {
+		return fmt.Errorf("rewrite the task of %s: %w", ref.describe(), err)
+	}
+	if tag.RowsAffected() > 0 {
+		noteRowsWritten(ctx, tag)
+		return nil
+	}
+	_, found, err := s.Run(ctx, tx, ref)
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return fmt.Errorf("rewrite the task of %s: the store holds no such run", ref.describe())
+	}
+	return fmt.Errorf("rewrite the task of %s: %w", ref.describe(), ErrRunEnded)
 }
 
 // RoleEntryRun is the run of issue, among runs (Store.EntryRuns), whose start raised the highest

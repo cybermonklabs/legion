@@ -16,9 +16,11 @@ import (
 // engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
 	// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-	// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
-	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
-	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
+	// it, opened, reopened or moved while task stands in implementing, or opened, reopened or merged
+	// into another issue's branch while task stands at its merge; own says pr is the task's own pull
+	// request (ownOfTask in implementing, ownAtMerge at the merge), and tells that a head other than
+	// the commit of the implementer's held completion is told to the architect. at is GitHub's clock
+	// of the fact, the event's source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
