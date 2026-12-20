@@ -234,8 +234,13 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	}
 	child := pgx.Identifier{"public", table}.Sanitize()
 	constraint := pgx.Identifier{table + "_project_check"}.Sanitize()
-	if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all)`); err != nil {
-		return bounded("create of the partition", step, err)
+	// The owner seek index is built here, on the empty table, in the same round trip, so the attach
+	// keeps its six statements before the move; a partition with rows gets it from a concurrent
+	// build of the index pass (BuildMeaningVectorIndexes).
+	seek := pgx.Identifier{table + meaningVectorOwnerSeekSuffix}.Sanitize()
+	if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all); create index `+
+		seek+` on `+child+` `+meaningVectorOwnerSeekKey); err != nil {
+		return bounded("create of the partition and its owner seek index", step, err)
 	}
 	if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
 		return bounded("check constraint of the partition", step, err)

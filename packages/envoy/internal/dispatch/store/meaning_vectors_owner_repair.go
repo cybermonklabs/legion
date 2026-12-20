@@ -18,11 +18,16 @@ import (
 // MeaningVectorOwnerRepairBatch bounds each maintenance pass.
 const MeaningVectorOwnerRepairBatch = 100
 
-// DefaultMeaningVectorOwnerRepairCopies is how many copies one batch of an owner repair walks,
-// unless DISPATCH_MEANING_REPAIR_BATCH sets it: one, as a statement of the embedding queue writes
-// one row holding a vector, since a written copy is an insert into its partition's HNSW graph,
-// which pgvector does not interrupt, and one into a cold graph was measured at up to 1.9 s.
-const DefaultMeaningVectorOwnerRepairCopies = 1
+// DefaultMeaningVectorOwnerRepairCopies is how many copies one batch of an owner repair walks, and
+// MaxMeaningVectorOwnerRepairCopies the most DISPATCH_MEANING_REPAIR_BATCH may set: one, as a
+// statement of the embedding queue writes one row holding a vector, since a written copy is an
+// insert into its partition's HNSW graph, which pgvector does not interrupt, and one into a cold
+// graph was measured at up to 1.9 s, about 2,766 pages at 0.687 ms a page, of the about 4,900 a
+// batch may read cold within its 3.5 s statement bound.
+const (
+	DefaultMeaningVectorOwnerRepairCopies = 1
+	MaxMeaningVectorOwnerRepairCopies     = 1
+)
 
 // meaningVectorOwnerRepairBounds bounds the transactions that observe and pick the queued owners:
 // each lock is a try, and the owner stays queued for the next pass instead.

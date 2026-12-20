@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -46,7 +47,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_MEANING_REPAIR_BATCH": func(t *testing.T) {
 		for value, want := range map[string]int{"": store.DefaultMeaningVectorOwnerRepairCopies,
-			" ": store.DefaultMeaningVectorOwnerRepairCopies, "8": 8, " 2 ": 2} {
+			" ": store.DefaultMeaningVectorOwnerRepairCopies, "1": 1, " 1 ": 1} {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_REPAIR_BATCH": value}); boot.MeaningVectorOwnerRepairCopies != want {
 				t.Errorf("DISPATCH_MEANING_REPAIR_BATCH=%q: got %v, want %v", value, boot.MeaningVectorOwnerRepairCopies, want)
 			}
@@ -54,6 +55,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "-1", "1.5", "one"} {
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_REPAIR_BATCH": value},
 				`DISPATCH_MEANING_REPAIR_BATCH="`+value+`" (expected a positive whole number of copies`)
+		}
+		for _, value := range []string{"2", " 8 "} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_REPAIR_BATCH": value},
+				`DISPATCH_MEANING_REPAIR_BATCH="`+strings.TrimSpace(value)+`" (at most 1: each copy a batch writes is a graph insert, up to 1.9 s cold, and a batch is one transaction, which must end within the 5 s every transaction of the server keeps)`)
 		}
 	},
 })
