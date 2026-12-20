@@ -162,6 +162,51 @@ func TestSettledRowNoLongerBlocksTheKey(t *testing.T) {
 	}
 }
 
+// TestABodylessDoneRowAnswersAnIdenticalWrite: an attempt GitHub answered 2xx with no body (a
+// dispatch's 204), settled done with a kept body of no bytes, answers an identical write inside
+// the window with that row rather than admitting a new attempt, since an answer of no body may
+// never have reached gh; past the window the write is a new attempt. A done row whose answer had a
+// body, and one whose body was too large to keep (none kept), close their key as before.
+func TestABodylessDoneRowAnswersAnIdenticalWrite(t *testing.T) {
+	st := storetest.Open(t)
+	enrollment := uuid.NewString()
+	for i, row := range []struct {
+		name     string
+		status   int
+		body     []byte
+		answered bool
+	}{
+		{"a 204 of no body", 204, []byte{}, true},
+		{"a 201 with its body", 201, []byte(`{"id":1}`), false},
+		{"a 201 whose body was too large to keep", 201, nil, false},
+	} {
+		key := writeKey(row.name)
+		first := keyedWrite(enrollment, key, attemptID(10*i+1), attemptID(10*i+2))
+		if admitted, _ := admit(t, st, first, writeEpoch); !admitted {
+			t.Fatalf("%s: the first attempt was not admitted", row.name)
+		}
+		if settled, err := st.SettleGitHubWrite(t.Context(), first.Attempt, first.Holder, store.GitHubWriteOutcome{State: store.GitHubWriteDone, Status: row.status, Body: row.body}); err != nil || !settled {
+			t.Fatalf("%s: settle done = %t, %v", row.name, settled, err)
+		}
+		again := keyedWrite(enrollment, key, attemptID(10*i+3), attemptID(10*i+4))
+		admitted, open := admit(t, st, again, writeEpoch.Add(writeWindow-time.Second))
+		if admitted == row.answered {
+			t.Errorf("%s: inside the window the identical write was admitted %t, want %t", row.name, admitted, !row.answered)
+		}
+		if row.answered && (open.Attempt != first.Attempt || open.State != store.GitHubWriteDone || open.AnswerStatus != row.status || open.AnswerBody == nil || len(open.AnswerBody) != 0) {
+			t.Errorf("%s: the identical write was answered %q %q %d %q, want %s done %d with a body of no bytes",
+				row.name, open.Attempt, open.State, open.AnswerStatus, open.AnswerBody, first.Attempt, row.status)
+		}
+		if !row.answered {
+			continue
+		}
+		later := keyedWrite(enrollment, key, attemptID(10*i+5), attemptID(10*i+6))
+		if admitted, open := admit(t, st, later, writeEpoch.Add(writeWindow+time.Second)); !admitted {
+			t.Errorf("%s: past the window the identical write was answered %q %q, want it admitted", row.name, open.Attempt, open.State)
+		}
+	}
+}
+
 // TestAdmitPrunesRowsOverADay: an admission deletes at most 100 rows first sent over a day before
 // its moment, the oldest first, and none younger: of 150 rows sent 25 hours before and 5 sent 23
 // hours before, one admission leaves 50 and 5, and a second leaves none and 5.
