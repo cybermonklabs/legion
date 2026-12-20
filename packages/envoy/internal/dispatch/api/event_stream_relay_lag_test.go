@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,13 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEventStreamRelayLogsItsLagBehindTheHead checks that a generation's read logs its lag behind
-// the head (RelayLagMeasurement), that an event write holding a lower id open while a higher one
-// commits makes the relay's lag_ids positive (its cursor cannot pass the held id, so it sits below
-// the committed head), and that committing the held id returns the lag to zero. The held writer is
-// the control: with every committed id final the relay publishes up to the head and lag_ids is
-// zero, so a line showing a positive lag_ids can come only from the open write holding the horizon
-// back.
+// TestEventStreamRelayLogsItsLagBehindTheHead checks what a generation's read logs as its lag behind
+// the head (RelayLagMeasurement) while an event write holds a lower id open and a higher one
+// commits: the relay's cursor stands below the held id, the head it reads is at or past the
+// committed one, lag_ids is positive, and lag_ms is no more than the time since the write began to
+// hold it, since it counts from the first read that fell behind and not from the age of the event
+// the cursor stands on, which committed before the hold. Committing the held id returns lag_ids and
+// lag_ms to zero.
 func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -33,39 +35,135 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	relay.lagEvery = time.Nanosecond
 	subscribeRelay(t, relay)
 
-	// A write holds a lower id open while a higher id commits. The relay, woken by the higher id's
-	// commit, reads a safe horizon capped below the held id, so its cursor stays below the
-	// committed head and its lag is positive.
+	before := len(relayLagLines(logs))
+	holdStart := time.Now()
 	low, high, commitLow := appendOutOfOrder(t, database, events.NewBroker(), issue.Key, other.Key)
-	held := waitForRelayLag(t, logs, "a held writer below the head makes the relay's lag positive", func(ids int64) bool { return ids > 0 })
-	t.Logf("with id %d held open and the head at %d, the relay's lag_ids was %d", low, high, held)
+	held, heldAt := waitForRelayLine(t, logs, before, "a held writer below the head makes the relay's lag positive", func(line relayLagLine) bool {
+		return line.lagIDs > 0
+	})
+	since := time.Since(holdStart).Milliseconds()
+	if held.cursor >= low || held.newest < high || held.lagMs > since {
+		t.Fatalf("with id %d held open and the head at %d, the relay logged cursor=%d newest=%d lag_ms=%d; want cursor below %d, newest at least %d and lag_ms at most the %d ms since the hold began",
+			low, high, held.cursor, held.newest, held.lagMs, low, high, since)
+	}
+	t.Logf("with id %d held open and the head at %d, the relay logged lag_ids=%d lag_ms=%d cursor=%d", low, high, held.lagIDs, held.lagMs, held.cursor)
 
-	// The held id commits; the relay publishes up to the head, so its lag returns to zero.
+	// While the id is held every line reads a positive lag_ids (the head it has observed stands
+	// above its cursor), so a zero line after the held one comes from a read after the commit.
 	commitLow()
-	waitForRelayLag(t, logs, "the relay's lag returns to zero once the held id commits", func(ids int64) bool { return ids == 0 })
+	waitForRelayLine(t, logs, heldAt+1, "the relay's lag returns to zero once the held id commits", func(line relayLagLine) bool {
+		return line.lagIDs == 0 && line.lagMs == 0
+	})
 }
 
-var relayLagLine = regexp.MustCompile(`lag_ids=(-?\d+)`)
+// TestEventStreamRelayLogsHowLongASlowReadTook checks read_ms: a page held open while the test
+// commits ten events is a read at least as long as the hold, and the line that read logs says so.
+// The hold is real time spent on real commits, not a sleep.
+func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
+	t.Parallel()
+	logs, logger := serverLog()
+	_, database, deps := newTestServer(t, testServerOptions{logger: logger})
+	relay := newEventStreamRelay(directServer(deps), t.Context())
+	relay.lagEvery = time.Nanosecond
+	var armed atomic.Bool
+	entered, release := make(chan time.Time, 1), make(chan struct{})
+	relay.aroundPage = func() func() {
+		if armed.CompareAndSwap(true, false) {
+			entered <- time.Now()
+			<-release
+		}
+		return nil
+	}
+	subscribeRelay(t, relay)
 
-// waitForRelayLag waits until the newest RelayLagMeasurement line in logged has a lag_ids the
-// predicate accepts, and returns it. It fails the test if the deadline passes while the newest
-// line's lag_ids is one the predicate rejects, or none has been logged.
-func waitForRelayLag(t *testing.T, logged *logBuffer, what string, accept func(ids int64) bool) int64 {
-	t.Helper()
-	var newest int64
-	testwait.Until(t, what, func() (string, bool) {
-		latest, found := "", false
-		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-			if m := relayLagLine.FindStringSubmatch(line); strings.Contains(line, RelayLagMeasurement) && m != nil {
-				latest = m[1]
-				found = true
+	// The relay's one read goroutine is held in this page, so no line is logged until the hold
+	// ends, and the first line after the mark is the held read's.
+	before := len(relayLagLines(logs))
+	armed.Store(true)
+	commitCadenceEvent(t, database)
+	start := testwait.Receive(t, "the relay's page of the committed event", entered)
+	for range 10 {
+		commitCadenceEvent(t, database)
+	}
+	hold := time.Since(start).Milliseconds()
+	close(release)
+	if hold < 1 {
+		t.Fatalf("the hold lasted %d ms, too short to tell a measured read from none", hold)
+	}
+	line, _ := waitForRelayLine(t, logs, before, fmt.Sprintf("a line whose read_ms covers the %d ms hold", hold), func(line relayLagLine) bool {
+		return line.readMs >= hold
+	})
+	t.Logf("a page held %d ms logged read_ms=%d", hold, line.readMs)
+}
+
+// TestEventStreamRelayLagIsLoggedAtMostOnceASecond checks relayLagEvery: measurements at one
+// moment, and one 999 ms later, log one line between them; the one a full second after the first
+// logs the second. Without the limit each of the four would log.
+func TestEventStreamRelayLagIsLoggedAtMostOnceASecond(t *testing.T) {
+	t.Parallel()
+	logs, logger := serverLog()
+	_, _, deps := newTestServer(t, testServerOptions{logger: logger})
+	relay := newEventStreamRelay(directServer(deps), t.Context())
+	g := &relayGeneration{}
+	now := time.Now()
+	for _, move := range []time.Duration{0, 0, 999 * time.Millisecond, time.Millisecond} {
+		now = now.Add(move)
+		relay.measureLag(g, now, 0)
+	}
+	if got := strings.Count(logs.String(), RelayLagMeasurement); got != 2 {
+		t.Fatalf("four measurements at +0, +0, +999 ms and +1 s logged %d lag lines, want 2:\n%s", got, logs.String())
+	}
+}
+
+// relayLagLine is the fields of one RelayLagMeasurement line.
+type relayLagLine struct{ lagMs, lagIDs, readMs, cursor, newest int64 }
+
+var relayLagField = regexp.MustCompile(`\b(lag_ms|lag_ids|read_ms|cursor|newest)=(-?\d+)`)
+
+// relayLagLines parses every RelayLagMeasurement line in logged, oldest first.
+func relayLagLines(logged *logBuffer) []relayLagLine {
+	var lines []relayLagLine
+	for _, text := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		if !strings.Contains(text, RelayLagMeasurement) {
+			continue
+		}
+		var line relayLagLine
+		for _, m := range relayLagField.FindAllStringSubmatch(text, -1) {
+			value, _ := strconv.ParseInt(m[2], 10, 64)
+			switch m[1] {
+			case "lag_ms":
+				line.lagMs = value
+			case "lag_ids":
+				line.lagIDs = value
+			case "read_ms":
+				line.readMs = value
+			case "cursor":
+				line.cursor = value
+			case "newest":
+				line.newest = value
 			}
 		}
-		if !found {
-			return "no relay lag measurement yet", false
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// waitForRelayLine waits until a RelayLagMeasurement line at index after or later that the
+// predicate accepts is in logged, and returns the newest such line and its index. Its one bound is
+// the test binary's deadline (testwait.Until).
+func waitForRelayLine(t *testing.T, logged *logBuffer, after int, what string, accept func(relayLagLine) bool) (relayLagLine, int) {
+	t.Helper()
+	var found relayLagLine
+	at := -1
+	testwait.Until(t, what, func() (string, bool) {
+		lines := relayLagLines(logged)
+		for i := len(lines) - 1; i >= after; i-- {
+			if accept(lines[i]) {
+				found, at = lines[i], i
+				return "found", true
+			}
 		}
-		newest, _ = strconv.ParseInt(latest, 10, 64)
-		return "newest lag_ids=" + latest, accept(newest)
+		return fmt.Sprintf("%d relay lag lines, %d after the mark, none accepted", len(lines), max(0, len(lines)-after)), false
 	})
-	return newest
+	return found, at
 }

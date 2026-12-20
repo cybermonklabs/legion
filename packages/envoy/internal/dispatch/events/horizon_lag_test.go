@@ -9,115 +9,118 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestHorizonLagMeasurementShowsAHeldWritersLag checks that an observation logs the horizon's lag
-// behind the head (LagMeasurement), that a writer holding a lower event id open while a higher one
-// commits makes the lag positive, and that once that writer ends the next measurement returns the
-// lag to zero. The positive case is the control: without a held writer the lag is zero, so a line
-// showing a positive lag_ids can come only from the open writer that holds the horizon back.
+// TestHorizonLagMeasurementShowsAHeldWritersLag checks what an observation logs as the horizon's
+// lag behind the head (LagMeasurement). The Horizon runs on a fake clock set an hour past the wall
+// clock, so the event at the horizon is an hour old by it: a measurement that reported that event's
+// age, rather than how long the horizon has been held, would read about 3,600,000 ms where the true
+// lag is zero. With no writer held, lag_ids and lag_ms are zero. A writer holding a lower event id
+// open while a higher one commits makes lag_ids positive; the first observation that sees it is
+// itself the oldest unproven one, so its lag_ms is zero, and an observation one fake second later,
+// the writer still open, reads lag_ms 1000 exactly. Once the writer ends both return to zero. Each
+// observation runs on the test's goroutine (observe runs the flight it starts), so its line is in
+// the log when Safe returns.
 func TestHorizonLagMeasurementShowsAHeldWritersLag(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-
-	// A base committed event gives the horizon a safe point with a created_at. The sleep makes that
-	// event measurably old, so a measurement that reported the event's age rather than the lag
-	// would show a non-zero lag_ms here, where the true lag is zero.
 	commitHorizonEvent(ctx, t, database)
-	time.Sleep(60 * time.Millisecond)
 
 	logged := &storetest.LockedLog{}
 	horizon := NewHorizon(database.Pool)
+	fake := clocktest.New(time.Now().Add(time.Hour))
+	horizon.clock = fake
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
-
-	// Negative control: with no writer holding a lower id open, the horizon catches up to the head,
-	// so the measurement reports lag_ids=0 and, though the event at the horizon is 60 ms old,
-	// lag_ms=0.
-	if _, err := horizon.Safe(ctx); err != nil {
-		t.Fatalf("Safe: %v", err)
-	}
-	if ids, ms := waitForLagMeasurement(t, logged, 1); ids != 0 || ms != 0 {
-		t.Fatalf("with no writer held and a 60 ms-old event at the horizon, lag_ids=%d lag_ms=%d, want 0 and 0:\n%s", ids, ms, logged.String())
+	observe := func(what string) (ids, ms int64) {
+		t.Helper()
+		if _, err := horizon.Safe(ctx); err != nil {
+			t.Fatalf("Safe (%s): %v", what, err)
+		}
+		return newestLag(t, logged)
 	}
 
-	// A writer takes a lower event id and holds it open; a separate transaction then commits a
-	// higher id. The committed id is visible as the head, but the horizon cannot pass the held one.
+	if ids, ms := observe("no writer held"); ids != 0 || ms != 0 {
+		t.Fatalf("with no writer held and an hour-old event at the horizon, lag_ids=%d lag_ms=%d, want 0 and 0:\n%s", ids, ms, logged.String())
+	}
+
 	holder, _ := openEventWriter(ctx, t, database)
 	held := insertHorizonEvent(ctx, t, holder)
 	head := commitHorizonEvent(ctx, t, database)
 	if head <= held {
 		t.Fatalf("the committed id %d is not above the held id %d", head, held)
 	}
-
-	// The first observation while the writer is held enters the gap into the pending list, so its
-	// own lag is still near zero. A second observation 60 ms later, with the writer still open,
-	// finds that pending observation and reports how long the horizon has been held: a lag_ms above
-	// zero that grows with the wait, not with the age of any event.
-	forceNextLag(horizon)
-	if _, err := horizon.Safe(ctx); err != nil {
-		t.Fatalf("Safe while a writer is held: %v", err)
-	}
-	waitForLagMeasurement(t, logged, 2)
-	time.Sleep(60 * time.Millisecond)
-	forceNextLag(horizon)
-	if _, err := horizon.Safe(ctx); err != nil {
-		t.Fatalf("second Safe while a writer is held: %v", err)
-	}
-	ids, ms := waitForLagMeasurement(t, logged, 3)
-	if ids <= 0 || ms <= 0 {
-		t.Fatalf("with a writer holding id %d open and the head at %d, lag_ids=%d lag_ms=%d, want both positive:\n%s",
+	fake.Advance(time.Second)
+	if ids, ms := observe("the first observation of the held writer"); ids <= 0 || ms != 0 {
+		t.Fatalf("the first observation with id %d held open and the head at %d read lag_ids=%d lag_ms=%d, want a positive lag_ids and lag_ms 0:\n%s",
 			held, head, ids, ms, logged.String())
+	}
+	fake.Advance(time.Second)
+	ids, ms := observe("one second into the held writer")
+	if ids <= 0 || ms != 1000 {
+		t.Fatalf("one fake second after the horizon was first held, lag_ids=%d lag_ms=%d, want a positive lag_ids and lag_ms 1000:\n%s",
+			ids, ms, logged.String())
 	}
 	t.Logf("held writer lag: lag_ids=%d lag_ms=%d (held=%d head=%d)", ids, ms, held, head)
 
-	// The writer ends; the horizon advances to the head, and the next measurement returns to zero.
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the held writer: %v", err)
 	}
-	forceNextLag(horizon)
-	if _, err := horizon.Safe(ctx); err != nil {
-		t.Fatalf("Safe after the writer ends: %v", err)
-	}
-	if ids, ms := waitForLagMeasurement(t, logged, 4); ids != 0 || ms != 0 {
+	fake.Advance(time.Second)
+	if ids, ms := observe("after the writer ends"); ids != 0 || ms != 0 {
 		t.Fatalf("after the writer ends, lag_ids=%d lag_ms=%d, want 0 and 0:\n%s", ids, ms, logged.String())
 	}
 }
 
-// forceNextLag clears the rate-limit mark (same-package access) so the next observation logs its
-// lag whatever the wall clock did since the last.
-func forceNextLag(horizon *Horizon) {
-	horizon.mu.Lock()
-	horizon.lagLoggedAt = time.Time{}
-	horizon.mu.Unlock()
+// TestHorizonLagMeasurementIsLoggedAtMostOnceASecond checks horizonLagEvery: observations at one
+// fake moment, and one 999 ms later, log one line between them; the observation a full second after
+// the first logs the second. Without the limit each of the four would log.
+func TestHorizonLagMeasurementIsLoggedAtMostOnceASecond(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	commitHorizonEvent(ctx, t, database)
+
+	logged := &storetest.LockedLog{}
+	horizon := NewHorizon(database.Pool)
+	fake := clocktest.New(time.Now())
+	horizon.clock = fake
+	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
+	for step, move := range []time.Duration{0, 0, 999 * time.Millisecond, time.Millisecond} {
+		fake.Advance(move)
+		if _, err := horizon.Safe(ctx); err != nil {
+			t.Fatalf("Safe at step %d: %v", step+1, err)
+		}
+	}
+	if got := strings.Count(logged.String(), LagMeasurement); got != 2 {
+		t.Fatalf("four observations at +0, +0, +999 ms and +1 s logged %d lag lines, want 2:\n%s", got, logged.String())
+	}
 }
 
-var lagLine = regexp.MustCompile(`lag_ids=(-?\d+).*?lag_ms=(-?\d+)|lag_ms=(-?\d+).*?lag_ids=(-?\d+)`)
+var (
+	lagIDsField = regexp.MustCompile(`\blag_ids=(-?\d+)`)
+	lagMsField  = regexp.MustCompile(`\blag_ms=(-?\d+)`)
+)
 
-// waitForLagMeasurement waits for logged to hold at least want LagMeasurement lines and returns the
-// lag_ids and lag_ms of the newest one.
-func waitForLagMeasurement(t *testing.T, logged *storetest.LockedLog, want int) (ids, ms int64) {
+// newestLag returns the lag_ids and lag_ms of the newest LagMeasurement line in logged, and fails
+// the test when there is none.
+func newestLag(t *testing.T, logged *storetest.LockedLog) (ids, ms int64) {
 	t.Helper()
-	testwait.Until(t, strconv.Itoa(want)+" horizon lag measurements in the log", func() (int, bool) {
-		got := strings.Count(logged.String(), LagMeasurement)
-		return got, got >= want
-	})
 	var last string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 		if strings.Contains(line, LagMeasurement) {
 			last = line
 		}
 	}
-	m := lagLine.FindStringSubmatch(last)
-	if m == nil {
-		t.Fatalf("no lag_ids/lag_ms in %q", last)
+	idsMatch, msMatch := lagIDsField.FindStringSubmatch(last), lagMsField.FindStringSubmatch(last)
+	if idsMatch == nil || msMatch == nil {
+		t.Fatalf("no lag line with lag_ids and lag_ms in the log:\n%s", logged.String())
 	}
-	parse := func(s string) int64 { v, _ := strconv.ParseInt(s, 10, 64); return v }
-	if m[1] != "" {
-		return parse(m[1]), parse(m[2])
-	}
-	return parse(m[4]), parse(m[3])
+	ids, _ = strconv.ParseInt(idsMatch[1], 10, 64)
+	ms, _ = strconv.ParseInt(msMatch[1], 10, 64)
+	return ids, ms
 }
