@@ -2,25 +2,47 @@ package workflow
 
 import "github.com/sjawhar/legion/daemon/internal/core"
 
+// gatePull is the task's own pull request as the implementing gate's own event leaves it
+// (INFRA-3570 spec v117, R13; the owner's answer to D7; the copy's gatePull): the pull request the
+// event carries, with the fields the core alone writes kept from old (its approval, why it last
+// reset, the merger's mark and the reviews it consumed, as changeOn keeps them), and its approval set
+// to no, with why, where the change is a reset event (resetBy). No step goes stale here: the task
+// returns through its review.
+func gatePull(old PullRequest, p PullRequestEvent) PullRequest {
+	pr := p.PullRequest
+	pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
+	if why, _, ok := resetBy(ownEvent{old: old, new: pr, work: p.NewWork}); ok && old.Approval.Yes {
+		pr.Approval.Yes, pr.ResetWhy = false, why
+	}
+	return pr
+}
+
 // pullRequestEvent resumes an implementation its completion left held: the completion was taken
 // while the record held no pull request it moves on (none, or one open at another head than its
 // commit; a completion on a pull request closed without merging, or merged at another head, is
 // refused, attestationOf), so only a pull request that reaches the completion's commit and applies
 // it (appliesImplementation: open, or merged into any branch) moves the task on, and each one that
-// comes to stand open at another head is told to the owner. A completion is held only while its
-// pull request can still change: one that closes without merging (a reopen is a new pull request),
-// or merges, into any branch, at another head, ends the hold as the refusal the completion would have
-// had then (endHold); where the task's work is on main, it ends by applying the task's step as work
-// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+// comes to stand open at another head is told to the owner. The task's own pull request takes the
+// place of the state's (gatePull); off implementing the merger is told what the pull request now
+// reads (A8, tellMerger, as changeOn tells it), so a merge of main at the merge moves its mark to the
+// new head. A completion is held only while its pull request can still change: one that closes
+// without merging (a reopen is a new pull request), or merges, into any branch, at another head, ends
+// the hold as the refusal the completion would have had then (endHold); where the task's work is on
+// main, it ends by applying the task's step as work on main instead (applyOnMain). While the tree
+// lingers, nothing ends a hold.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !s.OwnsPullRequest(p.PullRequest) {
 		return s, nil
 	}
 	st := &stepping{s: s, at: at}
-	st.s.PullRequest = p.PullRequest
+	st.s.PullRequest = gatePull(s.PullRequest, p)
 	ti, found := taskIndex(s.Tasks, p.Task)
-	if !found || standing(s.Tasks[ti]) != Implementing {
+	if !found {
 		return st.s, nil
+	}
+	if standing(s.Tasks[ti]) != Implementing {
+		st.tellMerger(ti)
+		return st.s, st.effects
 	}
 	t := s.Tasks[ti]
 	// A passed task holds no completion, on main or not: its own pull request's event moves nothing

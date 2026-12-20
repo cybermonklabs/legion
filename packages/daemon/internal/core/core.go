@@ -44,18 +44,22 @@ const (
 	Started   Outcome = "started"
 	Delivered Outcome = "delivered"
 	Advanced  Outcome = "advanced"
+	Answered  Outcome = "answered"
 )
 
-// ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core opens,
-// `start` and `step`. No core in this release opens a `deliver`, `wait` or `notice` obligation, so a
-// Close of any of them is refused like any unknown kind's; each comes back with the core that opens
-// it.
+// ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core's
+// obligations take, `start`, `step` and `round` (the round obligation the composed route opens on
+// the core's round effect, closed `answered` at the reviewer's next report; LEGION 2026-12-19
+// 07:21:25Z). No core in this release opens a `deliver`, `wait` or `notice` obligation, so a Close
+// of any of them is refused like any unknown kind's; each comes back with the core that opens it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
 	case "start":
 		return outcome == Started
 	case "step":
 		return outcome == Delivered || outcome == Advanced
+	case "round":
+		return outcome == Answered
 	default:
 		return false
 	}

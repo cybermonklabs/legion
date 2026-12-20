@@ -40,6 +40,11 @@ type Engine interface {
 	// step's role or model, the refusal is recorded and told, and the obligation stays open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+	// StartRerunStep starts role's step of task at place again in place while the task stands at its
+	// merge (the core's rerun of a stale step: INFRA-3570 S3, R13, R24), the task kept where it
+	// stands, told reason, naming owed. It answers false where it started nothing, as StartStep.
+	StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role, reason string,
+		owed record.ObligationRef, obligationGeneration uint64) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
@@ -80,8 +85,11 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
-	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// PutPullRequestReview writes the review record the core keeps of the pull request repo#number
+	// (INFRA-3570 S3): the decision it holds of its own (nil for none), the newest deciding review it
+	// consumed, and its approval as the task's own (nil for none).
+	PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder, decision *record.ReviewDecision,
+		approval *record.Approval) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.
@@ -92,6 +100,10 @@ type Engine interface {
 	ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error)
 	// AttestationReport is the report of an attesting step's completion, as the engine tells it.
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
+	// AcceptancePart is the `Pull request:` line of the phase-finished notice that hands the
+	// architect its acceptance of issue, own being the task's own pull request (nil for none), as
+	// the engine names it (dispatch://INFRA-5910 decision 21); "" where it names none.
+	AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error)
 	// WorkingCopyArg is the working copy a task names for a pull request on branch.
 	WorkingCopyArg(issue record.Issue, branch string) string
 	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
@@ -224,12 +236,15 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	return false
 }
 
-// Effect: an obligation effect is kept for the composed step, which holds the obligation table; a
-// refusal is the answer alone (AnswerOf); a round is dropped. Every other kind is carried, and
-// Carry hands it to the one carrier of its kind (carriers), or refuses it where no carrier takes
-// it, so a kind nothing names fails its apply rather than vanishing. An owed task is also kept
-// until its delivery or the close or moot of its wait settles it, but for an owed entry a stale
-// refusal sends again (Owe.Resent), which opens no wait and is carried alone.
+// Effect: an obligation effect is kept for the composed step, which holds the obligation table, a
+// round's Moot among them; a refusal is the answer alone (AnswerOf). A round effect is neither
+// carried nor kept: the composed route turns it into the Open of its round obligation in the same
+// step (core/daemon's coreEffect, LEGION 2026-12-19 07:21:25Z), so none reaches the runner from it,
+// and its words go to no one. Every other kind is carried, and Carry hands it to the one carrier of
+// its kind (carriers), or refuses it where no carrier takes it, so a kind nothing names fails its
+// apply rather than vanishing. An owed task is also kept until its delivery or the close or moot of
+// its wait settles it, but for an owed entry a stale refusal sends again (Owe.Resent), which opens
+// no wait and is carried alone.
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
@@ -247,8 +262,8 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		}
 	case workflow.EffectRefuse:
 	case workflow.EffectRound:
-		// Main's engine tells nobody of a review round that moved nothing, and no obligation
-		// is opened on one, so the round sends nothing.
+		// The composed route opens the round obligation from it in the same step (coreEffect),
+		// so the runner neither carries nor keeps it.
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
 	default:

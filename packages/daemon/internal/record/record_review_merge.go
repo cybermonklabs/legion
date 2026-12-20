@@ -12,7 +12,7 @@ import (
 // and whether a person wrote it.
 //
 // Person is whether the review came from an account with write access to the repository rather
-// than from the reviewer's own session of the review App (workflow's DecidesRound), which are the
+// than from the reviewer's own session of the review App (the workflow core's reviewOn), which are the
 // only two kinds of review that decide a round. A person's approval ends the round only once the
 // reviewer has completed it (workflow's reviewRound), since an agent can submit an approval on a
 // person's account and nothing in the review says so. A decision an older daemon wrote holds no
@@ -36,9 +36,9 @@ import (
 // sticks on is told in its turn. Empty until a notice goes out.
 //
 // Refused is the daemon's explanation when a decision row holds no decision:
-// why the daemon set aside a review that would otherwise have decided the round (workflow's
-// refusesRound), which is what the stuck notice of a round nothing decided names
-// (workflow's undecidedReason). It is written only on a row that holds no deciding decision -
+// why the daemon set aside a review that would otherwise have decided the round (the workflow
+// core's reviewOn), which is what the stuck notice of a round nothing decided names (the core's
+// undecidedWords). It is written only on a row that holds no deciding decision -
 // State empty - so a refusal that follows an approval cannot erase it, and the clear every entry
 // into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row
@@ -55,6 +55,29 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	// Review, Entry and Base are S3's (INFRA-3570): the workflow core writes a decision from the
+	// review event that gave it (LEGION's Q5), so it names that review (GitHub's review id), the
+	// entry of the review run it was given in, and the base it was given on. Stuck is the told mark
+	// of every stuck cause but the merge state's, one `<cause>@<head>` word each (N2; R27: "Legion
+	// tells the owner once for each head and cause"). A decision an earlier release wrote has none.
+	Review int64    `json:"review,omitempty"`
+	Entry  int64    `json:"entry,omitempty"`
+	Base   string   `json:"base,omitempty"`
+	Stuck  []string `json:"stuck,omitempty"`
+}
+
+// Approval is the one record of the approval of a task's own pull request, which the workflow core
+// writes and no fact handler does (INFRA-3570 S3; spec v117, R13 and design row 13, with the owner's
+// answer to D7; LEGION's Q5; workflow.Approval): Yes while it reads yes, ResetWhy why it last reset
+// (workflow.PullRequest.ResetWhy), and MergerTold the merger's told mark, `<status>@<head>`
+// (workflow.PullRequest.MergerTold). It stores no commit and no approver: Legion reads no earlier
+// approval, and no reset reads who approved. The store keeps it as the jsonb of
+// pull_requests.approval (migration 20261218232801), null for none, and a new generation clears it
+// with the decision.
+type Approval struct {
+	Yes        bool   `json:"yes"`
+	ResetWhy   string `json:"reset_why,omitempty"`
+	MergerTold string `json:"merger_told,omitempty"`
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting

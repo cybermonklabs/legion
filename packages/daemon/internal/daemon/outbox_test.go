@@ -3691,7 +3691,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			holdSlot(t, pool, issue.Key)
 			// The head is spelled as GitHub spells one, since a review the review App submits
 			// decides a round only when its Legion footer names the pull request's head
-			// (workflow's refusesRound).
+			// (the workflow core's reviewOn).
 			const head = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				// The settlement is the head's own, which the approval reads nothing of; GitHub's
@@ -3702,8 +3702,8 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				t.Fatalf("put the pull request: %v", err)
 			}
 			// The reviewer's claim, which the daemon started it on, under the token it names the
-			// claim by: the claim the daemon's record of its submitted review names (workflow's
-			// byReviewer). Its completion arrives after its own review has moved the issue, and is
+			// claim by: the claim the daemon's record of its submitted review names (the workflow
+			// core's reviewOn). Its completion arrives after its own review has moved the issue, and is
 			// recorded on its row (workflow's leftItsPhase).
 			const reviewerClaim = "legion-legion-legion-208-reviewer"
 			seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")

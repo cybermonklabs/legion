@@ -50,7 +50,7 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 	}
 
 	review, err := json.Marshal(intake.PullRequestReview{Repo: "acme/widgets", Number: 86, ID: 901, State: "approved", Author: "legion-review[bot]",
-		BodyTruncated: true, Body: "approved"})
+		Body: "approved"})
 	if err != nil {
 		t.Fatal(err)
 	}

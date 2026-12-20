@@ -3338,11 +3338,13 @@ func stepCases() []stepCase {
 			start:  conflicting,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectRound,
+				// A round that waits on GitHub's merge state holds no obligation, so the completion asks
+				// no round (INFRA-6532 spec R7, revised 2026-12-19; the copy's witness_completion_waits).
+				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose,
 					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][2].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
-					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][2].Read, want, genRepo)
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
 				}
 			},
 		},

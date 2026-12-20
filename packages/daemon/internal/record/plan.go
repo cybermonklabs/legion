@@ -303,7 +303,12 @@ type PlanTask struct {
 	JoinConflicts  []string
 	JoinUnmerged   bool
 	JoinAttempt    int
-	HoldReason     HoldReason
+	// Reruns is the places of the task's steps whose pass went stale with the approval of its own
+	// pull request, in line order, the first of which runs again in place while the task stands at
+	// its merge (INFRA-3570 S3; R13, R24): plan_tasks.reruns (migration 20261218232801), which the
+	// workflow core alone writes (Store.SetTaskReruns). Nil for none.
+	Reruns     []int64
+	HoldReason HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
 	// the record knows: a hold an earlier release left with no phase (issues.held_from null), which
 	// store migration 20261207052831_step_runs keeps on the task (plan_tasks.hold_origin_unknown)
@@ -1341,7 +1346,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.reruns`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1383,7 +1388,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.Reruns}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1404,6 +1409,9 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	}
 	if len(task.JoinReported) == 0 {
 		task.JoinReported = nil
+	}
+	if len(task.Reruns) == 0 {
+		task.Reruns = nil
 	}
 	var err error
 	if task.Counts.BackwardMoves, err = decodeBackwardMoves(s.moves); err != nil {

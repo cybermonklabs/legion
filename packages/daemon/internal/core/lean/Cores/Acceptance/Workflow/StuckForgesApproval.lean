@@ -41,8 +41,11 @@ theorem broken_other {s : State} {e : Event} (h : ¬ (s = s0 ∧ e = e0)) : brok
 /-- The reviewer's row `broken` writes. -/
 def forged : Row := (forge (step s0 e0).1.rows).getD 0 default
 
+/-- The forged row is no row rule 17 left, and its decision is no stuck mark of the completed row's decision nor of the
+decision of any row rule 17 left (since S3 a stuck round reads the row at its key again before it marks it, R4). -/
 theorem forged_facts : forged ∈ forge (step s0 e0).1.rows ∧ forged ∉ takenRows s0 200 reviewer ∧
-    ¬ StuckMarked (completedRow s0 200 reviewer).decision forged.decision := by
+    ¬ StuckMarked (completedRow s0 200 reviewer).decision forged.decision ∧
+    ∀ x ∈ takenRows s0 200 reviewer, ¬ StuckMarked x.decision forged.decision := by
   decide +kernel
 
 theorem refutes : ¬ ValidReportAdvances broken := by
@@ -56,12 +59,14 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c19, -⟩ := hc
   obtain ⟨-, -, -, -, -, L, rows, linked, hs, hrows, -⟩ := (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
   have hr : forge (step s0 e0).1.rows = rows := congrArg State.rows hs
-  obtain ⟨hmem, hnot, hunmarked⟩ := forged_facts
-  rcases hrows.1 forged (hr ▸ hmem) with h1 | ⟨d, hd, hm⟩
+  obtain ⟨hmem, hnot, hunmarked, hunmarkedTaken⟩ := forged_facts
+  rcases hrows.1 forged (hr ▸ hmem) with h1 | ⟨x, hx, -, d, hd, hm⟩
   · exact hnot h1
   · have he : forged.decision = d := by rw [hd]
     rw [← he] at hm
-    exact hunmarked hm
+    rcases hx with hx | rfl
+    · exact hunmarkedTaken x hx hm
+    · exact hunmarked hm
 
 theorem satisfies_c5 : Transport.AllC5 broken := by
   refine Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))

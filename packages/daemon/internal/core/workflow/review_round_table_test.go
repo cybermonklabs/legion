@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // Site (ii): a reviewer's completion whose round moves nothing asks for the round's obligation
@@ -15,10 +17,7 @@ const msRoundWordsC = "task c's review round at place 1 has answered nothing: no
 	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
 	"The architect is told if the round stays open."
 
-const (
-	msRoundC = "effect round to=v task=c place=1 entry=1"
-	msRoundM = "effect round to=v task=m place=2 entry=1"
-)
+const msRoundC = "effect round to=v task=c place=1 entry=1"
 
 func msNoRound(t *testing.T, effects []Effect) {
 	t.Helper()
@@ -136,7 +135,7 @@ func TestRoundCopyControls(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			c.st.settleRound(1, Row{Task: "c", Place: 1, Role: Reviewer}, round{}, 200, Handoff{}, Notice{}, worked)
+			c.st.settleRound(1, Row{Task: "c", Place: 1, Role: Reviewer}, byCompletion, 200, Handoff{}, Notice{}, worked)
 			if kinds := effectKindsOf(c.st.effects); !slices.Equal(kinds, c.kinds) {
 				t.Fatalf("settleRound emitted %v, want %v", kinds, c.kinds)
 			}
@@ -175,8 +174,13 @@ func TestRoundHeadGap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			_, effects := Step(gap(c.d), NewReport(200, report))
-			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectJoin}) {
-				t.Fatalf("the step emitted %v, want [round read_attestations join]", kinds)
+			// The completion opens d's round, and the settle's rejoin of d moots it before the join
+			// (INFRA-6532 R7, revised 2026-12-19; the copy's rejoinAttester).
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectMoot, EffectJoin}) {
+				t.Fatalf("the step emitted %v, want [round read_attestations moot join]", kinds)
+			}
+			if m := effects[2].Moot; m != (core.Moot{Kind: string(EffectRound), Subject: "L-7/d/reviewer/round", Episode: int64(effects[0].ID), By: core.NoLongerWanted}) {
+				t.Errorf("the rejoin moots %+v; want d's round episode %d", m, effects[0].ID)
 			}
 			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
 				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)

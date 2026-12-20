@@ -254,8 +254,8 @@ func distinctApps(oneApp bool) []appauth.AppRole {
 //
 // It returns the review App's login, which the engine reads every push and review against
 // (workflow's byReviewApp): a review by that login decides a round only when the daemon's record
-// of submitting it names the reviewer's claim (byReviewer, record.SubmittedReview) and the pull
-// request's current head (RefusesRound), a push by it is recorded as the review App's, and the
+// of submitting it names the reviewer's claim (record.SubmittedReview) and the pull request's
+// current head (the workflow core's reviewOn), a push by it is recorded as the review App's, and the
 // daemon never asks GitHub for such a review's author's write access (reviewerCanWrite). Two Apps
 // keep a review from coming from the account that wrote the change
 // (config.GitHubApps), so one login for both roles is refused, unless the file sets

@@ -16,7 +16,7 @@
 // a grant of its claim, as its submit_review does (daemon.submitReview), before it completes: the
 // daemon posts it as the review App to GitHub's stand-in at the head the record holds and records
 // it under the reviewer's claim, the claim's session, that head and the entry the claim served,
-// which is what makes it the reviewer's own review (workflow's byReviewer). A review the review App
+// which is what makes it the reviewer's own review (the workflow core's reviewOn). A review the review App
 // posted that the daemon holds no record of, as another Legion role posting under the same login
 // would, is set aside and records none (publishReviewAs). The implementer's push and GitHub's
 // synchronize move that head before the second round (publishPushOf, publishSynchronizeOf), so the

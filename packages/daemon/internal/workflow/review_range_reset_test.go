@@ -3,7 +3,6 @@ package workflow
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -312,14 +311,17 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 }
 
 // Only the reviewer's own deciding review submitted at the entry that stands moves the commit, in
-// either deciding state, and each review of the reviewer's own that decides the round and moves
-// nothing says why in one log line: the run holds no entry's task, its claim served no entry when
-// it submitted it, or it was submitted at another entry than the run's. Round 2 here stands at
-// headTwo, the commit round 1 read is headOne, and each review is at headTwo. Round 1's entry is
-// an older entry of the same issue generation. A review-App review another claim submitted at the
-// entry that stands decides nothing and moves nothing, and logs no such line, since it is not the
-// reviewer's. Each review is the review App's as production delivers it: the daemon never reads
-// write access for the review App's login (daemon's reviewerCanWrite), so AuthorCanWrite is false.
+// either deciding state. Round 2 here stands at headTwo, the commit round 1 read is headOne, and
+// each review is at headTwo. Round 1's entry is an older entry of the same issue generation. Since
+// INFRA-3570 S3 the workflow core decides and records the round, and logs no line of a review that
+// moves no reviewed commit (the engine's reviewedCommitStays left with its round). A record that
+// names no entry still decides the round and moves nothing. A review-App review naming an older
+// entry is a review of an earlier run, which decides nothing and moves nothing (R27 "A review of an
+// earlier run ... For Legion's own review, the run is the entry that its submission names"; CHECK's
+// reading of 2026-12-19, copy Step.lean reviewOn). A review-App review another claim submitted at
+// the entry that stands decides nothing and moves nothing, since it is not the reviewer's. Each
+// review is the review App's as production delivers it: the daemon never reads write access for the
+// review App's login (daemon's reviewerCanWrite), so AuthorCanWrite is false.
 func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	t.Parallel()
 	const why = "workflow: the reviewer's own review moves no reviewed commit: "
@@ -339,12 +341,8 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	}{
 		{name: "an approval of the entry that stands", state: "approved", entry: "standing", decides: true, want: headTwo},
 		{name: "a request for changes of the entry that stands", state: "changes_requested", entry: "standing", decides: true, want: headTwo},
-		{name: "a record that names no entry", state: "changes_requested", entry: "none", decides: true, want: headOne,
-			logged: func(int64, int64) string { return why + "its claim served no entry when it submitted it" }},
-		{name: "an older entry of the same generation", state: "changes_requested", entry: "first", decides: true, want: headOne,
-			logged: func(first, standing int64) string {
-				return fmt.Sprintf(why+"it was submitted at entry %d and the reviewer's run stands at entry %d", first, standing)
-			}},
+		{name: "a record that names no entry", state: "changes_requested", entry: "none", decides: true, want: headOne},
+		{name: "an older entry of the same generation", state: "changes_requested", entry: "first", want: headOne},
 		{name: "a row that holds no entry's task", state: "changes_requested", entry: "standing", taskless: true, decides: true, want: headOne,
 			logged: func(int64, int64) string { return why + "the reviewer's run holds no entry's task" }},
 		{name: "another claim's review of the entry that stands", state: "changes_requested", other: true, entry: "standing", want: headOne},
@@ -395,7 +393,7 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			case tc.decides && (row.Decision == nil || row.Decision.State != tc.state || row.Decision.Head != headTwo):
 				t.Fatalf("round 2's decision = %+v, want the review's %s at %s: the entry it names does not change who decides the round", row.Decision, tc.state, headTwo)
 			case !tc.decides && (row.Decision != nil || issuePhase(t, pool) != phase.Reviewing):
-				t.Fatalf("round 2's decision = %+v in %s, want none in reviewing: a review-App review another claim submitted decides nothing", row.Decision, issuePhase(t, pool))
+				t.Fatalf("round 2's decision = %+v in %s, want none in reviewing: a review-App review that is another claim's, or of an earlier run, decides nothing", row.Decision, issuePhase(t, pool))
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)

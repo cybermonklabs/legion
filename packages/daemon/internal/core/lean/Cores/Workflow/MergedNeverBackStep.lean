@@ -131,7 +131,7 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   split
   · exact mout_delivered s e.effect hc.1
   split
-  · exact mout_pullRequestEvent s e.«at» e.pullRequest hc
+  · exact mout_pullRequestStep s e.«at» e.pullRequest hc
   split
   · exact mout_agentAvailable s e.«at» e.agentGeneration none hc.1
   split

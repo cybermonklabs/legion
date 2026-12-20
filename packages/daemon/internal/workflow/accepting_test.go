@@ -55,8 +55,10 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 		t.Fatalf("status = %q, %v; want needs_review kept", status, err)
 	}
 	assertOutboxKinds(t, pool, []string{"notice", "notice"})
-	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
-		t.Fatalf("the move into accepting told %v, want the owner-step and the reviewer's phase-finished", got)
+	// The workflow core alone moves the round on (INFRA-3570 S3): its move tells the reviewer's
+	// phase-finished, then the owner-step of the place it reached.
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{"phase-finished", record.OwnerStepNotice}) {
+		t.Fatalf("the move into accepting told %v, want the reviewer's phase-finished and the owner-step", got)
 	}
 	var kind, role, from, summary string
 	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&kind, &role, &from, &summary); err != nil {

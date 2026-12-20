@@ -264,18 +264,17 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 // A deciding review submitted before the entry the reviewer's run stands at was raised, the start
 // of that run (record.Run.StartedAt), is a review of an earlier round, and decides nothing of the round
 // that stands, however late it is applied - a webhook redelivered late, or a message the intake
-// gave up on and replayed: a person's by that time alone, and the review App's when its record also
-// names an entry other than the run's (record.SubmittedReview.Entry). It is dropped before
-// anything is written, so the round records no refusal of it either, even where its record names
-// a head that is no longer the pull request's. Here round 1 (entry 1) ended undecided at the head
-// it reviewed and round 2 (entry 2) stands at that same head, raised at raised.
+// gave up on and replayed: a person's by that time alone, and the review App's when its record
+// names an entry other than the run's (record.SubmittedReview.Entry), whatever its time: the
+// workflow core reads the App's review by its entry (INFRA-3570 S3, R27 "A review of an earlier
+// run"; CHECK's reading of 2026-12-19). It is dropped before anything is written, so the round
+// records no refusal of it either, even where its record names a head that is no longer the pull
+// request's. Here round 1 (entry 1) ended undecided at the head it reviewed and round 2 (entry 2)
+// stands at that same head, raised at raised.
 //
-// What the rule leaves deciding: the review App's review of the earlier entry whose submission
-// time is after the raise, which is the reviewer's review of the round that stands after a carried
-// hand-over's promotion raised its entry in the middle of that round, and is also a late review
-// whose GitHub time runs ahead of the daemon's clock (decided only when its record names the
-// current head, refusesRound); a record that names no entry; a person's review with no submission
-// time; and any review submitted after the raise.
+// What the rule leaves deciding: a record that names no entry; a person's review with no
+// submission time; and any person's review submitted after the raise. (The engine let the App's
+// review of the earlier entry submitted after the raise decide; the core does not.)
 func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
@@ -300,7 +299,7 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		{name: "a review-App changes request of the earlier entry whose record names another head",
 			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
 		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after)},
 		{name: "a review-App approval whose record names no entry",
 			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
 		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},

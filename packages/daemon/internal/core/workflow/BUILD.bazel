@@ -4,6 +4,7 @@ go_library(
     name = "workflow",
     srcs = [
         "agent_wait.go",
+        "approval.go",
         "attest.go",
         "doc.go",
         "held.go",
@@ -30,6 +31,8 @@ go_test(
     srcs = [
         "agent_available_bound_test.go",
         "approval_after_rejoin_table_test.go",
+        "approval_bool_round_test.go",
+        "approval_bool_step_test.go",
         "approval_fail_input_test.go",
         "attest_wait_owed_test.go",
         "attester_done_inputs_test.go",
@@ -41,6 +44,7 @@ go_test(
         "draft_linked_table_test.go",
         "first_start_table_test.go",
         "gate_read_asked_test.go",
+        "hold_words_test.go",
         "late_report_table_test.go",
         "late_review_other_task_test.go",
         "main_9982_table_test.go",
@@ -63,6 +67,7 @@ go_test(
         "step_held_test.go",
         "step_merger_test.go",
         "step_review_test.go",
+        "step_s3_merged_test.go",
         "step_settle_test.go",
         "step_techread_test.go",
         "step_test.go",

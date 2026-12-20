@@ -168,6 +168,35 @@ import Cores.Workflow.MergedNeverBackWalk
 import Cores.Workflow.MergedNeverBackReport
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.Faults.MergedSentBack
+import Cores.Workflow.Witnesses.Round
+import Cores.Workflow.Faults.MergedSentBackS3
+import Cores.Workflow.Witnesses.LinkedOldHead
+import Cores.Workflow.Round
+import Cores.Workflow.Faults.RoundEarlierRun
+import Cores.Workflow.Faults.RoundMergeUnapproved
+import Cores.Workflow.Faults.RoundToldTwice
+import Cores.Workflow.Faults.RoundEndedWaits
+import Cores.Workflow.Faults.RoundMergedReturns
+import Cores.Workflow.MergeKept
+import Cores.Workflow.Faults.RoundRerunsDropped
+import Cores.Workflow.Faults.RoundTakeThrough
+import Cores.Workflow.Faults.RoundRejoinKeeps
+import Cores.Workflow.Faults.RoundInputKeeps
+import Cores.Workflow.Faults.RoundSettleSkips
+import Cores.Workflow.MergeProgress
+import Cores.Workflow.StepKeepsMerge
+import Cores.Workflow.Faults.StepLeavesMerge
+import Cores.Workflow.StaleGate
+import Cores.Workflow.Faults.StaleNarrowed
+import Cores.Workflow.Faults.StaleBroad
+import Cores.Workflow.Faults.StaleReviewerDropped
+import Cores.Workflow.ApprovalKept
+import Cores.Workflow.ApprovalBool
+import Cores.Workflow.Witnesses.ApprovalBool
+import Cores.Workflow.Faults.ApprovalBool
+import Cores.Workflow.RoundObligation
+import Cores.Workflow.Faults.RoundObligation
+import Cores.Workflow.Faults.RerunReportRefused
 import Cores.Workflow.DoneKept
 import Cores.Workflow.DoneKeptWalk
 import Cores.Workflow.DoneKeptStep
@@ -184,6 +213,16 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.Witnesses.HeldReview
+import Cores.Workflow.Faults.HeldReviewDropped
+import Cores.Workflow.ClarifyFailure
+import Cores.Workflow.Faults.ClarifySilent
+import Cores.Workflow.Witnesses.ClearedEntryReview
+import Cores.Workflow.Faults.ClearedEntryMoves
+import Cores.Workflow.RoundMembers
+import Cores.Workflow.Witnesses.RoundMembers
+import Cores.Workflow.Faults.SharesOutsideRound
+import Cores.Workflow.Faults.WaitsOutsideRound
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

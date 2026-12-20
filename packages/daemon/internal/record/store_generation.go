@@ -355,7 +355,7 @@ func runStatements(where, phases string) []string {
 		// open reads none of them (loadSettledHeads).
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null, approval = null where " + where,
 		// The issue's links stay: they are Dispatch's, and outlive a run. What the old run told of
 		// them goes (PullRequestLink.ToldAt), so the new run tells its architect of each link that
 		// holds its close once again, and so does the mark of the old run's clear's read

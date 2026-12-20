@@ -1196,6 +1196,9 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
+	// SetTaskReruns writes the places of the task's steps that run again in place at its merge
+	// (PlanTask.Reruns; INFRA-3570 S3), nil for none. The workflow core alone writes them.
+	SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64) error
 	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
 	// place as taken, with the step a failed report named to return to where it is earlier than the
 	// one the join kept.

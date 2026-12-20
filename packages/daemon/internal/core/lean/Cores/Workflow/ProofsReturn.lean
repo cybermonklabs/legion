@@ -436,6 +436,75 @@ theorem WriteShape.compose {st q p : Stepping} {k : Nat} {t u : Task} (h1 : Writ
     · rw [c1]
     · rw [c1, List.set_set]
 
+set_option backward.split false in
+/-- What `enterReady` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id, place and line. -/
+theorem enterReady_shape (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    WriteShape q (enterReady q t step claim mb c reason ended fromAgent failed) (taskIndex q.s.tasks t.id).1 t := by
+  have h0 := WriteShape.refl q (taskIndex q.s.tasks t.id).1 t
+  unfold enterReady
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals try simp only [Id.run_pure]
+  all_goals first
+    | (with_reducible apply WriteShape.takeMerge; write_shape h0)
+    | write_shape h0
+
+/-- S3: the held start of a stale step writes at most the task it views. -/
+theorem holdRerun_shape (q : Stepping) (view : Task) (step : LineStep) (claim reason : String) :
+    WriteShape q (holdRerun q view step claim reason) (taskIndex q.s.tasks view.id).1 view := by
+  have h0 := WriteShape.refl q (taskIndex q.s.tasks view.id).1 view
+  unfold holdRerun
+  dsimp only
+  apply WriteShape.waitAgent
+  apply WriteShape.mootOwed
+  split
+  · write_shape h0
+  · exact h0
+
+/-- S3: the start of a stale step writes at most the task it views. -/
+theorem rerunStart_shape (q : Stepping) (view : Task) (step : LineStep) (claim reason : String) :
+    WriteShape q (rerunStart q view step claim reason) (taskIndex q.s.tasks view.id).1 view := by
+  unfold rerunStart
+  split
+  · exact holdRerun_shape _ _ _ _ _
+  · exact enterReady_shape _ _ _ _ _ _ _ _ _ _
+
+/-- A state written from `q` whose tasks are put back to `q`'s keeps what `q` kept. -/
+theorem WriteShape.keepTasks {st q X : Stepping} {k j : Nat} {t u : Task} (h : WriteShape st q k t)
+    (hx : WriteShape q X j u) : WriteShape st { X with s.tasks := q.s.tasks } k t := by
+  obtain ⟨a, b, -, m, e⟩ := hx
+  obtain ⟨h1, h2, h3, n, h4⟩ := h
+  exact ⟨a.trans h1, b.trans h2, h3, n ++ m, by rw [e, h4, List.append_assoc]⟩
+
+/-- S3: the rerun of a stale step keeps every task as it stood. -/
+theorem WriteShape.oweRerun {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t) (ti : Nat)
+    (why : String) : WriteShape st (Workflow.oweRerun q ti why) k t := by
+  unfold Workflow.oweRerun
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact WriteShape.keepTasks h (rerunStart_shape _ _ _ _ _)
+    · exact h
+
+/-- S3: telling the merger writes no task. -/
+theorem WriteShape.tellMerger {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t) (ti : Nat) :
+    WriteShape st (Workflow.tellMerger q ti) k t := by
+  unfold Workflow.tellMerger
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals try dsimp only [Id.run, pure, bind]
+  all_goals write_shape h
+
+/-- S3: what follows an entry writes no task. -/
+theorem WriteShape.afterEntry {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t) (u : Task)
+    (step : LineStep) : WriteShape st (Workflow.afterEntry q u step) k t := by
+  unfold Workflow.afterEntry
+  split
+  · exact (h.oweRerun _ _).tellMerger _
+  · exact h
+
 /-- `enter` holds the start, writing `t` at its index, or then enters the task it reloads from that index. -/
 theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
     ∃ st' : Stepping, WriteShape st st' (taskIndex st.s.tasks t.id).1 t ∧
@@ -472,14 +541,7 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           apply WriteShape.waitAgent
           write_shape h0
       · rw [ite_eq_right hbusy]
-        unfold enterReady
-        simp only [Bool.not_false, ↓reduceIte, ite_true]
-        dsimp only [Id.run, pure, bind]
-        repeat' split
-        all_goals try simp only [Id.run_pure]
-        all_goals first
-          | (with_reducible apply WriteShape.takeMerge; write_shape h0)
-          | write_shape h0
+        exact (enterReady_shape _ _ _ _ _ _ _ _ _ _).afterEntry _ _
   · simp only [ite_true]
     left
     exact WriteShape.rememberHeldRetroAgent _ h
@@ -575,6 +637,37 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
   all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
     mootOwed_attests, mootAgentTask_attests, rememberRunningAgent_attests]
 
+theorem tellMerger_attests (q : Stepping) (ti : Nat) : (tellMerger q ti).s.attests = q.s.attests := by
+  unfold tellMerger
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals rfl
+
+theorem rerunStart_attests (q : Stepping) (view : Task) (step : LineStep) (claim reason : String) :
+    (rerunStart q view step claim reason).s.attests = q.s.attests := by
+  unfold rerunStart holdRerun
+  split
+  · dsimp only
+    rw [waitAgent_attests, mootOwed_attests]
+    split <;> rfl
+  · exact enterReady_attests _ _ _ _ _ _ _ _ _ _
+
+theorem oweRerun_attests (q : Stepping) (ti : Nat) (why : String) : (oweRerun q ti why).s.attests = q.s.attests := by
+  unfold oweRerun
+  dsimp only
+  split
+  · rfl
+  · split
+    · exact rerunStart_attests _ _ _ _ _
+    · rfl
+
+theorem afterEntry_attests (q : Stepping) (u : Task) (step : LineStep) :
+    (afterEntry q u step).s.attests = q.s.attests := by
+  unfold afterEntry
+  split
+  · rw [tellMerger_attests, oweRerun_attests]
+  · rfl
+
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enter st t mb c reason n).s.attests = st.s.attests := by
@@ -589,7 +682,7 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
-      mootOwed_attests, waitAgent_attests, enterReady_attests]
+      mootOwed_attests, waitAgent_attests, enterReady_attests, afterEntry_attests]
   · simp only [↓reduceIte, ite_true]
     rw [rememberHeldRetroAgent_attests]
     exact h
@@ -779,10 +872,12 @@ def failedTells (st : Stepping) (t : Task) (l : List String) : Stepping :=
     (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
     (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))
 
-/-- The failed input `id` moved back to its last implementing place. -/
+/-- The failed input `id` moved back to its last implementing place; since S3 it leaves the stale steps it owed behind
+(`reruns := []`, the copy's `returnInput`; Q2). -/
 def returnedInput (s : State) (id : String) : Task :=
   let input := s.tasks.getD (taskIndex s.tasks id).1 default
-  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1,
+               reruns := [] }
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
   { task := t.id, place := t.«at», input := id,

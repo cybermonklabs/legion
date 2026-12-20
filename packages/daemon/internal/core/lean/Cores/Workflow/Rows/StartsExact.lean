@@ -130,7 +130,14 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
   have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
     rw [hi, hf.key_eq, hk]
   have hid : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id = t.id := congrArg Prod.fst hkey
-  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid ⊢
+  have hstep : stepAt (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default)
+      (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
+    have hat := congrArg (fun k => k.2.1) hkey
+    have hline := congrArg (fun k => k.2.2.2) hkey
+    simp only [key] at hat hline
+    unfold stepAt
+    rw [hat, hline]
+  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid hstep ⊢
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
   · simp only [↓reduceIte, count_rememberHeld]
     exact hc
@@ -152,7 +159,11 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
           try simp only [count_mk]
           simp only [starts] at hc ⊢
           omega
-      · have := starts_enterReady_le i st2 u (stepAt u u.«at»).1 (claimOf st2.s u u.«at») mb c reason ended false default
+      · have hm' : ((stepAt u u.«at»).1.phase == Merging) = false := by rw [hstep]; simpa using hm
+        have hae : ∀ x : Stepping, afterEntry x u (stepAt u u.«at»).1 = x := fun x => by
+          simp only [afterEntry, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        rw [hae]
+        have := starts_enterReady_le i st2 u (stepAt u u.«at»).1 (claimOf st2.s u u.«at») mb c reason ended false default
         rw [hc] at this
         exact this
 
@@ -404,7 +415,10 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
         rw [wrong_waitAgent sp _ u _ _ _ hp hro hc hph rfl e6 e7, count_mootOwed _ (moot_not_wrong sp)]
         simp only [count_mk, hs]
         wrong_kinds
-    · rw [wrong_enterReady sp st2 u _ _ c reason ended default hp hro hc hph e6 e7
+    · have hm' : ((stepAt u u.«at»).1.phase == Merging) = false := by rw [hstep]; simpa using hm
+      have hae : ∀ x : Stepping, afterEntry x u (stepAt u u.«at»).1 = x := fun x => by
+        simp only [afterEntry, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      rw [hae, wrong_enterReady sp st2 u _ _ c reason ended default hp hro hc hph e6 e7
         (by unfold nextEntry; rw [e5, hstep, hruns, hentries]; rfl)]
       exact hs
   · simp only [↓reduceIte, count_rememberHeld]
@@ -643,6 +657,47 @@ theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (clai
     refine opensAfter_takeMerge _ _ _ _ _ ?_
     opens
 
+theorem opensAfter_tellMerger (st : Stepping) (ti : Nat) (h : OpensAfter st.effects) :
+    OpensAfter (tellMerger st ti).effects := by
+  unfold tellMerger
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact opensAfter_emit _ _ (by simp [EffectRoleMessage, EffectOweTask, EffectAwaitAgent]) h
+
+theorem opensAfter_holdRerun (st : Stepping) (view : Task) (step : LineStep) (claim reason : String)
+    (h : OpensAfter st.effects) : OpensAfter (holdRerun st view step claim reason).effects := by
+  unfold holdRerun
+  dsimp only
+  refine opensAfter_waitAgent _ _ _ _ _ (opensAfter_mootOwed _ _ _ ?_)
+  split <;> exact h
+
+theorem opensAfter_rerunStart (st : Stepping) (view : Task) (step : LineStep) (claim reason : String)
+    (h : OpensAfter st.effects) : OpensAfter (rerunStart st view step claim reason).effects := by
+  unfold rerunStart
+  split
+  · exact opensAfter_holdRerun _ _ _ _ _ h
+  · exact opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ h
+
+theorem opensAfter_oweRerun (st : Stepping) (ti : Nat) (why : String) (h : OpensAfter st.effects) :
+    OpensAfter (oweRerun st ti why).effects := by
+  unfold oweRerun
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact opensAfter_rerunStart _ _ _ _ _ h
+    · exact h
+
+/-- S3: what follows an entry keeps `OpensAfter`. -/
+theorem opensAfter_afterEntry (st : Stepping) (t : Task) (step : LineStep) (h : OpensAfter st.effects) :
+    OpensAfter (afterEntry st t step).effects := by
+  unfold afterEntry
+  split
+  · exact opensAfter_tellMerger _ _ (opensAfter_oweRerun _ _ _ h)
+  · exact h
+
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by the `open` of its
 obligation. -/
 theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
@@ -654,11 +709,164 @@ theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens
-  refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+  refine opensAfter_afterEntry _ _ _ (opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_)
   opens
 
 /-- info: 'Workflow.Rows.opensAfter_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms opensAfter_enter
+
+/-! ## Every function an entry calls only appends effects
+
+S3's `afterEntry` runs a stale step again after the entry, so a count of the effects an entry emits holds for it only
+as a lower bound: `count_le_of_ext` reads it off `Ext`. -/
+
+/-- `l` is `pre` and more. -/
+def Ext (pre l : List Effect) : Prop := pre <+: l
+
+theorem count_le_of_ext (p : Effect → Bool) {a b : Stepping} (h : Ext a.effects b.effects) : count p a ≤ count p b :=
+  h.sublist.countP_le
+
+theorem ext_emit {pre : List Effect} (st : Stepping) (e : Effect) (h : Ext pre st.effects) :
+    Ext pre (emit st e).2.effects :=
+  List.IsPrefix.trans h (List.prefix_append _ _)
+
+theorem ext_ite {pre : List Effect} {c : Prop} [Decidable c] {a b : Stepping} (ha : Ext pre a.effects)
+    (hb : Ext pre b.effects) : Ext pre (if c then a else b).effects := by
+  split
+  · exact ha
+  · exact hb
+
+theorem ext_tellEnded {pre : List Effect} (st : Stepping) (n : Notice) (h : Ext pre st.effects) :
+    Ext pre (tellEnded st n).effects := by
+  unfold tellEnded
+  split
+  · exact ext_emit _ _ h
+  · exact h
+
+theorem ext_owe {pre : List Effect} (st : Stepping) (k : EffectKind) (o : Owe) (h : Ext pre st.effects) :
+    Ext pre (owe st k o).effects :=
+  List.IsPrefix.trans h ((List.prefix_append _ _).trans (List.prefix_append _ _))
+
+theorem ext_mootOwed {pre : List Effect} (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal)
+    (h : Ext pre st.effects) : Ext pre (mootOwed st m by_).effects := by
+  unfold mootOwed
+  simp only [Id.run_bind]
+  split
+  all_goals
+    exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun q => Ext pre q.1.effects) h
+      (fun o q hq => by
+        split
+        · exact hq
+        · exact ext_emit _ _ hq)
+
+theorem ext_mootAgentTask {pre : List Effect} (st : Stepping) (task : String) (by_ : Core.Withdrawal)
+    (h : Ext pre st.effects) : Ext pre (mootAgentTask st task by_).effects := by
+  unfold mootAgentTask
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun q => Ext pre q.1.effects) h ?_
+  intro _ q hq
+  split
+  · exact hq
+  · split
+    · exact hq
+    · show Ext pre (removeAgentWait (emit q.1 _).2 q.2).effects
+      exact ext_emit _ _ hq
+
+theorem ext_waitAgent {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
+    (since : Core.Time) (h : Ext pre st.effects) : Ext pre (waitAgent st t step start since).effects := by
+  have h1 := ext_mootAgentTask st t.id Core.EntrySuperseded h
+  unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  exact List.IsPrefix.trans h1 ((List.prefix_append _ _).trans (List.prefix_append _ _))
+
+theorem ext_remember {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (h : Ext pre st.effects) : Ext pre (rememberRunningAgent st t step claim).effects := by
+  unfold rememberRunningAgent
+  split <;> exact h
+
+theorem ext_rememberHeld {pre : List Effect} (st : Stepping) (task : String) (h : Ext pre st.effects) :
+    Ext pre (rememberHeldRetroAgent st task).effects := by
+  unfold rememberHeldRetroAgent
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals first | exact h | exact ext_remember _ _ _ _ h
+
+/-- `opens` for `Ext`. -/
+macro "exts" : tactic =>
+  `(tactic| repeat' (first
+    | with_reducible assumption
+    | with_reducible refine ext_ite ?_ ?_
+    | with_reducible refine ext_emit _ _ ?_
+    | with_reducible refine ext_tellEnded _ _ ?_
+    | with_reducible refine ext_owe _ _ _ ?_
+    | with_reducible refine ext_mootOwed _ _ _ ?_
+    | with_reducible refine ext_mootAgentTask _ _ _ ?_
+    | with_reducible refine ext_waitAgent _ _ _ _ _ ?_
+    | with_reducible refine ext_remember _ _ _ _ ?_
+    | with_reducible refine ext_rememberHeld _ _ ?_
+    | dsimp only))
+
+theorem ext_takeMerge {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (ended : Notice) (h : Ext pre st.effects) : Ext pre (takeMerge st t step claim ended).effects := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  exts
+
+theorem ext_enterReady {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
+    (h : Ext pre st.effects) : Ext pre (enterReady st t step claim mb c reason ended fromAgent failed).effects := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  exts
+  all_goals
+    refine ext_takeMerge _ _ _ _ _ ?_
+    exts
+
+theorem ext_tellMerger {pre : List Effect} (st : Stepping) (ti : Nat) (h : Ext pre st.effects) :
+    Ext pre (tellMerger st ti).effects := by
+  unfold tellMerger
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact ext_emit _ _ h
+
+theorem ext_holdRerun {pre : List Effect} (st : Stepping) (view : Task) (step : LineStep) (claim reason : String)
+    (h : Ext pre st.effects) : Ext pre (holdRerun st view step claim reason).effects := by
+  unfold holdRerun
+  dsimp only
+  refine ext_waitAgent _ _ _ _ _ (ext_mootOwed _ _ _ ?_)
+  split <;> exact h
+
+theorem ext_rerunStart {pre : List Effect} (st : Stepping) (view : Task) (step : LineStep) (claim reason : String)
+    (h : Ext pre st.effects) : Ext pre (rerunStart st view step claim reason).effects := by
+  unfold rerunStart
+  split
+  · exact ext_holdRerun _ _ _ _ _ h
+  · exact ext_enterReady _ _ _ _ _ _ _ _ _ _ h
+
+theorem ext_oweRerun {pre : List Effect} (st : Stepping) (ti : Nat) (why : String) (h : Ext pre st.effects) :
+    Ext pre (oweRerun st ti why).effects := by
+  unfold oweRerun
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact ext_rerunStart _ _ _ _ _ h
+    · exact h
+
+/-- S3: what follows an entry only appends effects. -/
+theorem ext_afterEntry {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (h : Ext pre st.effects) :
+    Ext pre (afterEntry st t step).effects := by
+  unfold afterEntry
+  split
+  · exact ext_tellMerger _ _ (ext_oweRerun _ _ _ h)
+  · exact h
+
+/-- S3: what follows an entry keeps every effect counted. -/
+theorem count_afterEntry_ge (p : Effect → Bool) (st : Stepping) (t : Task) (step : LineStep) :
+    count p st ≤ count p (afterEntry st t step) :=
+  count_le_of_ext p (ext_afterEntry st t step (List.prefix_refl _))
 
 /-! ## The start a return owes, in the rule's words -/
 

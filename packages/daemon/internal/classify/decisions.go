@@ -1466,11 +1466,18 @@ func nullOutlived(nulls int, since, last, at time.Time) bool {
 
 // MergeAnswerIncomplete says whether GitHub's answer about merging a head, as a read gives it, is
 // one the readers read again before they leave the head (daemon's climbMergeState and the base's
-// batch): `unknown`, which GitHub answers while it computes the merge state; and `blocked` with a
-// part of the answer MergeOutcomeOf needs missing - mergeability not computed (`mergeable` null),
+// batch): `unknown`, which GitHub answers while it computes the merge state; an answer whose
+// `mergeable` is null (record.MergeabilityUnknown), whatever merge state GitHub names beside it;
+// and `blocked` with a part of the answer MergeOutcomeOf needs missing - mergeability not computed,
 // or no rollup of the head's checks or no count of its review requests in the answer. Any other
-// answer is one the round can decide on, and the readers stop at it.
+// answer is one the round can decide on, and the readers stop at it. A `dirty` beside `mergeable`
+// null is no conflict GitHub computed, and a deferred technical read at a conflicting head waits for
+// a read that confirms the conflict (CoreDeletions gap 9), so the readers read it again until GitHub
+// computes one.
 func MergeAnswerIncomplete(answer record.PullRequest) bool {
+	if answer.Mergeability == record.MergeabilityUnknown {
+		return true
+	}
 	switch answer.MergeState {
 	case record.MergeStateUnknown:
 		return true

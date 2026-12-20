@@ -216,7 +216,7 @@ theorem migrated_heldBy {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task
     (hw : AgentWaiting t) (hst : (stepAt t t.«at»).2 = true) {w : AgentWaiter} (hm : MigratedHold s t w) :
     HeldBy s t w := by
   obtain ⟨hg, htk, hpl, hrole, hcl, hag, hca, h0, -, hsk, hsp, hsr, hsc, hsph⟩ := hm
-  refine ⟨htk, hpl, h0, hg, (stale_empty_iff s w).2 ⟨hg, t, ?_, ⟨hw.2, hpl.symm, Or.inl hw.1⟩, ?_⟩⟩
+  refine ⟨htk, hpl, h0, hg, (stale_empty_iff s w).2 ⟨hg, t, ?_, ⟨Or.inl ⟨hw.2, hpl.symm⟩, Or.inl hw.1⟩, ?_⟩⟩
   · rw [taskWithId_eq, htk]
     simp only [taskIndex_mem_found ht, getD_taskIndex_self hN ht, ↓reduceIte]
   · unfold WantsWait
@@ -404,25 +404,44 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
     ∃ rest, effs = B.effects ++ startedClose B j :: rest := by
   unfold StartFrom at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3 h4
-  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-  · -- The take rule (LEGION 2026-12-18 01:51Z): the move into a merge reads the moving task's own pull request.
-    rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-          else { T with wait := "" })) with _ | _
-    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
-      · obtain ⟨-, he⟩ := h4 hr ht hm
-        exact ⟨_, he⟩
-      · obtain ⟨-, he⟩ := h3 hr ht hm
-        exact ⟨_, he⟩
-    · obtain ⟨-, he⟩ := h2 hr ht
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  let step := (stepAt T T.«at»).1
+  let T₀ := { T with wait := "" }
+  let waiting := if HoldPoint T₀ then { T₀ with retroHeldTold := [] } else T₀
+  -- The take rule (LEGION 2026-12-18 01:51Z): the move into a merge reads the moving task's own pull request, and takes
+  -- the merge only where no step of the task runs again (S3).
+  let take := step.phase == Merging && takesMergeNow B.s waiting
+  let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
+  let V := { T with «at» := w.place }
+  let vstep := (stepAt T w.place).1
+  let vtake := vstep.phase == Merging && takesMergeNow B.s V
+  let vbase := vstep.phase == Merging && V.pullState == PullRequestMerged && V.pullMergedIntoIssueBase
+  by_cases hrw : RerunWaitsAt T w.place
+  · -- A stale step's held start, started at its own place while its task stands at its merge (S3, R2).
+    by_cases ht : vtake = true
+    · obtain ⟨-, he⟩ := h5 hrw ht
       exact ⟨_, he⟩
-  · obtain ⟨-, he⟩ := h1 hr
+    · have ht' : vtake = false := by simpa using ht
+      by_cases hm : vbase = true
+      · obtain ⟨-, he⟩ := h6 hrw ht' hm
+        exact ⟨_, he⟩
+      · have hm' : vbase = false := by simpa using hm
+        obtain ⟨-, he⟩ := h7 hrw ht' hm'
+        exact ⟨_, he⟩
+  rcases hr : (retroHoldOf B.s T₀).2 with _ | _
+  · by_cases ht : take = true
+    · obtain ⟨-, he⟩ := h2 hrw hr ht
+      exact ⟨_, he⟩
+    · have ht' : take = false := by simpa using ht
+      by_cases hm : mergedBase = true
+      · obtain ⟨-, he⟩ := h3 hrw hr ht' hm
+        exact ⟨_, he⟩
+      · have hm' : mergedBase = false := by simpa using hm
+        obtain ⟨-, he⟩ := h4 hrw hr ht' hm'
+        exact ⟨_, he⟩
+  · obtain ⟨-, he⟩ := h1 hrw hr
     exact ⟨_, he⟩
 
 /-- A starting pass keeps every effect it starts with. -/
@@ -456,6 +475,43 @@ theorem startPass_reaches :
       exact startPass_reaches n (i + 1) B R j (h.2 hni) (by omega) (by omega)
         (fun k hk1 hk2 => hk k (by omega) hk2) hj
 
+/-- A starting pass keeps the generation of the state it starts from. -/
+theorem startPass_generation {p : Option WorkPoint} :
+    ∀ (n j : Nat) (B R : Stepping), StartPass p n j B R → R.s.generation = B.s.generation
+  | 0, _, B, R, h => by
+    have hR : R = B := h
+    rw [hR]
+  | n + 1, j, B, R, h => by
+    by_cases hr : StartReady B.s j ∧ Names p B.s j
+    · obtain ⟨s', effs, hs, hp⟩ := h.1 hr
+      exact (startPass_generation n j _ R hp).trans (StartFrom.frame hs).2.2
+    · exact startPass_generation n (j + 1) B R (h.2 hr)
+
+/-- The passes (`startPasses`, LEGION's ruling of 2026-12-19 11:23:24Z) keep every effect of the stepping they start
+from, of the event's generation: each pass is a starting pass (`startPass_spec`), which keeps them. -/
+theorem startPasses_keeps {g : Int64} {p : Option WorkPoint} {f : Effect} (n : Nat) (B : Stepping)
+    (hg : B.s.generation = g) (hf : f ∈ B.effects) : f ∈ (startPasses g p n B).effects :=
+  (StartPasses.startPasses_induct (P := fun y => y.s.generation = g ∧ f ∈ y.effects) g p
+    (fun y hy => ⟨(startPass_generation _ _ _ _ (startPass_spec y g p hy.1)).trans hy.1,
+      startPass_keeps _ _ _ _ (startPass_spec y g p hy.1) f hy.2⟩) n B ⟨hg, hf⟩).2
+
+/-- Every effect of the first pass is among the effects of the passes. -/
+theorem startPasses_first {g : Int64} {p : Option WorkPoint} {f : Effect} (n : Nat) (B : Stepping)
+    (hg : B.s.generation = g) (hf : f ∈ (startPass B g p).effects) : f ∈ (startPasses g p (n + 1) B).effects := by
+  have hg' : (startPass B g p).s.generation = g := (startPass_generation _ _ _ _ (startPass_spec B g p hg)).trans hg
+  rw [StartPasses.startPasses_succ]
+  split
+  · exact startPasses_keeps n _ hg' hf
+  · exact hf
+
+/-- The first pass of an agent-available fact starts the first held start that may start. -/
+theorem startPass_starts_first (B : Stepping) (g : Int64) (hg : B.s.generation = g) (j : Nat)
+    (hlen : j < B.s.agentWaiters.length) (hfirst : ∀ k < j, ¬ StartReady B.s k) (hj : StartReady B.s j) :
+    startedClose B j ∈ (startPass B g none).effects :=
+  startPass_reaches _ 0 B
+    { s := (startPass B g none).s, effects := (startPass B g none).effects, «at» := B.«at» } j
+    (startPass_spec B g none hg) (Nat.zero_le j) (by rw [Nat.zero_add]; exact hlen) (fun k _ hk => hfirst k hk) hj
+
 /-- Was `adopt_released`: under the contract, a task that waits for its agent has its held start in the queue an
 agent-available fact's reconciling pass leaves, and where its agent is free at its turn (`WaitReady`) and no held start
 before it starts at that fact, the fact closes it `started`. -/
@@ -469,9 +525,10 @@ theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.i
   obtain ⟨j, hj, hheld, -⟩ := reconciled_keeps hwm hh at'
   refine ⟨j, hj, hheld, fun hl hready hfirst => ?_⟩
   have hpass := (agent_available s (NewAgentAvailable at' s.generation) rfl rfl).2 hl
-  refine startPass_reaches _ 0 _ _ j hpass (Nat.zero_le j) (by rw [Nat.zero_add]; exact hj)
-    (fun k _ hk => hfirst k hk) ?_
-  exact ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩
+  rw [hpass]
+  have hc := startPass_starts_first (reconciled s at') (NewAgentAvailable at' s.generation).agentGeneration rfl j hj
+    (fun k hk => hfirst k hk) ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩
+  exact startPasses_first _ _ rfl hc
 
 /-- info: 'Workflow.LegacyWaits.migratedWait_hold' depends on axioms: [propext] -/
 #guard_msgs in #print axioms migratedWait_hold

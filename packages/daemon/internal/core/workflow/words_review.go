@@ -8,6 +8,33 @@ import (
 // byCompletion is the summary of a review-stuck notice the reviewer's completion writes.
 const byCompletion = "the reviewer's completion"
 
+// The summaries of a round's notice S3 adds: the fact that caused it (INFRA-3570 spec v109, R27; the
+// engine's `by`). A pull-request event's own cause is its summary, but for a read of GitHub's merge
+// state, whose words are the engine's byMergeState (summaryOf); these two are the round's own.
+const (
+	byAnswer      = "the reviewer's review"
+	byOtherReview = "a review that is not the reviewer's answer"
+	byMergeState  = "GitHub's merge state for the head"
+)
+
+// mergeMayWords tells the merger the head it may merge, which the approval reads yes at (R13 v117
+// and A8).
+func mergeMayWords(pr PullRequest, head string) string {
+	return fmt.Sprintf("The approval of pull request %s reads yes at head %s: merge that head only.", prName(pr.Repo, pr.Number), head)
+}
+
+// mergeHoldWords tells the merger to hold while the approval reads no, or a stale step runs again
+// (S3: A8).
+func mergeHoldWords(pr PullRequest, why string) string {
+	return fmt.Sprintf("Do not merge pull request %s now: %s.", prName(pr.Repo, pr.Number), why)
+}
+
+// rerunWords tells the agent of a step that runs again in place at the merge why (S3).
+func rerunWords(t Task, why string) string {
+	return fmt.Sprintf("Task %s waits at its merge, and its approval was reset: %s. Your step's pass went stale: it runs again in "+
+		"place at the task's head, and the merger merges once it passed again (INFRA-3570 R13).", t.ID, why)
+}
+
 func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }

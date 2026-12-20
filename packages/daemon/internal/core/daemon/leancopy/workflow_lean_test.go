@@ -246,3 +246,85 @@ func TestLean_open_notice_breaks_workflow_obligation_created(t *testing.T) {
 func TestLean_open_notice_control(t *testing.T) {
 	openNotice.Check(t, "Daemon.Faults.RouteOpenNotice.open_notice_control")
 }
+
+// workflowRound is the round obligation of the composed route (LEGION 2026-12-19 07:21:25Z): the round effect opens
+// the entry, the reviewer's next report closes it, the core's round moot ends it.
+var workflowRound = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowRound",
+	"Daemon.workflow_round_opens", "Daemon.workflow_round_ends", "Daemon.workflow_round_report",
+	"Daemon.workflow_round_github", "Daemon.workflow_round_settle", "Daemon.round_opens_entry",
+	"Daemon.reviewer_gone_told", "Daemon.reviewer_answers_in_time", "Daemon.github_ends_by_moot")
+
+func TestLean_workflow_round_opens(t *testing.T) {
+	workflowRound.Check(t, "Daemon.workflow_round_opens")
+}
+
+func TestLean_workflow_round_ends(t *testing.T) {
+	workflowRound.Check(t, "Daemon.workflow_round_ends")
+}
+
+func TestLean_workflow_round_report(t *testing.T) {
+	workflowRound.Check(t, "Daemon.workflow_round_report")
+}
+
+func TestLean_workflow_round_github(t *testing.T) {
+	workflowRound.Check(t, "Daemon.workflow_round_github")
+}
+
+func TestLean_workflow_round_settle(t *testing.T) {
+	workflowRound.Check(t, "Daemon.workflow_round_settle")
+}
+
+func TestLean_round_opens_entry(t *testing.T) {
+	workflowRound.Check(t, "Daemon.round_opens_entry")
+}
+
+func TestLean_reviewer_gone_told(t *testing.T) {
+	workflowRound.Check(t, "Daemon.reviewer_gone_told")
+}
+
+func TestLean_reviewer_answers_in_time(t *testing.T) {
+	workflowRound.Check(t, "Daemon.reviewer_answers_in_time")
+}
+
+func TestLean_github_ends_by_moot(t *testing.T) {
+	workflowRound.Check(t, "Daemon.github_ends_by_moot")
+}
+
+// routeRound are the planted routes of the round obligation: 7ae3028a's route, which drops the round effect and the
+// round moot, a route that keeps the entry a report answered, and one that passes the round moot on.
+var routeRound = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteRound",
+	"Daemon.Faults.RouteRound.drop_breaks_workflow_round_opens",
+	"Daemon.Faults.RouteRound.drop_breaks_workflow_obligation_created",
+	"Daemon.Faults.RouteRound.drop_control",
+	"Daemon.Faults.RouteRound.keep_answered_breaks_workflow_round_ends",
+	"Daemon.Faults.RouteRound.keep_answered_control",
+	"Daemon.Faults.RouteRound.moot_passed_breaks_workflow_round_ends",
+	"Daemon.Faults.RouteRound.moot_passed_control")
+
+func TestLean_drop_round_breaks_workflow_round_opens(t *testing.T) {
+	routeRound.Check(t, "Daemon.Faults.RouteRound.drop_breaks_workflow_round_opens")
+}
+
+func TestLean_drop_round_breaks_workflow_obligation_created(t *testing.T) {
+	routeRound.Check(t, "Daemon.Faults.RouteRound.drop_breaks_workflow_obligation_created")
+}
+
+func TestLean_drop_round_control(t *testing.T) {
+	routeRound.Check(t, "Daemon.Faults.RouteRound.drop_control")
+}
+
+func TestLean_keep_answered_breaks_workflow_round_ends(t *testing.T) {
+	routeRound.Check(t, "Daemon.Faults.RouteRound.keep_answered_breaks_workflow_round_ends")
+}
+
+func TestLean_keep_answered_control(t *testing.T) {
+	routeRound.Check(t, "Daemon.Faults.RouteRound.keep_answered_control")
+}
+
+func TestLean_round_moot_passed_breaks_workflow_round_ends(t *testing.T) {
+	routeRound.Check(t, "Daemon.Faults.RouteRound.moot_passed_breaks_workflow_round_ends")
+}
+
+func TestLean_round_moot_passed_control(t *testing.T) {
+	routeRound.Check(t, "Daemon.Faults.RouteRound.moot_passed_control")
+}

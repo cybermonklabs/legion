@@ -19,7 +19,7 @@ func Step(s State, e Event) (State, []Effect) {
 		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, core.Delivered)
 		return st.s, st.effects
 	case EventPullRequest:
-		return pullRequestEvent(s, e.At, e.PullRequest)
+		return pullRequestStep(s, e.At, e.PullRequest)
 	case EventAgentAvailable:
 		return agentAvailable(s, e.At, e.AgentGeneration, nil)
 	case EventAwaitAgent:
@@ -137,7 +137,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role))
+	// S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place
+	// while its task stands at its merge is taken at its own place.
+	rerun := stands == Merging && t.State == TaskRunning && place != t.At && len(t.Reruns) > 0 && t.Reruns[0] == place &&
+		ran && entry.Given
+	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role)) || rerun
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}
@@ -177,7 +181,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
 	}
 
-	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row, r.Role)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
@@ -225,37 +228,69 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.settleAttestations()
 		return st.s, st.effects
 	}
-	ended, worked := endingOf(s, t, stands, row, entry)
+	phase, view := stands, t
+	if rerun {
+		step, _ := stepAt(t, place)
+		phase, view.At = step.Phase, place
+	}
+	ended, worked := endingOf(s, view, phase, row, entry)
 	pr := s.PullRequest
-	switch stands {
+	// A step that runs again in place at the merge records its pass and moves nothing, at every
+	// phase (LEGION 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the
+	// task as R24 says"): its pass is rerunPassed, never moveOn, so the task does not leave its merge
+	// while a rerun is owed (16:27Z).
+	switch phase {
 	case Planning, Retro:
-		st.moveOn(ti, carried, ended, worked)
+		if rerun {
+			st.rerunPassed(ti, place, worked)
+		} else {
+			st.moveOn(ti, carried, ended, worked)
+		}
 	case Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+		case rerun:
+			st.rerunPassed(ti, place, worked)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
-		if stands == StepPhase {
+		if phase == StepPhase {
 			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
 		}
 		switch r.Verdict {
 		case VerdictPass:
-			st.moveOn(ti, carried, ended, worked)
+			if rerun {
+				st.rerunPassed(ti, place, worked)
+			} else {
+				st.moveOn(ti, carried, ended, worked)
+			}
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			switch {
+			case rerun && onMain(t):
+				// On work already on main the fail is main's, so the run passes (LEGION 15:32Z: "its
+				// step passes" at a rerun means that run passes).
+				st.rerunPassed(ti, place, worked)
+			case rerun:
+				// A fail of a step that runs again at the merge returns the task as R24 says (point
+				// 2); the return leaves the merge (Q2), and the approval stays ended.
+				st.clearReruns(ti)
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			default:
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			}
 		}
 	case Reviewing:
-		st.settleRound(ti, row, before, at, carried, ended, worked)
+		// The composed route closes the open round episode on this report (clearRound); the
+		// settle may open a new one, and a round that comes to wait on GitHub holds none.
+		st.clearRound(ti)
+		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)
+		st.waitOnGitHub(ti)
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
-	}
-	if deferred {
-		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
 	st.settleAttestations()
 	return st.s, st.effects
@@ -399,6 +434,7 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		return
 	}
 	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
+	st.afterEntry(t, step)
 }
 
 // enterReady raises the entry only after the start's holds and agent wait have cleared.
@@ -418,7 +454,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		}
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
+	if step.Phase == Merging && takesMergeNow(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
@@ -502,6 +538,15 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 // (the engine's startStandingStep): the task stands at its merge, as enter leaves it.
 func takesMergeAtMove(s State, t Task) bool {
 	return onMainByOwnPullRequest(t) && !s.CloseHeld
+}
+
+// takesMergeNow says whether the move into t's merge takes a merge already made (takeMerge): the
+// task's own pull request merged to main and no close is held (takesMergeAtMove). Since S3 it waits
+// while a stale step of t still has to pass again (t.Reruns): the merge holds until every owed rerun
+// passed (A8; R24's "in order, so that no step starts before the steps before it passed again";
+// LEGION 2026-12-18 16:27Z).
+func takesMergeNow(s State, t Task) bool {
+	return takesMergeAtMove(s, t) && len(t.Reruns) == 0
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:

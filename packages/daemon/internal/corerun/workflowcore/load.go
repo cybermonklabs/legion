@@ -108,8 +108,29 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s.RunningAgentsKnown = true
 	for _, step := range running {
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+		occupant := workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)}
+		// A task at its merge whose stale step runs again holds that step's agent, and a merge
+		// reserves none; while that step waits for its agent the task holds none (S3; the S3 note's
+		// running snapshot, CHECK's runner contract: the rerun's start remembers its agent).
+		if l, ok := lineOfRun(lines, step.Task); ok && rerunAt(l) != 0 {
+			if rerunWait(l) {
+				continue
+			}
+			at := rerunAt(l)
+			ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+			if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
+				continue
+			}
+			line := s.Tasks[ti].Line[at-1]
+			claimed, err := claimAt(*issue, l, line)
+			if err != nil {
+				return workflow.State{}, err
+			}
+			occupant.Place, occupant.Agent, occupant.ClaimAgent = at, line.Agent, cmp.Or(line.ClaimAgent, claimed)
+			occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])
+		}
+		s.RunningAgents = append(s.RunningAgents, occupant)
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -154,7 +175,14 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s); err == nil {
+			// The handler wrote the head it moved the pull request to before this event: the state
+			// reads the task's own pull request at the head it stood at before (Events.PullRequest's
+			// before), as the copy's state stands before its event, so the core sees the move.
+			if head, ok := priorHead(ctx); ok && s.OwnsPullRequest(e.PullRequest.PullRequest) {
+				s.PullRequest.Head = head
+			}
+		}
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s.Tasks); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
@@ -266,6 +294,15 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	if len(l.task.Reruns) > 0 {
+		t.Reruns = slices.Clone(l.task.Reruns)
+	}
+	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
+	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
+	// the task stays at its merge, running, wait "").
+	if rerunWait(l) {
+		t.Wait = ""
+	}
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
@@ -658,7 +695,21 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
+		// The run's start moment is when its entry was raised (record.RunEntry), 0 where the record
+		// holds none: a person's review submitted more than ten seconds before it is of an earlier run
+		// (S3; R27).
+		RaisedAt: raisedAt(run)}, true
+}
+
+// raisedAt is when run's entry was raised: its start moment where its start raised an entry
+// (record.RunEntry: "The run's start moment is when the entry was raised"), 0 where it raised none
+// or the record holds no moment.
+func raisedAt(run record.Run) core.Time {
+	if run.Entry.Entry == 0 {
+		return 0
+	}
+	return TimeOf(run.StartedAt)
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
@@ -682,14 +733,18 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
 // branch, the working copy a task names for it, whether it merged into another issue's branch, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
-// the check runs on its head, and the review decision it holds of its own.
+// the check runs on its head, the review decision it holds of its own, and since S3 its base, the
+// newest deciding review it consumed (record.PullRequest.ReviewSeen) and its approval, with why it
+// last reset and the merger's mark (R13 v117).
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
-		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision)}
+		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision),
+		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID}
+	read.Approval, read.ResetWhy, read.MergerTold = approvalOf(pr.Approval)
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}
@@ -720,7 +775,8 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		return workflow.ReviewDecision{}
 	}
 	read := workflow.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
-		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState)}
+		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState), Review: d.Review, Entry: d.Entry, Base: d.Base,
+		Stuck: slices.Clone(d.Stuck)}
 	if deferred := d.DeferredStuck; deferred != nil {
 		read.Deferred = workflow.DeferredStuck{Repo: deferred.Repo, Number: int64(deferred.Number), Head: deferred.Head,
 			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion)}
@@ -729,6 +785,15 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})
 	}
 	return read
+}
+
+// approvalOf is a as the core reads the approval of a task's own pull request (R13 v117): yes or no,
+// why it last reset and the merger's mark; the zero approval for none.
+func approvalOf(a *record.Approval) (approval workflow.Approval, resetWhy, mergerTold string) {
+	if a == nil {
+		return workflow.Approval{}, "", ""
+	}
+	return workflow.Approval{Yes: a.Yes}, a.ResetWhy, a.MergerTold
 }
 
 // reviewsOf is each claim's review read of a phases row, by claim; nil for none.

@@ -395,7 +395,7 @@ type workflowRuntime struct {
 	workspaceHeld func(issue string, repo ghrepo.Repository) bool
 	// reviewAppLogin is the review App's bot login from its boot lease, as the engine holds it: a
 	// review it submits decides a round by that login and the reviewer's recorded session
-	// (workflow's DecidesRound), so reviewerCanWrite asks GitHub nothing about it.
+	// (the workflow core's reviewOn), so reviewerCanWrite asks GitHub nothing about it.
 	reviewAppLogin string
 	// oneApp is github_apps.one_app_for_both_roles.
 	oneApp bool

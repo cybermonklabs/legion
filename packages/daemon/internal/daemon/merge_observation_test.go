@@ -208,6 +208,12 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 					case "/repos/acme/widgets/branches/main":
 						w.Write([]byte(`{"name":"main","protected":false}`))
 					default:
+						// The read classifies the head it follows from the commits it brought
+						// (readHeadCommits); this test is about the fence, so they come to nothing.
+						if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/compare/") {
+							w.Write([]byte(`{"total_commits":0,"commits":[]}`))
+							return
+						}
 						githubtest.Unexpected(t, w, r)
 					}
 				}})
@@ -252,6 +258,43 @@ func seedObservationMerge(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	seedCapture(t, pool, phase.Merging, "retro", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleMerger,
 		Claim: "merge-claim", HandoffCommit: "code", Summary: "READY #86 at code"})
+}
+
+// mergeOfMainCompares are GitHub's compares around a merge of main into CAPTURE-1's head code:
+// code...merged brought main's m1 and the merge, whose parents are code and m1; main...merged lacks
+// code and the merge, so the merge has a parent the base holds (m1).
+var mergeOfMainCompares = map[string]string{
+	"code...merged": `{"total_commits":2,"commits":[{"sha":"m1","commit":{"message":"main's work"},"parents":[{"sha":"m0"}]},` +
+		`{"sha":"merged","commit":{"message":"Merge main"},"parents":[{"sha":"code"},{"sha":"m1"}]}]}`,
+	"main...merged": `{"total_commits":2,"commits":[{"sha":"code","commit":{"message":"work"},"parents":[{"sha":"m0"}]},` +
+		`{"sha":"merged","commit":{"message":"Merge main"},"parents":[{"sha":"code"},{"sha":"m1"}]}]}`,
+}
+
+// A merge of main that a merge-state read sees first keeps the approval of the task's own pull
+// request (INFRA-3570 spec v117, R13; "of course merging main doesn't reset an approval",
+// dispatch://INFRA-3570/comment/723045b6-8dd8-44b4-9e6c-76f949754d02): the ladder's read finds
+// CAPTURE-1's pull request at merged, a merge of main into its approved head code, and the
+// synchronize it applies carries the commit read, so the workflow core keeps the approval yes and
+// tells the merger it may merge merged. The record names no base, so the read compares on the base
+// GitHub answered.
+func TestAMergeStateReadOfAMergeOfMainKeepsTheApproval(t *testing.T) {
+	t.Parallel()
+	answer := observedPull(t, cleanPull, "merged", captureHeadUpdated.Add(time.Minute), false)
+	rig := newReadRig(t, func(t *testing.T, pool *store.Pool) {
+		seedObservationMerge(t, pool)
+		if _, err := pool.Exec(context.Background(), `update pull_requests set approval = '{"yes":true,"merger_told":"merge@code"}' where issue = 'CAPTURE-1'`); err != nil {
+			t.Fatalf("approve CAPTURE-1's pull request at code: %v", err)
+		}
+	}, func(int32) pullAnswer { return answer })
+	rig.compares = mergeOfMainCompares
+	readObservationLadder(t, rig.w)
+	_, pr := capturePhase(t, rig.pool)
+	if pr.HeadSHA != "merged" {
+		t.Fatalf("the ladder left the pull request at %s, want the new head merged", pr.HeadSHA)
+	}
+	if want := (record.Approval{Yes: true, MergerTold: "merge@merged"}); pr.Approval == nil || *pr.Approval != want {
+		t.Fatalf("the approval after the read of a merge of main = %+v, want %+v", pr.Approval, want)
+	}
 }
 
 func TestTheMergeQueueReadAppliesNoSynchronize(t *testing.T) {

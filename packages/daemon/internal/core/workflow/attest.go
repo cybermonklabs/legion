@@ -102,6 +102,10 @@ const (
 	ToldInputHead       = "attestation-input-told"
 	ToldFailureOnMain   = "attestation-failure-on-main"
 	ToldLinkedUndecided = "linked-rejection-undecided"
+	// ToldFailureClarification is the kind of the told record of a request for changes that names no
+	// failed input of a round that reads other than one input (tellClarification; the engine's processed
+	// kind of clarifyAttestationFailure at 3e5132c7, workflow/attestation.go:649-667).
+	ToldFailureClarification = "attestation-failure-clarification"
 )
 
 // Tell is words to the worker of a step of another task than the one the report is of: the Claim
@@ -891,13 +895,15 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 // Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
 // returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
 // each task whose own head's read lacks an input. An input that leaves its place for it leaves no
-// start owed there: each is mooted, no longer wanted.
+// start owed there: each is mooted, no longer wanted. Since S3 it also leaves behind the stale steps
+// it owed where it stood (Reruns nil), as every other return out of the merge does (Q2: "that return
+// leaves the merge"): its steps run again in order on the way back.
 func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
 	input := st.s.Tasks[ii]
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
 	}
-	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+	input.At, input.State, input.Wait, input.Pass, input.Reruns = place, TaskRunning, "", input.Pass+1, nil
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
@@ -1051,6 +1057,12 @@ func (st *stepping) settleAttestations() {
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
 			continue
 		}
+		// S3: a task does not leave its merge while a stale step still has to pass again, here as at
+		// its entry (takesMergeNow) and at a return (clearReruns): LEGION 2026-12-18 16:27Z, "the take
+		// waits until every owed rerun has passed again"; A8; R24's order.
+		if step.Phase == Merging && len(t.Reruns) > 0 {
+			continue
+		}
 		word, writer := handoffOf(step.Phase)
 		if writer != row.Role {
 			word = ""
@@ -1146,7 +1158,16 @@ func (st *stepping) rejoinAttester(ti int) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	// The open round episode ends with the round the rejoin leaves (the copy's rejoinAttester;
+	// INFRA-6532 R7 revised 2026-12-19), before the join.
+	if t.Round != 0 {
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
+			By: core.NoLongerWanted}})
+	}
+	// The join is a return out of wherever the task stood, so a task that stood at its merge leaves its
+	// owed reruns behind, as every other return out of the merge does (S3; Q2; LEGION 2026-12-18
+	// 16:54Z: "its steps all run again in order from the first attesting place").
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.Reruns, t.Round = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,

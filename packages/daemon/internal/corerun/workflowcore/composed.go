@@ -125,8 +125,38 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
+	issueState.Tasks = withRounds(subject, issueState.Tasks, state.Table)
 	state.Issues = []workflow.State{issueState}
 	return state, nil
+}
+
+// withRounds is tasks of issue, each holding the episode of the round obligation the project's table
+// holds open for it (workflow.Task.Round): the record keeps no round of its own, and the table's
+// entry is the round the composed route opened on the core's round effect and has not closed or
+// mooted since (LEGION 2026-12-19 07:21:25Z). The core reads it to clear the round at the
+// reviewer's next report, which the route closes answered, and to moot it where the round ends.
+func withRounds(issue string, tasks []workflow.Task, table composed.Table) []workflow.Task {
+	var out []workflow.Task
+	for i, t := range tasks {
+		subject := workflow.RoundSubject(issue, t.ID)
+		round := t.Round
+		for _, e := range table.Entries {
+			if e.ID.Kind == string(workflow.EffectRound) && e.ID.Subject == subject && e.ID.Episode > round {
+				round = e.ID.Episode
+			}
+		}
+		if round == t.Round {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(tasks)
+		}
+		out[i].Round = round
+	}
+	if out == nil {
+		return tasks
+	}
+	return out
 }
 
 func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject string, state composed.WorkflowState,

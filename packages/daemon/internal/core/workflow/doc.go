@@ -308,12 +308,17 @@
 //     on the task's pull requests, telling the role it was asked of where it was the open ask.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
-//   - round: asks for the obligation of a review round that answered nothing, sending nothing at
-//     once: Owe names the reviewer's Claim, Role reviewer, the Task, its Place, Phase reviewing and
-//     the reviewer run's Entry; Message.Body is what the obligation's work point tells the reviewer
-//     later. The composed route opens the obligation (kind round, subject issue/task/role/round,
-//     episode the effect's id) and closes it on the next report of that task by that role it takes;
-//     the architect is told at its deadline where nothing closed it.
+//   - round: asks for the obligation of a review round that answered nothing and does not wait on
+//     GitHub's merge state, sending nothing at once: Owe names the reviewer's Claim, Role reviewer,
+//     the Task, its Place, Phase reviewing and the reviewer run's Entry; Message.Body is the round's
+//     words to the reviewer, which nothing sends. The composed route (core/daemon) opens the
+//     obligation on it: kind round, subject issue/task/role/round (RoundSubject), episode the
+//     effect's id, kept as Task.Round, owed by the issue's Owner with core.StartBound, R7's "s + 1
+//     minute, the start limit"; the table tells that owner at its work point, the controller at its
+//     controller point and joins the outage item at its outage point, where nothing ended it. The
+//     route closes it "answered" on the next report of that task by that role it takes, the report
+//     whose step cleared the episode (LEGION 2026-12-19 07:21:25Z). A round that waits on GitHub
+//     holds no obligation (INFRA-6532 spec R7, revised 2026-12-19).
 //   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
 //     (record.CapPrompt): to the worker of a step of another task than the report's, the head at
 //     which an input of its work passed or failed its attestation.
@@ -325,9 +330,13 @@
 //     followed by its open, but an owe_entry of a task Owed still holds (rule 8c).
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
-//     held start's wait ended in "started" when its agent became free and its entry was raised.
+//     held start's wait ended in "started" when its agent became free and its entry was raised. The
+//     core emits no Close of a round: the composed route closes it "answered" on the report itself.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
-//     TaskWithdrawn, NoLongerWanted and RunEnd.
+//     TaskWithdrawn, NoLongerWanted and RunEnd. A Moot of kind round, NoLongerWanted, ends the open
+//     round obligation (Task.Round) where the round comes to wait on GitHub's merge state or a
+//     decision at the head moves the task out of its round; the composed route gives it the table
+//     as every Moot (INFRA-6532 spec R7, revised 2026-12-19).
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
@@ -904,8 +913,13 @@
 // "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
 // its step attests inputs, and T's own row holds no decision.
 //
-// The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
-// (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.
+// The round emits no close of its own, and one moot of its own: kind round, NoLongerWanted, for the
+// episode Task.Round holds, where the round comes to wait on GitHub's merge state or the task stops
+// running free at its review (endRound, at waitOnGitHub), and where the attestations' rejoin leaves
+// the round (rejoinAttester), before the join (INFRA-6532 spec R7, revised 2026-12-19). The
+// reviewer's completion clears the episode with no moot: the composed route closes it on that
+// report. The other closes and moots a settled round leads to are the moves' (enter), each naming
+// the episode of an owe effect the core emitted before and still holds in Owed.
 //
 // # Words
 //

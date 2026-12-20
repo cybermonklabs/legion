@@ -102,8 +102,8 @@ type githubReviewCreate struct {
 // task works, or the one a review assignment of the issue records, at the head the record holds for
 // it, and records whose review it is: the claim, the session that claim registered, the head and
 // the entry the claim served (record.SubmittedReview). That record, not the review's body, is what
-// the workflow reads to say whether a review-App review is the reviewer's own (workflow's
-// byReviewer).
+// the workflow reads to say whether a review-App review is the reviewer's own (the workflow
+// core's reviewOn).
 //
 // The submission and the IDs listed before its first create are recorded before GitHub is asked
 // to create it, under a key the same request makes again (reviewRequestKey). A retry excludes

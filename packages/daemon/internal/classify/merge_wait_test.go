@@ -186,8 +186,11 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 	}
 }
 
-// A reader reads GitHub again for `unknown`, and for a `blocked` answer missing a part of what the
-// round decides it on; it stops at every other answer.
+// A reader reads GitHub again for `unknown`, for an answer whose `mergeable` is null whatever the
+// merge state beside it, and for a `blocked` answer missing a part of what the round decides it on;
+// it stops at every other answer. `dirty` with `mergeable` null is no conflict GitHub computed: a
+// deferred technical read at a conflicting head ends only on the conflict a read confirms
+// (CoreDeletions gap 9), so the readers read it again rather than leave the head on it.
 func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 	none := 0
 	complete := func(change func(*record.PullRequest)) record.PullRequest {
@@ -209,6 +212,18 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 		{"blocked with no count", complete(func(pr *record.PullRequest) { pr.ReviewsRequested = nil }), true},
 		{"behind with no count", complete(func(pr *record.PullRequest) {
 			pr.MergeState, pr.ReviewsRequested = record.MergeStateBehind, nil
+		}), false},
+		{"dirty with mergeable null", complete(func(pr *record.PullRequest) {
+			pr.MergeState, pr.Mergeability = record.MergeStateDirty, record.MergeabilityUnknown
+		}), true},
+		{"behind with mergeable null", complete(func(pr *record.PullRequest) {
+			pr.MergeState, pr.Mergeability = record.MergeStateBehind, record.MergeabilityUnknown
+		}), true},
+		{"clean with mergeable null", complete(func(pr *record.PullRequest) {
+			pr.MergeState, pr.Mergeability = record.MergeStateClean, record.MergeabilityUnknown
+		}), true},
+		{"dirty and CONFLICTING", complete(func(pr *record.PullRequest) {
+			pr.MergeState, pr.Mergeability = record.MergeStateDirty, record.MergeabilityConflicting
 		}), false},
 	} {
 		if got := MergeAnswerIncomplete(tc.answer); got != tc.want {

@@ -344,17 +344,17 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 		name                    string
 		lowerDraft, higherDraft bool
 		wantPhase               phase.Phase
-		// wantStuck is the review-stuck notices the branch read sends. The baseline of the held
-		// round is the round as the read found it, whichever link's row the read writes first, so
-		// the two orders of one reopened draft and one reopened ready link send the same notices.
-		// None is sent because that baseline puts back the closed rows of A and B the reopen held
-		// (holdPrior), reviewRound counts the closed unapproved A as a stuck member, and the round
-		// after the read is stuck on the same head (round.stuckAs). This changes only which notice
-		// is deduped: the round waits on the reopened ready link either way.
+		// wantStuck is the review-stuck notices the branch read sends, and ready the number of the
+		// reopened ready link the notice names. The workflow core tells a round stuck once for
+		// each linked pull request, head and cause (INFRA-3570 S3, N2), so the round that now waits
+		// on the reopened ready link tells it once, whichever link's row the read writes first; two
+		// reopened drafts leave nothing undecided, and the round reaches accepting. (The engine's
+		// round deduped that notice through its baseline, which S3 deleted.)
 		wantStuck int
+		ready     int
 	}{
-		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},
-		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing},
+		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing, wantStuck: 1, ready: 44},
+		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing, wantStuck: 1, ready: 43},
 		{name: "both reopened links are drafts so the held round reaches accepting", lowerDraft: true, higherDraft: true, wantPhase: phase.Accepting},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -461,8 +461,12 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			if notices := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(notices) != 0 {
 				t.Fatalf("the branch read sent closed-unmerged despite open links: %+v", notices)
 			}
-			if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - toldStuck; got != row.wantStuck {
-				t.Fatalf("the branch read sent %d review-stuck notices, want %d: the baseline of the held round is the round the read found, whichever link it wrote first", got, row.wantStuck)
+			stuck := noticesOf(t, pool, root.Key, "review-stuck")[toldStuck:]
+			if len(stuck) != row.wantStuck {
+				t.Fatalf("the branch read sent %d review-stuck notices %+v, want %d: told once for each linked pull request, head and cause", len(stuck), stuck, row.wantStuck)
+			}
+			if row.wantStuck == 1 && !strings.Contains(stuck[0].Reason, fmt.Sprintf("#%d", row.ready)) {
+				t.Fatalf("the branch read's review-stuck notice = %q, want it to name the reopened ready link #%d", stuck[0].Reason, row.ready)
 			}
 			stillOpen(t, pool, root.Key, row.wantPhase, "the complete branch read must settle the held round on both reopened links")
 		})

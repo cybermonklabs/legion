@@ -56,18 +56,36 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Pre s t r (tellPullRequestAtAnotherHead st T commit pr)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Pre s t r a → Pre s t r b → Pre s t r (if p then a else b)
 
-/-- What rule 17 does with a taken report: at most one move, of the report's own task. -/
+/-- What rule 17 does with a taken report: at most one move, of the report's own task. Since S3 (LEGION, 2026-12-17
+23:31Z, point 2) a report of a stale step that runs again at the merge passes it (`rerunPassed`) or clears the task's
+reruns and returns it (`rerunReturn`), and a reviewer's report is followed by the round's read of GitHub's merge state
+(`waitOnGitHub`). Since INFRA-6532 spec R7 (revised 2026-12-19) the reviewer's completion clears its task's round
+before the round settles (`clearRound`). -/
 inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : Pre s t r st → ReachAt s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Pre s t r st →
       ReachAt s t r (moveOn st (Case.index s r) c n w)
   | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
       Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
-  | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
-      (w : StepRecord) : Pre s t r st → ReachAt s t r (settleRound st (Case.index s r) row before at' c n w)
+  | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
+      (w : StepRecord) : Pre s t r st →
+      ReachAt s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
+  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : Pre s t r st →
+      ReachAt s t r (rerunPassed st (Case.index s r) place w)
+  | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) : Pre s t r st →
+      ReachAt s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
+  | waitOnGitHub {st : Stepping} : ReachAt s t r st → ReachAt s t r (waitOnGitHub st (Case.index s r))
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : ReachAt s t r a → ReachAt s t r b →
       ReachAt s t r (if p then a else b)
+
+/-- A return from a stepping a condition chooses, as the condition's choice of two returns (S3: the fail of a step
+that runs again at the merge clears the task's reruns first). -/
+theorem returnWork_ite {p : Prop} [Decidable p] (a b : Stepping) (ti : Nat) (rt : Int64) (c : Handoff)
+    (reason : String) (n : Notice) (w : StepRecord) :
+    Workflow.returnWork (if p then a else b) ti rt c reason n w =
+      if p then Workflow.returnWork a ti rt c reason n w else Workflow.returnWork b ti rt c reason n w := by
+  split <;> rfl
 
 /-- The output of a taken report: some stepping `ReachAt` reaches, after the attestations settle. -/
 def FinishesAt (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
@@ -116,8 +134,12 @@ elab "reach_at_step" : tactic => do
     | some ``ite, false => `(tactic| apply ReachAt.ite)
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply ReachAt.moveOn)
-    | some ``Workflow.returnWork, false => `(tactic| apply ReachAt.returnWork)
+    | some ``Workflow.returnWork, false =>
+      if (x.getArg! 0).isAppOf ``Workflow.clearReruns then `(tactic| apply ReachAt.rerunReturn)
+      else `(tactic| apply ReachAt.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply ReachAt.settleRound)
+    | some ``Workflow.rerunPassed, false => `(tactic| apply ReachAt.rerunPassed)
+    | some ``Workflow.waitOnGitHub, false => `(tactic| apply ReachAt.waitOnGitHub)
     | _, false => `(tactic| apply ReachAt.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply Pre.pullRequest)
@@ -157,7 +179,7 @@ set_option hygiene false in
 macro "id_same" : tactic => `(tactic| rfl)
 
 -- The second unfolding of `report` carries the first's facts into a longer term; it needs the room.
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 4000000 in
 /-- `report_takenAt` where the report is of the task's current run. -/
 theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
     FinishesAt s t r (report s t r) := by
@@ -174,13 +196,14 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
+    returnWork_ite]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
   all_goals (apply Pre.base'; rfl)
 
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 4000000 in
 /-- `report_takenAt` where the report is not of the task's current run. -/
 theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : ¬ Current s r) :
     FinishesAt s t r (report s t r) := by
@@ -496,7 +519,7 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals (try simp only [tellEnded_tasks])
+    all_goals (try simp only [tellEnded_tasks, Rows.afterEntry_tasks])
     all_goals first
       | with_reducible exact h1
       | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
@@ -721,34 +744,108 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
-theorem waits_tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {rd : Round} (h : Waits s r st.s.tasks) :
-    Waits s r (tellStuckMergeState st t row rd).s.tasks := by
+theorem tellStuckMergeState_tasks (st : Stepping) (t : Task) (row : Row) (rd : Round) (by_ : String) :
+    (tellStuckMergeState st t row rd by_).s.tasks = st.s.tasks := by
   unfold tellStuckMergeState
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals waits_close
+  all_goals rfl
+
+/-! ### S3's steps of a round and of a step that runs again at the merge -/
+
+theorem clearReruns_tasks (st : Stepping) (ti : Nat) :
+    (clearReruns st ti).s.tasks = putTask st.s.tasks ti { st.s.tasks.getD ti default with reruns := [] } := rfl
+
+theorem clearReruns_length (st : Stepping) (ti : Nat) : (clearReruns st ti).s.tasks.length = st.s.tasks.length := by
+  simp [clearReruns_tasks, putTask]
+
+theorem waits_clearReruns {st : Stepping} {ti : Nat} (h : Waits s r st.s.tasks) :
+    Waits s r (clearReruns st ti).s.tasks := by
+  rw [clearReruns_tasks]
+  exact h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
+
+theorem srcAt_clearReruns {st : Stepping} {ti : Nat} (h : SrcAt s r st ti) : SrcAt s r (clearReruns st ti) ti :=
+  h.put (clearReruns_tasks st ti) ⟨rfl, rfl⟩
+
+/-- A write of the round of the task at `ti` keeps who waits for attestation. -/
+theorem waits_roundSet {a b : List Task} {ti : Nat} (h : Waits s r a) (hr : RoundSet a b ti) : Waits s r b := by
+  obtain ⟨x, rfl⟩ := hr
+  exact h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
+
+theorem clearRound_length (st : Stepping) (ti : Nat) : (clearRound st ti).s.tasks.length = st.s.tasks.length :=
+  (clearRound_tasks st ti).length
+
+theorem srcAt_clearRound {st : Stepping} {ti : Nat} (h : SrcAt s r st ti) : SrcAt s r (clearRound st ti) ti :=
+  h.put rfl ⟨rfl, rfl⟩
+
+/-- The round's answer that moves no task writes at most its task's round (`roundOpens`, LEGION 2026-12-17 23:07Z; the
+episode of the round it opens, INFRA-6532 spec R7 revised 2026-12-19). -/
+theorem roundOpens_tasks (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord) :
+    RoundSet st.s.tasks (roundOpens st ti by_ w).s.tasks ti := by
+  unfold roundOpens
+  split
+  · exact openRound_tasks st ti w
+  · exact RoundSet.refl _ _
+
+/-- A stuck round's tell writes rows, linked pull requests and its notice, no task (`stuckRound`, N2). -/
+theorem stuckRound_tasks (st : Stepping) (t : Task) (row : Row) (rd : Round) (by_ : String) :
+    (stuckRound st t row rd by_).s.tasks = st.s.tasks := by
+  unfold stuckRound
+  simp only [Rows.id_pure, Rows.id_run, Rows.ite_id_s_tasks, ite_self, emit_tasks]
+  all_goals rfl
+
+/-- A stale step's pass at the merge writes at most its task's reruns. -/
+theorem rerunPassed_tasks (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
+    (rerunPassed st ti place w).s.tasks = st.s.tasks ∨
+      (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti
+        { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 } := by
+  unfold rerunPassed
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inl rfl
+  · right
+    rw [Rows.tellMerger_tasks, Rows.oweRerun_tasks]
+    rfl
+
+theorem waits_rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Waits s r st.s.tasks) :
+    Waits s r (rerunPassed st ti place w).s.tasks := by
+  rcases rerunPassed_tasks st ti place w with e | e <;> rw [e]
+  · exact h
+  · exact h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
+
+/-- The round's wait on GitHub writes at most its task's round (`endRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
+theorem waitOnGitHub_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (waitOnGitHub st ti).s.tasks ti := by
+  unfold waitOnGitHub
+  dsimp only
+  split
+  · exact endRound_tasks st ti
+  · exact endRound_tasks st ti
 
 set_option backward.split false in
-theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
+theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) :
-    Waits s r (settleRound st ti row before at' c n w).s.tasks := by
+    Waits s r (settleRound st ti row by_ at' c n w).s.tasks := by
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
   have hat : (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [happ.2]
-  unfold settleRound stuckRound
+  unfold settleRound
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
-    | with_reducible exact h
     | with_reducible exact waits_returnWork (by rw [hrt]; exact h) (hs.same hrt)
+    | (with_reducible refine waits_returnWork (waits_clearReruns ?_) (srcAt_clearReruns (hs.same hrt)); rw [hrt]; exact h)
     | with_reducible exact waits_moveOn (by rw [hat]; exact h) (hs.same hat)
-    | (rw [openRound_tasks, tellRejection_tasks, hrt]; exact h)
-    | (rw [openRound_tasks, hat]; exact h)
-    | (rw [openRound_tasks]; exact waits_tellStuckMergeState h)
-    | (rw [openRound_tasks]; exact h)
-    | (rw [openRound_tasks]; waits_close)
-    | waits_close
+    | with_reducible exact waits_moveOn (by rw [tellRejection_tasks]; exact h) (hs.same (tellRejection_tasks _ _ _ _))
+    | with_reducible exact waits_rerunPassed h
+    | with_reducible exact waits_rerunPassed (by rw [tellRejection_tasks]; exact h)
+    | (refine waits_roundSet ?_ (roundOpens_tasks _ _ _ _)
+       first
+        | (rw [tellRejection_tasks, hrt]; with_reducible exact h)
+        | (rw [hat]; with_reducible exact h)
+        | (rw [tellStuckMergeState_tasks]; with_reducible exact h)
+        | (rw [stuckRound_tasks]; with_reducible exact h)
+        | with_reducible exact h)
 
 theorem Kept.waits {st : Stepping} (h : Kept s st) : Waits s r st.s.tasks := by
   intro T hT hs hw
@@ -843,6 +940,8 @@ theorem ids_put {l : List Task} {i : Nat} {u : Task} {X : List String} (hu : u.i
   rw [ids_set hu]
   exact h
 
+theorem ids_roundSet {a b : List Task} {ti : Nat} (h : RoundSet a b ti) : ids b = ids a := h.ids
+
 theorem found_put {l : List Task} {i : Nat} {u : Task} (hu : u.id = (l.getD i default).id) (hi : i < l.length) :
     (taskIndex (putTask l i u) u.id).2 = true := by
   unfold putTask
@@ -894,34 +993,42 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
-theorem tellStuckMergeState_tasks (st : Stepping) (t : Task) (row : Row) (rd : Round) :
-    (tellStuckMergeState st t row rd).s.tasks = st.s.tasks := by
-  unfold tellStuckMergeState
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals rfl
+theorem ids_clearReruns (st : Stepping) (ti : Nat) : ids (clearReruns st ti).s.tasks = ids st.s.tasks :=
+  ids_put rfl rfl
+
+theorem ids_clearRound (st : Stepping) (ti : Nat) : ids (clearRound st ti).s.tasks = ids st.s.tasks :=
+  ids_put rfl rfl
+
+theorem ids_rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
+    ids (rerunPassed st ti place w).s.tasks = ids st.s.tasks := by
+  rcases rerunPassed_tasks st ti place w with e | e <;> rw [e]
+  exact ids_put rfl rfl
 
 set_option backward.split false in
-theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at' : Core.Time) (c : Handoff)
+theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff)
     (n : Notice) (w : StepRecord) (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
-    ids (settleRound st ti row before at' c n w).s.tasks = ids st.s.tasks := by
+    ids (settleRound st ti row by_ at' c n w).s.tasks = ids st.s.tasks := by
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
   have hat : (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [happ.2]
-  unfold settleRound stuckRound
+  unfold settleRound
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
-    | with_reducible rfl
     | (rw [ids_returnWork _ _ _ _ _ _ _ (by rw [hrt]; exact hN) (by rw [hrt]; exact hti), hrt])
+    | (rw [ids_returnWork _ _ _ _ _ _ _ (by rw [ids_clearReruns, hrt]; exact hN)
+          (by rw [clearReruns_length, hrt]; exact hti), ids_clearReruns, hrt])
     | (rw [ids_moveOn _ _ _ _ _ (by rw [hat]; exact hN) (by rw [hat]; exact hti), hat])
-    | (rw [openRound_tasks, tellRejection_tasks, hrt])
-    | (rw [openRound_tasks, hat])
-    | (rw [openRound_tasks, tellStuckMergeState_tasks])
-    | (rw [openRound_tasks]; rfl)
-    | (rw [openRound_tasks])
-    | rfl
+    | (rw [ids_moveOn _ _ _ _ _ (by rw [tellRejection_tasks]; exact hN) (by rw [tellRejection_tasks]; exact hti),
+          tellRejection_tasks])
+    | (rw [ids_rerunPassed, tellRejection_tasks])
+    | (rw [ids_rerunPassed])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), tellRejection_tasks, hrt])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), hat])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), tellStuckMergeState_tasks])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _), stuckRound_tasks])
+    | (rw [ids_roundSet (roundOpens_tasks _ _ _ _)])
 
 /-- What the report path's steppings keep: who waits for attestation, and with distinct ids, the ids. -/
 theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : ReachAt s t r X) :
@@ -942,12 +1049,28 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
     · show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
-  | settleRound row before at' c n w hp =>
+  | settleRound row by_ at' c n w hp =>
     have hk := hp.kept
-    refine ⟨waits_settleRound hk.waits hk.srcAt, fun hd => (ids_settleRound _ _ _ _ _ _ _ _ ?_ ?_).trans hk.ids⟩
-    · show (List.map _ _).Nodup
+    refine ⟨waits_settleRound (waits_roundSet hk.waits (clearRound_tasks _ _)) (srcAt_clearRound hk.srcAt),
+      fun hd => (ids_settleRound _ _ _ _ _ _ _ _ ?_ ?_).trans ((ids_clearRound _ _).trans hk.ids)⟩
+    · rw [ids_clearRound]
+      show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
-    · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
+    · rw [clearRound_length, SettleFrame.length_of_ids hk.ids]; exact hlt
+  | rerunPassed place w hp =>
+    have hk := hp.kept
+    exact ⟨waits_rerunPassed hk.waits, fun _ => (ids_rerunPassed _ _ _ _).trans hk.ids⟩
+  | rerunReturn c reason n w hp =>
+    have hk := hp.kept
+    refine ⟨waits_returnWork (waits_clearReruns hk.waits) (srcAt_clearReruns hk.srcAt),
+      fun hd => (ids_returnWork _ _ _ _ _ _ _ ?_ ?_).trans ((ids_clearReruns _ _).trans hk.ids)⟩
+    · rw [ids_clearReruns]
+      show (List.map _ _).Nodup
+      rw [hk.ids]; exact hd
+    · rw [clearReruns_length, SettleFrame.length_of_ids hk.ids]; exact hlt
+  | waitOnGitHub _ ih =>
+    exact ⟨waits_roundSet ih.1 (waitOnGitHub_tasks _ _),
+      fun hd => (ids_roundSet (waitOnGitHub_tasks _ _)).trans (ih.2 hd)⟩
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
 

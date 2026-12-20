@@ -142,13 +142,13 @@ type PhaseRow struct {
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
 	// reviewer submitted through the daemon (told from any other review-App review by the daemon's
 	// record of it, SubmittedReview) or an account with write access to the repository submitted
-	// for the round that carried one (workflow's DecidesRound), kept until the round ends, since
+	// for the round that carried one (the workflow core's reviewOn), kept until the round ends, since
 	// the reviewer's completion can come after the review it posted. Nil until a review decides.
 	Decision *ReviewDecision
 	// ReviewedHead is the commit the daemon last recorded as read by the reviewer's own deciding
 	// review of the entry that stood: the head the daemon posted a review that approved or
 	// requested changes at, submitted for the claim the daemon starts the reviewer under
-	// (SubmittedReview; workflow's review, byReviewer and reviewersClaim), in the first round as in
+	// (SubmittedReview; the workflow core's reviewOn and reviewerClaim), in the first round as in
 	// every later one. Only the reviewer's row holds it, beside the row of a role of the deployment
 	// or of the plan whose step is of the type review: a deployment role's row holds the commit its
 	// step's newest run read, and a plan role's row holds its agent's newest review whose commit is

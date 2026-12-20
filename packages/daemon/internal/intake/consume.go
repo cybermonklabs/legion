@@ -247,6 +247,16 @@ type ConsumerSpec struct {
 	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
 	// review's AuthorCanWrite false, so only the review App's own reviews decide.
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
+	// ReadHeadCommits reads what the commits a pull request's head brought, from to to, come to on
+	// base for the approval of a task's own pull request (HeadCommits; INFRA-3570 spec v117, R13):
+	// whether one is new work, and the session each names. The workflow decides inside a
+	// transaction and performs no I/O, so they are read here, before the fact is applied, within
+	// AckWait as ReviewPermission is, for a synchronize, a close or a reopen of a pull request the
+	// daemon records at another head than the fact names (readHeadCommits), from the head the
+	// record holds. A read that fails is an error, and the message is retried rather than applied
+	// with commits nobody read; a nil answer is a move nobody could read. No reader (a test, or a
+	// daemon without one) leaves Commits nil, which the workflow counts as new work.
+	ReadHeadCommits func(ctx context.Context, repo, from, to, base string) (*HeadCommits, error)
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within
 	// AckWait, which bounds this one preparation rather than the delivery (ReviewPermission), and
@@ -1506,6 +1516,9 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		}
 		decoded.Fact = fact
 	}
+	if decoded.Fact, err = readHeadCommits(work, spec, pool, decoded.Fact); err != nil {
+		return nakOutcome("read the commits of the synchronize", "nak the synchronize's commit read", err)
+	}
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
@@ -1788,9 +1801,74 @@ func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) 
 	return review, nil
 }
 
+// readHeadCommits fills the Commits of a synchronize, a close or a reopen from
+// ConsumerSpec.ReadHeadCommits, before the fact enters its transaction, within AckWait: for a pull
+// request the daemon records (under either name of its rename pair, as recordedPullRequest reads
+// it) at another head than the fact names, from the head the record holds, which is the head the
+// workflow core last saw, to the fact's, on the fact's base or else the recorded one. A fact of a
+// pull request no issue holds, or one that moves no head, costs no GitHub read. Every other fact
+// passes through untouched.
+func readHeadCommits(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (Fact, error) {
+	if spec.ReadHeadCommits == nil {
+		return fact, nil
+	}
+	var repo, to, base string
+	var number int
+	switch f := fact.(type) {
+	case PullRequestSynchronized:
+		repo, number, to, base = f.Repo, f.Number, f.HeadSHA, f.Base
+	case PullRequestClosed:
+		repo, number, to = f.Repo, f.Number, f.HeadSHA
+	case PullRequestOpened:
+		if !f.Reopened {
+			return fact, nil
+		}
+		repo, number, to, base = f.Repo, f.Number, f.HeadSHA, f.Base
+	default:
+		return fact, nil
+	}
+	if to == "" {
+		return fact, nil
+	}
+	read, cancel := context.WithTimeout(ctx, spec.AckWait)
+	defer cancel()
+	type recordedHead struct{ head, base string }
+	stood, err := ghrepo.Under(spec.Renames, repo, func(name string) (recordedHead, error) {
+		return store.ReadOnly(read, pool, fmt.Sprintf("read the recorded head of %s#%d", name, number), func(ctx context.Context, tx pgx.Tx) (recordedHead, error) {
+			head, base, _, err := record.RecordedHead(ctx, tx, name, number)
+			return recordedHead{head: head, base: base}, err
+		})
+	})
+	if err != nil || stood.head == "" || stood.head == to {
+		return fact, err
+	}
+	if base == "" {
+		base = stood.base
+	}
+	if base == "" {
+		return fact, nil
+	}
+	commits, err := spec.ReadHeadCommits(read, repo, stood.head, to, base)
+	if err != nil {
+		return nil, err
+	}
+	switch f := fact.(type) {
+	case PullRequestSynchronized:
+		f.Commits = commits
+		return f, nil
+	case PullRequestClosed:
+		f.Commits = commits
+		return f, nil
+	case PullRequestOpened:
+		f.Commits = commits
+		return f, nil
+	}
+	return fact, nil
+}
+
 // ResolveAuthorCanWrite fills review's AuthorCanWrite from permission, the daemon's reader of the
 // author's repository permission, for a webhook's review (resolveReviewPermission) and the daemon's
-// own read of a pull request's reviews alike, so the workflow's DecidesRound judges both on the same
+// own read of a pull request's reviews alike, so the workflow core's reviewOn judges both on the same
 // answer. Only a review that decides (Decides) and names its author is looked up: a comment decides
 // nothing whoever writes it, so it costs no GitHub call. No reader (a test, or a daemon without one)
 // leaves AuthorCanWrite false. A failed read is returned with the review unchanged.

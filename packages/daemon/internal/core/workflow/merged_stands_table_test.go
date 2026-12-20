@@ -357,13 +357,15 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
 				"told linked-rejection-undecided L-7:3:c:1:1:o/r#13:l1", "effect " + msLinkedUndecided, msRoundC}},
-		// Row 8 (b2), site 4: a linked rejection of m, which implements and whose own pull
-		// request merged.
+		// Row 8 (b2), site 4: a linked rejection of m, which implements and whose own pull request
+		// merged. Since S3 the reviewer is told once that the failure is main's and the step passes: m
+		// moves to its merge, which takes the merge already made.
 		{name: "site4_b2_implementing_merged_linked",
 			start: msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", approvedM1, linked, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
-			want: []string{"task m: at=2 state=running wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m read",
-				"told attestation-failure-on-main L-7:3:m:1:0:o/r#13:l1", "effect " + msFailureOnMainM, msRoundM}},
+			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m read",
+				"told attestation-failure-on-main L-7:3:m:1:0:o/r#13:l1", "effect " + msFailureOnMainM, "effect notice",
+				"effect take_merge", "effect end_step task=m result=passed returnedTo=0"}},
 		{name: "site4_b2_control_open",
 			start: msImplementing(PullRequestOpen, implReviewMerge, 2, Reviewer, "v", approvedM1, linked, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
@@ -440,8 +442,9 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site3_attests_false_merged_linked",
 			start: msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", approvedM1, linked, false),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
-			want: []string{"task m: at=2 state=running wait= pass=0 pull=merged joinAttempt=0",
-				"told attestation-failure-on-main L-7:3:m:1:0:o/r#13:l1", "effect " + msFailureOnMainM, msRoundM}},
+			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
+				"told attestation-failure-on-main L-7:3:m:1:0:o/r#13:l1", "effect " + msFailureOnMainM, "effect notice",
+				"effect take_merge", "effect end_step task=m result=passed returnedTo=0"}},
 		// Site 5: a passed task's own pull request event, the pull request merged.
 		{name: "site5_passed_not_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),

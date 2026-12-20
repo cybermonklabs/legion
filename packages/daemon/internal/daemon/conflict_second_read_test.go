@@ -280,6 +280,9 @@ func secondReadRow(t *testing.T, pool *store.Pool) (due time.Time, attempts int,
 // has the next GET /pulls/86 answered refusedPull, whatever its count, and counted as a read, while
 // a batch's query takes its answer as before: a test sets it to refuse a climb's read and no
 // other, whichever reaches GitHub first.
+// compares, set by a test before its first read, answers GitHub's compare of acme/widgets by its
+// `base...head` (the commit read of a moved head, readHeadCommits); a compare it does not name is
+// answered 404, which reads as a move nobody read.
 type readRig struct {
 	pool       *store.Pool
 	w          *workflowRuntime
@@ -288,6 +291,7 @@ type readRig struct {
 	reads      atomic.Int32
 	requests   pathReads
 	refuseREST atomic.Bool
+	compares   map[string]string
 }
 
 // pullAnswer is GitHub's answer to one read of pull request 86: a status, the headers GitHub sends
@@ -333,6 +337,10 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 		case "/repos/acme/widgets/branches/main":
 			_, _ = io.WriteString(w, `{"name":"main","protected":false}`)
 		default:
+			if spec, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/compare/"); ok && rig.compares[spec] != "" {
+				_, _ = io.WriteString(w, rig.compares[spec])
+				return
+			}
 			http.NotFound(w, r)
 		}
 	}})

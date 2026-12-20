@@ -1487,6 +1487,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
 	case "converted_to_draft", "ready_for_review":
 		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
+	case "edited":
+		// An edit names the base the pull request stands on now; one with none (an older
+		// listener) says nothing the workflow reads.
+		if base == "" {
+			return nil, nil
+		}
+		return PullRequestBaseEdited{Repo: repo, Number: number, HeadSHA: sha, Base: base, UpdatedAt: updatedAt}, nil
 	default:
 		return nil, nil
 	}
@@ -1511,17 +1518,23 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 	return repository.String()
 }
 
+// decodeReview decodes a review event: a submitted review, and a dismissed one (GitHub's action
+// `dismissed`, whose review state reads `dismissed`), which the workflow core takes back the
+// decisions of and which resets the approval of the task's own pull request (INFRA-3570 spec v117,
+// R13: "a dismissal"). Every other review action decides nothing and is no fact.
 func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || action != "submitted" && action != "dismissed" {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
+	if action == "dismissed" {
+		state = "dismissed"
+	}
 	commitID, _ := rawString(raw, "commit_id")
 	headSHA, _ := rawString(raw, "head_sha")
 	author, _ := rawString(raw, "author")
 	body, _ := rawString(raw, "body")
-	bodyTruncated, _ := rawString(raw, "body_truncated")
 	// The listener carries GitHub's review id as a decimal string; one that predates it carries
 	// none, and the review is then ordered by when it is processed.
 	var id int64
@@ -1541,7 +1554,7 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
 	}
 	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
-		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
+		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body}, unread, nil
 }
 
 // decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or

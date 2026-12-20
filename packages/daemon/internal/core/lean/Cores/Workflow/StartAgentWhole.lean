@@ -60,29 +60,29 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentI
 theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step s e).1 := by
   unfold step
   by_cases h1 : (e.kind == EventReport) = true
-  · rw [if_pos h1]; exact report_keeps s e.«at» e.report h
-  rw [if_neg h1]
+  · rw [ite_eq_left h1]; exact report_keeps s e.«at» e.report h
+  rw [ite_eq_right h1]
   by_cases h2 : (e.kind == EventDelivered) = true
-  · rw [if_pos h2]; exact delivered_keeps s e.effect h
-  rw [if_neg h2]
+  · rw [ite_eq_left h2]; exact delivered_keeps s e.effect h
+  rw [ite_eq_right h2]
   by_cases h3 : (e.kind == EventPullRequest) = true
-  · rw [if_pos h3]; exact pullRequest_keeps s e.«at» e.pullRequest h
-  rw [if_neg h3]
+  · rw [ite_eq_left h3]; exact pullRequestStep_keeps s e.«at» e.pullRequest h
+  rw [ite_eq_right h3]
   by_cases h4 : (e.kind == EventAgentAvailable) = true
-  · rw [if_pos h4]; exact agentAvailable_keeps s e.«at» e.agentGeneration none h
-  rw [if_neg h4]
+  · rw [ite_eq_left h4]; exact agentAvailable_keeps s e.«at» e.agentGeneration none h
+  rw [ite_eq_right h4]
   by_cases h5 : (e.kind == EventAwaitAgent) = true
-  · rw [if_pos h5]; exact awaitAgent_keeps s e.«at» e.agentStart h
-  rw [if_neg h5]
+  · rw [ite_eq_left h5]; exact awaitAgent_keeps s e.«at» e.agentStart h
+  rw [ite_eq_right h5]
   by_cases h6 : (e.kind == EventSettle) = true
-  · rw [if_pos h6]; exact settle_keeps s e.«at» h
-  rw [if_neg h6]
+  · rw [ite_eq_left h6]; exact settle_keeps s e.«at» h
+  rw [ite_eq_right h6]
   by_cases h7 : (e.kind == EventSettleStart) = true
-  · rw [if_pos h7]; exact settleStart_keeps s e.«at» e.starting h
-  rw [if_neg h7]
+  · rw [ite_eq_left h7]; exact settleStart_keeps s e.«at» e.starting h
+  rw [ite_eq_right h7]
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-  · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
-  rw [if_neg h8]
+  · rw [ite_eq_left h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
+  rw [ite_eq_right h8]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

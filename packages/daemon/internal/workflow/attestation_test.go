@@ -165,24 +165,12 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	reviewed := completedBy(t, root.Key, claim.RoleReviewer, "reviewer", "c", "")
 	reviewed.Commit, reviewed.HandoffRecord = "joined-2", "fixed-review-report"
 	mustTake(t, "C's completed review", completeRaw(t, pool, engine, "reviewed-c", reviewed))
-	onTask(t, pool, engine, root.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: "joined-2"}
-		if err := records.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		ready, err := engine.approveAttestation(ctx, tx, s, row)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			t.Fatal("the reviewer could not attest its exact joined head")
-		}
-		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, nil, "")
-	})
+	// GitHub reads C's head clean, and a person approves it: the workflow core decides the round,
+	// attests both inputs at joined-2 and moves C on (INFRA-3570 S3).
+	cPull.MergeState, cPull.Mergeability, cPull.StateReadAt, cPull.EvidenceReadAt = record.MergeStateClean, record.MergeabilityMergeable, engine.Now(), engine.Now()
+	seedPR(t, pool, cPull)
+	mustTake(t, "C's approval", apply("approved-c", intake.PullRequestReview{Repo: cPull.Repo, Number: cPull.Number, ID: 8001,
+		State: "approved", CommitID: "joined-2", Author: "a-person", AuthorCanWrite: true, SubmittedAt: engine.Now()}))
 	for _, id := range []string{"a", "b", "c"} {
 		proveTaskHead(t, pool, engine, root.Key, id)
 	}

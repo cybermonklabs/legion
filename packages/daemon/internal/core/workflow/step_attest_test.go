@@ -432,7 +432,7 @@ func attestSequences() []sequence {
 			name:    "a reviewer's completion with no request for changes keeps a read, and an approval of another head than the read's moves nothing",
 			control: "a reviewer's read is kept as a pass",
 			start:   reviewing,
-			steps: []step{{NewReport(200, review), with(reviewing, func(s *State) {
+			steps: []step{{NewReport(200, review), rounded(with(reviewing, func(s *State) {
 				s.Applied = []Applied{{Key: "c-review", Report: reviewBody}}
 				s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review", Version: 1,
 					Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
@@ -440,7 +440,7 @@ func attestSequences() []sequence {
 				s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictRead, Report: "rec-c-review"}}
 				s.Tasks[1].JoinedHead = "c1"
 				s.LastEffect = 1
-			}), []Effect{roundAsked(1, "c", 1)}}},
+			}), "c", 1), []Effect{roundAsked(1, "c", 1)}}},
 		},
 		{
 			name: "the pass of a merging task's last step waits for attestation, asking the read of its head once, and ends the step's run",

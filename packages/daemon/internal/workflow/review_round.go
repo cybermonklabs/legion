@@ -360,31 +360,6 @@ func otherReviewForRound(ctx context.Context, tx pgx.Tx, store record.Store, iss
 	return record.AnotherAgentsReview(project, rows, row)
 }
 
-// recordReview writes head as the commit the review of row's worker read: into the row's history
-// under that worker (record.RecordReview) and as the row's own commit. An issue whose key names no
-// claim (recordsSteps) has no worker to file it under, and no entry of it reads the history, so
-// it keeps only the row's own commit.
-func recordReview(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, row *record.PhaseRow, run record.Run, head string) error {
-	if !recordsSteps(issue) {
-		row.ReviewedHead = head
-		return nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return err
-	}
-	prepared, err := reviewHistoryRow(ctx, tx, store, issue, run.Ref.Task().String(), *row, []record.Run{run})
-	if err != nil {
-		return err
-	}
-	recorded := reviewRunRow(prepared, run)
-	if err := record.RecordReview(project, &recorded, head); err != nil {
-		return err
-	}
-	row.ReviewedHead, row.Reviews = recorded.ReviewedHead, recorded.Reviews
-	return nil
-}
-
 // A custom role absent from the stored plan belongs to the deployment, even if the current
 // configuration no longer defines it. Stored plan roles take precedence over deployment names.
 func keepsOneReviewCommit(roles []record.PlanRole, role claim.Role) bool {

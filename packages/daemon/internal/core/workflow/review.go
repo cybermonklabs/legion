@@ -14,7 +14,11 @@ import (
 // words; Person, whether a person's approval decides it; Refused, why the daemon set aside a review
 // that would otherwise have decided it; Deferred, the stuck notice a technical handoff defers;
 // ToldHead, ToldState and Told, the head and the findings a stuck round of a merge state was told
-// for. The zero value is no decision.
+// for. The fields after Told are S3's (INFRA-6532): the core writes a decision from the review event
+// that gave it (LEGION's Q5), so it names that review (Review, GitHub's review id), the entry of the
+// review run it was given in (Entry) and the base it was given on (Base). Stuck is the told mark of
+// every stuck cause but the merge state's, one `<cause>@<head>` word each (N2; R27: "Legion tells the
+// owner once for each head and cause"). The zero value is no decision.
 type ReviewDecision struct {
 	State     string
 	Head      string
@@ -25,6 +29,20 @@ type ReviewDecision struct {
 	ToldHead  string
 	ToldState string
 	Told      []StuckTold
+	Review    int64
+	Entry     int64
+	Base      string
+	Stuck     []string
+}
+
+// Approval is the approval of a task's own pull request (INFRA-3570 spec v117, R13 and design row
+// 13, with the owner's answer to D7; the copy's Approval): yes or no, which the merger reads when it
+// merges a head. A review that approves the head of the task's pull request sets Yes; each reset
+// event (the copy's resetBy) sets Yes to false when the event happens. It stores no commit and no
+// approver: Legion reads no earlier approval to decide whether an approval counts, and no reset
+// reads who approved.
+type Approval struct {
+	Yes bool
 }
 
 // DeferredStuck is the stuck notice of a round deferred until GitHub decides the head: the pull
@@ -77,6 +95,10 @@ const (
 
 	MergeabilityUnknown   = "UNKNOWN"
 	MergeabilityMergeable = "MERGEABLE"
+	// MergeabilityConflicting is GitHub's answer that the head conflicts with its base
+	// (record.MergeabilityConflicting); a read of the merge state carries it in the pull request's
+	// Mergeability.
+	MergeabilityConflicting = "CONFLICTING"
 
 	HeadChecksRunning = "running"
 )
@@ -129,10 +151,6 @@ type round struct {
 	other   int
 }
 
-func (r round) stuckAs(o round) bool {
-	return r.outcome == roundStuck && o.outcome == roundStuck && r.cause == o.cause && r.head == o.head
-}
-
 type mergeOutcome int
 
 const (
@@ -161,9 +179,10 @@ func (o mergeOutcome) hold() string {
 // round of the task's own pull request, and for the task that works the issue's links the round of
 // each open linked pull request that merges in the round, a draft not (mergesInRound). A request
 // for changes on any rejects the round; else a stuck one, the own first, makes it stuck; else an
-// open one keeps it open; else it is approved.
+// open one keeps it open; else it is approved. The round stands at the review step, or since S3 at
+// its review step's rerun at its merge (roundStands).
 func reviewRound(s State, t Task, row Row, at core.Time) round {
-	if standing(t) != Reviewing {
+	if !roundStands(t) {
 		return round{}
 	}
 	var own *PullRequest
@@ -193,6 +212,23 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 	return r
 }
 
+// StuckReason is why the review round of task stands stuck in s at time at, the reason its
+// review-stuck notice told the owner (the round's reason, reviewRound), and "" where the task has no
+// round that stands stuck. It decides nothing: the engine's retry of a stuck round (S6's
+// RetryOrEscalate, no event of the core) tells the restarted reviewer why, so it submits the
+// decision rather than reviewing afresh, as the deleted engine's retry did.
+func StuckReason(s State, task string, at core.Time) string {
+	ti, ok := taskIndex(s.Tasks, task)
+	if !ok {
+		return ""
+	}
+	t := s.Tasks[ti]
+	if r := reviewRound(s, t, rowAt(s.Rows, t.ID, t.At, Reviewer), at); r.outcome == roundStuck {
+		return r.reason
+	}
+	return ""
+}
+
 // mergesInRound says whether pr merges in the review round of its task, the engine's rule
 // (workflow's mergesInRound): a linked draft does not, so it neither blocks nor decides the round;
 // the task's own pull request does, draft or not.
@@ -217,7 +253,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		return round{}
 	}
 	switch {
-	case d.State == DecisionApproved && approvalStands(*pr, d.Head):
+	case d.State == DecisionApproved && approvalStands(*pr, own, d.Head):
 		if d.Person {
 			if !completed {
 				return round{}
@@ -232,7 +268,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		case PullRequestMerged:
 			return round{outcome: roundApproved}
 		}
-		if !roundWaitsOnMergeState(d, *pr) {
+		if !roundWaitsOnMergeState(d, *pr, own) {
 			return round{outcome: roundApproved}
 		}
 		outcome := mergeOutcomeOf(*pr, at)
@@ -245,18 +281,49 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		return round{}
 	case d.State == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.Head, reason: undecidedWords(d, *pr)}
-	case approvalSetAside(*pr, d.Head):
+	case approvalSetAside(*pr, own, d.Head):
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.Head, reason: setAsideWords(d.Head, *pr)}
 	}
 	return round{}
 }
 
-func approvalStands(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.Head && !codeOnItsWay(pr)
+// approvalStands says whether an approval of reviewed stands for the round, and no push is on its
+// way: the review approves the pull request's head (doc.go lines 717-718), or on the task's own pull
+// request (own) R13's approval reads yes (spec v117), so a merge of main since the review keeps the
+// round's approval (R27: "A forward merge of main (R13) is no change of the task's work"). It reads no
+// commit an approval approved.
+func approvalStands(pr PullRequest, own bool, reviewed string) bool {
+	return reviewed != "" && (reviewed == pr.Head || own && pr.Approval.Yes) && !codeOnItsWay(pr)
 }
 
-func approvalSetAside(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && !approvalStands(pr, reviewed) && !codeOnItsWay(pr)
+// approvalSetAside says whether an approval of reviewed is set aside: it does not stand and no push
+// is on its way (doc.go line 725).
+func approvalSetAside(pr PullRequest, own bool, reviewed string) bool {
+	return reviewed != "" && !approvalStands(pr, own, reviewed) && !codeOnItsWay(pr)
+}
+
+// reviewRerun says whether the review step of t runs again in place at its merge (S3; LEGION,
+// 2026-12-17 23:31Z, point 2): t stands at its merge and the first of its stale places is its review
+// step's.
+func reviewRerun(t Task) bool {
+	return standing(t) == Merging && len(t.Reruns) > 0 && t.Reruns[0] == rolePlace(t, Reviewer)
+}
+
+// roundStands says whether the round of t stands: at its review step, or since S3 at its review
+// step's rerun at its merge.
+func roundStands(t Task) bool {
+	return standing(t) == Reviewing || reviewRerun(t)
+}
+
+// roundHeld says whether t is held from its round's place: TaskHeld where, running there, its round
+// would stand (roundStands). The engine counted a hold from reviewing as standing there
+// (TaskScope.reviewRoundStands read standsAt, workflow/scope.go:158-161 at 3e5132c7), so a review
+// given during the hold decides the held round, and the release's retry settles it (roundAfter;
+// INFRA-6532 S3, commit B).
+func roundHeld(t Task) bool {
+	running := t
+	running.State = TaskRunning
+	return t.State == TaskHeld && roundStands(running)
 }
 
 // codeOnItsWay says whether a push the record holds leaves the head pr stands at, or names no head
@@ -272,9 +339,9 @@ func conflictRound(pr PullRequest) bool {
 }
 
 // roundWaitsOnMergeState says whether an approval d of pr's head waits on GitHub's merge state, read
-// at the record's own read time.
-func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest) bool {
-	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, d.Head) &&
+// at the record's own read time; own says whether pr is the task's own (approvalStands).
+func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest, own bool) bool {
+	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, own, d.Head) &&
 		mergeOutcomeOf(pr, pr.StateReadAt) != mergeEndsRound && !conflictRound(pr)
 }
 
@@ -320,79 +387,220 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 	return pr.State == PullRequestOpen && conflictRound(pr) && row.Record != "" && row.Commit == pr.Head && row.Decision.State == ""
 }
 
-// settleRound acts on what the review round of the task at ti comes to after its reviewer's
-// completion, row being the reviewer's row as the completion wrote it and before the round as the
-// completion found it; a move it makes tells ended and ends the reviewer's run (worked). Every exit
-// that moves nothing asks for the round's obligation (openRound), which the runner drops.
-func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
+// settleRound settles the round of the task at ti on row, its review step's row, at time at; by
+// names the fact that caused it, which a notice carries (INFRA-3570 spec v109, R27). A move it makes
+// tells ended and ends the reviewer's run (worked). Each exit that moves no task opens the round at
+// the reviewer's completion (roundOpens, LEGION 2026-12-17 23:07Z). S3 changes three things: a round
+// stuck on any cause is told once for each head and cause (stuckRound, N2); a request for changes on
+// work that is on main (onMain, LEGION 2026-12-18 00:51Z and 03:00Z) returns nothing, the reviewer is
+// told once that the failure is main's (tellRejection, 22:48Z and 22:52Z), and the step passes (N4,
+// 23:05Z; R7: "its step passes"); and the round of a review step that runs again at the merge ends
+// there with no move of the task (point 2 of 23:31Z). At such a rerun "its step passes" means that
+// run passes, so the rerun is read before the work on main (LEGION 2026-12-18 15:32Z): the rejected
+// rerun on work already on main is rerunPassed, the reviewer is still told once that the failure is
+// main's, the next stale step runs, and the merger is told only once every stale step passed again
+// (R24's order; A8).
+func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
+		if onMain(t) {
+			// The failure is main's, so the run passes. At a rerun that is rerunPassed: the next stale
+			// step runs, and the merger is told once they all passed (LEGION 2026-12-18 15:32Z).
+			// Elsewhere the task moves on (N4).
+			st.tellRejection(t, row, r.other)
+			if reviewRerun(t) {
+				st.rerunPassed(ti, rolePlace(t, Reviewer), worked)
+				return
+			}
+			st.moveOn(ti, carried, ended, worked)
+			return
+		}
 		if !st.rejectedAttestation(t, row) {
 			st.tellRejection(t, row, r.other)
-			st.openRound(ti, worked)
+			st.roundOpens(ti, by, worked)
 			return
+		}
+		if reviewRerun(t) {
+			// Q2: the return leaves the merge, and the stale steps run again in order on the way back;
+			// the request for changes already ended the approval (reviewOn, A5(d)).
+			st.clearReruns(ti)
 		}
 		st.returnWork(ti, 0, carried, r.body, ended, worked)
 	case roundApproved:
+		if reviewRerun(t) {
+			st.rerunPassed(ti, rolePlace(t, Reviewer), worked)
+			return
+		}
 		if !st.approveAttestation(t, row) {
-			st.openRound(ti, worked)
+			st.roundOpens(ti, by, worked)
 			return
 		}
 		st.moveOn(ti, carried, ended, worked)
 	case roundStuck:
 		if r.cause == stuckMergeState {
-			st.tellStuckMergeState(t, row, r)
-			st.openRound(ti, worked)
-			return
+			st.tellStuckMergeState(t, row, r, by)
+		} else {
+			st.stuckRound(t, row, r, by)
 		}
-		stuck, has := st.s.PullRequest, st.s.PullRequest.State != ""
-		if r.other > 0 {
-			stuck, has = st.s.Linked[r.other-1], true
-		}
-		if r.cause == stuckUndecided && has {
-			if row.Decision.Deferred != (DeferredStuck{}) {
-				if deferredFor(row, stuck) {
-					st.openRound(ti, worked)
-					return
-				}
-				st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
-			}
-			if reviewedConflictingHead(row, stuck) && owedMergeForward(st.s, stuck, Reviewing) {
-				st.openRound(ti, worked)
-				return
-			}
-		}
-		if r.stuckAs(before) {
-			st.openRound(ti, worked)
-			return
-		}
-		topic := ""
-		if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-			topic = roleTopicPrefix + reviewer
-		}
-		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-			Summary: byCompletion, Why: r.reason, Topic: topic}})
-		st.openRound(ti, worked)
+		st.roundOpens(ti, by, worked)
 	default:
+		st.roundOpens(ti, by, worked)
+	}
+}
+
+// roundOpens is the round's answer that moves no task: at the reviewer's completion it opens the
+// round (openRound, LEGION 2026-12-17 23:07Z); a round settled at another fact (S3's widened
+// pull_request event) opens nothing, the completion's round already stands for it.
+func (st *stepping) roundOpens(ti int, by string, worked StepRecord) {
+	if by == byCompletion {
 		st.openRound(ti, worked)
 	}
 }
 
-// openRound asks for the obligation of the review round of the task at ti that the reviewer's
-// completion, worked, left moving nothing: where the task runs, its step waits for nothing, and no
-// task is still owed for it, round names the reviewer's claim and run (Owe) and the words the
-// obligation's work point would tell the reviewer (Message). No obligation is opened on it, and
-// the runner sends nothing (EffectRound).
-func (st *stepping) openRound(ti int, worked StepRecord) {
-	t := st.s.Tasks[ti]
-	if t.State != TaskRunning || t.Wait != "" || slices.ContainsFunc(st.s.Owed, func(o Owed) bool { return o.Task == t.ID }) {
+// stuckRound is settleRound's round stuck other than on the merge state (doc.go): a review deferred
+// or owed a merge forward waits; else the owner hears the review is stuck, once for each head and
+// cause, by a mark on the decision it is stuck on (N2; INFRA-3570 spec v109, R27, "A stuck round"),
+// with the summary of the fact that caused it (by). The reviewer's own answer (byAnswer) tells each
+// time it leaves the round stuck, and no deferral or owed merge forward holds it back (the engine's
+// reviewersAnswer).
+func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
+	answered := by == byAnswer
+	stuck, has := st.s.PullRequest, st.s.PullRequest.State != ""
+	if r.other > 0 {
+		stuck, has = st.s.Linked[r.other-1], true
+	}
+	if r.cause == stuckUndecided && has && !answered {
+		if row.Decision.Deferred != (DeferredStuck{}) {
+			if deferredFor(row, stuck) {
+				return
+			}
+			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
+		}
+		if reviewedConflictingHead(row, stuck) && owedMergeForward(st.s, stuck, Reviewing) {
+			return
+		}
+	}
+	word := stuckWord(r)
+	row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
+	d := row.Decision
+	if r.other > 0 {
+		d = st.s.Linked[r.other-1].Decision
+	}
+	if !answered && slices.Contains(d.Stuck, word) {
 		return
 	}
-	st.emit(Effect{Kind: EffectRound,
+	if !slices.Contains(d.Stuck, word) {
+		d.Stuck = append(slices.Clone(d.Stuck), word)
+	}
+	if r.other > 0 {
+		linked := slices.Clone(st.s.Linked)
+		linked[r.other-1].Decision = d
+		st.s.Linked = linked
+	} else {
+		row.Decision = d
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
+	topic := ""
+	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
+		topic = roleTopicPrefix + reviewer
+	}
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
+		Summary: by, Why: r.reason, Topic: topic}})
+}
+
+// stuckWord is the word of a stuck round's cause and head in its told mark (N2; INFRA-3570 spec
+// v109, R27, "A stuck round": "Legion tells the owner once for each head and cause").
+func stuckWord(r round) string {
+	cause := "merge-state"
+	switch r.cause {
+	case stuckUndecided:
+		cause = "undecided"
+	case stuckApprovedOtherCode:
+		cause = "other-code"
+	}
+	return cause + "@" + r.head
+}
+
+// openRound asks for the obligation of the review round of the task at ti that the reviewer's
+// completion, worked, left moving nothing: where the task runs, its step waits for nothing, no task
+// is still owed for it, and its round does not wait on GitHub's merge state (roundRuns), the round
+// effect names the reviewer's claim and run (Owe) and the words of the round (Message), and the task
+// keeps its id (Task.Round); it sends nothing at once, and nothing sends the words. The composed
+// route (core/daemon, coreEffect) opens the obligation on it: kind round, subject RoundSubject, the
+// effect's id its episode, owed by the issue's owner (its architect) with core.StartBound, R7's "s +
+// 1 minute, the start limit", whom the table tells at its points (LEGION 2026-12-19 07:21:25Z). A
+// later completion of the same open round (the reviewer's next report of the run's entry) clears the
+// episode (clearRound), which the route closes answered on that report, and asks again where the
+// round still answers nothing. A round that waits on GitHub holds no obligation; the core moots the
+// open episode when the round comes to wait on GitHub or a decision at the head moves the task out
+// of its round (endRound, rejoinAttester), and the route ends the entry by that moot (INFRA-6532
+// spec R7, revised 2026-12-19).
+func (st *stepping) openRound(ti int, worked StepRecord) {
+	t := st.s.Tasks[ti]
+	if !roundRuns(st.s, t) {
+		return
+	}
+	t.Round = int64(st.emit(Effect{Kind: EffectRound,
 		Owe:     Owe{Claim: worked.Claim, Role: Reviewer, Task: t.ID, Place: t.At, Phase: Reviewing, Entry: worked.Entry},
-		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}})
+		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}}))
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+}
+
+// roundRuns says whether t's round obligation may stand open (INFRA-6532 spec R7, revised
+// 2026-12-19; the copy's guard of openRound, which endRound negates): t runs, waits for nothing and
+// is owed to no one, its round stands, and it does not wait on GitHub's merge state.
+func roundRuns(s State, t Task) bool {
+	return t.State == TaskRunning && t.Wait == "" && !slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID }) &&
+		roundStands(t) && !roundWaits(s, t)
+}
+
+// RoundSubject is the subject the composed route keys the round obligation of task of issue on
+// (doc.go, the round entry; the copy's roundSubject).
+func RoundSubject(issue, task string) string {
+	return issue + "/" + task + "/" + string(Reviewer) + "/round"
+}
+
+// endRound moots the open round obligation of the task at ti wherever it may no longer stand open
+// (roundRuns): the task no longer runs free at its review, its round no longer stands, or the round
+// waits on GitHub's merge state, which holds no obligation (INFRA-3570 ask d5dc55fd). The moot is
+// NoLongerWanted, since the shared leaf has no Close outcome for kind round (the copy's endRound).
+func (st *stepping) endRound(ti int) {
+	if t := st.s.Tasks[ti]; t.Round != 0 && !roundRuns(st.s, t) {
+		st.mootRound(ti)
+	}
+}
+
+// mootRound moots the open round obligation of the task at ti, and the task keeps no episode.
+func (st *stepping) mootRound(ti int) {
+	t := st.s.Tasks[ti]
+	st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
+		By: core.NoLongerWanted}})
+	t.Round = 0
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+}
+
+// clearRound leaves the task at ti with no round episode, at the reviewer's completion: the composed
+// route closes that episode on the report it takes (the copy's clearRound).
+func (st *stepping) clearRound(ti int) {
+	t := st.s.Tasks[ti]
+	t.Round = 0
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+}
+
+// roundWaits says whether the round of t waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570
+// spec v109, R27, "The wait on GitHub"): a report at a conflicting head defers its notice to
+// GitHub's merge state (the core's rule 17), or an approval of a pull request of the round waits on
+// its merge state.
+func roundWaits(s State, t Task) bool {
+	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	return roundStands(t) &&
+		(s.PullRequest.State != "" && deferredFor(row, s.PullRequest) ||
+			s.PullRequest.State != "" && roundWaitsOnMergeState(row.Decision, s.PullRequest, true) ||
+			worksLinks(t) && slices.ContainsFunc(s.Linked, func(pr PullRequest) bool {
+				return pr.State == PullRequestOpen && mergesInRound(pr, false) && roundWaitsOnMergeState(pr.Decision, pr, false)
+			}))
 }
 
 // approveAttestation records what the approval attests of the work the round's step reads, and says
@@ -485,11 +693,14 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 }
 
 // rejectionTell is what a rejection of t's round that returns nothing tells t's reviewer, other the
-// round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks
-// the failure is main's for, and whether it tells at all: t's own pull request merged to main, or
-// every task the rejection fails is on main by its own pull request, tells that the failure is
-// main's; a linked pull request's rejection where t's own row holds no decision tells that it names
-// no task; anything else tells nothing.
+// round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks it
+// names, and whether it tells at all: t's own pull request merged to main, or every task the
+// rejection fails is on main by its own pull request, tells that the failure is main's, naming those
+// tasks; a linked pull request's rejection where t's own row holds no decision tells that it names
+// no task. As the engine's rejectedAttestation did, where the reviewer's row holds a decision, no
+// input failed and the round reads other than exactly one input, it asks the reviewer to name the
+// failed inputs (ToldFailureClarification, naming the inputs the round reads). Anything else tells
+// nothing.
 func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
 	if onMain(t) {
 		return ToldFailureOnMain, []string{t.ID}, true
@@ -512,6 +723,8 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 		return "", nil, false
 	case !decided && other > 0:
 		return ToldLinkedUndecided, nil, true
+	case decided && len(inputs) != 1:
+		return ToldFailureClarification, inputs, true
 	case len(inputs) == 1 && decided && onMainFailure(s, inputs):
 		return ToldFailureOnMain, inputs, true
 	}
@@ -519,10 +732,16 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 }
 
 // tellRejection tells t's reviewer once what rejectionTell says of a rejection of t's round that
-// returns nothing (tellReviewerOnce).
+// returns nothing: the clarification by tellClarification (the engine's clarifyAttestationFailure at
+// 3e5132c7, which its rejectedAttestation called where it returned no work,
+// workflow/attestation.go:449-455), the other kinds by tellReviewerOnce.
 func (st *stepping) tellRejection(t Task, row Row, other int) {
 	kind, failed, tells := rejectionTell(st.s, t, row, other)
 	if !tells {
+		return
+	}
+	if kind == ToldFailureClarification {
+		st.tellClarification(t, row, failed)
 		return
 	}
 	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
@@ -531,6 +750,34 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 		}
 		return failureOnMainWords(pull, head, t.ID, failed)
 	})
+}
+
+// clarificationWords is the engine's words of the clarification it asked a reviewer for
+// (clarifyAttestationFailure at 3e5132c7, workflow/attestation.go:663-665): the review of task at head
+// requested changes, the round reads inputs, and no input returned.
+func clarificationWords(task, head string, inputs []string) string {
+	return fmt.Sprintf("Your review of task %s at head %s requested changes. It reads implementation tasks %v. ", task, head, inputs) +
+		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. " +
+		"No input returned because the failure identifies no tasks."
+}
+
+// tellClarification is the engine's clarifyAttestationFailure (3e5132c7,
+// workflow/attestation.go:649-667): it asks t's reviewer once to complete the review naming every
+// failed input of the round, which reads inputs (clarificationWords). Its told record is of kind
+// ToldFailureClarification, keyed on the issue, its generation, t, the entry of t's reviewer run, t's
+// join attempt and the head of the reviewer row's decision, and a second rejection with the same key
+// tells nothing. The role message goes where tellReviewerOnce's does.
+func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
+	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	told := Told{Kind: ToldFailureClarification, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry,
+		t.JoinAttempt, row.Decision.Head)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, told)
+	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
+		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: clarificationWords(t.ID, row.Decision.Head, inputs)}})
+	}
 }
 
 // tellReviewerOnce tells t's reviewer once what words says of the rejected pull request and head
@@ -575,20 +822,22 @@ func deferredFor(row Row, pr PullRequest) bool {
 }
 
 // withoutDeferred is row with its deferred notice dropped, and with no decision where the deferral
-// was all it held beside its refusal and state.
+// was all it held beside its refusal and state; since S3 that empty decision keeps its told marks of
+// the stuck causes (N2).
 func withoutDeferred(row Row) Row {
 	d := row.Decision
 	d.Deferred = DeferredStuck{}
 	if d.Refused == "" && d.State == "" {
-		d = ReviewDecision{}
+		d = ReviewDecision{Stuck: d.Stuck}
 	}
 	row.Decision = d
 	return row
 }
 
 // tellStuckMergeState tells the reviewer and the owner, once for each head and finding, of an
-// approval whose head GitHub will not merge from, and marks the decision it is stuck on told.
-func (st *stepping) tellStuckMergeState(t Task, row Row, r round) {
+// approval whose head GitHub will not merge from, and marks the decision it is stuck on told. by is
+// the notice's summary: the fact that caused it (S3; R27).
+func (st *stepping) tellStuckMergeState(t Task, row Row, r round, by string) {
 	d := row.Decision
 	if r.other > 0 {
 		d = st.s.Linked[r.other-1].Decision
@@ -615,7 +864,7 @@ func (st *stepping) tellStuckMergeState(t Task, row Row, r round) {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-		Summary: byCompletion, Why: r.reason}})
+		Summary: by, Why: r.reason}})
 }
 
 // toldFindings is every finding d was told for head: none for another head, the one state of a mark

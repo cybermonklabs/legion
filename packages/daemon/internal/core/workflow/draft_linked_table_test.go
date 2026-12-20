@@ -36,7 +36,10 @@ func TestLinkedDraftTable(t *testing.T) {
 			start:   ready,
 			// The round answers nothing, so the reviewer is asked for the round's obligation after the
 			// review-stuck notice, as the copy does.
-			steps: []step{{NewReport(200, reviewerReport()), with(completed(ready, "reviewer", 200), func(s *State) { s.LastEffect = 2 }),
+			steps: []step{{NewReport(200, reviewerReport()), rounded(with(completed(ready, "reviewer", 200), func(s *State) {
+				s.Linked[0].Decision.Stuck = []string{"undecided@l1"} // told once per head and cause (S3, N2)
+				s.LastEffect = 2
+			}), "a", 2),
 				[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
 					roundAsked(2, "a", 4)}}},
 		},

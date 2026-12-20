@@ -1367,6 +1367,10 @@ type PullRequestOpened struct {
 	// point at which it records its pull request (kept.go); zero for the webhook's opened, whose own
 	// message's position is its point.
 	StreamAt StreamPoint
+	// Commits is the read of the commits a reopen at another head than the record holds brought
+	// (HeadCommits; ConsumerSpec.ReadHeadCommits or the daemon's own read), nil where nothing read
+	// them.
+	Commits *HeadCommits
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
@@ -1432,6 +1436,29 @@ type PullRequestSynchronized struct {
 	ReadHeadUpdatedAt time.Time
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
+	// Commits is what the commits the move brought come to for the approval of a task's own pull
+	// request, read before the fact is applied (ConsumerSpec.ReadHeadCommits, or the daemon's own
+	// read of the head), since the workflow decides inside a transaction and performs no I/O; nil
+	// where nothing read them.
+	Commits *HeadCommits
+}
+
+// HeadCommits is the read of the commits a moved head of a pull request brought, From, the head the
+// record held when it was read, to To, the new head (INFRA-3570 spec v117, R13; the owner's answer
+// to D7, INFRA-3570 ask cb294037, and "of course merging main doesn't reset an approval",
+// dispatch://INFRA-3570/comment/723045b6-8dd8-44b4-9e6c-76f949754d02): NewWork, whether one of them
+// is new work, a commit the base lacks that is no merge of main (a merge commit one of whose
+// parents the base holds is a merge of main, extra edits included, read from the commits' parents
+// with no comparison of trees); a head that left commits behind and brought none (a force-push back)
+// brings none. Sessions is the session each commit the move brought that the base lacks names in its
+// last Omp-Session trailer, once each, in the order GitHub lists them: the engine counts a commit of
+// the reviewing agent as new work, merge or not, by the claim its session belongs to. The engine
+// reads a read only for the move it names, From the head the record holds before the fact, To the
+// head the fact moves to; any other move is one nobody read.
+type HeadCommits struct {
+	From, To string
+	NewWork  bool
+	Sessions []string
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -1457,14 +1484,10 @@ type PullRequestReview struct {
 	// applied, since the workflow decides inside a transaction and performs no I/O). It is never
 	// looked up, and stays false, for a review that does not decide (Decides), one with no author,
 	// one on a pull request the daemon does not record, and one the review App submitted, which
-	// decides only by the daemon's record of its submission (workflow's DecidesRound). It is also
+	// decides only by the daemon's record of its submission (the workflow core's reviewOn). It is also
 	// false for an author GitHub does not give write access.
 	AuthorCanWrite bool
-	// BodyTruncated is whether Envoy's normalizer capped the review's body before the daemon saw
-	// it (`body_truncated: "true"`); the workflow names it in the line it logs for a review it
-	// sets aside.
-	BodyTruncated bool
-	Body          string
+	Body           string
 	// Submitted is the daemon's record of the review where the daemon itself submitted it as the
 	// review App for a role (api's review submission route), with GitHub's review id and
 	// submission time, and nil on every other fact: the review's webhook carries none, and the
@@ -1648,6 +1671,22 @@ type PullRequestDraft struct {
 
 func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 
+// PullRequestBaseEdited is GitHub's pull_request action `edited` of a pull request on an issue's
+// branch or one an issue links (decodePullRequest): an edit of its title, body or base, with Base
+// the branch it stands on now (the listener's base_ref), HeadSHA its head, "" where the event names
+// none, and GitHub's updated_at, which fences a late redelivery. The workflow records a base that
+// moved; a change of the base resets nothing of the approval of a task's own pull request
+// (INFRA-3570 spec v117, R13: "A change of the base branch resets nothing").
+type PullRequestBaseEdited struct {
+	Repo      string
+	Number    int
+	HeadSHA   string
+	Base      string
+	UpdatedAt time.Time
+}
+
+func (PullRequestBaseEdited) namedIssue() (string, bool) { return "", false }
+
 // PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA, the
 // head the pull request merged at, "" when the observation names none, Base, the branch it merged
 // into, and MergedAt, GitHub's merged_at of the pull request, which orders a later merge of the
@@ -1673,6 +1712,10 @@ type PullRequestClosed struct {
 	HeadSHA   string
 	UpdatedAt time.Time
 	ClosedAt  time.Time
+	// Commits is the read of the commits a close at another head than the record holds brought
+	// (HeadCommits; ConsumerSpec.ReadHeadCommits), nil where nothing read them: the workflow core
+	// hears that move as it hears a synchronize's.
+	Commits *HeadCommits
 }
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
@@ -1872,6 +1915,10 @@ type PullRequestLinkReadDone struct {
 	// StreamAt is the notification stream's position read just before the read of GitHub began,
 	// the point at which the read records its pull request (kept.go).
 	StreamAt StreamPoint
+	// Commits is the read of the commits a head the read found, other than the one the record
+	// holds, brought (HeadCommits), which the daemon's read made before the fact; nil where nothing
+	// read them. The synchronize, close or reopen the read applies carries it (linkReadOf).
+	Commits *HeadCommits
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }

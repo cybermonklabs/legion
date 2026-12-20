@@ -74,7 +74,7 @@ func namesInOrder(text string, names ...string) bool {
 // A review the reviewer submits through the daemon decides a round only when the head the daemon
 // posted it at is the pull request's current head, and the daemon posts a review only at a head
 // spelled as GitHub spells it - 40 lowercase hexadecimal characters (record.SubmittedReview,
-// refusesRound). So every fixture whose round a review decides seeds its heads from these, one per
+// the workflow core's reviewOn). So every fixture whose round a review decides seeds its heads from these, one per
 // head of the branch, and gives its reviews a record with reviewerSubmitted.
 const (
 	// headEarlier is a head the branch left before headOne, for a fixture that needs a head no
@@ -110,7 +110,7 @@ func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head strin
 
 // submittedBy is the record reviewerSubmitted gives a review the review App submitted, and none for
 // anyone else's: a person's review decides on the commit_id the webhook carried it with
-// (refusesRound).
+// (the workflow core's reviewOn).
 func submittedBy(author, head string) *record.SubmittedReview {
 	if author == testReviewApp {
 		return reviewerSubmitted(head)

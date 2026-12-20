@@ -57,7 +57,9 @@ func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	}
 }
 
-// A key that names no claim has no worker even where the record holds a role's row.
+// A key that names no claim has no worker even where the record holds a role's row. The reviewer
+// claim of a review-App review and the stuck merge state's role message are the workflow core's
+// since INFRA-3570 S3, whose isIssueKey sends no role message and names no topic for such a key.
 func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-LINGER"
@@ -143,34 +145,6 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		if closes := superviseRowsOf(t, pool, key, "issue_close"); len(closes) != 1 || closes[0].Role != claim.RoleTester {
 			t.Fatalf("the retro's end queued %+v, want one close of its tester because the check has no worker", closes)
 		}
-	})
-	t.Run("reviewersClaim", func(t *testing.T) {
-		pool, _ := reviewIssue(t)
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			token, err := engine.reviewersClaim(ctx, tx, s)
-			if err == nil && token != "" {
-				return fmt.Errorf("the reviewer has claim %q, want none", token)
-			}
-			return err
-		})
-	})
-	t.Run("tellStuckMergeState", func(t *testing.T) {
-		pool, row := reviewIssue(t)
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			return engine.tellStuckMergeState(ctx, tx, s, row, stuck, "the reviewer")
-		})
-		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindRoleMessage)); len(rows) != 0 {
-			t.Fatalf("the merge state queued %d role messages, want none without a reviewer claim", len(rows))
-		}
-		wantNotice(t, pool)
 	})
 	t.Run("tellStuckReview", func(t *testing.T) {
 		pool, _ := reviewIssue(t)

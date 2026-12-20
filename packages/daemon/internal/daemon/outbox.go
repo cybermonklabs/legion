@@ -206,6 +206,10 @@ type outbox struct {
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	openPullRequestsOn func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
 	heardSpelling      func(repo string) string
+	// recordedHeadCommits reads the commits a head the branch read found brought, from the head the
+	// record holds (workflowRuntime.recordedHeadCommits), for the workflow core's approval (R13
+	// v117); nil reads none, and the core counts such a move as new work.
+	recordedHeadCommits func(ctx context.Context, repo string, number int, to, base string) (*intake.HeadCommits, error)
 	// streamAt is the notification stream's position read just before the branch read lists
 	// GitHub (workflowRuntime.streamAt), the point at which the read records each pull request it
 	// finds open (intake.PullRequestBranchReadDone.StreamAt); set by attach, nil in an outbox a

@@ -493,44 +493,32 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
 	}
-	// The retry settles the review's round only where the reviewer's step runs: in reviewing, and
-	// at a join whose reviewer's step runs (TaskScope.reviewOpen). At a join whose reviewer waits
-	// for its agent or has reported, the round settles at the fact that ends it - the reviewer's
-	// completion, a review, a pull request event or a merge-state read (settleReview, which reports
-	// the reviewer's step through reportJoined) - and the join moves at settleJoin once each of its
-	// steps has reported; the hand-on only starts the step. At a join the round's end is the
-	// review step's report (settleReview), which moves the task only once each step of the join has
-	// reported: where the task still stands at the join after it, the retry goes on and starts the
-	// steps that have not reported, on the plan as that report left it.
+	// The retry hands the workflow core the review round where the reviewer's step runs: in
+	// reviewing, and at a join whose reviewer's step runs (TaskScope.reviewOpen). The core alone
+	// settles the round on the task's own pull request as the record holds it (roundChanged,
+	// INFRA-3570 S3), and may move the task; where it did, the retry ends at the phase the task
+	// stands in now, and at a join it goes on where the task still stands at the join, starting the
+	// steps that have not reported.
 	stuck := ""
-	if s.reviewOpen() {
-		reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
+	if s.reviewOpen() && pr != nil {
+		if err := e.roundChanged(ctx, tx, s, "retry", *pr, byRetry); err != nil {
+			return "", err
+		}
+		if s, err = e.scopeAgain(ctx, tx, s); err != nil {
+			return "", err
+		}
+		if s.at() != from || !s.walk.joins() && !s.reviewOpen() {
+			return e.phaseNow(ctx, tx, issue)
+		}
+		// A round the core left stuck is stuck the way the owner was told at the completion: the
+		// retry tells the owner nothing more, and tells the restarted reviewer why (the core's
+		// reason, StuckReason), so it submits the decision rather than reviewing afresh.
+		why, err := e.coreEvents.StuckReason(ctx, tx, issue.Key, s.taskID.String())
 		if err != nil {
 			return "", err
 		}
-		// The retry tells nothing of a stuck round: passed as its own before, it is stuck the same way.
-		pulls, err := e.roundPullsOn(ctx, tx, s, pr)
-		if err != nil {
-			return "", err
-		}
-		r := e.reviewRound(s.roundAt(), reviewer, pulls)
-		settled, err := e.settleRound(ctx, tx, s, reviewer, pulls, r, "")
-		if err != nil {
-			return "", err
-		}
-		if settled {
-			if !s.walk.joins() {
-				return e.phaseNow(ctx, tx, issue)
-			}
-			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
-				return "", err
-			}
-			if s.at() != from || !s.walk.joins() {
-				return e.phaseNow(ctx, tx, issue)
-			}
-		}
-		if r.outcome == roundStuck {
-			stuck = ": " + r.reason
+		if why != "" {
+			stuck = ": " + why
 		}
 	}
 	// Retry each unreported step, or only the joined role the operator names.

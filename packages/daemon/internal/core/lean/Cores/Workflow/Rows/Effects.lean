@@ -220,7 +220,11 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
       simp only [count_ite, count_ite', count_tellEnded, hw, hmo, count_mk]
       kinds
       first | omega | (split <;> omega)
-    · have := starts_enterReady st2 u (stepAt u u.«at»).1 (claimOf st2.s u u.«at») mb c reason ended false default
+    · have hm' : ((stepAt u u.«at»).1.phase == Merging) = false := by rw [hstep]; simpa using hm
+      have hae : ∀ x : Stepping, afterEntry x u (stepAt u u.«at»).1 = x := fun x => by
+        simp only [afterEntry, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      rw [hae]
+      have := starts_enterReady st2 u (stepAt u u.«at»).1 (claimOf st2.s u u.«at») mb c reason ended false default
         (by rw [hstep]; exact hm)
       simp only [starts] at this hc ⊢
       omega
@@ -297,6 +301,51 @@ theorem starts_waitAgent_eq (id : String) (st : Stepping) (t : Task) (step : Lin
   simp only [starts, count] at this
   simp (config := { decide := true }) [EffectOpen, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, this]
 
+theorem starts_emit_ge (id : String) (st : Stepping) (f : Effect) : starts id st ≤ starts id (emit st f).2 := by
+  simp only [starts, count_emit]
+  exact Nat.le_add_right _ _
+
+/-- S3: telling the merger removes no start. -/
+theorem starts_tellMerger_ge (id : String) (st : Stepping) (ti : Nat) :
+    starts id st ≤ starts id (tellMerger st ti) := by
+  unfold tellMerger
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' split
+  all_goals first | exact Nat.le_refl _ | exact starts_emit_ge id _ _
+
+theorem starts_holdRerun_ge (id : String) (st : Stepping) (view : Task) (step : LineStep) (claim reason : String) :
+    starts id st ≤ starts id (holdRerun st view step claim reason) := by
+  unfold holdRerun
+  refine Nat.le_trans ?_ (starts_waitAgent_ge id _ _ _ _ _)
+  rw [starts_mootOwed]
+  split <;> exact Nat.le_refl _
+
+theorem starts_rerunStart_ge (id : String) (st : Stepping) (view : Task) (step : LineStep) (claim reason : String) :
+    starts id st ≤ starts id (rerunStart st view step claim reason) := by
+  unfold rerunStart
+  split
+  · exact starts_holdRerun_ge id _ _ _ _ _
+  · exact starts_enterReady_ge id _ _ _ _ _ _ _ _ _ _
+
+/-- S3: the rerun of a stale step removes no start. -/
+theorem starts_oweRerun_ge (id : String) (st : Stepping) (ti : Nat) (why : String) :
+    starts id st ≤ starts id (oweRerun st ti why) := by
+  unfold oweRerun
+  dsimp only
+  split
+  · exact Nat.le_refl _
+  · split
+    · exact starts_rerunStart_ge id _ _ _ _ _
+    · exact Nat.le_refl _
+
+/-- S3: what follows an entry removes no start. -/
+theorem starts_afterEntry_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) :
+    starts id st ≤ starts id (afterEntry st t step) := by
+  unfold afterEntry
+  split
+  · exact Nat.le_trans (starts_oweRerun_ge id _ _ _) (starts_tellMerger_ge id _ _)
+  · exact Nat.le_refl _
+
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) : starts id st ≤ starts id (enter st t mb c reason ended) := by
@@ -310,14 +359,14 @@ theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c 
   have hw := fun x a b c d => starts_waitAgent_eq id x a b c d
   have hr := fun a b c d e f g h i j => starts_enterReady_ge id a b c d e f g h i j
   have hmo := fun x m b => starts_mootOwed id x m b
-  simp only [starts] at h1 hw hr hmo ⊢
+  have ha := fun a b c => starts_afterEntry_ge id a b c
+  simp only [starts] at h1 hw hr hmo ha ⊢
   simp only [count_ite, count_ite', count_emit, count_tellEnded, count_rememberHeld, count_mk, hmo, hw]
   repeat' split
   all_goals
     first
       | omega
-      | exact Nat.le_trans h1 (hr _ _ _ _ _ _ _ _ _ _)
-
+      | exact Nat.le_trans h1 (Nat.le_trans (hr _ _ _ _ _ _ _ _ _ _) (ha _ _ _))
 
 /-! ## An entry opens at most one obligation -/
 
