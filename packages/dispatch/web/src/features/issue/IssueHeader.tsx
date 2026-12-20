@@ -624,8 +624,8 @@ export function IssueHeader({
                   stop and the keys for this press; a key handler here would make the heading a
                   second control. */}
               <h1
-                className={`break-words rounded-md px-1 text-xl leading-7 font-semibold outline outline-1 outline-transparent ${textPrimaryOnSurface} ${
-                  isClosed ? "" : "cursor-text hover:outline-line-strong"
+                className={`break-words rounded-md px-1 text-xl leading-7 font-semibold ${textPrimaryOnSurface} ${
+                  isClosed ? "" : "cursor-text hover:outline hover:outline-1 hover:outline-line-strong"
                 }`}
                 id={titleId}
                 {...{ elementtiming: "issue-page-content" }}

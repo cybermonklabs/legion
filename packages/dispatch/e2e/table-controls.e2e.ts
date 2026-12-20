@@ -3940,7 +3940,7 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
 
 /** The sidebar's Assignee and Repository are design controls: 28 px with a mouse, 36 px with a
  *  finger. Their wrappers keep that same height. */
-const CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
+const SIDEBAR_CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
 /** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
  *  one of them, the issue's priority: the base drew the badge's words with a native select laid
@@ -4100,7 +4100,7 @@ test.describe("R8's rows and cards", () => {
     const lines: [line: string, height: number, held: number, from: string][] = [];
     const controlHeight = await page.evaluate(
       ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
-      CONTROL_HEIGHT
+      SIDEBAR_CONTROL_HEIGHT
     );
 
     // The Assignee and Repository controls' wrappers, rather than the sidebar's Repository line,
