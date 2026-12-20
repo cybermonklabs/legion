@@ -1,0 +1,5 @@
+kind: Fixed
+body: Honor caller cancellation when rolling back keyword batches, restores, failed document writes, process heartbeats, and refused process registrations.
+time: 2026-12-09T11:48:32.613611955Z
+custom:
+    Issue: rollback-caller-context

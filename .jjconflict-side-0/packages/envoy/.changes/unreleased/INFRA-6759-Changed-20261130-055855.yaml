@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch's descriptions of `GET /api/v1/going/catalogue` and `GET /api/v2/going-actions`, in the
+  route index and the OpenAPI documents, name no count of the tool specs: each says the catalogue
+  is every tool spec that writes but `dispatch_review` and `dispatch_project_update`. The answers
+  are unchanged. Each GET `/api/v2` row states its read class in its own row file
+  (`routeRow.Read`) in place of an entry of one shared table, so two changes that add rows edit no
+  line in common; who may call each route is unchanged.
+time: 2026-11-30T05:58:55Z
+custom:
+  Issue: INFRA-6759

@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+    `GET /legion/v1/state`, `GET /legion/v1/issues/{key}/record` and
+    `GET /legion/v1/issues/pod-release-records`, whose records the state's issue carries too, now
+    answer only a caller that presents a credential of the daemon, and refuse every other 403 before
+    the state is read: the
+    operator's bearer, the read-only bearer of the new optional `state_token_file` (Dispatch's whole
+    read presents it; it opens no other route), or a registered session's secret as the bearer with
+    its claim token in `Legion-Claim`. Before, anyone who reached the daemon read the whole project's
+    state. `legion state` presents the operator's bearer (`--operator-token-file`, else the
+    `operator_token_file` of the `legion.yaml` it reads), and
+    `legion state` no longer prints the `LEGION_ISSUE` record in a pane, which holds no operator
+    token. Daemon API contract entry 20261130025255
+    (state-read-credential): a role on an earlier plugin reads its record with no credential, so
+    until it runs this release's plugin it cannot complete a step (the record read before each
+    `handoff_complete` answers 403, as its `read_record` does); it can still push and answer an
+    update round. An Oh My Pi role is relaunched onto this release's plugin by the stale-plugin lane.
+    No relaunch reaches a Claude Code role's claude-envoy, which is its pod's image's, so the entry
+    raises the daemon API floor (`DaemonAPIFloor`) to itself: every issue pod made before this
+    release, whatever its roles run on, gets an update round, paced by `pod_update_max_open_rounds`
+    and `pod_update_rounds_per_minute`, that replaces it once its roles have answered and stopped,
+    or at the round's bound (`pod_update_grace_minutes`) whatever they did, with a pod of
+    `runtime.kubernetes.image`; work a role has not pushed by then goes with the pod's disk. Pin
+    `runtime.kubernetes.image` to the worker image built from this release with the daemon. Roll
+    out the read-only tokens and the Dispatch release first
+    (docs/kubernetes/rolling-out-the-release-that-requires-a-credential-of-each-state-read.md).
+time: 2026-11-30T03:03:32Z
+custom:
+    Issue: INFRA-6740

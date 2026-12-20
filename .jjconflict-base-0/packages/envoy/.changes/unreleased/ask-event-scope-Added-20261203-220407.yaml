@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Every `ask.*` event payload names `scope_artifact_id`, the document whose question map the event
+  changes: the ask's scope at the write, the document its block is on, else the one its anchor
+  names, else the one that owns it, else its issue's spec. Every `/api/v2` ask answer carries it
+  too, the `open_asks` and `open_questions` of an issue's reads among them. It is absent for an ask
+  on no document and on every event written before this release; `/api/v1`'s ask answers keep
+  their bytes, and a keyed repeat of a `/api/v2` write answers the bytes its key kept, so the
+  repeat of a write made before this release carries none.
+time: 2026-12-03T22:04:07Z
+custom:
+    Issue: ask-event-scope

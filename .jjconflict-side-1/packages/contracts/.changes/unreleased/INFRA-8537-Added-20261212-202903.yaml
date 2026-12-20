@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The envelope takes two optional fields: `holder_generation`, a whole number from 0 beside
+  `holder_epoch` (a lease's epoch is the pair, compared generation first, and a reader that
+  interprets an epoch reads an absent generation as 0), and `read_state`, an open string whose
+  presence, the empty string included, says that the writer cannot tell whether the message was
+  read. A reader keeps both as they came. `src/role-claim.ts` declares a role claim's request and
+  answer (`RoleClaimRequestSchema`, `RoleClaimAnswerSchema`), which `scripts/gen-go.ts` renders as
+  `schemas/role-claim.schema.json` and as the Go `listenerwire.RoleClaimRequest` and
+  `RoleClaimAnswer`, with shared vectors in `fixtures/role-claim.json`. The subject-project reader
+  names the project of `notifications.envoy.kept.daemon.<PROJECT>.<role>` and
+  `notifications.envoy.kept.session.<project>.<sid>` from the token after `daemon.` or `session.`
+  alone, and none for such a subject without both tokens. `fixtures/role-notices/` holds the
+  producer-written notices to a daemon, to Dispatch and to a session.
+time: 2026-12-12T20:29:03Z
+custom:
+    Issue: INFRA-8537

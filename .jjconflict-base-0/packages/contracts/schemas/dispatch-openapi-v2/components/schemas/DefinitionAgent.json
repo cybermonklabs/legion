@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "answered_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "question": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "until": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

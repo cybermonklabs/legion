@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  Dispatch's Markdown writers no longer store a line that a reader refuses as a directive. Both
+  readers refuse a paragraph line that, past the whitespace it opens with, starts with a colon, a
+  character a directive's name can start with and a `{` on the line, or with a leaf directive or
+  three colons that open no typed block. The browser editor's writer, which saves a priority's
+  description, wrote such a line unescaped where the colon stood before a digit (`:0{x}`), after
+  a no-break space, before a bold word or a code span on the line, or opened a setext heading's
+  line, so the server stored a description it then drew read-only as one it cannot read. Go's
+  writer, which stores a document, wrote it unescaped after a no-break space. Each writer now
+  escapes that colon, and every line that both readers read back before keeps its bytes. The
+  renderer version is now 6, so a read no longer serves the unescaped line that an earlier build
+  stored: it answers the current rendering this build holds for the document, and renders the
+  document only where it holds none. The browser editor's reader also judges the line under a
+  task item's checkbox that ends its line as the server does, in a quote or a list as well. The
+  strict browser reader splits a paragraph's lines at LF, CRLF and a lone carriage return, like
+  the server's write path. Refusal errors identify the text's source line.
+time: 2026-12-08T08:49:20Z
+custom:
+    Issue: LINUX-3148

@@ -1,0 +1,5 @@
+kind: Added
+body: The listener logs verified GitHub delivery identities, payload digests and successful processing outcomes so operators can compare webhook deliveries.
+time: 2026-12-14T23:44:37Z
+custom:
+  Issue: INFRA-4192

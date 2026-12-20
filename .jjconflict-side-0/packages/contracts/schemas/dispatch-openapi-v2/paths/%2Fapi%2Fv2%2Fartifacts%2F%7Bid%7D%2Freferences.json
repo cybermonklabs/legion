@@ -1,0 +1,130 @@
+{
+  "get": {
+    "description": "The mentions of a document, by kind and id. direction=in (the default) lists the items that cite it, one row per citing item, an ask citing it from an option or an answer among them; direction=out the items it cites, but a block of an ask, a comment or a message, which GET /api/v2/references lists; artifact is the cited document's row, or for a cited block the row of the document that holds it. limit 1 to 200 (default 50) and offset. GET /api/v2/references reads the edge kinds of one node, a page by position. 404 ARTIFACT_NOT_FOUND.",
+    "operationId": "getApiV2ArtifactsByIdReferences",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "direction",
+        "in": "query",
+        "schema": {
+          "default": "in",
+          "enum": [
+            "in",
+            "out"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PageOfArtifactReferenceV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 50,
+      "max_limit": 200,
+      "min_limit": 1
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_NOT_FOUND": 404,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

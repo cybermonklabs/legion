@@ -1,0 +1,16 @@
+kind: Removed
+body: |-
+  The daemon counts no review rounds and holds no review round cap: the role prompts carry what a
+  task that keeps coming back needs. The cap's message on the issue, its `pr-blocked` notice to
+  the architect and its prompts to the agents of a task are gone, and so is the
+  `next-change-count` notice at each multiple of the cap's next changes. `review_round_cap` is no
+  setting of `legion.yaml`: a file that still sets it loads, with a warning that names it.
+  Migration `20261217084908_no_round_count` drops `rounds`, `conflict_rounds` and `cap_told` from
+  `phases` and `plan_tasks` and deletes the unsent `pr-blocked` and `next-change-count` notices;
+  the way back in the last paragraph of its header adds the columns again, each 0 on every row,
+  and the deleted notices do not come back. Daemon API entry `no-round-count` takes `rounds` off
+  `GET /legion/v1/state` and the issue record, and `review_round_cap` off the settings; a caller
+  below it is served `rounds` 0 and `review_round_cap` 3.
+time: 2026-12-16T14:32:38Z
+custom:
+  Issue: INFRA-3570

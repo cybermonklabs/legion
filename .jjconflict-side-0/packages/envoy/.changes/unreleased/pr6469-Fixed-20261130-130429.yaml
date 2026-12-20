@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `TestProjectedServiceAccountTokenIsTradedAndRenewed` in `internal/cipherclient` no longer fails
+  from 2026-11-30T22:50Z to 2026-12-01T00:00Z. Its stub broker answered a launcher credential that
+  expired at 2026-12-01T00:00:00Z, so in that window the credential came due before the access
+  token and the client's first wait was shorter than the 55 minutes the test asserts. The stub's
+  credential now expires at 2099-01-01T00:00:00Z, so the access token alone decides that wait on
+  every run. No assertion changes.
+time: 2026-11-30T13:04:29Z
+custom:
+    Issue: pr6469

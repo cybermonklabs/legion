@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The pull-request body lines Dispatch writes keep a word that holds `+`: the line that
+  `dispatch result` prints for a recorded result and for its dry run, and the line of a check that
+  CI proves, which keeps the check's words and the CI run's name by the same rule. The lines kept
+  only words made of letters, digits and the punctuation `. , ; : ! ? ' " - ( ) /`, and dropped
+  every other word whole. So a reading such as `Diff: one file, +5 -9` printed as
+  `Diff: one file, -9`, which reads as a deletion alone, and a CI run named `build (c++)` was
+  named `the CI run the check names`. `+` now joins that punctuation. No other rule of the lines
+  changes: a word that holds `://`, a private or Dispatch host, or an issue key still drops, and
+  the record keeps the whole reading as before.
+time: 2026-12-03T13:44:01Z
+custom:
+    Issue: pr6937

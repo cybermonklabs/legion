@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Read an issue tree with `GET /api/v1/issues/{key}/map` or `GET /api/v2/issues/{key}/map`. The answer holds two levels of cards in lanes, subtree progress and claims, resolved priorities with their source issues, lifted dependency arrows and outside blockers. More than 200 cards answer `too_many`; a walk past 10,000 descendants refuses with `422 MAP_TOO_LARGE`, `found` and `limit`.
+  Each map answer reads one snapshot, so a concurrent parent move cannot mix the old tree with new priorities or links.
+  Lane cards always include an integer `column`; lane heads have neither `column` nor `group`.
+time: 2026-12-04T05:58:48.000000000Z
+custom:
+  Issue: INFRA-7670

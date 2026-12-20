@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `test/actions-result-proof.ts` no longer defaults `--audience` to a proof-only name, which a
+  candidate that takes only its `DISPATCH_SERVER_URL` or a served origin refused as
+  `ACTIONS_TOKEN_AUDIENCE`. Without `--audience`, the token's audience is the candidate's own
+  `DISPATCH_SERVER_URL` and the helper sets no audience setting. An explicit `--audience` still
+  reaches the candidate as `DISPATCH_RESULTS_OIDC_AUDIENCE`, and an `http(s)` origin also as
+  `DISPATCH_SERVED_ORIGINS`. An empty `--audience` is still refused.
+time: 2026-12-10T00:25:46Z
+custom:
+  Issue: pr8541

@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "current": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "failed": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "items": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "lacking": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "oldest_lacking_seconds": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "items",
+    "current",
+    "lacking",
+    "failed",
+    "oldest_lacking_seconds"
+  ],
+  "type": "object"
+}

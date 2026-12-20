@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The memory guard of a gVisor issue pod acts at 75% of the pod's memory limit by default, where it
+  acted at 85%: `runtime.kubernetes.memory_guard.issue_pods.act_percent` defaults to 75, so the
+  guard reads sizes from 65% of the limit and its urgent share is 87.5%, and the launcher's guard
+  starts at 75 before the daemon's first answer. In busy gVisor issue pods the host ended the whole
+  sandbox while the guard's last reading was 85.24% to 89.65% of the limit, so a mark at 85% came
+  too late. The controller pod's guard keeps 85 (`controller_pod.act_percent`), in the single-role
+  form and in the roles-dir form under `writer_audience` alike: the launcher now tells the pod's
+  kind by its role, not by its form. A deployment that sets `issue_pods.act_percent` keeps its
+  value, and one that wants the earlier share sets 85 there. Where the file sets none, the daemon
+  sends 75 only to a launcher whose hello says that its guard acts again after a give-up
+  (`actsAfterGiveUp`), and 85 to an issue pod launcher of an earlier image, whose guard reads
+  nothing after a give-up while the reading stays at or above the mark. `legion config reference`
+  and the example `legion.yaml` show the new default; docs/kubernetes.md, "The memory guard in an
+  issue pod", gives the reason, and "Rolling back below the release that ends an issue pod's grown
+  agent" the way back.
+time: 2026-12-03T03:11:55Z
+custom:
+    Issue: pr6881

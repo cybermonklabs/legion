@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The owning architect of a next change whose branch Legion leaves where it stands gets one `next-change-workspace` notice for the change. It got two before: the branch rows of the admission and of the design gate's opening each found the branch left and each told it.
+time: 2026-12-14T19:09:19Z
+custom:
+  Issue: pr6106

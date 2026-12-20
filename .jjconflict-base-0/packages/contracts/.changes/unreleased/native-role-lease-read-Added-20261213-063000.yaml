@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The request and the answer of Envoy's native role lease read have one declaration each, in
+  `src/envoy-native-roles.ts`, with a Go and a TypeScript codec that take only the text their
+  encoder writes and run the same vectors, `fixtures/envoy-native/role-lease-read.json`:
+  `RoleLeaseReadRequest`, the role and the project, and `RoleLeaseRead`, a lease, with its
+  holder's session, client instance, empty for the session's connections that sent none, and
+  holder state, or a null holder for a vacant lease, and the epoch pair and the serving side, or no
+  lease. The request, `{"protocol":1,"role":…,"project":…}`, names the role mailbox whose lease
+  the caller, named by the subject alone, reads. `bun run gen:go` writes the protocol version and
+  the words of the answer into `listenerwire/native/roles_generated.go`.
+time: 2026-12-13T06:30:00Z
+custom:
+    Issue: INFRA-9024

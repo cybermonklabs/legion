@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pgmigratetest",
+    srcs = [
+        "identity.go",
+        "pgmigratetest.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "pgmigratetest_test",
+    srcs = ["pgmigratetest_test.go"],
+    embed = [":pgmigratetest"],
+)

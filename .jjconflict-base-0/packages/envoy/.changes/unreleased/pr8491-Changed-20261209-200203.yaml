@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The generated `dispatch_search` and `dispatch_api` tool descriptions follow the client: a busy search is sent once, and a search that fails with `SEARCH_BUSY` or `SEARCH_TIMEOUT` tells the agent to go on without it.'
+time: 2026-12-09T20:02:03.028503157Z
+custom:
+    Issue: pr8491

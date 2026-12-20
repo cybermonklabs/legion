@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  An issue patch that sets `external_links` now reads the owners of all its URLs in one
+  statement before its first write, and writes the delete and every insert in one round trip.
+  Before, it sent a select and an insert for each link after its first write, so a patch of 20
+  links held its transaction id for about 900 ms, and live event readers waited behind it. The
+  answers are the same: `400 INVALID_URL`, and `409 EXTERNAL_LINK_TAKEN` for a URL that another
+  issue holds or that the patch names twice, the first bad link in request order deciding. They
+  now come before the checks the patch made after its first write (the open children of a close,
+  the components, the blockers, the advances and a dependency cycle), so a patch that one of
+  those also refuses gets the link's answer. Either way the patch writes nothing. Two patches
+  that name the same new links at once now get one 200 and one `409 EXTERNAL_LINK_TAKEN`, where
+  one could end with a deadlock and answer 500.
+
+  Two requests that store the same display trees at the same time both succeed: the store
+  inserts its rows in the order of their sums, so Postgres no longer ends one of them with a
+  deadlock (40P01).
+time: 2026-11-29T12:05:40Z
+custom:
+    Issue: INFRA-6612

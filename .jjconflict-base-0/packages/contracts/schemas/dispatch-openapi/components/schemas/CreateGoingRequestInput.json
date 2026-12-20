@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "words"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,6 @@
+load(":contract.bzl", "narrow_contract_tests")
+
+# Each form of the Go test macros holds its package's test_files, no BUILD file and no top-level
+# document, unless it declares them (contract.bzl, which holds it at load time; reader_test.go,
+# which checks the runfiles when the tests run).
+narrow_contract_tests()

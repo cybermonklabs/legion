@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The merge bot's CI is ci.yaml's run on the push of each staging: ci.yaml runs on
+  a push of the bot's automation/merge-bot/ branches, on ci-route.sh's group
+  route, and the bot judges the push run its App started on the staging's own
+  branch by its ci-ok at the staged head. The bot starts and cancels no workflow
+  run, so it needs no Actions write. Cancelled or setup-only work runs again.
+  The bot reads a red run's cause from each failed job's
+  bazel-failed-<check run id> artifact, which ci.yaml does not upload yet, so
+  today every red run's cause is
+  unknown: the group splits in halves, and a group of one ends unknown. Only when
+  ci.yaml uploads that file (#9728) does the member whose own test failed leave
+  and a failure no member reaches land. Flaky-test retries stay off: they also
+  need each failed target's input keys in that file and main's flaky-test record,
+  and neither has a producer yet. Production sets no bot mode before then. The
+  DISPATCH_MERGE_BOT_CI setting and the workflow_dispatch route are removed.
+time: 2026-12-15T13:43:29Z
+custom:
+  Issue: pr9506

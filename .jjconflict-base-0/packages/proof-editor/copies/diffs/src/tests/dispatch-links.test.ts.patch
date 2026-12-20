@@ -1,0 +1,34 @@
+# copy: src/tests/dispatch-links.test.ts
+# source: sjawhar/proof-sdk:src/tests/dispatch-links.test.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/tests/dispatch-links.test.ts
++++ b/src/tests/dispatch-links.test.ts
+@@ -1,20 +1,6 @@
+ import { createHeadlessProof } from "../lib-headless.js";
++import { test } from "./harness.js";
+ 
+-let passed = 0;
+-let failed = 0;
+-function test(name: string, fn: () => void | Promise<void>): Promise<void> {
+-  return Promise.resolve()
+-    .then(fn)
+-    .then(() => {
+-      passed += 1;
+-      console.log(`  ✓ ${name}`);
+-    })
+-    .catch((error) => {
+-      failed += 1;
+-      console.error(`  ✗ ${name}`);
+-      console.error(`    ${(error as Error).message}`);
+-    });
+-}
+ function assert(condition: boolean, message: string): void {
+   if (!condition) throw new Error(message);
+ }
+@@ -59,6 +45,3 @@ await test("a dispatch:// link keeps its target as data-dispatch-href while href
+     `external must not carry data-dispatch-href: ${JSON.stringify(external![1])}`
+   );
+ });
+-
+-console.log(`\n${passed} passed, ${failed} failed`);
+-if (failed > 0) process.exit(1);

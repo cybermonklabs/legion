@@ -1,0 +1,7 @@
+usage_usec 282813847
+throttled_usec 3428
+cpu_max 1600000 100000
+memory_current 5003374592
+inactive_file 4096
+memory_max 34359738368
+end

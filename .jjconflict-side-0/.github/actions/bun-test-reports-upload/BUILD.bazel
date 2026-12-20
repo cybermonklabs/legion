@@ -1,0 +1,12 @@
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    ["action.yml"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

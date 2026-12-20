@@ -1,0 +1,182 @@
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.4335591Z ##[group]Run python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.4337445Z ^[[36;1mpython3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test^[[0m
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.4359608Z shell: /usr/bin/bash -e {0}
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.4359860Z env:
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.4360072Z   GOPROXY: https://proxy.golang.org|direct
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.4360333Z   JOB_TIMEOUT_MINUTES: 30
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.4360528Z ##[endgroup]
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.6248666Z test_each_accepted_case_splits_as_libpq_does (pg_test.CorpusTest.test_each_accepted_case_splits_as_libpq_does) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.6249994Z test_each_refused_case_is_refused_naming_its_fault (pg_test.CorpusTest.test_each_refused_case_is_refused_naming_its_fault) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.6251211Z test_the_corpus_has_accepted_and_refused_cases (pg_test.CorpusTest.test_the_corpus_has_accepted_and_refused_cases) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.6484946Z test_a_row_holding_U2028_U2029_or_U0085_raw_is_read_as_one_row (pg_test.RowsTest.test_a_row_holding_U2028_U2029_or_U0085_raw_is_read_as_one_row) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.7131659Z test_fixture_dsn_is_not_a_recognized_argument (pg_test.RunSearchTest.test_fixture_dsn_is_not_a_recognized_argument) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.8199183Z test_the_fixture_url_comes_from_FIXTURE_DATABASE_URL_and_its_password_reaches_psql_alone (pg_test.RunSearchTest.test_the_fixture_url_comes_from_FIXTURE_DATABASE_URL_and_its_password_reaches_psql_alone) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.8632716Z test_a_DSN_with_no_password_is_passed_whole_and_keeps_the_callers_PGPASSWORD (pg_test.RunTest.test_a_DSN_with_no_password_is_passed_whole_and_keeps_the_callers_PGPASSWORD) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.8640024Z test_a_password_libpq_cannot_decode_is_refused_before_psql_runs (pg_test.RunTest.test_a_password_libpq_cannot_decode_is_refused_before_psql_runs) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.8858044Z test_a_query_string_password_is_taken_out_with_its_ampersand (pg_test.RunTest.test_a_query_string_password_is_taken_out_with_its_ampersand) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.9076234Z test_an_encoded_password_is_in_PGPASSWORD_and_in_no_argument (pg_test.RunTest.test_an_encoded_password_is_in_PGPASSWORD_and_in_no_argument) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.9077371Z test_each_awkward_value_reads_back_exact (stream_test.CopyIntoPostgresTest.test_each_awkward_value_reads_back_exact) ... skipped 'no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN'
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.9109493Z test_each_awkward_value_is_one_field_of_one_line_and_reads_back_exact (stream_test.CopyTextFormatTest.test_each_awkward_value_is_one_field_of_one_line_and_reads_back_exact) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:46.9253658Z test_a_chunked_harvest_writes_the_bytes_a_harvest_holding_every_answer_wrote (stream_test.HarvestTest.test_a_chunked_harvest_writes_the_bytes_a_harvest_holding_every_answer_wrote) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:47.7816836Z test_a_streamed_load_copies_what_a_load_of_whole_files_copied (stream_test.LoadTest.test_a_streamed_load_copies_what_a_load_of_whole_files_copied) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:47.8253942Z test_full_search_reports_serial_latency_without_asserting_the_keyword_budget (measure_test.AnalyzeTest.test_full_search_reports_serial_latency_without_asserting_the_keyword_budget) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:47.8677823Z test_full_search_still_requires_the_quality_floors (measure_test.AnalyzeTest.test_full_search_still_requires_the_quality_floors) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:47.9552906Z test_keyword_serial_over_budget_fails_including_legacy_rows_without_mode (measure_test.AnalyzeTest.test_keyword_serial_over_budget_fails_including_legacy_rows_without_mode) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:47.9965659Z test_rejects_a_serial_run_in_a_different_mode (measure_test.AnalyzeTest.test_rejects_a_serial_run_in_a_different_mode) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.0757587Z test_rejects_mixed_modes_in_either_file_even_on_refused_rows (measure_test.AnalyzeTest.test_rejects_mixed_modes_in_either_file_even_on_refused_rows) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.1773583Z test_a_missing_or_forbidden_read_refuses_the_case_without_searching (measure_test.MeasureTest.test_a_missing_or_forbidden_read_refuses_the_case_without_searching) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.3685922Z test_a_search_error_row_has_its_mode_and_its_status_alone (measure_test.MeasureTest.test_a_search_error_row_has_its_mode_and_its_status_alone) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.4151639Z test_authenticated_reads_follow_only_same_origin_redirects (measure_test.MeasureTest.test_authenticated_reads_follow_only_same_origin_redirects) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.5989587Z test_full_omits_keywords_only_and_the_default_sends_true (measure_test.MeasureTest.test_full_omits_keywords_only_and_the_default_sends_true) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.7806613Z test_invalid_ids_never_reach_a_read_path (measure_test.MeasureTest.test_invalid_ids_never_reach_a_read_path) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.8043467Z test_pace_spaces_retry_and_next_search (measure_test.MeasureTest.test_pace_spaces_retry_and_next_search) ... 2 cases resolved, 0 refused
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.8073502Z 2 runs -> /tmp/tmpice525e1/run.jsonl
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.8271690Z ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.8514266Z test_pace_spaces_search_starts_across_workers_and_warmup (measure_test.MeasureTest.test_pace_spaces_search_starts_across_workers_and_warmup) ... 2 cases resolved, 0 refused
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.8514973Z warming up
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.8555622Z 2 runs -> /tmp/tmpmgnyrq65/run.jsonl
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.8765608Z ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.9784652Z test_reads_case_texts_once_checks_hashes_and_identifies_every_request (measure_test.MeasureTest.test_reads_case_texts_once_checks_hashes_and_identifies_every_request) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:48.9992284Z test_retry_wall_time_excludes_the_first_try_and_wait (measure_test.MeasureTest.test_retry_wall_time_excludes_the_first_try_and_wait) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0026532Z test_bootstrap_uses_query_values_and_skips_undefined (quality_set_test.AgreementTest.test_bootstrap_uses_query_values_and_skips_undefined) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0027466Z test_linear_kappa_matches_hand_computed_value (quality_set_test.AgreementTest.test_linear_kappa_matches_hand_computed_value) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0032238Z test_first_matching_class_wins (quality_set_test.ClassRuleTest.test_first_matching_class_wins) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0033478Z test_invalid_regex_is_refused (quality_set_test.ClassRuleTest.test_invalid_regex_is_refused) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0034307Z test_rule_reports_every_part_with_the_wrong_shape (quality_set_test.ClassRuleTest.test_rule_reports_every_part_with_the_wrong_shape) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0035085Z test_word_count_comes_from_header (quality_set_test.ClassRuleTest.test_word_count_comes_from_header) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0242198Z test_latest_frozen_set_and_own_or_based_on_sample (quality_set_test.DispatchSetTest.test_latest_frozen_set_and_own_or_based_on_sample) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0284362Z test_local_counts_kappa_missing_pair_and_attached_context (quality_set_test.ReadSetCommandTest.test_local_counts_kappa_missing_pair_and_attached_context) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0308395Z test_refused_file_exits_one_and_prints_all_faults (quality_set_test.ReadSetCommandTest.test_refused_file_exits_one_and_prints_all_faults) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0309973Z test_another_held_out_salt_is_refused (quality_set_test.SetTest.test_another_held_out_salt_is_refused) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0318292Z test_bad_grades_name_the_query (quality_set_test.SetTest.test_bad_grades_name_the_query) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0322442Z test_context_joins_by_id_and_hides_unfound_text (quality_set_test.SetTest.test_context_joins_by_id_and_hides_unfound_text) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0325149Z test_context_requires_text_string_and_found_bool (quality_set_test.SetTest.test_context_requires_text_string_and_found_bool) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0619862Z test_floor_holds_only_for_frozen_reference_set (quality_set_test.SetTest.test_floor_holds_only_for_frozen_reference_set) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0624568Z test_item_keys_and_unreadable_document_slug (quality_set_test.SetTest.test_item_keys_and_unreadable_document_slug) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0627298Z test_later_version_requires_context_object_on_every_row (quality_set_test.SetTest.test_later_version_requires_context_object_on_every_row) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0629495Z test_missing_part_field_names_query_and_field (quality_set_test.SetTest.test_missing_part_field_names_query_and_field) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0639422Z test_opened_and_named_items_must_be_in_pool_or_unreadable (quality_set_test.SetTest.test_opened_and_named_items_must_be_in_pool_or_unreadable) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0641221Z test_reads_version_one (quality_set_test.SetTest.test_reads_version_one) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0643366Z test_refusal_collects_header_and_row_faults (quality_set_test.SetTest.test_refusal_collects_header_and_row_faults) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0645471Z test_wrong_held_out_mark_names_the_query (quality_set_test.SetTest.test_wrong_held_out_mark_names_the_query) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.0647977Z test_wrong_stored_class_names_the_query (quality_set_test.SetTest.test_wrong_stored_class_names_the_query) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.2953583Z test_a_last_try_that_is_not_a_5xx_stops_the_run_and_names_the_query (quality_run_test.RunnerTest.test_a_last_try_that_is_not_a_5xx_stops_the_run_and_names_the_query) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.3382442Z test_a_query_that_answered_5xx_on_both_tries_is_kept_and_the_run_goes_on (quality_run_test.RunnerTest.test_a_query_that_answered_5xx_on_both_tries_is_kept_and_the_run_goes_on) ... trial: 2 of 2 queries, 1 with no 200 answer
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.3585228Z ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.4004058Z test_a_redirect_is_recorded_and_not_followed (quality_run_test.RunnerTest.test_a_redirect_is_recorded_and_not_followed) ... trial: 1 of 1 queries, 0 with no 200 answer
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.4207017Z ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.5317112Z test_bad_200_names_the_query_and_leaves_no_run (quality_run_test.RunnerTest.test_bad_200_names_the_query_and_leaves_no_run) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.5525410Z test_baseline_rerun_replaces_only_failed_full_answer (quality_run_test.RunnerTest.test_baseline_rerun_replaces_only_failed_full_answer) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.7155961Z test_cli_keyword_mode (quality_run_test.RunnerTest.test_cli_keyword_mode) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.7774465Z test_last_try_transport_error_names_the_query_and_leaves_no_run (quality_run_test.RunnerTest.test_last_try_transport_error_names_the_query_and_leaves_no_run) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.8194861Z test_retry_pace_saved_shape_and_scores (quality_run_test.RunnerTest.test_retry_pace_saved_shape_and_scores) ... trial: 2 of 2 queries, 0 with no 200 answer
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.8397272Z ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.8611571Z test_saved_run_and_seeded_items_share_json_lines_diagnostics (quality_run_test.RunnerTest.test_saved_run_and_seeded_items_share_json_lines_diagnostics) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.9220196Z test_transport_then_http_error_stops_the_run (quality_run_test.RunnerTest.test_transport_then_http_error_stops_the_run) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.9427710Z test_unknown_filter_refused_before_any_request (quality_run_test.RunnerTest.test_unknown_filter_refused_before_any_request) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.9691987Z test_artifact_write_uses_dispatch_bin (quality_score_test.DispatchTest.test_artifact_write_uses_dispatch_bin) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:49.9706917Z test_owner_and_creation_time_reads_are_cached (quality_score_test.DispatchTest.test_owner_and_creation_time_reads_are_cached) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.0490519Z test_a_query_that_failed_on_both_tries_is_named_and_counted_beside_each_measure (quality_score_test.ScoreCommandTest.test_a_query_that_failed_on_both_tries_is_named_and_counted_beside_each_measure) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.0526758Z test_a_run_with_no_answer_for_a_query_of_the_set_does_not_score_it_as_a_silent_miss (quality_score_test.ScoreCommandTest.test_a_run_with_no_answer_for_a_query_of_the_set_does_not_score_it_as_a_silent_miss) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.0564074Z test_a_saved_run_missing_many_queries_is_refused_naming_each_one (quality_score_test.ScoreCommandTest.test_a_saved_run_missing_many_queries_is_refused_naming_each_one) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.0664029Z test_a_saved_run_whose_last_try_is_not_a_5xx_is_refused_by_name (quality_score_test.ScoreCommandTest.test_a_saved_run_whose_last_try_is_not_a_5xx_is_refused_by_name) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.1659357Z test_baseline_labels_in_the_report_match_the_reader (quality_score_test.ScoreCommandTest.test_baseline_labels_in_the_report_match_the_reader) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.1681203Z test_key_error_is_not_reported_as_a_refusal (quality_score_test.ScoreCommandTest.test_key_error_is_not_reported_as_a_refusal) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.1752132Z test_missing_dispatch_settings_are_named_on_stderr (quality_score_test.ScoreCommandTest.test_missing_dispatch_settings_are_named_on_stderr) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.3721959Z test_saves_normal_runs_only_after_grading (quality_score_test.ScoreCommandTest.test_saves_normal_runs_only_after_grading) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.3761404Z test_score_refuses_a_family_clash_before_item_metadata_reads (quality_score_test.ScoreCommandTest.test_score_refuses_a_family_clash_before_item_metadata_reads) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.3795925Z test_ungraded_items_refusal_names_only_tuning_pairs (quality_score_test.ScoreCommandTest.test_ungraded_items_refusal_names_only_tuning_pairs) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.3797788Z test_agreement_degraded_and_failed_counts (quality_score_test.ScoreTest.test_agreement_degraded_and_failed_counts) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.4234903Z test_comparison_pool_and_undefined_pairs (quality_score_test.ScoreTest.test_comparison_pool_and_undefined_pairs) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.9590919Z test_each_measure_interval_and_paired_difference_by_part_class_and_half (quality_score_test.ScoreTest.test_each_measure_interval_and_paired_difference_by_part_class_and_half) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.9591998Z test_rank_swap_and_aggregate_missing_grades (quality_score_test.ScoreTest.test_rank_swap_and_aggregate_missing_grades) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.9592823Z test_removal_promotes_rank_eleven_into_the_pool (quality_score_test.ScoreTest.test_removal_promotes_rank_eleven_into_the_pool) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:50.9593743Z test_run_removals_only_filter_the_named_run_and_refuse_a_list (quality_score_test.ScoreTest.test_run_removals_only_filter_the_named_run_and_refuse_a_list) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:51.0338899Z test_scoring_removes_owners_without_the_dispatch_client (quality_score_test.ScoreTest.test_scoring_removes_owners_without_the_dispatch_client) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:51.0347959Z test_tree_items_removed_from_rankings_and_pools (quality_score_test.ScoreTest.test_tree_items_removed_from_rankings_and_pools) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:51.6079780Z test_a_call_that_fails_ends_the_run_with_its_error_while_other_calls_wait (quality_judge_test.GatewayDownTest.test_a_call_that_fails_ends_the_run_with_its_error_while_other_calls_wait) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.1776518Z test_a_gateway_that_stays_down_stops_the_run_after_writing_the_grades_made (quality_judge_test.GatewayDownTest.test_a_gateway_that_stays_down_stops_the_run_after_writing_the_grades_made) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7228589Z test_truncated_gateway_answer_is_waited_out_and_graded (quality_judge_test.GatewayDownTest.test_truncated_gateway_answer_is_waited_out_and_graded) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7234886Z test_ask_option_without_id_keeps_its_label_and_description (quality_judge_test.ItemTextTest.test_ask_option_without_id_keeps_its_label_and_description) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7240063Z test_document_with_null_blocks_uses_the_start_of_the_document (quality_judge_test.ItemTextTest.test_document_with_null_blocks_uses_the_start_of_the_document) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7294309Z test_live_shapes_cuts_matched_block_and_caches (quality_judge_test.ItemTextTest.test_live_shapes_cuts_matched_block_and_caches) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7302305Z test_message_hit_reads_the_matching_reply (quality_judge_test.ItemTextTest.test_message_hit_reads_the_matching_reply) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7304376Z test_unreachable_item_uses_the_seeded_text (quality_judge_test.ItemTextTest.test_unreachable_item_uses_the_seeded_text) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7306018Z test_hash_distinguishes_a_line_moved_between_blocks (quality_judge_test.JudgePromptTest.test_hash_distinguishes_a_line_moved_between_blocks) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:52.7819343Z test_bedrock_versions_regions_and_provider_aliases (quality_judge_test.JudgeTest.test_bedrock_versions_regions_and_provider_aliases) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:53.6010492Z test_content_filter_keeps_grade_zero_in_rank_and_is_not_asked_again (quality_judge_test.JudgeTest.test_content_filter_keeps_grade_zero_in_rank_and_is_not_asked_again) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:53.8080934Z test_failed_query_report_sorts_tuning_ids_and_counts_held_out (quality_judge_test.JudgeTest.test_failed_query_report_sorts_tuning_ids_and_counts_held_out) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:54.2948576Z test_family_refusal_precedes_gateway_calls_or_writes (quality_judge_test.JudgeTest.test_family_refusal_precedes_gateway_calls_or_writes) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:54.5254639Z test_grades_rank_eleven_after_owner_exclusion (quality_judge_test.JudgeTest.test_grades_rank_eleven_after_owner_exclusion) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:54.9582312Z test_judging_uses_first_matched_document_block_across_score_groups (quality_judge_test.JudgeTest.test_judging_uses_first_matched_document_block_across_score_groups) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:55.2889017Z test_local_extra_grade_does_not_switch_default_judging_off (quality_judge_test.JudgeTest.test_local_extra_grade_does_not_switch_default_judging_off) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:55.5455216Z test_local_set_can_use_another_judges_stored_grades (quality_judge_test.JudgeTest.test_local_set_can_use_another_judges_stored_grades) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:56.2113133Z test_malformed_is_retried_once_then_asked_again_by_a_later_run (quality_judge_test.JudgeTest.test_malformed_is_retried_once_then_asked_again_by_a_later_run) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:56.3672792Z test_malformed_named_prompt_refusal_includes_document_name (quality_judge_test.JudgeTest.test_malformed_named_prompt_refusal_includes_document_name) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:56.4187665Z test_model_selection_normalizes_names_and_refuses_conflicts (quality_judge_test.JudgeTest.test_model_selection_normalizes_names_and_refuses_conflicts) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:57.6287109Z test_named_prompt_with_different_text_grades_the_pool_baseline_and_second_sample (quality_judge_test.JudgeTest.test_named_prompt_with_different_text_grades_the_pool_baseline_and_second_sample) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:58.3758351Z test_new_judge_grades_original_pools_both_baseline_modes_and_later (quality_judge_test.JudgeTest.test_new_judge_grades_original_pools_both_baseline_modes_and_later) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:58.7509947Z test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits (quality_judge_test.JudgeTest.test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:58.9086328Z test_no_judge_also_checks_the_default_second_judge (quality_judge_test.JudgeTest.test_no_judge_also_checks_the_default_second_judge) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:59.1706094Z test_no_judge_compares_a_new_judge_with_the_saved_second_judge_on_shared_pairs (quality_judge_test.JudgeTest.test_no_judge_compares_a_new_judge_with_the_saved_second_judge_on_shared_pairs) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:59.3278966Z test_no_judge_rejects_second_judges_family_in_stored_sample (quality_judge_test.JudgeTest.test_no_judge_rejects_second_judges_family_in_stored_sample) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:03:59.8201790Z test_offline_local_judgments_cannot_override_pool_grades (quality_judge_test.JudgeTest.test_offline_local_judgments_cannot_override_pool_grades) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:00.0782903Z test_offline_null_judgment_is_reported (quality_judge_test.JudgeTest.test_offline_null_judgment_is_reported) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:00.2366228Z test_offline_null_judgment_requires_a_reason (quality_judge_test.JudgeTest.test_offline_null_judgment_requires_a_reason) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:01.1198174Z test_offline_refusal_requires_one_string_reason_and_is_scored_as_zero (quality_judge_test.JudgeTest.test_offline_refusal_requires_one_string_reason_and_is_scored_as_zero) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:01.2775677Z test_offline_score_refuses_judgments_for_another_prompt (quality_judge_test.JudgeTest.test_offline_score_refuses_judgments_for_another_prompt) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:01.8529954Z test_other_judge_keeps_unjudged_first_hit_at_its_rank_and_retries_it (quality_judge_test.JudgeTest.test_other_judge_keeps_unjudged_first_hit_at_its_rank_and_retries_it) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:02.4040653Z test_other_model_with_named_prompt_does_not_read_malformed_header_prompt (quality_judge_test.JudgeTest.test_other_model_with_named_prompt_does_not_read_malformed_header_prompt) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:02.7962993Z test_preview_fills_found_context_and_joins_version_one_by_id (quality_judge_test.JudgeTest.test_preview_fills_found_context_and_joins_version_one_by_id) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:02.8476861Z test_promptless_preparation_refuses_local_judgments (quality_judge_test.JudgeTest.test_promptless_preparation_refuses_local_judgments) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:02.8990374Z test_promptless_scoring_refuses_an_alternate_prompt_by_name (quality_judge_test.JudgeTest.test_promptless_scoring_refuses_an_alternate_prompt_by_name) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:05.2318748Z test_retries_transient_http_without_printing_response_body (quality_judge_test.JudgeTest.test_retries_transient_http_without_printing_response_body) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:06.1042087Z test_routed_model_family_checks_refuse_matches_and_unknown_routes (quality_judge_test.JudgeTest.test_routed_model_family_checks_refuse_matches_and_unknown_routes) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:06.2632029Z test_run_judge_in_stored_second_judges_family_refuses_before_item_reads (quality_judge_test.JudgeTest.test_run_judge_in_stored_second_judges_family_refuses_before_item_reads) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:07.0157243Z test_scoring_commands_require_explicit_models_or_none (quality_judge_test.JudgeTest.test_scoring_commands_require_explicit_models_or_none) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:07.4162514Z test_second_judge_override_grades_the_drawn_pairs_in_its_own_document (quality_judge_test.JudgeTest.test_second_judge_override_grades_the_drawn_pairs_in_its_own_document) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:08.5349101Z test_two_missing_grades_write_one_version_and_are_reused (quality_judge_test.JudgeTest.test_two_missing_grades_write_one_version_and_are_reused) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:09.9649206Z test_set_judge_across_commands (quality_judge_test.SetJudgePathsTest.test_set_judge_across_commands) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.0725402Z test_a_later_query_that_failed_on_both_tries_is_named_with_its_error_and_counted (quality_outcome_test.OutcomeTest.test_a_later_query_that_failed_on_both_tries_is_named_with_its_error_and_counted) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.1844401Z test_another_judge_regrades_both_raw_baseline_modes_and_changes_denominator (quality_outcome_test.OutcomeTest.test_another_judge_regrades_both_raw_baseline_modes_and_changes_denominator) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.3989472Z test_date_scan_uses_the_same_owner_hint_as_scoring_to_reach_rank_eleven (quality_outcome_test.OutcomeTest.test_date_scan_uses_the_same_owner_hint_as_scoring_to_reach_rank_eleven) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.5060750Z test_default_baseline_download_also_uses_the_sets_saved_judgments (quality_outcome_test.OutcomeTest.test_default_baseline_download_also_uses_the_sets_saved_judgments) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.6134433Z test_local_outcome_with_the_set_judge_and_baseline_does_not_read_set_artifacts (quality_outcome_test.OutcomeTest.test_local_outcome_with_the_set_judge_and_baseline_does_not_read_set_artifacts) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.6194921Z test_offline_outcome_refuses_judgments_for_another_prompt (quality_outcome_test.OutcomeTest.test_offline_outcome_refuses_judgments_for_another_prompt) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.7270154Z test_outcome_prints_fallbacks_and_agreement_for_each_side_and_mode (quality_outcome_test.OutcomeTest.test_outcome_prints_fallbacks_and_agreement_for_each_side_and_mode) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.7321103Z test_outcome_refuses_a_family_clash_before_item_metadata_reads (quality_outcome_test.OutcomeTest.test_outcome_refuses_a_family_clash_before_item_metadata_reads) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.7365705Z test_outcome_refuses_a_later_run_with_missing_queries (quality_outcome_test.OutcomeTest.test_outcome_refuses_a_later_run_with_missing_queries) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.8444034Z test_post_cut_filter_does_not_remove_a_baseline_hit (quality_outcome_test.OutcomeTest.test_post_cut_filter_does_not_remove_a_baseline_hit) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.8509878Z test_production_keeps_finished_mode_when_second_mode_stops (quality_outcome_test.OutcomeTest.test_production_keeps_finished_mode_when_second_mode_stops) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.8662237Z test_production_refuses_bad_gateway_settings_before_search_or_write (quality_outcome_test.OutcomeTest.test_production_refuses_bad_gateway_settings_before_search_or_write) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:10.8886866Z test_production_refuses_model_family_clash_before_search_or_write (quality_outcome_test.OutcomeTest.test_production_refuses_model_family_clash_before_search_or_write) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:11.9943944Z test_production_runs_in_order_and_replaces_both_artifact_versions (quality_outcome_test.OutcomeTest.test_production_runs_in_order_and_replaces_both_artifact_versions) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:12.1016296Z test_share_count_target_rerun_and_ndcg_for_both_modes (quality_outcome_test.OutcomeTest.test_share_count_target_rerun_and_ndcg_for_both_modes) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:12.4188496Z test_tree_and_post_cut_items_do_not_change_scores_and_date_is_cached (quality_outcome_test.OutcomeTest.test_tree_and_post_cut_items_do_not_change_scores_and_date_is_cached) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:12.4258920Z test_ungraded_items_refusal_names_both_halves (quality_outcome_test.OutcomeTest.test_ungraded_items_refusal_names_both_halves) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:13.2813675Z test_bad_inputs_refuse_before_search_item_reads_or_writes (quality_gate_test.EarlyRefusalTest.test_bad_inputs_refuse_before_search_item_reads_or_writes) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:13.2997693Z test_a_main_run_with_no_answer_for_some_queries_does_not_pass_the_gate (quality_gate_test.GateCommandTest.test_a_main_run_with_no_answer_for_some_queries_does_not_pass_the_gate) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:13.7617748Z test_both_modes_decide_independently_and_losses_only_name_tuning_queries (quality_gate_test.GateCommandTest.test_both_modes_decide_independently_and_losses_only_name_tuning_queries) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:14.7025913Z test_class_size_uses_held_out_set_queries_without_ndcg (quality_gate_test.GateCommandTest.test_class_size_uses_held_out_set_queries_without_ndcg) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:15.1623574Z test_failed_queries_name_only_tuning_and_record_both_readings (quality_gate_test.GateCommandTest.test_failed_queries_name_only_tuning_and_record_both_readings) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:15.1754628Z test_gate_refuses_invalid_step_names_before_any_write (quality_gate_test.GateCommandTest.test_gate_refuses_invalid_step_names_before_any_write) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:16.9887275Z test_gate_uploads_each_input_after_grading_and_scoring_before_saving (quality_gate_test.GateCommandTest.test_gate_uploads_each_input_after_grading_and_scoring_before_saving) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:17.0006474Z test_gate_without_prompt_refuses_before_any_write (quality_gate_test.GateCommandTest.test_gate_without_prompt_refuses_before_any_write) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:17.2551839Z test_missing_gate_mode_is_named_and_only_paired_modes_count_for_a_dry_run (quality_gate_test.GateCommandTest.test_missing_gate_mode_is_named_and_only_paired_modes_count_for_a_dry_run) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.1693909Z test_mode_and_step_reports_record_fallbacks_and_agreement_for_each_side (quality_gate_test.GateCommandTest.test_mode_and_step_reports_record_fallbacks_and_agreement_for_each_side) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.6794688Z test_new_judge_does_not_grade_excluded_hits_from_main (quality_gate_test.GateCommandTest.test_new_judge_does_not_grade_excluded_hits_from_main) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.6962270Z test_refused_step_with_bad_last_try_writes_nothing (quality_gate_test.GateCommandTest.test_refused_step_with_bad_last_try_writes_nothing) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.7113674Z test_refuses_invalid_judging_options_before_any_write (quality_gate_test.GateCommandTest.test_refuses_invalid_judging_options_before_any_write) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.7229941Z test_refuses_model_family_clash_before_any_write (quality_gate_test.GateCommandTest.test_refuses_model_family_clash_before_any_write) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.7353547Z test_refuses_stored_second_judge_family_clash_before_any_write (quality_gate_test.GateCommandTest.test_refuses_stored_second_judge_family_clash_before_any_write) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.7536258Z test_refuses_wrong_run_mode_or_frozen_set_version_without_recording (quality_gate_test.GateCommandTest.test_refuses_wrong_run_mode_or_frozen_set_version_without_recording) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:18.7657850Z test_scratch_gate_refuses_local_judgments_without_published_prompt (quality_gate_test.GateCommandTest.test_scratch_gate_refuses_local_judgments_without_published_prompt) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:19.6740237Z test_steps_report_both_modes_but_do_not_decide_the_whole_change (quality_gate_test.GateCommandTest.test_steps_report_both_modes_but_do_not_decide_the_whole_change) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:20.1204780Z test_the_verdict_holds_only_both_with_failed_queries_as_misses_and_left_out (quality_gate_test.GateCommandTest.test_the_verdict_holds_only_both_with_failed_queries_as_misses_and_left_out) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:20.1610878Z test_ungraded_items_refusal_names_only_tuning_pairs_in_gate_and_dry_run (quality_gate_test.GateCommandTest.test_ungraded_items_refusal_names_only_tuning_pairs_in_gate_and_dry_run) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:21.9933839Z test_versions_keep_first_aims_and_dry_run_does_not_write_to_change (quality_gate_test.GateCommandTest.test_versions_keep_first_aims_and_dry_run_does_not_write_to_change) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:22.0700366Z test_agent_class_minimum_and_people_have_no_minimum (quality_gate_test.VerdictTest.test_agent_class_minimum_and_people_have_no_minimum) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:22.0773344Z test_agent_mean_and_interval_rules (quality_gate_test.VerdictTest.test_agent_mean_and_interval_rules) ... ok
+test / test	UNKNOWN STEP	2026-12-01T22:04:22.0773764Z 
+test / test	UNKNOWN STEP	2026-12-01T22:04:22.0773895Z ----------------------------------------------------------------------
+test / test	UNKNOWN STEP	2026-12-01T22:04:22.0774231Z Ran 164 tests in 35.454s

@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "skiponly_test",
+    srcs = ["skiponly_test.go"],
+    # forced-order.test.sh's run of forced-order.sh on this package compiles its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_test_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+)

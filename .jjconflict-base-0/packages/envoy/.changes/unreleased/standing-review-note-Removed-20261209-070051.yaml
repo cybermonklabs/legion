@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  A question opened on an issue no longer names the review of the issue's spec. The write advice
+  of `POST /api/v1/issues/{key}/asks` and `POST /api/v2/issues/{key}/asks` no longer carries
+  `standing_review`. The field was optional, so a client that reads it finds it absent and prints
+  nothing for it.
+time: 2026-12-09T07:00:51Z
+custom:
+  Issue: standing-review-note

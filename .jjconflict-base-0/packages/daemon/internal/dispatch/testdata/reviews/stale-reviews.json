@@ -1,0 +1,20 @@
+[
+  {
+    "id": "61d77f26-0d4e-4969-8334-c9b7d42dfd70",
+    "artifact_id": "87d6e93f-eeea-4d69-9bff-da89dc64d444",
+    "version": 1,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": null,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": null,
+    "ask_id": null,
+    "created_at": "2026-12-01T11:18:24.138974Z",
+    "content_sha256": "84e560443d6e4aacb809dbfb5dce848cf30050b880ee3097cb705cac15552026",
+    "content_sha256_source": "insert"
+  }
+]

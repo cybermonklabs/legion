@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "configured": {
+      "type": "boolean"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "read": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LegionIssueRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "runs_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LegionIssueState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "project",
+    "configured",
+    "state",
+    "read",
+    "runs_revision"
+  ],
+  "type": "object"
+}

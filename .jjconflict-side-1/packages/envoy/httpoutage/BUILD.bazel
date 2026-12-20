@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "httpoutage",
+    srcs = ["httpoutage.go"],
+    importpath = "github.com/sjawhar/envoy/httpoutage",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "httpoutage_test",
+    srcs = ["httpoutage_test.go"],
+    embed = [":httpoutage"],
+)

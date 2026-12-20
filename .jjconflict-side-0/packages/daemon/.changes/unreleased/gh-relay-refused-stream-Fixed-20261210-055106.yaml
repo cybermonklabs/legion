@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A `gh` POST through `legion gh`'s relay, such as every GraphQL read, failed when GitHub's HTTP/2
+    server refused its stream (`RST_STREAM` with `REFUSED_STREAM`): the relay closed gh's connection
+    without an answer, and `legion gh` reported `http2: Transport: cannot retry err [...] after
+    Request.Body was written`. The relay now reads a request body of up to 1 MiB before it sends the
+    request, so Go's HTTP/2 transport sends a refused POST again with the same body, as it already did
+    for a GET, and gh reads the answer. A body larger than 1 MiB, such as an upload, is still streamed
+    and still fails when its stream is refused.
+time: 2026-12-10T05:51:06Z
+custom:
+    Issue: gh-relay-refused-stream

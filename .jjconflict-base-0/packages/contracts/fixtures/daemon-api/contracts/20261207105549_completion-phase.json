@@ -1,0 +1,98 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "completionPhase",
+        "completionRetroReport"
+      ],
+      "addValues": {
+        "completionPhase": [
+          "accepting",
+          "admitted",
+          "awaiting_children",
+          "awaiting_person",
+          "done",
+          "held",
+          "implementing",
+          "merging",
+          "planning",
+          "retro",
+          "reviewing",
+          "step",
+          "testing",
+          "verifying"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.completionPhase",
+        "issues.*.completionRetroReport"
+      ],
+      "addValues": {
+        "issues.*.completionPhase": [
+          "accepting",
+          "admitted",
+          "awaiting_children",
+          "awaiting_person",
+          "done",
+          "held",
+          "implementing",
+          "merging",
+          "planning",
+          "retro",
+          "reviewing",
+          "step",
+          "testing",
+          "verifying"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.completionPhase",
+      "values": [
+        "accepting",
+        "admitted",
+        "awaiting_children",
+        "awaiting_person",
+        "done",
+        "held",
+        "implementing",
+        "merging",
+        "planning",
+        "retro",
+        "reviewing",
+        "step",
+        "testing",
+        "verifying"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "completionPhase",
+      "values": [
+        "accepting",
+        "admitted",
+        "awaiting_children",
+        "awaiting_person",
+        "done",
+        "held",
+        "implementing",
+        "merging",
+        "planning",
+        "retro",
+        "reviewing",
+        "step",
+        "testing",
+        "verifying"
+      ]
+    }
+  ]
+}

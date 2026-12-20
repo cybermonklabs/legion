@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `GET /api/v2/credential-requests` in `schemas/dispatch-openapi-v2.json` lists
+  `503 REQUEST_ENDED` among the refusals it relays from the secrets broker. The broker answers
+  a read of its pending list so when the call that asked for it went away before the read
+  finished, and Dispatch now relays that answer under its own code, where it answered
+  `502 AGENT_SECRETS_REFUSAL_UNDECLARED` before. A read that runs past the broker's own bound
+  is still `500 INTERNAL`.
+time: 2026-12-02T01:57:42Z
+custom:
+  Issue: pr6663

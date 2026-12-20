@@ -1,0 +1,61 @@
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8914834Z ##[group]Run main=test:main
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8915268Z ^[[36;1mmain=test:main^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8915679Z ^[[36;1mlong=test:long^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8915975Z ^[[36;1mwant="bun run $main && bun run $long"^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8916371Z ^[[36;1mgot=$(jq -r .scripts.test package.json)^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8916747Z ^[[36;1mif [ "$got" != "$want" ]; then^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8917280Z ^[[36;1m  echo "::error::packages/envoy-client/package.json's test script is '$got', but this step runs '$want'." >&2^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8917907Z ^[[36;1m  exit 1^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8918166Z ^[[36;1mfi^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8918476Z ^[[36;1mmkdir -p "$RUNNER_TEMP/envoy-client-tmp"^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8919026Z ^[[36;1mTMPDIR="$RUNNER_TEMP/envoy-client-tmp" ../../.github/scripts/bun_test_run.py test bun run "$main"^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8920216Z ^[[36;1mTMPDIR="$RUNNER_TEMP/envoy-client-tmp" ../../.github/scripts/bun_test_run.py long bun run "$long"^[[0m
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8941435Z shell: /usr/bin/bash -e {0}
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8941772Z env:
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8942052Z   JOB_TIMEOUT_MINUTES: 10
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8942402Z   LEGION_E2E: 1
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.8942647Z ##[endgroup]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.9378497Z $ bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/__tests__/dispatch-askgate.test.ts --path-ignore-patterns src/__tests__/askgate-record.test.ts --path-ignore-patterns src/__tests__/broker-credential-signins.test.ts --path-ignore-patterns src/__tests__/dispatch-write-outcomes.test.ts "--reporter=junit" "--reporter-outfile=/home/runner/work/_temp/bun-test-reports/packages/envoy-client/test.xml"
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.9401087Z bun test v1.4.4 (38afee6c8)
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.9430438Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:47.9431751Z ##[group]test/relay-socket-stand-in.test.ts:
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.1387934Z (pass) a relay socket > the stand-in asks a test's own routes first, and the trade and 404 take what they leave [33.08ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.1389823Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.1391041Z ##[endgroup]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.1391217Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.6070068Z ##[group]src/__tests__/dispatch-command-surface.test.ts:
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.7258085Z (pass) the Dispatch command surface > records every spec command and every refusal it can give [99.23ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.7262559Z (pass) the Dispatch command surface > drives every command the contract names [0.62ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.7266889Z (pass) the Dispatch command surface > holds one refusal run for each refusal a command can give [0.45ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.7267282Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.7267687Z ##[endgroup]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:08:48.7267797Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:11:31.9332433Z ##[group]src/__tests__/transport-input-types.test.ts:
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:11:31.9334102Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:11:31.9334323Z ##[endgroup]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:11:31.9334470Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:42.7944685Z Ran 4290 tests across 146 files. [294.85s]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:42.8854092Z $ bun test --timeout 120000 --preload @legion/test-fixtures/row-deadline src/__tests__/dispatch-askgate.test.ts src/__tests__/askgate-record.test.ts src/__tests__/broker-credential-signins.test.ts src/__tests__/dispatch-write-outcomes.test.ts "--reporter=junit" "--reporter-outfile=/home/runner/work/_temp/bun-test-reports/packages/envoy-client/long.xml"
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:42.8864863Z bun test v1.4.4 (38afee6c8)
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:42.8894880Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:42.8895554Z ##[group]src/__tests__/broker-credential-signins.test.ts:
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:43.1064450Z (pass) a person's trade asks under the caller's own session, else the sign-in's name, never AGENT_SECRETS_SESSION [41.55ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:43.1407763Z (pass) a caller acting as no session and one acting as AGENT_SECRETS_SESSION's session trade apart, whichever calls first [33.48ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:43.1620892Z (pass) with nobody signed in, a caller acting as no session and one acting as AGENT_SECRETS_SESSION's session both trade the machine under it [22.19ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:43.1815309Z (pass) a client the factory failed to make is not kept: a store the person corrected is read with no restart [19.42ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:43.2036695Z (pass) a sign-in the broker refused for good fails every later call in its words, asking nothing and never trading the machine [22.12ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:43.2251907Z (pass) after a refusal, a new sign-in with a new box key gets a client of its own, which trades with that key [21.48ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:44.2527446Z (pass) a write whose person signs out between two attempts ends unsettled, presenting nothing as the machine [1027.56ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:13:44.2630916Z trade ada@example.com's sign-in on this machine at http://127.0.0.1:43935/v1/oauth/token: HTTP 503: OAUTH_RESPONSE_IS_NOT_CONFORM; trading again in 13 s (1 failed, the first 0 s ago)
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.2795582Z (pass) a new sign-in closes the client it replaces, so a client whose trades were failing trades no more [16026.77ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.2985777Z (pass) a sign-in the issuer has ended is remembered too: no trade at the broker, and no second refresh [18.76ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.3211079Z (pass) a process that turns the person trade off writes Dispatch as the machine where a person signed in, and the same process without it as the person [22.69ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.3411959Z (pass) a sign-in whose token holds approve has no approve route and trades no placeholder [20.08ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.3649881Z (pass) a review and an ask's answer by a sign-in holding approve reach Dispatch with the session's own DPoP headers [23.81ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.3865049Z (pass) a sign-in whose token lacks approve trades the placeholder [21.51ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.4060391Z (pass) against a broker that refuses the placeholder, a review fails, names agent-secrets login --approve, and sends Dispatch nothing [19.50ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.4192723Z (pass) with nobody signed in there is no approve route, and nothing is traded for one [13.17ms]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.4193118Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.4193443Z ##[endgroup]
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:00.4193548Z 
+envoy-client / envoy-client	UNKNOWN STEP	2026-12-03T19:14:09.1291585Z Ran 73 tests across 4 files. [26.24s]

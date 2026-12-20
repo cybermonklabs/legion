@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The root and sub-architect role prompts now point to the existing side-PR
+  exception in `skill://legion-architect/references/operations.md` ("A pull
+  request no merger merges") while preserving phase-worker delegation for all
+  other merges and repository mutations and prohibiting `gh pr merge`.
+time: 2026-12-11T12:41:15Z
+custom:
+    Issue: pr8951

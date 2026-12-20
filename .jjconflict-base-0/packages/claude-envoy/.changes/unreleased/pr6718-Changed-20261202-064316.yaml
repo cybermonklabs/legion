@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The skills this plugin ships changed. The `legion-architect` skill's `references/wake-routing.md`
+  keeps a row only for a wake that the architect's role prompt does not tell it how to answer, and
+  it has a new `awaiting-children` row. The skill lines that name `dispatch results` say that it
+  shows the results recorded against the issue's checks. The `legion-controller` skill tells the
+  controller what to do on the `workspace-kept` and `workspace-taken` notices. The `legion-worker`
+  skill says that only work you pushed, or a volume that the deployment keeps, is sure to get to
+  the next pod. The `dispatch` skill no longer says that a one-project credential links only its
+  own issues, and it says how `dispatch proxy` exits. The `envoy` skill names the `conclusion` of
+  each `check_runs` entry of a CI settlement.
+time: 2026-12-02T06:43:16Z
+custom:
+    Issue: pr6718

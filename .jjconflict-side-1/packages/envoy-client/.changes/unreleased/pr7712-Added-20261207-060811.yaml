@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  `dispatch issue-update` takes `--expected-sequence <n>`, the issue's `last_seq` from the
+  caller's own read of it (`dispatch api --path /api/v1/issues/<KEY>` answers it). The command
+  sends it as `expected_sequence` on the issue's PATCH, and on the status change route with
+  `--include-children`, `--unlink-children` or `--include-parent`. Dispatch then makes the write
+  only when the issue has had no event since that read, and otherwise refuses it with
+  `409 ISSUE_CHANGED`: the command exits 1 and prints `ISSUE_CHANGED: <Dispatch's message>`. A
+  sequence that is stale when the call arrives changes nothing. The status change route checks
+  the sequence again at each step, so another writer's event on the issue between two steps stops
+  the call at the next step, the steps that committed before it stay, and the command prints each
+  of them after the refusal. So a `--blocked-by` list, which replaces the whole list, never drops
+  a link that another session added after the read. The command refuses the flag beside
+  `--reason` or `--status done` before it sends anything (exit 2), because a close posts its
+  reason as a message before the close and that message moves the sequence; a close without
+  `--reason` is told both rules at once. It refuses a value that is not a whole number from 1 the
+  same way. Without the flag, the command sends what it sent before.
+  When Dispatch refuses a fenced call with `409 PARENT_STATUS_CONFLICT` and the advice splits it
+  into two calls, the advice says that the first call keeps the call's `--expected-sequence`, and
+  that before the second the caller reads the issue again, decides the second call's changes
+  again from that read (a `--blocked-by` list from that read's `blocked_by`, for example), and
+  sends that read's `last_seq` in `--expected-sequence`.
+time: 2026-12-07T06:08:11Z
+custom:
+    Issue: pr7712

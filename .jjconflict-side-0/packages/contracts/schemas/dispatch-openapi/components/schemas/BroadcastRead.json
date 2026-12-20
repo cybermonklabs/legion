@@ -1,0 +1,51 @@
+{
+  "properties": {
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "body": {
+      "type": "string"
+    },
+    "body_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "recipients": {
+      "items": {
+        "$ref": "#/components/schemas/BroadcastRecipient"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "author",
+    "body",
+    "delivery",
+    "created_at",
+    "recipients"
+  ],
+  "type": "object"
+}

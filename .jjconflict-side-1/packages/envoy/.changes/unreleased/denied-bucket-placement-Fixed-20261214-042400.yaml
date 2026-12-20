@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The listener's denied-bucket backoff test waits for every cluster member's peer statistics before creating three-copy buckets and its notification stream, so metadata leadership changes during setup do not race statistics arrival.
+time: 2026-12-14T04:24:00Z
+custom:
+  Issue: denied-bucket-placement

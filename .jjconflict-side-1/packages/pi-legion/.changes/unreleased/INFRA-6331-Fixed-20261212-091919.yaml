@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The legion-pr-state skill's carry rule has a role that carries a check to a new head name, in
+  `--observed`, the diff range or search that shows the change cannot affect that check, as the
+  implementer's role text does.
+time: 2026-12-12T09:19:19Z
+custom:
+    Issue: INFRA-6331

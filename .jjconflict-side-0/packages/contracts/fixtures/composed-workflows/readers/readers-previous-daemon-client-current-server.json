@@ -1,0 +1,21 @@
+{
+  "log": "=== RUN   TestComposedWorkflowsPreviousPlanDocument\n--- PASS: TestComposedWorkflowsPreviousPlanDocument (0.00s)\nPASS\n",
+  "overlay": "packages/daemon/internal/dispatch/composed_previous_reader_test.go",
+  "producer": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "read": {
+    "ArtifactID": "3ac3f1f9-492f-4899-b069-f97a28c11e2c",
+    "Blocks": [
+      {
+        "Attributes": {
+          "issue": "dispatch://ACME-2",
+          "steps": "implementer"
+        },
+        "ID": "child",
+        "Text": "Build the parser.",
+        "Type": "plan_task"
+      }
+    ],
+    "IssueKey": "ACME-1",
+    "Version": 1
+  }
+}

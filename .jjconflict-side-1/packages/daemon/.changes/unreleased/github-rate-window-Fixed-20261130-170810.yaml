@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Keep idle GitHub rate answers from moving the daemon's rate windows or last-minute readings.
+  Bound each window's reset drift to five minutes from its first reset and log non-idle conflicts
+  separately with their raw counters and installation identity, without marking the normal reading
+  as failed. Conflict diagnostics use `conflict`, not `error`, for their reason.
+time: 2026-11-30T17:08:10.000000000Z
+custom:
+  Issue: github-rate-window

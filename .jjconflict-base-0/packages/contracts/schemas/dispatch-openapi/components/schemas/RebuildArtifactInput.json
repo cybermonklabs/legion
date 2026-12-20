@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "markdown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}

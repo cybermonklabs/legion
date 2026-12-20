@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}` and
+  `GET /api/v1/projects/{key}/artifacts/{slug}` answer a retired document with
+  `Dispatch-Document-Retired: ?1` beside the same body, read from its retirement record, and at a
+  cut from that record as it stood then. The body keeps its shape, so a client of an earlier
+  release reads the answer as before. Any other answer carries no such header, and an answer at a
+  cut that Dispatch refuses `500 INTERNAL` drops it with the rest of the refused answer's headers.
+time: 2026-12-08T07:31:23Z
+custom:
+  Issue: pr8012

@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testcheckout",
+    srcs = ["testcheckout.go"],
+    importpath = "github.com/sjawhar/legion/tools/internal/testcheckout",
+    visibility = ["//tools:__subpackages__"],
+)

@@ -1,0 +1,43 @@
+#!/bin/sh
+# agent-browser on the worker image's PATH: /usr/local/bin/agent-browser is a link to
+# /opt/agent-browser/bin/agent-browser, this file (packages/daemon/docker/worker.Dockerfile, the
+# toolchain stage). It runs the pinned release's binary beside it by that binary's own path. The
+# binary finds the skill files its `skills` command serves in its own directory's parent
+# (find_package_root, cli/src/skills.rs of the pinned release): /opt/agent-browser/skill-data and
+# /opt/agent-browser/skills. So `agent-browser skills get core`, the first step of
+# compound-engineering's ce-dogfood driver, reads the pinned release's guide and downloads nothing.
+#
+# Defaults live here rather than in image ENV: Oh My Pi's Python tool starts with an allowlisted
+# environment that drops these names (the az wrapper and docs/kubernetes.md explain the pattern).
+# AGENT_BROWSER_USE_SYSTEM_CA defaults to 1 when unset or empty.
+# The wrapper sets no browser executable. agent-browser finds Chrome itself (find_chrome,
+# cli/src/native/cdp/chrome.rs): first a browser that `agent-browser install` downloaded into
+# ~/.agent-browser/browsers, then google-chrome, google-chrome-stable, chromium-browser and chromium
+# on PATH. The image holds none of those but /usr/local/bin/chromium, the pinned first-use launcher,
+# so a Chrome launch runs the pinned build. Every other engine, `--executable-path`,
+# AGENT_BROWSER_EXECUTABLE_PATH and the config's `engine` and `executablePath` act as upstream
+# reads them. `agent-browser install` is upstream's own command: it downloads current Stable into
+# ~/.agent-browser/browsers, which find_chrome then prefers until that directory is removed.
+#
+# AGENT_BROWSER_USE_SYSTEM_CA is the variable --use-system-ca reads, and it changes one thing: the
+# trust store of the HTTPS requests of `read`, `install`, `upgrade` and `doctor`'s network checks,
+# the four that build their client through apply_to_reqwest (cli/src/tls.rs of the pinned
+# release). With it they verify against the system trust store, Debian's root bundle, as the
+# image's other clients do. Without it they trust the Mozilla roots the release compiles in
+# (webpki-roots 1.0.5 at 0.45.0), which hold emSign ECC Root CA - G3, a root the image's Debian
+# bundle does not carry (read in an issue pod on 2026-12-07). Every other HTTPS request the CLI
+# makes itself keeps those compiled-in roots whatever the variable says. Among them are the
+# Chrome release feed it reads once a daemon for each browser version it drives, to warn of an
+# outdated browser (cli/src/browser_security.rs; AGENT_BROWSER_NO_VERSION_CHECK=1 stops that
+# read), a remote browser's discovery and WebSocket under --cdp or `connect`, a --provider's API,
+# and a flow replay's requests. The pages the browser loads are Chromium's to verify, against
+# its own store. The default sets no launch argument, so agent-browser decides the sandbox itself.
+#
+# A caller's own choice wins. AGENT_BROWSER_USE_SYSTEM_CA=0 (or false, or no) in its environment,
+# or `--use-system-ca false` on its command line, which outranks the variable, keeps the
+# compiled-in roots. The variable outranks the `useSystemCa` of ~/.agent-browser/config.json, so
+# through this wrapper that setting has no effect: a caller makes the choice with the variable or
+# the flag.
+: "${AGENT_BROWSER_USE_SYSTEM_CA:=1}"
+export AGENT_BROWSER_USE_SYSTEM_CA
+exec /opt/agent-browser/bin/agent-browser-linux-x64 "$@"

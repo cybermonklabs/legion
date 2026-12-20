@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+    The controller's set_status takes sequence, the last_seq of its newest reading of the issue,
+    and sends it to the daemon as expectedSequence. A call without it, or with one below 1, is
+    refused before a grant is minted. The daemon writes the status at that sequence, so a change
+    made after the reading, a person's move among them, is no longer written over. The tool's
+    description says where the sequence comes from and names the new answers: ISSUE_CHANGED, on
+    which the controller reads the issue again and decides again, and after three of which for one
+    issue in one turn it leaves that issue to its next wake; and ISSUE_OF_ANOTHER_PROJECT. Its
+    release_children and rerun_child text names both codes too. The controller skill says the same
+    in one place (skill://legion-controller/references/session.md, "sequence"), and each of its
+    set_status steps shows the sequence. A root's restart (backlog, then todo) reads the todo's
+    sequence only once read_state shows the root's claims stopped; where they have not stopped, or
+    Dispatch refuses the todo ISSUE_CHANGED three times, the controller posts its own-hold mark on
+    the root within 10 minutes of the backlog write, so the parked-root walk sets the root todo
+    later (skill://legion-controller/references/session.md, "Restarting a root"). The daemon API
+    contract entry 20261129202346 (status-writes-name-their-reading) pairs the daemon, this plugin
+    and the worker image.
+time: 2026-11-29T21:40:51Z
+custom:
+    Issue: status-writes-name-their-reading

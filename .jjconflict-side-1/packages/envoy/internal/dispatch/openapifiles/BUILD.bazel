@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "openapifiles",
+    srcs = ["files.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/openapifiles",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "openapifiles_test",
+    srcs = ["files_test.go"],
+    embed = [":openapifiles"],
+)

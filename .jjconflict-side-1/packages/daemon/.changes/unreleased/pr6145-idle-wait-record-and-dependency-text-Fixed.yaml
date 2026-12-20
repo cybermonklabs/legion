@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Idle release judges a declared wait against the issue's stored workflow standing and tree root.
+  A current wait suppresses a past-due reminder.
+  A lingering root or a replaced declaring session does not keep that wait standing.
+  A task's first step names the needed tasks whose work it starts from without calling passed-but-unattested inputs done.
+time: 2026-12-10T05:12:45Z
+custom:
+  Issue: pr6145

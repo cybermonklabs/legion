@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    `envoy-infra:gcp:Dispatch` takes `callerOwnsNetworkAdmissionAndSeedIam`, `false` by default, for a deployment whose other program owns what admits the component's network to the internet and to Google's services, and the NATS seed secret's IAM. With it the component registers none of seven children: the Router and RouterNat `<hostname>`, the Connection `<hostname>-services`, and the NATS seed's grants by name, `<hostname>-nats-seed-accessor` and `<hostname>-listener-nats-seed-accessor`, and by uid, `<hostname>-nats-seed-uid-accessor` and `<hostname>-listener-nats-seed-uid-accessor`. Every other child registers as without it, less any dependency on the seven: the Cloud SQL instance waits for no peering and no Deployment for a seed grant.
+    It also takes `natsSeedGrantsByUid`, `true` by default: `false` registers neither grant by uid, as releases before them did, and every other child as with it `true`, less its dependency on those grants. The new output `listenerServiceAccountUid` is the uid of the listener's ServiceAccount where its pods mount the seed, beside `serviceAccountUid`, so the program that grants the seed can grant it by uid once an apply has finished. `clusterOnly` refuses both inputs by name. With both unset the component registers what it did before.
+time: 2026-11-28T19:51:03Z
+custom:
+    Issue: dispatch-caller-owned-admission

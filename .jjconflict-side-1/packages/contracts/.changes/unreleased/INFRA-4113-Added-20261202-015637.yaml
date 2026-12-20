@@ -1,0 +1,5 @@
+kind: Added
+body: Record daemon contract entry `20261202015637` (task-branch-adoption). The shim adopts the task branch named in the frame. Daemon HTTP answer shapes are unchanged.
+time: 2026-12-02T01:56:37Z
+custom:
+    Issue: INFRA-4113

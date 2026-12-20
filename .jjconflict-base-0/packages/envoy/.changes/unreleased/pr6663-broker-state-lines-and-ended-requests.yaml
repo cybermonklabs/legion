@@ -1,0 +1,50 @@
+kind: Fixed
+body: |-
+  The broker logs a GitHub profile's left-out permission when it starts being left out and
+  when it stops, not on every release.
+  `broker: a profile's permission was left out, since the installation does not hold it` is
+  written once in each broker process for each profile, account and entry, and the new
+  `broker: a profile's permission is no longer left out` once when a release that mints for
+  that account no longer leaves the entry out. A release that asks for less than its profile,
+  as a read-only `github_app` field does, says nothing of an entry it did not ask for. Each
+  release's `github_left_out` still names every entry it left out.
+
+  A request whose caller went away before the broker answered it writes no failure line and
+  is counted `cancelled`. A release of a grant's values whose store read or mint the caller's
+  leaving cut short answers `503 REQUEST_ENDED` in place of `500 INTERNAL` or
+  `502 MINT_FAILED`, and writes neither `broker: read grant values failed` nor
+  `broker: mint failed`, but a stored value its minter refuses is still logged and refused.
+  A read of the pending list answers `503 REQUEST_ENDED` and writes no
+  `broker: list pending requests failed`, an OAuth request writes no
+  `broker: OAuth request failed` or `broker: OAuth revocation failed`, and a reread, which
+  already wrote no line, is counted `cancelled` in place of `failed`. The airlock proxy writes
+  `airlock proxy: the caller ended before a grant could be read` and
+  `airlock proxy: the caller ended before whether Dispatch holds a person could be read` at
+  INFO in place of its ERROR lines, and still answers `503`, counted `cancelled`; and it writes
+  `proxy: the caller ended before the grant of a placeholder left after the swap could be read`
+  at INFO in place of
+  `proxy: the grant of a placeholder left after the swap could not be read`, and still refuses
+  that request `403 PLACEHOLDER_NOT_SWAPPED`.
+
+  Seven routes now end before their callers give up, so a store or an upstream that stalls
+  ends the request as the broker's own failure, with its line, while the caller still waits:
+  the release and the reread at 25 seconds, the pending list and the grant revoke Dispatch
+  relays at 4 seconds, and the device authorization, the token endpoint and the OAuth revoke
+  at 8 seconds. The airlock proxy's grant reads end at 25 seconds too. A request its bound
+  ended keeps its failure line and is counted `failed`: a reread now writes
+  `broker: reread secret failed` with a `500`, and a mint call the bound ended is counted
+  `upstream` in `broker_mint_attempts_total`, where it was counted `cancelled`, and its line
+  names class `upstream`. A mint makes a retry only when the time left holds its wait and a
+  whole attempt of 5 seconds, so under the release's bound its three attempts all fit when it
+  starts less than 4 seconds in. A read of Dispatch made under one of these bounds ends early
+  enough to leave the rest of the request its time, so against a Dispatch that does not
+  answer each request decides inside its bound: a machine login's token exchange, and an
+  operator entry's that names no project, decide from the member kind the broker kept; a
+  trade that names projects is refused `temporarily_unavailable`; a person's revoke of a grant
+  decides from the answers the broker kept; a session that does not hold a grant is refused
+  `403 NOT_YOURS` on `POST /v1/grants/{id}/values`; and an airlock release limits the Slack
+  token to no channel. A token exchange's wait on its issuer's key set also ends inside the
+  bound, and then answers from the key set the broker cached where that set holds the key.
+time: 2026-12-01T11:46:53.000000000Z
+custom:
+    Issue: pr6663

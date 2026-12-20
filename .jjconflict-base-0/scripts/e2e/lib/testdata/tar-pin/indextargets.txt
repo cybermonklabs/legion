@@ -1,0 +1,14 @@
+# Made 2026-12-01 in ubuntu:26.04 at sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db (the image .github/ci-images.yaml copies as ubuntu-26.04-d66b366d), after sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources && apt-get update, by: apt-get indextargets --format '$(SUITE) $(COMPONENT) $(FILENAME)' 'Identifier: Sources'
+resolute main /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_main_source_Sources.lz4
+resolute universe /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_universe_source_Sources.lz4
+resolute restricted /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_restricted_source_Sources.lz4
+resolute multiverse /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_multiverse_source_Sources.lz4
+resolute-updates main /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_main_source_Sources.lz4
+resolute-updates universe /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_universe_source_Sources.lz4
+resolute-updates restricted /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_restricted_source_Sources.lz4
+resolute-updates multiverse /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_multiverse_source_Sources.lz4
+resolute-backports universe /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-backports_universe_source_Sources.lz4
+resolute-security main /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_resolute-security_main_source_Sources.lz4
+resolute-security universe /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_resolute-security_universe_source_Sources.lz4
+resolute-security restricted /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_resolute-security_restricted_source_Sources.lz4
+resolute-security multiverse /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_resolute-security_multiverse_source_Sources.lz4

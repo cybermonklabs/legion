@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The shared Legion handoff_complete operation accepts failed_tasks for a test or review of
+  several implementation inputs and forwards the identities as failedTasks. Claude Code and
+  Codex use the same argument validation and daemon request schema as the Oh My Pi plugin.
+  Calls that omit the field keep their existing request shape.
+time: 2026-12-06T21:51:22Z
+custom:
+  Issue: pr6145

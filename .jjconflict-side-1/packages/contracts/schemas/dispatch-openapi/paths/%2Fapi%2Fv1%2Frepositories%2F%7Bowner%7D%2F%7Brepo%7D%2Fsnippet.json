@@ -1,0 +1,120 @@
+{
+  "get": {
+    "description": "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. blob contains the ref and path. A full 40-digit hexadecimal ref names a commit. Other refs use the shortest split that resolves to a commit containing the file, including branch names with slashes. One GraphQL request resolves all candidates and reads repository identity, visibility and file bytes together. from and to count lines from 1. Omit to for one line. Every request first requires a visible Dispatch project that names this repository. Project metadata is only a filter. PUBLIC requires GitHub-confirmed public visibility. PRIVATE and INTERNAL also require a verified browser principal with a linked GitHub account and a current proof under that user's token. Machine and header identities are public-only. Missing visibility grants nothing. Immutable bytes use a shared bounded PostgreSQL cache, independently of authority. Branches stay fresh for 15 seconds. Durable claims share cold reads and authority rechecks across processes. Visibility lasts 24 hours. Private proofs last one hour at most, capped by token expiry. Invalidation generations end older evidence. Cache hits never renew evidence. Denials and null visibility retry after one minute. Both API versions send Cache-Control: private, no-store. Answers with lines include the numeric repository id and remaining authority in whole milliseconds. No ETag permits reuse without a current authority check. Unreadable, oversized, nontext and out-of-range files all answer null. Invalid repository names are 400 INVALID_REPOSITORY. Invalid blobs or line ranges are 400 INVALID_QUERY.",
+    "operationId": "getApiV1RepositoriesByOwnerByRepoSnippet",
+    "parameters": [
+      {
+        "name": "owner",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "repo",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "blob",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Cache-Control": {
+            "style": "simple",
+            "description": "private, no-store",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "X-Dispatch-Snippet-Repository-ID": {
+            "style": "simple",
+            "description": "Present with lines. The numeric GitHub repository id as a decimal string.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "X-Dispatch-Snippet-Validity-Ms": {
+            "style": "simple",
+            "description": "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/GitHubSnippetAnswer"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}
