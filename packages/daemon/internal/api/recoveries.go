@@ -23,11 +23,10 @@ type Refusal struct {
 	pause *PauseFailure
 }
 
-// Recoveries runs claim recovery operations for daemon code that holds no HTTP request; the routes
-// run them through it too.
+// Recoveries runs claim recovery operations for daemon code that holds no HTTP request. The
+// routes run the same effects (compactEffect, freshSessionEffect) on the machine they resolved.
 type Recoveries struct {
-	server  *server
-	machine *supervise.Machine
+	server *server
 }
 
 var errRecoveryDecisionsRequired = errors.New("recovery operations require shared route decisions")
@@ -43,12 +42,9 @@ func NewRecoveries(opts Options) (*Recoveries, error) {
 // target is the machine of token, and ctx with the claim-role catalogue the server gives every
 // request, so a caller's context need not carry it.
 func (r *Recoveries) target(ctx context.Context, token claim.Token) (context.Context, *supervise.Machine, *Refusal) {
-	m := r.machine
-	if m == nil {
-		var ok bool
-		if m, ok = r.server.supervisor.Machine(token); !ok {
-			return ctx, nil, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
-		}
+	m, ok := r.server.supervisor.Machine(token)
+	if !ok {
+		return ctx, nil, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
 	}
 	return pods.WithClaimRoles(ctx, r.server.roleCatalogue), m, nil
 }
@@ -363,22 +359,29 @@ func (r freshRecovery) refusedNote(token claim.Token, state supervise.ClaimState
 	return refusedAfterForgetNote(token, r.forgot, r.refusalText, state)
 }
 
-// FreshSession leaves the claim's recorded session and starts it again.
+// FreshSession leaves the claim's recorded session and starts it again. A Refusal returned with
+// PhaseNotRestarted set came after this request had changed the claim, which PhaseNotRestarted
+// names: with AfterStop the request stopped the claim, and without it the request left the claim's
+// recorded session behind.
 func (r *Recoveries) FreshSession(ctx context.Context, token claim.Token, by supervise.SuspendSource) (FreshSessionResponse, bool, *Refusal) {
 	ctx, m, refusal := r.target(ctx, token)
 	if refusal != nil {
 		return FreshSessionResponse{}, false, refusal
 	}
-	result := r.server.freshSessionEffect(ctx, m, token, by)
-	response := FreshSessionResponse{PhaseNotRestarted: result.note, result: &result}
-	if result.refusal != nil {
-		return response, false, result.refusal
+	return r.server.freshSessionEffect(ctx, m, token, by).answer(token, m)
+}
+
+// answer is the recovery as FreshSession gives it: its refusal, with the sentence of a claim it
+// changed before that refusal, or whether it started the claim.
+func (r freshRecovery) answer(token claim.Token, m *supervise.Machine) (FreshSessionResponse, bool, *Refusal) {
+	switch {
+	case r.refusal != nil:
+		return FreshSessionResponse{PhaseNotRestarted: r.note}, false, r.refusal
+	case r.oldRefusal != nil:
+		return FreshSessionResponse{PhaseNotRestarted: r.refusedNote(token, m.View().State)}, false, r.oldRefusal
+	default:
+		return FreshSessionResponse{PhaseNotRestarted: r.note}, r.started, nil
 	}
-	if result.oldRefusal != nil {
-		response.PhaseNotRestarted = result.refusedNote(token, m.View().State)
-		return response, false, result.oldRefusal
-	}
-	return response, result.started, nil
 }
 
 func (s *server) stoppedFresh(token claim.Token, by supervise.SuspendSource, step refusedStep, err error,

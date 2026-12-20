@@ -114,7 +114,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, refusal := (&Recoveries{server: s, machine: target.machine}).Compact(target.request.Context(), target.token, target.by)
+	answer, refusal := s.compactEffect(target.request.Context(), target.machine, target.token, target.by)
 	if refusal != nil {
 		s.writeRecoveryRefusal(w, target.request, refusal)
 		return
@@ -139,7 +139,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
-	answer, refusal := (&Recoveries{server: s, machine: m}).Compact(r.Context(), token, supervise.SuspendedByOperator)
+	answer, refusal := s.compactEffect(r.Context(), m, token, supervise.SuspendedByOperator)
 	if refusal != nil {
 		s.writeRecoveryRefusal(w, r, refusal)
 		return

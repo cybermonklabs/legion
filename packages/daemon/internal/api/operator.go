@@ -570,7 +570,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	} else if s.refusedWhilePaused(w, r, "retry", m.View().Claim) {
 		return
 	} else {
-		status, notRestarted, _, ok = s.retryStart(w, r, m, token, false, "", supervise.SuspendedByOperator)
+		status, notRestarted, ok = s.retryStart(w, r, m, token, supervise.SuspendedByOperator)
 	}
 	if !ok {
 		return

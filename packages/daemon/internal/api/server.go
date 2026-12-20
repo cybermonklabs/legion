@@ -1023,31 +1023,33 @@ func (s *server) stopRefusal(request string) string {
 // refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
 // paused and c is not the controller's claim (decision 20): a turn a paused project's role would
 // start — a resume or a retry the controller asks for, the operator's resume, retry, spawn or
-// delivery — waits for the resume, and nothing of the claim changes. The compaction and the fresh
-// session meet the same refusal in the recovery effects (compactEffect, freshSessionEffect, through
-// claimPauseRefusal). The pause flag decides (pause.Service.Paused), as it decides every launch the
-// machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
-// suspension, an issue's status and the daemon's own status are not turns, and no caller of this
-// asks of them. A claim of another project's issue, which the operator's spawn makes under the
-// daemon's own project token, is refused as every other claim is, its spawn included: the daemon
-// runs it.
+// delivery — waits for the resume, and nothing of the claim changes. The refusal is
+// claimPauseRefusal's, which the compaction and the fresh session return from their recovery
+// effects (compactEffect, freshSessionEffect). The pause flag decides (pause.Service.Paused), as it
+// decides every launch the machines hold; the refusal names the standing pause when the store's
+// read finds it. A stop, a suspension, an issue's status and the daemon's own status are not
+// turns, and no caller of this asks of them. A claim of another project's issue, which the
+// operator's spawn makes under the daemon's own project token, is refused as every other claim
+// is, its spawn included: the daemon runs it.
 func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
-	if claim.IsController(c.Role, c.Issue, c.Tree) {
+	refusal := s.claimPauseRefusal(r.Context(), request, c)
+	if refusal == nil {
 		return false
 	}
-	return s.refusedForPause(w, r, request, string(c.Token), "a paused project starts no turn of a role but the controller's", "claim", c.Token)
+	s.writeRecoveryRefusal(w, r, refusal)
+	return true
 }
 
 // refusedForPause answers request with 409 PROJECT_PAUSED while the project is paused, why
 // saying what of the request the pause holds, and reports whether it answered. It writes that
-// refusal for refusedWhilePaused's claims and for the controller's request for an issue's pod
-// update round (issuePodUpdate), whose round would ask each role of the pod for a turn and replace
-// the pod under them; the recovery effects build the same body (pauseRefusal), which
-// writeRecoveryRefusal writes. The sentence says the project is paused and what lifts the
-// refusal: the project's resume, named as the controller's `resume` operation of its `legion`
-// tool and the operator's `legion project resume` (pauseLifts), so a caller that asked for an
-// agent's resume or retry meaning the project's learns which operation that is. logArgs name what
-// the request was about in the log line.
+// refusal for the controller's request for an issue's pod update round (issuePodUpdate), whose
+// round would ask each role of the pod for a turn and replace the pod under them; a claim's
+// refusal is the same body (pauseRefusal, claimPauseRefusal), which writeRecoveryRefusal writes.
+// The sentence says the project is paused and what lifts the refusal: the project's resume, named
+// as the controller's `resume` operation of its `legion` tool and the operator's `legion project
+// resume` (pauseLifts), so a caller that asked for an agent's resume or retry meaning the
+// project's learns which operation that is. logArgs name what the request was about in the log
+// line.
 func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request, of, why string, logArgs ...any) bool {
 	body := s.pauseRefusal(r.Context(), request, of, why, logArgs...)
 	if body == nil {

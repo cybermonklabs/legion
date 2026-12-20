@@ -195,7 +195,7 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 		s.refuseClaimInATurn(w, r, target.token, retryOp)
 		return
 	}
-	status, notRestarted, _, ok := s.retryStart(w, r, target.machine, target.token, false, "", target.by)
+	status, notRestarted, ok := s.retryStart(w, r, target.machine, target.token, target.by)
 	if !ok {
 		return
 	}

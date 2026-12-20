@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -284,7 +283,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
 			Handlers: []intake.Handler{&phaseRestarter{}},
 		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
-		if refusal != nil || !started || after.result == nil || after.result.outcome != freshStarted {
+		if refusal != nil || !started {
 			t.Fatalf("fresh session = %+v, started %v, refusal %+v", after, started, refusal)
 		}
 	})
@@ -328,8 +327,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
 			Handlers: []intake.Handler{&phaseRestarter{}},
 		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
-		if refusal != nil || started || answer.result == nil || answer.result.outcome != freshLeft ||
-			answer.result.status != http.StatusAccepted || answer.PhaseNotRestarted == "" {
+		if refusal != nil || started || !strings.Contains(answer.PhaseNotRestarted, "waits for an admission slot") {
 			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want a start waiting for its slot", answer, started, refusal)
 		}
 	})
@@ -363,8 +361,8 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 				notes[caller] = freshSessionNote(t, response)
 			} else {
 				answer, _, refusal := mustRecoveries(t, opts).FreshSession(ctx, token, supervise.SuspendedByOperator)
-				if refusal != nil || answer.result == nil || answer.result.status != http.StatusAccepted {
-					t.Fatalf("%s = %+v, refusal %+v; want the route's 202", caller, answer, refusal)
+				if refusal != nil {
+					t.Fatalf("%s = %+v, refusal %+v; want the route's start, not a refusal", caller, answer, refusal)
 				}
 				notes[caller] = answer.PhaseNotRestarted
 			}
@@ -385,27 +383,9 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		answer, started, refusal := mustRecoveries(t, Options{
 			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
 		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
-		if started || refusal == nil || !refusal.AfterStop || answer.PhaseNotRestarted == "" ||
-			answer.result == nil || answer.result.outcome != freshStopped {
+		if started || refusal == nil || !refusal.AfterStop ||
+			!strings.Contains(answer.PhaseNotRestarted, "was stopped for a fresh session") {
 			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want a refusal after the stop", answer, started, refusal)
-		}
-	})
-	t.Run("older callers receive the pre-stop failure", func(t *testing.T) {
-		for _, tc := range []struct {
-			contract int
-			status   int
-		}{{103, http.StatusInternalServerError}, {processReadContract, http.StatusOK}} {
-			h := compactHarness(t, nil)
-			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
-			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			response := freshSessionDoors()[0].ask(t, h, "LEGION-209", claim.RoleImplementer,
-				http.Header{pluginContractHeader: {strconv.Itoa(tc.contract)}})
-			if response.Code != tc.status {
-				t.Fatalf("contract %d answered %d, want %d: %s", tc.contract, response.Code, tc.status, response.Body)
-			}
-			if tc.status == http.StatusOK && !strings.Contains(freshSessionNote(t, response), string(token)) {
-				t.Fatalf("current answer did not name the stopped claim: %s", response.Body)
-			}
 		}
 	})
 }

@@ -22,18 +22,16 @@ import (
 
 // retryStart starts an agent that is running nothing: one that failed or retired, whatever retired
 // it. It answers every refusal itself and reports the status its caller's success answer takes,
-// with the sentence that answer carries (OperatorClaim.PhaseNotRestarted) and whether it started
-// the agent. Whether the retry goes through the issue's phase is restartWorkedPhase's to decide:
-// where it starts that phase again, a relaunched phase worker is handed the phase's task, since a
-// worker relaunched outside its own phase is handed none and does nothing. Every agent it does not
-// reach, an architect among them, is the machine's to answer (retryStartEffect), relaunched on its
-// own with whatever task it still holds. It is how an operator relaunches the agents a runtime
-// failed to launch — every failed agent in turn, with `legion claims retry --failed` — once the
-// cause is gone.
+// with the sentence that answer carries (OperatorClaim.PhaseNotRestarted). Whether the retry goes
+// through the issue's phase is restartWorkedPhase's to decide: where it starts that phase again, a
+// relaunched phase worker is handed the phase's task, since a worker relaunched outside its own
+// phase is handed none and does nothing. Every agent it does not reach, an architect among them,
+// is the machine's to answer (retryStartEffect), relaunched on its own with whatever task it still
+// holds. It is how an operator relaunches the agents a runtime failed to launch — every failed
+// agent in turn, with `legion claims retry --failed` — once the cause is gone.
 //
-// A restart whose start waits for the issue's admission slot started nothing: started is false,
-// and the sentence names the wait (slotWait.stays), for a caller at claimStartContract or above
-// (waitNamed). Every other start that ran reports started.
+// A restart whose start waits for the issue's admission slot started nothing, and the sentence
+// names the wait (slotWait.stays), for a caller at claimStartContract or above (waitNamed).
 //
 // The phase's start reaches the claim as the workflow's own retry (supervise.RequestRetry), which
 // leaves the hour of the claim's failed launches as it stands (supervise.Claim.LaunchFailureTimes),
@@ -43,17 +41,16 @@ import (
 // failed launch_failure_limit times within the hour, retried here, launches at that start rather
 // than waiting out the hour. A retry that reaches the machine itself (retryStartEffect) is that
 // reset there (supervise.RequestAskedRetry).
-func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
-	result := s.retryStartEffect(r.Context(), m, token, fresh, forgot, by)
-	return s.serveRecoveryStart(w, r, m, token, result)
+func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+	by supervise.SuspendSource) (status int, notRestarted string, ok bool) {
+	return s.serveRecoveryStart(w, r, m, token, s.retryStartEffect(r.Context(), m, token, false, "", by))
 }
 
 func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
-	token claim.Token, result recoveryStart) (int, string, bool, bool) {
+	token claim.Token, result recoveryStart) (int, string, bool) {
 	if result.refusal != nil {
 		s.writeRecoveryRefusal(w, r, result.refusal)
-		return 0, "", false, false
+		return 0, "", false
 	}
 	if result.oldRefusal != nil {
 		if at, below := s.answersAsBefore(r); below {
@@ -63,7 +60,7 @@ func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *s
 				s.writeRecoveryRefusal(w, r, result.oldRefusal)
 			}
 			s.servedAsBefore(r, at, token, servedTheRefusal)
-			return 0, "", false, false
+			return 0, "", false
 		}
 		state := m.View().State
 		s.log.Warn("api: a fresh session left the claim's recorded session behind, and its start was refused",
@@ -73,7 +70,7 @@ func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *s
 	if result.waiting {
 		result.note = s.waitNamed(r, token, result.note)
 	}
-	return result.status, result.note, result.started, true
+	return result.status, result.note, true
 }
 
 // restartWorkedPhase starts again the phase the claim's role works, which is what hands a

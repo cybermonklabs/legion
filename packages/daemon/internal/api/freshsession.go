@@ -44,9 +44,6 @@ type FreshSessionResponse struct {
 	// get. A caller below claimStartContract reads the second and third as the daemon answered
 	// them before (answersAsBefore).
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
-
-	// result carries the details the HTTP adapter needs; it is not part of the answer.
-	result *freshRecovery
 }
 
 // The refusals both recoveries write themselves, which all four doors give word for word
@@ -183,12 +180,7 @@ func outcomeOf(started bool) freshOutcome {
 // ok is false once it has.
 func (s *server) serveFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.SuspendSource) (int, string, freshOutcome, bool) {
-	answer, _, refusal := (&Recoveries{server: s, machine: m}).FreshSession(r.Context(), token, by)
-	if answer.result == nil {
-		s.writeRecoveryRefusal(w, r, refusal)
-		return 0, "", freshStarted, false
-	}
-	return s.serveFreshRecovery(w, r, m, token, *answer.result)
+	return s.serveFreshRecovery(w, r, m, token, s.freshSessionEffect(r.Context(), m, token, by))
 }
 
 func (s *server) serveFreshRecovery(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
@@ -204,7 +196,7 @@ func (s *server) serveFreshRecovery(w http.ResponseWriter, r *http.Request, m *s
 		}
 		return result.status, result.refusedNote(token, m.View().State), freshStopped, true
 	}
-	status, note, _, ok := s.serveRecoveryStart(w, r, m, token, result.recoveryStart)
+	status, note, ok := s.serveRecoveryStart(w, r, m, token, result.recoveryStart)
 	return status, note, result.outcome, ok
 }
 

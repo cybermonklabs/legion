@@ -1087,7 +1087,8 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 			launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(http.MethodPost, "/", nil)
-			answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, tc.by)
+			result := s.freshSessionEffect(request.Context(), m, token, tc.by)
+			_, started, refusal := result.answer(token, m)
 			if started {
 				t.Fatal("the fresh session reported the claim started after the takeover")
 			}
@@ -1095,10 +1096,7 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 			if refusal.AfterStop != tc.afterStop {
 				t.Fatalf("refusal AfterStop = %v, want %v", refusal.AfterStop, tc.afterStop)
 			}
-			if answer.result == nil {
-				t.Fatal("the recovery returned no result")
-			}
-			_, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result)
+			_, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, result)
 
 			if !tookOver {
 				t.Fatalf("the fresh session reached no forget, so nothing took the agent over before one; body %s", recorder.Body)
@@ -1141,7 +1139,8 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
 	launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/", nil)
-	answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, supervise.SuspendedByController)
+	result := s.freshSessionEffect(request.Context(), m, token, supervise.SuspendedByController)
+	answer, started, refusal := result.answer(token, m)
 	if started {
 		t.Fatal("the fresh session reported the claim started after the resume was refused")
 	}
@@ -1153,10 +1152,7 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
 	if refusal.AfterStop {
 		t.Fatal("refusal says this request stopped a claim that was already suspended")
 	}
-	if answer.result == nil {
-		t.Fatal("the recovery returned no result")
-	}
-	status, notRestarted, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result)
+	status, notRestarted, _, ok := s.serveFreshRecovery(recorder, request, m, token, result)
 
 	if !tookOver {
 		t.Fatalf("the fresh session reached no resume, so nothing took the agent over before one; body %s", recorder.Body)
@@ -1199,7 +1195,8 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTh
 	request := httptest.NewRequest(http.MethodPost, "/", nil)
 	request.Header = stating(slotBaseContract())
 	recorder := httptest.NewRecorder()
-	answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, supervise.SuspendedByController)
+	result := s.freshSessionEffect(request.Context(), m, token, supervise.SuspendedByController)
+	answer, started, refusal := result.answer(token, m)
 	if started {
 		t.Fatal("the fresh session reported the claim started after the resume was refused")
 	}
@@ -1214,10 +1211,7 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTh
 	if !strings.Contains(answer.PhaseNotRestarted, "left its recorded session ses_implementer behind") {
 		t.Fatalf("effect answer does not name the session left behind: %q", answer.PhaseNotRestarted)
 	}
-	if answer.result == nil {
-		t.Fatal("the recovery returned no result")
-	}
-	if _, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result); ok {
+	if _, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, result); ok {
 		t.Fatalf("the fresh session asked at %d reported success; body %s", slotBaseContract(), recorder.Body)
 	}
 	refusedSaying(t, recorder, http.StatusConflict, suspendedByOperator, string(token)+
