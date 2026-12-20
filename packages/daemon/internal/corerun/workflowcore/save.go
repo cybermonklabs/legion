@@ -63,6 +63,16 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
+	// Each point of a lost worker the step kept is a mark of its own (lostWorkerKey), which the next
+	// Load reads back (lostWorkers).
+	for _, point := range next.LostWorkers {
+		if slices.Contains(was.LostWorkers, point) {
+			continue
+		}
+		if _, err := c.store.MarkProcessed(ctx, tx, lostWorkerKind, lostWorkerKey(*issue, point)); err != nil {
+			return err
+		}
+	}
 	for _, receipt := range next.Receipts {
 		if slices.Contains(was.Receipts, receipt) {
 			continue

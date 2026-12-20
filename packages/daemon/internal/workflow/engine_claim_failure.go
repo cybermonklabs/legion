@@ -249,7 +249,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// failed claim's run is the one its step stands on and the task runs free there, the core owes
 	// that entry again, with its obligation open and owned by the issue's architect, so the task's
 	// worker is started again and the obligation stands while no session works it; where the core
-	// owes it already, or the step moved on, it changes nothing. The architect is told the failure.
+	// owes it already, or the step moved on, it changes nothing. Once launch_failure_limit failures
+	// of that run fall within the hour, the core owes it no more and tells the architect so. The
+	// architect is told the failure.
 	// The event is keyed by the claim and its attempt (workerLostKey), so a report again of the same
 	// attempt's failure, as the boot's replay of a failure makes, changes nothing and tells no one.
 	worker, err := claimOf(*issue, fact.Role, fact.Claim)
@@ -257,7 +259,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
-		coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role)}))
+		coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
 	if err != nil || lost.Duplicate {
 		return intake.Result{}, err
 	}
@@ -274,6 +276,15 @@ func workerLostKey(issue string, worker claim.Token, startRow int64) string {
 		return ""
 	}
 	return fmt.Sprintf("worker_lost:%s:%s:%d", issue, worker, startRow)
+}
+
+// launchFailureLimit is the bound of the core's worker_lost (Config.LaunchFailureLimit), the shipped
+// 3 of `launch_failure_limit` where the engine's config names none.
+func (e *Engine) launchFailureLimit() int {
+	if e.cfg.LaunchFailureLimit > 0 {
+		return e.cfg.LaunchFailureLimit
+	}
+	return 3
 }
 
 // chargedCheck is the open production check whose look the failure of fact's claim charges

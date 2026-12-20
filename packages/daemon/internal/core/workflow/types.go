@@ -107,6 +107,9 @@ type State struct {
 	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
 	// architect's move back is fenced on; zero where no event names a task or no step is open.
 	OpenStep StepEntry
+	// LostWorkers are the points the core keeps of the lost workers of the issue's generation
+	// (workerLostJudge), in the order the core kept them.
+	LostWorkers []LostWorker
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -393,10 +396,24 @@ type Retry struct {
 }
 
 // WorkerLost is the session of Claim, working Role, ended with no running session: a request
-// between cores, no hold.
+// between cores, no hold. Limit is the deployment's launch_failure_limit, the number of such ends of
+// one run of a step within the hour after which the core owes its entry no more (workerLostJudge);
+// 0 bounds nothing.
 type WorkerLost struct {
 	Claim string
 	Role  string
+	Limit int64
+}
+
+// LostWorker is a point the core keeps of a lost worker: the session of Claim working the run of
+// Entry of the step at Place of Task ended at At, the Nth such point of that claim's run.
+type LostWorker struct {
+	Claim string
+	Task  string
+	Place int64
+	Entry int64
+	At    core.Time
+	N     int64
 }
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
@@ -652,6 +669,9 @@ const (
 	NoticePhaseFinished      = "phase-finished"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
+	// NoticeRestartsStopped tells the architect that the core owes the entry of a step whose
+	// worker's sessions ended too often within the hour no more (workerLostJudge).
+	NoticeRestartsStopped = "worker-restarts-stopped"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -130,6 +132,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s.Evidence = evidenceOf(attestations)
 	readCompared(stored, attestations, s.Tasks)
 	if s.Told, err = told(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.LostWorkers, err = lostWorkers(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
@@ -479,6 +484,47 @@ func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, 
 	}
 	slices.SortFunc(marks, func(x, y workflow.Told) int { return cmp.Or(cmp.Compare(x.Kind, y.Kind), cmp.Compare(x.Key, y.Key)) })
 	return marks, nil
+}
+
+// lostWorkerKind is the source of processed_events that keeps the core's points of lost workers
+// (workflow.State.LostWorkers), each under lostWorkerKey.
+const lostWorkerKind = "worker-lost"
+
+// lostWorkerKey is the mark of point p of issue's generation: the issue and its generation, then
+// the point's claim, place, entry, number and time, then its task last, so a task id is read whole.
+func lostWorkerKey(issue record.Issue, p workflow.LostWorker) string {
+	return fmt.Sprintf("%s:%d:%s:%d:%d:%d:%d:%s", issue.Key, issue.Generation, p.Claim, p.Place, p.Entry, p.N, p.At, p.Task)
+}
+
+// lostWorkers is each point of a lost worker the core kept on issue's generation (lostWorkerKey), in
+// the order of their claim, task, place, entry and number, the order the core kept them in for each
+// run.
+func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.LostWorker, error) {
+	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
+	keys, err := record.ProcessedUnder(ctx, tx, lostWorkerKind, prefix)
+	if err != nil {
+		return nil, err
+	}
+	points := make([]workflow.LostWorker, 0, len(keys))
+	for _, key := range keys {
+		parts := strings.SplitN(strings.TrimPrefix(key, prefix), ":", 6)
+		if len(parts) != 6 {
+			return nil, fmt.Errorf("read the lost worker mark %q of %s: want claim, place, entry, number, time and task", key, issue.Key)
+		}
+		var numbers [4]int64
+		for i, part := range parts[1:5] {
+			if numbers[i], err = strconv.ParseInt(part, 10, 64); err != nil {
+				return nil, fmt.Errorf("read the lost worker mark %q of %s: %w", key, issue.Key, err)
+			}
+		}
+		points = append(points, workflow.LostWorker{Claim: parts[0], Place: numbers[0], Entry: numbers[1], N: numbers[2],
+			At: core.Time(numbers[3]), Task: parts[5]})
+	}
+	slices.SortFunc(points, func(x, y workflow.LostWorker) int {
+		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Entry, y.Entry),
+			cmp.Compare(x.N, y.N))
+	})
+	return points, nil
 }
 
 // receipts is the newest receipt of the merger's completion r reports (record.ReadMergerCompletion),

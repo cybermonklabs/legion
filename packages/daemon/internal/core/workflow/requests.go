@@ -412,12 +412,16 @@ const (
 	restartReowe
 	restartResend
 	restartEnter
+	restartStopped
 )
 
 // restart is what a retry or a lost worker decides: a refusal, which changes nothing; nothing; the
 // start of the task at ti held again from since as start; owe, the entry its step stands on, owed
-// with its open, or re-sent where the core owes it already; or the start of the task at ti's step
-// entered as a move enters it, fresh where fresh, where no run of that step was ever entered.
+// with its open, or re-sent where the core owes it already; the start of the task at ti's step
+// entered as a move enters it, fresh where fresh, where no run of that step was ever entered; or, for
+// a lost worker at its bound, no owe and the issue's architect told that the restarts stopped. lost,
+// where set, is the point of the lost worker the core keeps (State.LostWorkers), with a re-owe or a
+// stop, and limit the bound it was judged under.
 type restart struct {
 	kind    restartKind
 	refusal Refusal
@@ -427,6 +431,8 @@ type restart struct {
 	owe     Owe
 	fresh   bool
 	reason  string
+	lost    *LostWorker
+	limit   int64
 }
 
 func restartRefusal(status int64, code, words string) restart {
@@ -449,11 +455,16 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 		st.forgetRunningAgent(t.ID)
 		st.waitAgent(t, step, r.start, r.since)
 	case restartReowe:
+		st.keepLost(r.lost)
 		st.owe(EffectOweEntry, r.owe)
 	case restartResend:
 		o := r.owe
 		o.Resent = true
 		st.emit(Effect{Kind: EffectOweEntry, Owe: o})
+	case restartStopped:
+		st.keepLost(r.lost)
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeRestartsStopped, Task: r.owe.Task, Place: r.owe.Place,
+			Role: r.owe.Role, Phase: r.owe.Phase, Why: restartsStoppedWords(s.Issue, r.owe, r.limit)}})
 	case restartEnter:
 		st.enterFresh(taskAtIndex(s.Tasks, r.ti), false, Handoff{}, r.reason, Notice{}, r.fresh)
 	}
@@ -561,13 +572,47 @@ func lostRun(s State, w WorkerLost) (Run, bool) {
 	return *latest, true
 }
 
-// workerLostJudge is what the end of a step's worker's session with none running decides: where its
-// claim's run is the one the step stands on, at a place of that role where the task runs free, and
-// the core owes no task for that entry, the entry is owed again to the claim with its open, so the
-// obligation of a task owed to a desired worker with no running session stands, told to the issue's
-// architect. Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of
-// the workflow nothing at all.
-func workerLostJudge(s State, w WorkerLost) restart {
+// lostWorkerWindow is the hour within which the points of a lost worker count toward its bound.
+const lostWorkerWindow core.Time = 60 * 60 * 1000
+
+// lostAtRun is the number of the points the state keeps of lost workers of p's claim at p's task,
+// place and entry, at p's time or within the hour before it.
+func lostAtRun(s State, p LostWorker) int64 {
+	var n int64
+	for _, q := range s.LostWorkers {
+		if q.Claim == p.Claim && q.Task == p.Task && q.Place == p.Place && q.Entry == p.Entry && q.At <= p.At && q.At > p.At-lostWorkerWindow {
+			n++
+		}
+	}
+	return n
+}
+
+// keepLost adds the point p, where set, to the lost workers the state keeps, numbered after every
+// point the state keeps of the same claim at the same task, place and entry (LostWorker.N).
+func (st *stepping) keepLost(p *LostWorker) {
+	if p == nil {
+		return
+	}
+	point := *p
+	for _, q := range st.s.LostWorkers {
+		if q.Claim == point.Claim && q.Task == point.Task && q.Place == point.Place && q.Entry == point.Entry && q.N >= point.N {
+			point.N = q.N + 1
+		}
+	}
+	st.s.LostWorkers = append(st.s.LostWorkers, point)
+}
+
+// workerLostJudge is what the end of a step's worker's session with none running decides at at:
+// where its claim's run is the one the step stands on, at a place of that role where the task runs
+// free, and the core owes no task for that entry, the entry is owed again to the claim with its
+// open, so the obligation of a task owed to a desired worker with no running session stands, told
+// to the issue's architect. Each such end is a point the core keeps (State.LostWorkers): once
+// w.Limit of them, this one counted, fall within the hour at that claim's run, the entry is not owed
+// again, and the architect is told that the restarts stopped. A retry, a ready agent or a delivered
+// start clears no point; a new run of the step counts from none. A limit of 0 bounds nothing.
+// Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of the
+// workflow nothing at all.
+func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
 	if s.Lingers || s.OutOfWorkflow || w.Claim == "" {
 		return restart{kind: restartNothing}
 	}
@@ -583,11 +628,15 @@ func workerLostJudge(s State, w WorkerLost) restart {
 		!onLine || step.Role != w.Role {
 		return restart{kind: restartNothing}
 	}
-	return restart{kind: restartReowe, owe: Owe{Claim: w.Claim, Role: w.Role, Task: run.Task, Place: run.Place, Phase: step.Phase,
-		Entry: run.Entry, MovedBack: run.MovedBack}}
+	owe := Owe{Claim: w.Claim, Role: w.Role, Task: run.Task, Place: run.Place, Phase: step.Phase, Entry: run.Entry, MovedBack: run.MovedBack}
+	point := &LostWorker{Claim: w.Claim, Task: run.Task, Place: run.Place, Entry: run.Entry, At: at, N: 1}
+	if w.Limit > 0 && lostAtRun(s, *point)+1 >= w.Limit {
+		return restart{kind: restartStopped, owe: owe, lost: point, limit: w.Limit}
+	}
+	return restart{kind: restartReowe, owe: owe, lost: point}
 }
 
 // workerLost is the end of a step's worker's session with none running (workerLostJudge, restartOut).
 func workerLost(s State, at core.Time, w WorkerLost) (State, []Effect) {
-	return restartOut(s, at, workerLostJudge(s, w))
+	return restartOut(s, at, workerLostJudge(s, at, w))
 }
