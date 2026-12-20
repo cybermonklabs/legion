@@ -451,7 +451,6 @@ packages/envoy/internal/session/reaper_test.go 4 pending
 packages/envoy/internal/session/registry_test.go 1 pending
 packages/envoy/internal/session/stopwatch_test.go 1 pending
 packages/envoy/internal/testnats/closed_address_test.go 1 pending
-packages/envoy/internal/testnats/cmd/natsimage/helper/helper_test.go 4 pending
 packages/envoy/internal/testnats/hooktest/hooks_test.go 1 pending
 packages/envoy/internal/testnats/loopback_test.go 1 pending
 packages/envoy/internal/testnats/nats_test.go 1 pending
