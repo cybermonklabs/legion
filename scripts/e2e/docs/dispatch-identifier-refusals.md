@@ -1166,7 +1166,7 @@ The drive:
 
 `rehearsal-report.json` is the record: each row's requests, answers, `B`'s expectation or the changing commit, and verdict; the kept code beside the `B` calls it replaces; the later writes and the rows that drive them; the API-host harnesses; and the image binding, which names the image, its platform and index digests, its source commit, the container and the pod.
 Each Dispatch process of the image's role leaves `processes/Rehearsal-<pid>.json`, with the executable its `/proc` entry names and that executable's SHA-256.
-The test's results are provisional until the launcher, once the Job ends, reads the `rehearsal` container's running `imageID` and finds it the platform digest of `--recovery-image`, or `--recovery-index-digest`.
+The test's results are provisional until the launcher reads the `rehearsal` container's `imageID` from the running pod, as it reads the recovery container's, and, once the Job ends, finds it the platform digest of `--recovery-image`, or `--recovery-index-digest`; it reads it while the pod runs because MultiKueue removes the worker's copy of the Job, and its pod, once the Job completes.
 A run whose container status cannot be read, or whose `imageID` is neither, fails.
 
 `IDENTIFIER_REFUSALS_REHEARSAL_SOURCE_ONLY=1` runs the drive against a source-built target role, labelled `Rehearsal-source-only-control`, to show that its expectations reject a build that converts.

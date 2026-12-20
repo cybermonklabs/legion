@@ -789,13 +789,14 @@ fi
 job_name=$("${manager[@]}" create -f "$work/job.json" -o jsonpath='{.metadata.name}')
 say "created Job $namespace/$job_name role=$role evidence=$out_uri"
 end=$((SECONDS + deadline + 1800))
-pod_name='' image_id='' harness_started='' condition=''
+pod_name='' image_id='' harness_started='' rehearsal_image_id='' condition=''
 while [ "$SECONDS" -lt "$end" ]; do
   if "${worker[@]}" get pods -l "batch.kubernetes.io/job-name=$job_name" -o json > "$work/pods.json" 2>> "$work/pods-read.stderr"; then
     pod_name=$(jq -r '.items[0].metadata.name // empty' "$work/pods.json")
     image_id=$(jq -r '.items[0].status.initContainerStatuses[]? | select(.name == "recovery-dispatch") | .imageID // empty' "$work/pods.json")
     harness_started=$(jq -r '.items[0].status.containerStatuses[]? | select(.name == "harness") | (.state.running.startedAt // .state.terminated.startedAt // empty)' "$work/pods.json")
-    [ -z "$image_id" ] || [ -z "$harness_started" ] || break
+    rehearsal_image_id=$(jq -r '.items[0].status.containerStatuses[]? | select(.name == "rehearsal") | .imageID // empty' "$work/pods.json")
+    [ -z "$image_id" ] || [ -z "$harness_started" ] || { [ "$role" = rehearsal ] && [ -z "$rehearsal_image_id" ]; } || break
   fi
   condition=$("${manager[@]}" get "job/$job_name" -o jsonpath='{.status.conditions[?(@.status=="True")].type}' || true)
   case " $condition " in *" Failed "* | *" Complete "*) break ;; esac
@@ -837,12 +838,10 @@ case " $condition " in
   *) refuse "Job conditions: ${condition:-none} at the launcher's deadline" ;;
 esac
 # The drive's results are provisional until the image its container ran is read here: no process
-# in the pod can read the pod's status.
+# in the pod can read the pod's status. The read is the running pod's, since MultiKueue removes the
+# worker's copy of the Job, and its pod, once the Job completes.
 if [ "$role" = rehearsal ]; then
-  "${worker[@]}" get pods -l "batch.kubernetes.io/job-name=$job_name" -o json > "$work/rehearsal-pod.json" 2>> "$work/pods-read.stderr" ||
-    refuse "the rehearsal container's status could not be read, so its drive stays unbound to the image"
-  rehearsal_image_id=$(jq -r '.items[0].status.containerStatuses[]? | select(.name == "rehearsal") | .imageID // empty' "$work/rehearsal-pod.json")
-  rehearsal_pod_uid=$(jq -r '.items[0].metadata.uid // empty' "$work/rehearsal-pod.json")
+  rehearsal_pod_uid=$(jq -r '.items[0].metadata.uid // empty' "$work/running-pod.json")
   rehearsal_digest=${rehearsal_image_id##*@}
   if [ -z "$rehearsal_image_id" ]; then
     refuse "the rehearsal container reports no imageID, so its drive stays unbound to the image"
