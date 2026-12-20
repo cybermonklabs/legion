@@ -57,43 +57,72 @@ export function childSessionFile(sessionFile: string, id: string): string | unde
  * The calls of a session file's active branch (`BranchCalls`), each read reading only
  * what the file gained since the last: an entry that follows the branch's newest goes on the
  * branch. An entry that starts another branch, or a file that shrank, has the whole file read
- * again. Each child the branch's calls start is kept as `keeper` keeps it.
+ * again, and the work the old branch recorded is forgotten first (`AgentWork.clear` of the file's
+ * child). The file's records are events on `work` under `scope`, the file's own scope, root first
+ * and the file's child last; each child they start is kept as `keeper` keeps it. Reads run one at
+ * a time, in the order asked.
  */
 export class SessionFileCalls<T extends ChildTimes> {
   readonly #file: string;
   readonly #keeper: ChildKeeper<T>;
+  readonly #work: AgentWork<T>;
+  readonly #scope: readonly string[];
   #offset = 0;
   /** The bytes after the last line break read: a line still being written. */
   #rest = Buffer.alloc(0);
   readonly #ids = new Set<string>();
   #leaf: string | undefined;
   #walk: BranchCalls<T>;
+  /** Whether the next read reads the whole file again: one doing so was cut off before it was
+   *  done. */
+  #readWhole = false;
+  #reads: Promise<unknown> = Promise.resolve();
 
-  constructor(file: string, keeper: ChildKeeper<T>) {
+  constructor(file: string, work: AgentWork<T>, keeper: ChildKeeper<T>, scope: readonly string[]) {
     this.#file = file;
+    this.#work = work;
     this.#keeper = keeper;
-    this.#walk = new BranchCalls(keeper);
+    this.#scope = scope;
+    this.#walk = new BranchCalls(work, keeper, scope);
   }
 
-  /** The newest `count` calls, once what the file gained is read. */
-  async read(count: number): Promise<BranchCall[]> {
-    const gained = await this.#gained();
+  /** The newest `count` calls, else all of them, once what the file gained is read; undefined,
+   *  with no event given to the work, where `current` says the read no longer matters, and the
+   *  next read reads what this one would have. */
+  read(count: number | undefined, current: () => boolean): Promise<BranchCall[] | undefined> {
+    const read = this.#reads.then(() => this.#read(count, current));
+    this.#reads = read.catch(() => undefined);
+    return read;
+  }
+
+  async #read(
+    count: number | undefined,
+    current: () => boolean
+  ): Promise<BranchCall[] | undefined> {
+    const offset = this.#offset;
+    const rest = this.#rest;
+    const gained = this.#readWhole ? undefined : await this.#gained();
+    if (!current()) {
+      this.#offset = offset;
+      this.#rest = rest;
+      return undefined;
+    }
     if (gained === undefined || !this.#extend(journalEntries(gained))) {
+      this.#readWhole = true;
       this.#offset = 0;
       this.#rest = Buffer.alloc(0);
-      this.#ids.clear();
-      this.#walk = new BranchCalls(this.#keeper);
       const entries = journalEntries((await this.#gained()) ?? "");
+      if (!current()) return undefined;
+      this.#readWhole = false;
+      this.#ids.clear();
+      const child = this.#scope.at(-1);
+      if (child !== undefined) this.#work.clear(child);
+      this.#walk = new BranchCalls(this.#work, this.#keeper, this.#scope);
       for (const entry of branchOf(entries)) this.#walk.add(entry);
       for (const entry of entries) this.#ids.add(text(entry.id) ?? "");
       this.#leaf = text(entries.at(-1)?.id);
     }
     return this.#walk.calls(count);
-  }
-
-  /** What the file's branch says of the work its calls started, as last read. */
-  get work(): AgentWork<T> {
-    return this.#walk.work;
   }
 
   /** The whole lines the file gained since the last read, or undefined for a file that shrank. */

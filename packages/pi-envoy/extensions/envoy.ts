@@ -269,7 +269,11 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { OmpAgentStreamTools, type OmpCursorSource } from "../src/agent-stream-tools";
+import {
+  OmpAgentStreamTools,
+  type OmpCursorSource,
+  watchChildFile,
+} from "../src/agent-stream-tools";
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import {
   CardWake,
@@ -1365,6 +1369,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
+    if (previousSessionID !== sessionID) {
+      const previous = agentStreams.get(previousSessionID);
+      if (previous !== undefined) agentStreamTools.get(previous)?.stop();
+    }
     // A host event can already have started a turn under the new id before the heartbeat
     // notices the move. Keep that turn. An explicit session start resets even the same id.
     const resetTurn =
@@ -4278,6 +4286,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pruneAgentStreams = (...kept: string[]): void => {
     for (const [session, ring] of agentStreams) {
       if (kept.includes(session) || ring.watched) continue;
+      agentStreamTools.get(ring)?.stop();
       agentStreams.delete(session);
       // The ring it was filled into is gone, so the session is filled again when it is taken up.
       restoredAgentStreams.delete(session);
@@ -4294,11 +4303,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         changed: () => publishAgentStreamTools(session),
         mint: (body) => created.mintCursor(body),
         sessionFile: () => served()?.getSessionFile(),
+        watch: watchChildFile,
       });
       const source = (answerSession: string): OmpCursorSource => ({
         branch: () => served()?.getBranch?.(),
         page: (messages, earlier, ended) =>
-          created.adapterPage(answerSession, messages, earlier, ended),
+          created.adapterPage(answerSession, messages, earlier, ended).page,
       });
       const created: AgentStreamPublisher = new AgentStreamPublisher({
         answerCursor: (answerSession, body) => tools.answer(body, source(answerSession)),
@@ -7577,6 +7587,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    for (const ring of agentStreams.values()) agentStreamTools.get(ring)?.stop();
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has

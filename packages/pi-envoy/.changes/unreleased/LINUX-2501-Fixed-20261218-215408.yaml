@@ -35,10 +35,12 @@ body: |-
   runs, and its status as it ends. A result that left the live replay, one an earlier page drew
   or one a watching viewer was sent, goes out again when the work its call started ends, so a
   viewer holding it draws the new status and end. A subagent's own subagents, those its own
-  `task` calls start, are listed
-  under that call with the session's subagents, read from the subagent's own file, so they count
-  in the pinned bar while they run and show as cards on their parent's page, each with its own
-  transcript from its file in its parent's directory.
+  `task` calls start, are listed under that call with the session's subagents, read from the
+  subagent's own file as it grows, so they count in the pinned bar while they run and show as
+  cards on their parent's page, each with its own transcript from its file in its parent's
+  directory. They end with their parent's process: a session taken up after its process was
+  killed reads the subagents of a subagent that was still running incomplete, as it reads that
+  subagent, where before they stayed pinned as running.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501

@@ -1,3 +1,4 @@
+import { unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
   AGENT_STREAM_TOOL_LIMITS,
@@ -21,7 +22,6 @@ import {
 import { AgentWork, type AgentWorkResult, cardCallStatus } from "@legion/pi-shared/agent-work";
 import {
   type BranchCall,
-  branchCalls,
   type ChildKeeper,
   type ChildTimes,
   entryTime,
@@ -159,6 +159,9 @@ interface Child extends ChildTimes {
    *  parent's for a child of a child, as Oh My Pi keeps them; undefined where the session keeps
    *  none. */
   readonly path: string | undefined;
+  /** The ids of the children whose own files hold the file that recorded it, root first, and that
+   *  file's own child last; empty for the session's own records. */
+  readonly scope: readonly string[];
   /** What the newest record of the end it has says: its output, or what failed. */
   outcome?: string;
   toolCount?: number;
@@ -189,6 +192,9 @@ export interface OmpAgentStreamHost {
   readonly sessionFile: () => string | undefined;
   /** The records changed outside any host event: a child's own file was read. */
   readonly changed: () => void;
+  /** Watches the file at `path`, made or not yet, calling `changed` when it changes, until the
+   *  function it returns is called: `watchChildFile` in the extension. */
+  readonly watch: (path: string, changed: () => void) => () => void;
 }
 
 /** What answering a cursor reads, at the moment a viewer asks. */
@@ -202,6 +208,16 @@ export interface OmpCursorSource {
     earlier: (start: number) => string | undefined,
     ended: boolean
   ) => AgentStreamHistoryPage;
+}
+
+/** Watches a child's own file for `OmpAgentStreamHost.watch`. A poll every 250 ms puts a record the
+ *  file gains in the bar within a second, and at the 64 running children a `subagents` frame keeps
+ *  it costs at most 256 stats a second; unlike `fs.watch`, a poll also sees a file that does not
+ *  exist yet once Oh My Pi makes it. */
+export function watchChildFile(path: string, changed: () => void): () => void {
+  const listener = () => changed();
+  watchFile(path, { interval: 250, persistent: false }, listener);
+  return () => unwatchFile(path, listener);
 }
 
 /** The older part of a restored branch whose call starts are read only when a page needs one. */
@@ -236,12 +252,14 @@ export class OmpAgentStreamTools {
     callsMoved: (toolCallIds) => {
       for (const toolCallId of toolCallIds) this.#moved.add(toolCallId);
     },
+    forget: (_id, child) => this.#unwatch(child),
   });
   /** Keeps a card of each of the session's own children (`#keeper`). */
-  readonly #sessionKeeper = this.#keeper(
-    () => this.#work,
-    () => this.#host.sessionFile()
-  );
+  readonly #sessionKeeper = this.#keeper(() => this.#host.sessionFile(), []);
+  /** The way to stop watching the file of each kept child that runs. */
+  readonly #watchers = new Map<Child, () => void>();
+  /** Moves on at each `stop`, so a read begun before it changes nothing. */
+  #generation = 0;
   /** The child whose own rows a page is being built of, so its images name its file, and what its
    *  own file gives each of its calls. */
   #scope: { readonly child: string; readonly calls: ReadonlyMap<string, BranchCall> } | undefined;
@@ -272,12 +290,15 @@ export class OmpAgentStreamTools {
    * compaction's cut Oh My Pi keeps in memory a message's role, tool name and error flag and the
    * newest to-do snapshot whole (`entriesKeptWholeOnPath`), which the to-do walk reads, and a
    * result's details only in its store, so a subagent or a job recorded only there is not read.
-   * The host's `jobs` (its running and recently ended jobs) end each piece of work they list as
-   * ended, an end its `async-result` message has not recorded yet included, and each they no
-   * longer list ends `incomplete`. The events a restore maps move no call to draw again: the
-   * publisher draws a restored session from these records.
+   * The host's `jobs` (its running and recently ended jobs, the session's own) end each piece of
+   * work they list as ended, an end its `async-result` message has not recorded yet included, and
+   * each of the session's own they no longer list ends `incomplete` with all the work below it,
+   * read now or from a child's file later. Every child file read before is let go of, its watch
+   * stopped. The events a restore maps move no call to draw again: the publisher draws a restored
+   * session from these records.
    */
   restore(branch: readonly unknown[], liveStart: number, jobs?: readonly OmpJob[]): void {
+    this.stop();
     this.#calls.clear();
     this.#work.clear();
     this.#plan = EMPTY_PLAN;
@@ -301,7 +322,10 @@ export class OmpAgentStreamTools {
     for (let index = liveStart; index < branch.length; index += 1) {
       this.#noteRecord(branch[index]);
     }
-    if (jobs !== undefined) noteWork(this.#work, { jobs, kind: "listed" }, this.#sessionKeeper);
+    if (jobs !== undefined) {
+      noteWork(this.#work, { at: Date.now(), jobs, kind: "listed" }, this.#sessionKeeper);
+    }
+    this.#syncWatches();
     this.#moved.clear();
   }
 
@@ -311,6 +335,7 @@ export class OmpAgentStreamTools {
     this.#noteRecord(raw);
     const snapshot = planSnapshot(raw);
     if (snapshot !== undefined) this.#plan = snapshot;
+    this.#syncWatches();
   }
 
   /**
@@ -337,7 +362,7 @@ export class OmpAgentStreamTools {
    *  result names. Whether it was either; the host streams every other call's output through it
    *  too. */
   updated(toolCallId: string, toolName: string, partialResult: unknown, at: number): boolean {
-    return noteWork(
+    const changed = noteWork(
       this.#work,
       {
         at,
@@ -349,6 +374,8 @@ export class OmpAgentStreamTools {
       },
       this.#sessionKeeper
     );
+    this.#syncWatches();
+    return changed;
   }
 
   /** The host's `tool_execution_end`, at `at`. */
@@ -366,6 +393,7 @@ export class OmpAgentStreamTools {
       const plan = todoPlan(details);
       if (plan !== undefined) this.#plan = { plan, toolCallId };
     }
+    this.#syncWatches();
   }
 
   /** The calls whose status the work they started moved since the last take (`AgentWork`'s
@@ -381,22 +409,21 @@ export class OmpAgentStreamTools {
     return this.#plan;
   }
 
-  /** The subagents the session started, and those each of them started in turn, each under the
-   *  call that started it, oldest first, each with a cursor for its own rows where its file is
-   *  kept. */
+  /** The children in pi-shared's first-heard order, under the call that started each. */
   subagents(): AgentStreamSubagent[] {
-    return [...this.#works()].flatMap((work) =>
-      work.children().map(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
+    return this.#work
+      .children()
+      .map(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
         if (child.transcript === undefined && child.path !== undefined) {
           child.transcript = this.#host.mint(JSON.stringify(["c", id]));
         }
         const { transcript } = child;
         const ended = agentStreamSubagentEnded(state);
-        const { file, fileCalls } = child;
+        const { fileCalls } = child;
         const recentCalls =
-          file === undefined || fileCalls === undefined
+          fileCalls === undefined
             ? child.recentCalls
-            : fileCalls.map((call) => cardCall(call, file.work, ended));
+            : fileCalls.map((call) => cardCall(call, this.#work, ended));
         return {
           id: capAgentStreamLine(id),
           state,
@@ -411,23 +438,26 @@ export class OmpAgentStreamTools {
           ...(recentCalls !== undefined && { recentCalls }),
           ...(transcript && { transcript }),
         };
-      })
-    );
+      });
   }
 
-  /** The children `subagents` no longer lists, as each file's records left them out
-   *  (`setSubagents`'s `omitted`). */
+  /** The children `subagents` no longer lists (`setSubagents`'s `omitted`). */
   omittedSubagents(): number {
-    let omitted = 0;
-    for (const work of this.#works()) omitted += work.omitted;
-    return omitted;
+    return this.#work.omitted;
   }
 
   /** Of those, the ones with no recorded end (`setSubagents`'s `runningOmitted`). */
   runningOmittedSubagents(): number {
-    let running = 0;
-    for (const work of this.#works()) running += work.runningOmitted;
-    return running;
+    return this.#work.runningOmitted;
+  }
+
+  /** Stops watching every child's file, and keeps each read begun before from changing anything.
+   *  The next event of the records, or the next answer to a cursor, watches each running child's
+   *  file again. */
+  stop(): void {
+    this.#generation += 1;
+    for (const close of this.#watchers.values()) close();
+    this.#watchers.clear();
   }
 
   /**
@@ -448,15 +478,21 @@ export class OmpAgentStreamTools {
     const [kind, child, end, ...rest] = parsed as unknown[];
     if (kind !== "c" || typeof child !== "string" || rest.length > 0) return undefined;
     if (end !== undefined && !isCount(end)) return undefined;
-    const found = this.#found(child);
-    const branch = await this.#childBranch(found?.facts);
-    if (branch === undefined) return undefined;
+    const found = this.#work.facts(child);
+    if (found?.path === undefined) return undefined;
+    const generation = this.#generation;
+    const current = () => generation === this.#generation && this.#work.facts(child) === found;
+    const calls = await this.#fileOf(child, found, found.path).read(undefined, current);
+    const branch = calls === undefined ? undefined : await this.#childBranch(found);
+    if (calls === undefined || branch === undefined || !current()) return undefined;
     const { messages } = transcriptMessages(branch, branch.slice(transcriptHistoryStart(branch)));
+    found.fileCalls = calls.slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls);
     this.#scope = {
-      calls: new Map(branchCalls(branch).map((call) => [call.toolCallId, call])),
+      calls: new Map(calls.map((call) => [call.toolCallId, call])),
       child,
     };
-    const state = found?.work.state(child)?.state;
+    this.#syncWatches();
+    const state = this.#work.state(child)?.state;
     try {
       return source.page(
         end === undefined ? messages : messages.slice(0, end),
@@ -482,7 +518,7 @@ export class OmpAgentStreamTools {
     const [child, owner, part] = parsed as unknown[];
     if (typeof child !== "string" || typeof owner !== "string" || !isCount(part)) return undefined;
     const branch =
-      child === "" ? source.branch() : await this.#childBranch(this.#found(child)?.facts);
+      child === "" ? source.branch() : await this.#childBranch(this.#work.facts(child));
     return branch === undefined ? undefined : imageIn(branch, owner, part)?.data;
   }
 
@@ -496,29 +532,23 @@ export class OmpAgentStreamTools {
     }
   }
 
-  /** The session's work, then the work each kept child's own file records, its own children
-   *  among it, and so on down. */
-  *#works(work: AgentWork<Child> = this.#work): Generator<AgentWork<Child>> {
-    yield work;
-    for (const { facts } of work.children()) {
-      if (facts.file !== undefined) yield* this.#works(facts.file.work);
-    }
+  /** The child `id`'s own file at `path`, read on from where its last read ended. */
+  #fileOf(id: string, child: Child, path: string): SessionFileCalls<Child> {
+    const scope = [...child.scope, id];
+    child.file ??= new SessionFileCalls(
+      path,
+      this.#work,
+      this.#keeper(() => path, scope),
+      scope
+    );
+    return child.file;
   }
 
-  /** The kept child `id` and the work that holds it, the session's own first. */
-  #found(id: string): { readonly facts: Child; readonly work: AgentWork<Child> } | undefined {
-    for (const work of this.#works()) {
-      const facts = work.facts(id);
-      if (facts !== undefined) return { facts, work };
-    }
-    return undefined;
-  }
-
-  /** Keeps a card of each child the records `work()` reads name, its own file beside
+  /** Keeps a card of each child the records of the file of `scope` name, its own file beside
    *  `parentFile()`: its title and agent from the first record that names it, and from each record
    *  no older than its state its progress and its end's outcome, after which its own file is read
    *  again (`#readCalls`). */
-  #keeper(work: () => AgentWork<Child>, parentFile: () => string | undefined): ChildKeeper<Child> {
+  #keeper(parentFile: () => string | undefined, scope: readonly string[]): ChildKeeper<Child> {
     return {
       heard: (id, child, { outcome, progress }) => {
         if (progress !== undefined) {
@@ -532,7 +562,7 @@ export class OmpAgentStreamTools {
         if (outcome !== undefined) {
           child.outcome = capAgentStreamText(outcome, AGENT_STREAM_TOOL_LIMITS.outcomeChars);
         }
-        this.#readCalls(id, child, work());
+        this.#readCalls(id, child);
       },
       make: (id, record, since) => {
         const words =
@@ -542,6 +572,7 @@ export class OmpAgentStreamTools {
         return {
           agent: agent === undefined ? undefined : capAgentStreamLine(agent),
           path: file === undefined ? undefined : childSessionFile(file, id),
+          scope,
           since,
           title: capAgentStreamText(
             agentStreamFirstLine(words),
@@ -645,7 +676,7 @@ export class OmpAgentStreamTools {
         ? own
         : scope === undefined
           ? this.#work.result(toolCallId, own)
-          : (scope.calls.get(toolCallId)?.result ?? own);
+          : (scope.calls.get(toolCallId)?.result ?? this.#work.result(toolCallId, own));
     const view = resultView(text(message.toolName) ?? "", message);
     const images = this.#images(message, content);
     return {
@@ -695,51 +726,73 @@ export class OmpAgentStreamTools {
     );
   }
 
+  #unwatch(child: Child): void {
+    this.#watchers.get(child)?.();
+    this.#watchers.delete(child);
+  }
+
+  /** Watches the file of each kept child that runs, and of none other, reading it once as its
+   *  watch starts, since it may have grown while no watch was on; and reads once more the file of
+   *  each that ended. */
+  #syncWatches(): void {
+    for (const { id, facts: child, state } of this.#work.children()) {
+      if (agentStreamSubagentEnded(state)) {
+        this.#unwatch(child);
+        this.#readCalls(id, child);
+      } else if (child.path !== undefined && !this.#watchers.has(child)) {
+        this.#watchers.set(
+          child,
+          this.#host.watch(child.path, () => this.#readCalls(id, child, true))
+        );
+        this.#readCalls(id, child, true);
+      }
+    }
+  }
+
   /**
-   * Reads a child's last calls from its own session file once one more of its calls finished or
-   * it ended: Oh My Pi's progress keeps only whether each call failed, while the child's file
-   * keeps each result's background job and that job's end, and the children its own `task` calls
-   * start, each kept by the same keeper as the session's and read from its own file in turn. One
-   * read runs at a time per child, and a call that finishes during it reads the file again after
-   * it. `work` is the work that holds the child.
+   * Reads a child's own session file on from its last read: when it grows, when one more of its
+   * calls finished or when it ended. Oh My Pi's progress keeps only whether each call failed, while
+   * the child's file keeps each result's background job and that job's end, and the children its
+   * own `task` calls start, each mapped onto the session's one work under the child's scope. One
+   * read runs at a time per child, and a change during it reads the file again after it, also
+   * where a `stop` cut it off and a watch of the file started since.
    */
-  #readCalls(id: string, child: Child, work: AgentWork<Child>): void {
-    const state = work.state(id)?.state;
+  #readCalls(id: string, child: Child, grew = false): void {
+    const state = this.#work.state(id)?.state;
     const ended = state !== undefined && agentStreamSubagentEnded(state);
     const key = `${ended ? "ended" : "runs"}:${child.progressKey ?? ""}`;
     const path = child.path;
-    if (key === child.readKey || path === undefined) return;
+    if ((!grew && key === child.readKey) || path === undefined) return;
     child.readKey = key;
     if (child.reading === true) {
       child.readAgain = true;
       return;
     }
     child.reading = true;
-    if (child.file === undefined) {
-      const file: SessionFileCalls<Child> = new SessionFileCalls(
-        path,
-        this.#keeper(
-          () => file.work,
-          () => path
-        )
-      );
-      child.file = file;
-    }
-    const calls = child.file;
+    const calls = this.#fileOf(id, child, path);
+    const generation = this.#generation;
+    const current = () => generation === this.#generation && this.#work.facts(id) === child;
     void (async () => {
+      let changed = false;
       try {
         do {
           child.readAgain = false;
           const read = await calls
-            .read(AGENT_STREAM_TOOL_LIMITS.recentCalls)
+            .read(AGENT_STREAM_TOOL_LIMITS.recentCalls, current)
             .catch(() => undefined);
-          if (read === undefined || work.facts(id) !== child) return;
+          if (read === undefined || !current()) return;
           child.fileCalls = read;
+          changed = true;
         } while (child.readAgain);
       } finally {
         child.reading = false;
+        if (changed && current()) {
+          this.#syncWatches();
+          this.#host.changed();
+        } else if (child.readAgain && this.#watchers.has(child)) {
+          this.#readCalls(id, child, true);
+        }
       }
-      this.#host.changed();
     })();
   }
 }

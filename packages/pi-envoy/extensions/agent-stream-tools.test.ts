@@ -677,8 +677,8 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
     const session = "ses_tools_nested";
-    // The tester's recording (`src/agent-stream-tools.test.ts`): the child's file up to its first
-    // `wait` result, and the session's up to before the child's end.
+    // The tester's recording (`src/agent-stream-tools.test.ts`): the session's records up to before
+    // the child's end, then the child's file as it grows, with no later record of the session's.
     const nested = path.join(import.meta.dir, "../test/fixtures/omp-nested");
     const grandchild = "BadCaterpillar.UpsetTahr";
     const childTask = "toolu_01S1qn7kTzywbHTawEPnrXpV";
@@ -695,9 +695,9 @@ describe("envoy OMP extension", () => {
       readFileSync(path.join(nested, "session", "BadCaterpillar", `${grandchild}.jsonl`))
     );
     const childLines = lines("session/BadCaterpillar.jsonl");
-    writeFileSync(childFile, `${childLines.slice(0, 7).join("\n")}\n`);
-    const recorded = lines("session.jsonl").map((line) => JSON.parse(line) as BranchEntry);
-    let branch = recorded.slice(0, 5);
+    const branch = lines("session.jsonl")
+      .slice(0, 5)
+      .map((line) => JSON.parse(line) as BranchEntry);
     const base = managed(session, () => branch);
     const context = {
       ...base,
@@ -718,12 +718,67 @@ describe("envoy OMP extension", () => {
       );
     try {
       await replay(session, "inbox-tools-nested-watch", ["subagents"]);
+      writeFileSync(childFile, `${childLines.slice(0, 7).join("\n")}\n`);
       expect(await listed("running")).toBeDefined();
 
       writeFileSync(childFile, `${childLines.join("\n")}\n`);
-      branch = recorded;
-      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
       expect(await listed("completed")).toBeDefined();
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a session taken up after its process was killed reads a child's own running subagent incomplete, read after the child left the host's list", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-nested-taken-up"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_nested_taken_up";
+    const nested = path.join(import.meta.dir, "../test/fixtures/omp-nested");
+    const grandchild = "BadCaterpillar.UpsetTahr";
+    const lines = (file: string) =>
+      readFileSync(path.join(nested, file), "utf8")
+        .split("\n")
+        .filter((line) => line !== "");
+    const directory = scratch();
+    const file = path.join(directory, "session.jsonl");
+    mkdirSync(path.join(directory, "session"));
+    // The killed process wrote no `session_exit`: its child's file ends at the `wait` result that
+    // lists the grandchild running.
+    writeFileSync(
+      path.join(directory, "session", "BadCaterpillar.jsonl"),
+      `${lines("session/BadCaterpillar.jsonl").slice(0, 7).join("\n")}\n`
+    );
+    const branch = lines("session.jsonl")
+      .slice(0, 5)
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const base = managed(session, () => branch);
+    const context = {
+      ...base,
+      getAsyncJobSnapshot: () => ({
+        delivery: { delivering: false, pendingJobIds: [], queued: 0 },
+        recent: [],
+        running: [],
+      }),
+      sessionManager: { ...base.sessionManager, getSessionFile: () => file },
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      await replay(session, "inbox-tools-nested-taken-up", ["subagents"]);
+      const frame = await until("the grandchild in a subagents frame", () =>
+        published(session).findLast(
+          (each) => each.kind === "subagents" && each.subagents.some(({ id }) => id === grandchild)
+        )
+      );
+      expect(
+        frame.kind === "subagents" ? frame.subagents.map(({ id, state }) => [id, state]) : []
+      ).toEqual([
+        ["BadCaterpillar", "incomplete"],
+        [grandchild, "incomplete"],
+      ]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

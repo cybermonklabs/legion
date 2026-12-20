@@ -32,9 +32,11 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
-- The live view's adapter only maps Oh My Pi's records to lifecycle events of work, the start, progress and end of a child or a background job and the end of the session's process, with one mapping for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
+- The live view's adapter only maps Oh My Pi's records to lifecycle events of work, the start, progress and end of a child or a background job, the end of a process and the host's list of the jobs it runs at a take-up, with one mapping for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
   So a call, a `task` call included, reads alike in the session's rows, on a child's page and on its card.
-  A child's own children are kept from that child's own file, each in the work that file records, and listed with the session's children under the call that started them, since a subagent can call `task` too and only its own file records the children it starts.
+  A child's own file maps onto the session's one work under that child's scope, since a subagent can call `task` too and only its own file records the children it starts: so its children are listed, ordered and counted with the session's, and its file's process end reaches only the work below it.
+  That file is read as it grows while its child runs, since Oh My Pi writes a child's own `task` call to it whether or not the session records more progress.
+  The host's list at a take-up holds only the session's own jobs, so a child it leaves out ends, and with it the work below it, read then or later.
   No record of a child written before its end undoes that end.
 
 - The adapter reports a turn boundary only where Oh My Pi itself ends a turn, never at a message a person or a card adds to a running turn, and pi-shared alone gives a call left with no result at a boundary `incomplete`.

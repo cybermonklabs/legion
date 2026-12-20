@@ -6,7 +6,7 @@ import {
   type AgentStreamToolStatus,
   agentStreamSubagentEnded,
 } from "@legion/contracts";
-import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work";
+import type { AgentWork, AgentWorkEnd, AgentWorkResult } from "@legion/pi-shared/agent-work";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The journal entry Oh My Pi appends when its process ends (`session_exit`). */
@@ -99,7 +99,7 @@ export interface CallWork {
 export type WorkRecord =
   | { readonly kind: "exit"; readonly at: number | undefined }
   | { readonly kind: "jobs"; readonly jobs: unknown; readonly at: number | undefined }
-  | { readonly kind: "listed"; readonly jobs: readonly OmpJob[] }
+  | { readonly kind: "listed"; readonly jobs: readonly OmpJob[]; readonly at: number }
   | CallWork;
 
 /** What one journal entry records of that work (`jobRecord`), a call's result with its own error
@@ -142,8 +142,7 @@ export interface ChildTimes {
   durationMs?: number;
 }
 
-/** How a reader keeps the children its records name: the session keeps a card of each, a child's
- *  page only its times. */
+/** How the session keeps the children its records and its children's own files name. */
 export interface ChildKeeper<T extends ChildTimes> {
   /** What it keeps of the new child `id`, made from the first record that names it. */
   readonly make: (id: string, record: Record<string, unknown>, since: number | undefined) => T;
@@ -156,17 +155,17 @@ export interface ChildKeeper<T extends ChildTimes> {
   ) => void;
 }
 
-/** The keeper of a reader that keeps only the times of each child. */
-const TIMES: ChildKeeper<ChildTimes> = { make: (_id, _record, since) => ({ since }) };
-
 /**
  * Gives `work` the lifecycle events `record` says of the work a session's calls start, keeping
- * each child as `keeper` does. The session's own records and a child's file are both mapped here:
- * - the end of the session's process ends all its work (`processGone`);
+ * each child as `keeper` does. The session's own records and a child's file are both mapped here,
+ * a child's file under its `scope` (`AgentWork.child`): the ids of the children whose files hold
+ * it, root first, its own child last.
+ * - the end of a process ends all the work it ran (`processGone`): the session's, or with a
+ *   `scope` that of the child whose own file records it;
  * - a job snapshot ends the job it names, and gives the child a `task` job runs, which its
  *   `agentId` names, its state, run time, end and outcome;
- * - the jobs the host lists give each piece of work with no end the state they list it in, and
- *   end each they no longer list `incomplete`;
+ * - the jobs the host lists when it takes the session up at `at` give each of them its state,
+ *   and end the session's own work the list leaves out (`AgentWork.reconcile`);
  * - a `task` call's details make each child their `progress` and `results` name and give it its
  *   state, and start no job: the job its result names (`details.async`) is its first background
  *   child;
@@ -177,10 +176,11 @@ const TIMES: ChildKeeper<ChildTimes> = { make: (_id, _record, since) => ({ since
 export function noteWork<T extends ChildTimes>(
   work: AgentWork<T>,
   record: WorkRecord,
-  keeper: ChildKeeper<T>
+  keeper: ChildKeeper<T>,
+  scope?: readonly string[]
 ): boolean {
   if (record.kind === "exit") {
-    work.processGone(record.at);
+    work.processGone(record.at, scope?.at(-1));
     return false;
   }
   if (record.kind === "jobs") {
@@ -188,15 +188,17 @@ export function noteWork<T extends ChildTimes>(
     return false;
   }
   if (record.kind === "listed") {
-    noteListed(work, record.jobs, keeper);
+    noteListed(work, record.jobs, record.at, keeper);
     return false;
   }
   if (record.toolName === "task") {
-    noteTask(work, record, keeper);
+    noteTask(work, record, keeper, scope);
     return true;
   }
   const named = namedJob(record.details);
-  const started = named !== undefined && work.jobStarted(named.job, record.toolCallId);
+  const started =
+    named !== undefined &&
+    work.jobStarted(named.job, record.toolCallId, { at: record.startedAt ?? record.at, scope });
   const ended =
     named !== undefined &&
     named.state !== "running" &&
@@ -212,7 +214,8 @@ export function noteWork<T extends ChildTimes>(
 function noteTask<T extends ChildTimes>(
   work: AgentWork<T>,
   record: CallWork,
-  keeper: ChildKeeper<T>
+  keeper: ChildKeeper<T>,
+  scope?: readonly string[]
 ): void {
   const details = fields(record.details);
   if (details === undefined) return;
@@ -222,6 +225,7 @@ function noteTask<T extends ChildTimes>(
   const child = (id: string, first: Record<string, unknown>, state?: AgentStreamSubagentState) =>
     work.child(id, toolCallId, () => keeper.make(id, first, since), {
       at: since,
+      scope,
       state: state === undefined || state === "pending" ? "pending" : "running",
     });
   for (const item of Array.isArray(details.progress) ? details.progress : []) {
@@ -308,27 +312,33 @@ function noteSnapshots<T extends ChildTimes>(
   }
 }
 
-/** The jobs the host lists when it takes a session up: each piece of work with no end takes the
- *  state they list it in, an end its `async-result` message has not recorded yet included, and
- *  one they no longer list ends `incomplete`. */
+/** The jobs the host lists when it takes a session up at `at`, which are the session's own (its
+ *  owner filter, `asyncJobSnapshot` at the pinned release): each piece of work with no end they
+ *  list takes the state they list it in, an end its `async-result` message has not recorded yet
+ *  included, and the session's own work they leave out ends with all the work below it
+ *  (`AgentWork.reconcile`). */
 function noteListed<T extends ChildTimes>(
   work: AgentWork<T>,
   jobs: readonly OmpJob[],
+  at: number,
   keeper: ChildKeeper<T>
 ): void {
   for (const id of work.open()) {
     const job = jobs.find((each) => each.agentId === id || each.id === id);
-    const state = job === undefined ? "incomplete" : jobStateIn(job.status);
+    if (job === undefined) continue;
+    const state = jobStateIn(job.status);
     const child = work.facts(id);
     if (state === "running") {
       if (child !== undefined) work.running(id, child.since);
-    } else if (job === undefined) {
-      work.ended(id, { state: "incomplete" });
     } else if (state !== undefined) {
       noteEnd(work, id, state, { settledAt: isTime(job.endTime) ? job.endTime : undefined });
     }
     if (child !== undefined && work.state(id)?.state === state) keeper.heard?.(id, child, {});
   }
+  work.reconcile(
+    jobs.flatMap((job) => (job.agentId === undefined ? [job.id] : [job.agentId, job.id])),
+    at
+  );
 }
 
 /**
@@ -394,19 +404,22 @@ interface CallRecord {
  *  (`AgentWork.result`). Each child the branch's calls start is kept as `keeper` keeps it. */
 export class BranchCalls<T extends ChildTimes> {
   /** The work the branch's calls started. */
-  readonly #work = new AgentWork<T>();
+  readonly #work: AgentWork<T>;
   readonly #keeper: ChildKeeper<T>;
+  readonly #scope: readonly string[] | undefined;
   readonly #calls: CallRecord[] = [];
   readonly #byId = new Map<string, CallRecord>();
 
-  constructor(keeper: ChildKeeper<T>) {
+  constructor(work: AgentWork<T>, keeper: ChildKeeper<T>, scope?: readonly string[]) {
+    this.#work = work;
     this.#keeper = keeper;
+    this.#scope = scope;
   }
 
   add(raw: unknown): void {
     const record = jobRecord(raw);
     if (record !== undefined) {
-      noteWork(this.#work, record, this.#keeper);
+      noteWork(this.#work, record, this.#keeper, this.#scope);
       if (record.kind === "call") {
         this.#call(record.toolCallId).returned = {
           at: record.at,
@@ -470,11 +483,4 @@ export class BranchCalls<T extends ChildTimes> {
     }
     return call;
   }
-}
-
-/** Each call of `branch`, oldest first (`BranchCalls`). */
-export function branchCalls(branch: readonly unknown[]): BranchCall[] {
-  const walk = new BranchCalls(TIMES);
-  for (const raw of branch) walk.add(raw);
-  return walk.calls();
 }
