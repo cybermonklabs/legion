@@ -2260,6 +2260,7 @@ var stepRules = []string{
 	"settle before a relaunch keeps the owed start of the run it starts again",
 	"settle before a relaunch at another role withdraws the run's owed start",
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+	"reported run at its entry", "reported run of its claim's highest entry", "reported run of no claim",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2300,6 +2301,9 @@ func genMergedInputStands(before workflow.State, e workflow.Event, after workflo
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
 	return func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
+		if e.Kind == workflow.EventReport {
+			seen[reportedRunBranch(before, e.Report)] = true
+		}
 		refused, refusedWords, owedAgain, toldRetro := "", "", false, false
 		for _, f := range effects {
 			seen["effect "+string(f.Kind)] = true
@@ -2733,6 +2737,26 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 		}
 	}
+}
+
+// reportedRunBranch is the branch of the workflow core's reportedRun that a report reaches on before:
+// its run at its entry (the first run of its claim and role at an entry above 0), else its claim's run
+// of the highest entry, else none; a report that names no claim reaches none at once. The Lean copy
+// keeps reportedRun's two-step form where Go reads the first branch through runAtEntry, so the
+// comparison holds them equal only on the branches the seeds reach.
+func reportedRunBranch(before workflow.State, r workflow.Report) string {
+	if r.Claim == "" {
+		return "reported run of no claim"
+	}
+	if r.Entry > 0 && slices.ContainsFunc(before.Runs, func(run workflow.Run) bool {
+		return run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry
+	}) {
+		return "reported run at its entry"
+	}
+	if slices.ContainsFunc(before.Runs, func(run workflow.Run) bool { return run.Claim == r.Claim }) {
+		return "reported run of its claim's highest entry"
+	}
+	return "reported run of none of its claim"
 }
 
 func genRowOf(rows []workflow.Row, row workflow.Row) (workflow.Row, bool) {
@@ -4841,8 +4865,12 @@ func TestStepAgreesWithLean(t *testing.T) {
 		seen := map[string]bool{}
 		witness := reached(seen)
 		seeds, events := 0, 0
+		branches := map[string]int{}
 		agreed := func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
 			events++
+			if e.Kind == workflow.EventReport {
+				branches[reportedRunBranch(before, e.Report)]++
+			}
 			witness(before, e, after, effects)
 		}
 		began := time.Now()
@@ -4867,6 +4895,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 			seeds++
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
+		t.Logf("reportedRun branches the compared reports reached: %v", branches)
 		if !plan.fixed {
 			return
 		}
