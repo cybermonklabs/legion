@@ -1865,10 +1865,9 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
 		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
-	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents))}
-	if at, err := time.Parse(time.RFC3339, commit.Committer.Date); err == nil {
-		answer.CommittedAt = at.UTC()
-	}
+	// A date that is no RFC 3339 time parses as the zero time, so the commit then has no date.
+	committed, _ := time.Parse(time.RFC3339, commit.Committer.Date)
+	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents)), CommittedAt: committed.UTC()}
 	for i, p := range commit.Parents {
 		if !commitSHA.MatchString(p.SHA) {
 			return GitCommit{}, fmt.Errorf("commit %s: GitHub answered a parent that is no whole commit", sha)

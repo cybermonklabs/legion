@@ -70,6 +70,21 @@ func journalEntry(t *testing.T, handler http.Handler, staging uuid.UUID, number 
 // number, or nil where that day's answer holds none.
 func dayEntry(t *testing.T, handler http.Handler, day string, staging uuid.UUID, number int) map[string]any {
 	t.Helper()
+	for _, entry := range dayEntries(t, handler, day) {
+		layers, _ := entry["layers"].([]any)
+		if entry["staging"] != staging.String() || len(layers) == 0 {
+			continue
+		}
+		if bottom, _ := layers[0].(map[string]any); bottom["number"] == json.Number(strconv.Itoa(number)) {
+			return entry
+		}
+	}
+	return nil
+}
+
+// dayEntries is every entry of the journal route's answer for journalRepo on UTC day day.
+func dayEntries(t *testing.T, handler http.Handler, day string) []map[string]any {
+	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo="+journalRepo+"&day="+day, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("journal of %s = %d %s", day, response.Code, response.Body.String())
@@ -82,16 +97,7 @@ func dayEntry(t *testing.T, handler http.Handler, day string, staging uuid.UUID,
 	if err := decoder.Decode(&answer); err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range answer.Entries {
-		layers, _ := entry["layers"].([]any)
-		if entry["staging"] != staging.String() || len(layers) == 0 {
-			continue
-		}
-		if bottom, _ := layers[0].(map[string]any); bottom["number"] == json.Number(strconv.Itoa(number)) {
-			return entry
-		}
-	}
-	return nil
+	return answer.Entries
 }
 
 // entryTime is the time entry answers as key, which must lie from before to after.

@@ -46,6 +46,24 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 	}
 }
 
+// A refusal must name its kind: the bot refuses to record one of kind "", which the journal's
+// check admits only for a row no refusal stopped, and the row keeps no refusal.
+func TestMergeBotJournalRefusesToRecordARefusalWithNoKind(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice")
+	bot := mergebotstore.New(db.Pool)
+	staging := landingStaging(t, db)
+	id := intendMerge(t, bot, staging, 5)
+	if err := bot.RefuseMerge(t.Context(), id, "", "Pull Request is not mergeable"); err == nil {
+		t.Error("a refusal of kind \"\" was recorded")
+	}
+	entry := journalEntry(t, handler, staging, 5, databaseClock(t, db), databaseClock(t, db))
+	if entry["refused_reason"] != "" || entry["refused_at"] != nil {
+		t.Fatalf("the entry answers refused_reason %#v and refused_at %#v, want no refusal", entry["refused_reason"], entry["refused_at"])
+	}
+}
+
 // A refusal that the release before refused_kind recorded, its words and no kind, takes its kind
 // when the bot records the same refusal again, and keeps the null refused_at that release left:
 // the bot did not see when that release refused it. A refusal of another kind, or with other

@@ -20,7 +20,8 @@ func movedDaysAgo(t *testing.T, db *store.Store, id int64) {
 // merge neither confirmed nor its failure posted, though no time of the row names that day: a
 // stack merge GitHub runs on a day after the bot stopped its landing (landing.stop leaves the row
 // for a later sweep) is in that day's answer, with no landing time yet, so a reader of that one day
-// finds the row the merge belongs to. A row settled before the day's start is not in its answer.
+// finds the row the merge belongs to. A row settled before the day's start is not in its answer,
+// also one whose failure a release before failure_posted_at posted, and nor is a drained row.
 func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -37,6 +38,10 @@ func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
 	if err := bot.PostedFailure(t.Context(), failure, []mergebot.MergeLayer{{Number: 5, Head: "head-5"}}); err != nil {
 		t.Fatalf("record the failure of the earlier staging's #5: %v", err)
 	}
+	// A release before failure_posted_at posted the failure of #6 of that staging two days back,
+	// and recorded no time of it.
+	seedExec(t, db, "an earlier release's failure", `insert into merge_bot_merges(repo,staging,action,main_before,intended_at,refused_reason,layers)
+		values ($1,$2,'failure_posted','main-1',clock_timestamp() - interval '2 days','Pull Request is not mergeable','[{"number":6,"head":"head-6","commit":""}]')`, journalRepo, failed)
 	seedExec(t, db, "the earlier staging's end", `update merge_bot_stagings set ended_at=clock_timestamp() where id=$1`, failed)
 	staging := landingStaging(t, db)
 	now := databaseClock(t, db)
@@ -54,9 +59,22 @@ func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
 	if err := bot.RecordStackMerge(t.Context(), stack, "request-6"); err != nil {
 		t.Fatalf("record the stack's merge request: %v", err)
 	}
+	// Drain wrote its row two days back too: a row with no staging, no unit's, and open on no day.
+	if err := bot.JournalDrained(t.Context(), journalRepo); err != nil {
+		t.Fatalf("journal the drain: %v", err)
+	}
+	seedExec(t, db, "an earlier drain", `update merge_bot_merges set intended_at=intended_at - interval '2 days' where repo=$1 and action='drained'`, journalRepo)
 	for _, id := range []int64{stack, confirmed, failure} {
 		movedDaysAgo(t, db, id)
 	}
+	// Three more rows of the staging, each holding one bound of the open-row rule: #8 written
+	// today and still open; #9 written two days back and confirmed today; #10 written two days
+	// back, its failure posted today. #9 landed today, so only the rule can name yesterday.
+	seedExec(t, db, "rows at the rule's bounds", `insert into merge_bot_merges(repo,staging,action,main_before,intended_at,posted_at,confirmed_at,failure_posted_at,layers) values
+		($1,$2,'merge','main-1',clock_timestamp(),null,null,null,'[{"number":8,"head":"head-8","commit":""}]'),
+		($1,$2,'success_posted','main-1',clock_timestamp() - interval '2 days',clock_timestamp() - interval '2 days',clock_timestamp(),null,
+			jsonb_build_array(jsonb_build_object('number',9,'head','head-9','commit','squash-9','landed_at',clock_timestamp()))),
+		($1,$2,'failure_posted','main-1',clock_timestamp() - interval '2 days',null,null,clock_timestamp(),'[{"number":10,"head":"head-10","commit":""}]')`, journalRepo, staging)
 	yesterday, today := now.Add(-24*time.Hour).Format(time.DateOnly), now.Format(time.DateOnly)
 	for _, day := range []string{yesterday, today} {
 		open := dayEntry(t, handler, day, staging, 6)
@@ -78,6 +96,23 @@ func TestMergeBotJournalListsARowOnEachDayItIsOpen(t *testing.T) {
 	}
 	if entry := dayEntry(t, handler, yesterday, failed, 5); entry != nil {
 		t.Errorf("the journal of %s answers the other staging's #5, failed two days back: %v", yesterday, entry)
+	}
+	if entry := dayEntry(t, handler, yesterday, failed, 6); entry != nil {
+		t.Errorf("the journal of %s answers the other staging's #6, whose failure a release before failure_posted_at posted two days back: %v", yesterday, entry)
+	}
+	for _, entry := range dayEntries(t, handler, yesterday) {
+		if entry["action"] == mergebot.MergeDrained {
+			t.Errorf("the journal of %s answers the drained row written two days back: %v", yesterday, entry)
+		}
+	}
+	if entry := dayEntry(t, handler, yesterday, staging, 8); entry != nil {
+		t.Errorf("the journal of %s answers #8's row, written today: %v", yesterday, entry)
+	}
+	if dayEntry(t, handler, yesterday, staging, 9) == nil {
+		t.Errorf("the journal of %s answers no entry of #9's row, written two days back and confirmed today: open at the day's start", yesterday)
+	}
+	if dayEntry(t, handler, yesterday, staging, 10) == nil {
+		t.Errorf("the journal of %s answers no entry of #10's row, written two days back, its failure posted today: open at the day's start", yesterday)
 	}
 }
 
@@ -117,6 +152,16 @@ func TestMergeBotJournalAnswersWhenEachLayerLandedAndListsTheRowThatDay(t *testi
 			if got := layer.(map[string]any)["landed_at"]; got != want[i] {
 				t.Errorf("layer %d of the entry of #%d answers landed_at %#v, want %#v: %v", i, number, got, want[i], entry)
 			}
+		}
+	}
+	// Rows written and confirmed today whose layer landed two days back (#11) or today (#12) are
+	// not in yesterday's answer: only a landing on the day itself names it.
+	seedExec(t, db, "rows landed on other days", `insert into merge_bot_merges(repo,staging,action,main_before,intended_at,confirmed_at,layers) values
+		($1,$2,'found_done','main-1',clock_timestamp(),clock_timestamp(),jsonb_build_array(jsonb_build_object('number',11,'head','head-11','commit','squash-11','landed_at',clock_timestamp() - interval '2 days'))),
+		($1,$2,'found_done','main-1',clock_timestamp(),clock_timestamp(),jsonb_build_array(jsonb_build_object('number',12,'head','head-12','commit','squash-12','landed_at',clock_timestamp())))`, journalRepo, staging)
+	for _, number := range []int{11, 12} {
+		if entry := dayEntry(t, handler, yesterday.Format(time.DateOnly), staging, number); entry != nil {
+			t.Errorf("the journal of %s answers #%d's row, which landed on another day: %v", yesterday.Format(time.DateOnly), number, entry)
 		}
 	}
 }

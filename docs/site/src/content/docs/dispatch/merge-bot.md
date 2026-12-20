@@ -656,10 +656,11 @@ from the operation descriptions and response schemas:
   `refused_at` (when the bot first recorded the refusal) and `failure_posted_at` (when it first
   recorded `merge-bot` failure posted on each head that did not merge). A layer's `commit` is empty
   and its `landed_at` null until the bot records its merge, as it confirms the row or posts its
-  failure, also for a layer GitHub already merged; the row is still in the answer of the day GitHub
-  merged the layer, as a row written that day or open at its start. A time a release before it did
-  not record is null, also once this release records the same refusal again. A Dispatch without
-  merge bot records answers 404 `FEATURE_OFF`.
+  failure, also for a layer GitHub already merged. A row the bot wrote by the day GitHub merged a
+  layer is in that day's answer, as a row written that day or open at its start; a row the bot
+  wrote later, finding the merge done, is in it once the bot records the layer's `landed_at`. A
+  time a release before it did not record is null, also once this release records the same refusal
+  again. A Dispatch without merge bot records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical

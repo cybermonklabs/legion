@@ -259,6 +259,11 @@ func (s *Store) JournalHeads(ctx context.Context, repo string) ([]mergebot.Merge
 // makes of a unit the bot has not settled yet, such as a stack merge it runs after the bot stopped
 // its landing, is on a day whose answer holds the unit's row. A layer's landing day names a row the
 // bot found merged and wrote after the merge. Oldest write first.
+//
+// The open-row clause is mergebot.MergeAction.settled read at the day's start: a row with a staging
+// is open there unless its merge was confirmed, or its failure posted, before it. It reads the
+// failure from action, not from a null failure_posted_at, because a release before that column
+// posted failures and left it null: such a row is settled, and open on no later day.
 func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {
 	start, end := dayBounds(day)
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and (
