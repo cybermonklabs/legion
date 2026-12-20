@@ -53,6 +53,25 @@ func TestCPUsPrintsTheRunnersCount(t *testing.T) {
 	command(t, t.TempDir(), []string{"cpus", "extra"}, 2, "", "models: unknown command \"extra\" for \"models cpus\"\n")
 }
 
+func TestRunJobsFlagDefaultsToRunnerBudget(t *testing.T) {
+	previous := runner.DefaultJobs
+	runner.DefaultJobs = 3
+	t.Cleanup(func() { runner.DefaultJobs = previous })
+
+	cmd := newRun(t.TempDir(), new(bytes.Buffer), new(bytes.Buffer))
+	got, err := cmd.Flags().GetInt("jobs")
+	if err != nil || got != 3 {
+		t.Fatalf("default jobs = %d, %v; want 3", got, err)
+	}
+	if err := cmd.ParseFlags([]string{"--jobs", "2"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = cmd.Flags().GetInt("jobs")
+	if err != nil || got != 2 {
+		t.Fatalf("explicit jobs = %d, %v; want 2", got, err)
+	}
+}
+
 func TestToolsRefusesGroupWritableDirectory(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "tools")

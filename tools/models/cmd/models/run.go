@@ -80,7 +80,7 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&seed, "seed", "", "seed for sim")
 	flags.IntVar(&samples, "samples", 0, "sample count for sim")
 	flags.IntVar(&steps, "steps", 0, "step count for sim")
-	flags.IntVar(&filters.Jobs, "jobs", runner.DefaultJobs, "maximum concurrent planted faults")
+	flags.IntVar(&filters.Jobs, "jobs", runner.DefaultJobs, "number of slots for concurrent checks")
 	flags.StringVar(&runNumber, "run-number", "", "deep run number for choosing a family shard")
 	flags.StringArrayVar(&filters.Stages, "stage", nil, "run only this stage (repeatable)")
 	flags.StringVar(&filters.Leg, "leg", "", "run this leg of the model's depth: its stages and the checks they decide")

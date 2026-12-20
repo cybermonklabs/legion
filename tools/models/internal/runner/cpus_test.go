@@ -1,11 +1,14 @@
 package runner
 
 import (
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +26,34 @@ func cgroupRoot(t *testing.T, files map[string]string) string {
 		}
 	}
 	return root
+}
+
+func TestDefaultJobsRespectsGOMAXPROCS(t *testing.T) {
+	if expected := os.Getenv("MODEL_JOBS_CHILD"); expected != "" {
+		want, err := strconv.Atoi(expected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if DefaultJobs != want {
+			t.Fatalf("DefaultJobs = %d, want %d", DefaultJobs, want)
+		}
+		fmt.Printf("observed-default-jobs=%d\n", DefaultJobs)
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"1", "3"} {
+		t.Run(value, func(t *testing.T) {
+			cmd := exec.Command(exe, "-test.run=^TestDefaultJobsRespectsGOMAXPROCS$")
+			cmd.Env = append(os.Environ(), "GOMAXPROCS="+value, "MODEL_JOBS_CHILD="+value)
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "observed-default-jobs="+value+"\n") {
+				t.Fatalf("child for %s: %v\n%s", value, err, out)
+			}
+		})
+	}
 }
 
 // TestCgroupCPUs: the least quota of the cgroups from the process's own up to the mount root, in

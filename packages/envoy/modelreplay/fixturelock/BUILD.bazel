@@ -52,6 +52,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",
         "exclusive",
         "no-sandbox",
         "requires-network",
@@ -89,6 +90,7 @@ step_test(
         "//tools/models/cmd/models",
     ],
     tags = [
+        "cpu:4",
         "no-sandbox",
         "requires-network",
     ],

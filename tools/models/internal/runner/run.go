@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-var DefaultJobs = runtime.NumCPU()
+var DefaultJobs = runtime.GOMAXPROCS(0)
 
 type Options struct {
 	Depth, Report, Summary string

@@ -59,7 +59,7 @@ go_test_part(
         "/tmp/proxyrules-fuzzcache",
     ],
     data = glob(["testdata/**"]) + [":airlock_model"],
-    tags = ["exclusive"],
+    tags = ["cpu:4", "exclusive"],
 )
 
 # The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
@@ -84,6 +84,7 @@ step_test(
     ),
     directory = "packages/envoy/internal/cipher/proxyrules/lean",
     tags = [
+        "cpu:4",
         "no-sandbox",
         "requires-network",
     ],
@@ -121,6 +122,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",
         "exclusive",
         "no-sandbox",
         "requires-network",
