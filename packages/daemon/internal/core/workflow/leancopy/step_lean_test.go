@@ -3954,14 +3954,22 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The control of lost_role_other_task_not_current: a's run of entry 2 in the record, so a runs its checker
-			// step and b's report is current as before the decision: b moves on from x.
+			// The control of lost_role_other_task_not_current (Faults/OweLeavesPlace.lean control_current_b): a's run
+			// of entry 2 in the record, so a runs its checker step, and the report of a's own step is current: a moves
+			// on. (b's report of its earlier checker step is current for no step of b since INFRA-6532 D1: the run it
+			// names is not b's run of x, the step b stands at.)
 			name:   "lost_role_other_task_current_control",
 			start:  lostRolePair(2),
-			events: []workflow.Event{workflow.NewReport(200, lostRoleReport())},
+			events: []workflow.Event{workflow.NewReport(200, lostRoleOwnReport()), workflow.NewReport(201, lostRoleReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if b := states[0].Tasks[1]; b.State == workflow.TaskRunning {
-					t.Fatalf("b's report left b running at %d, want it moved on from x", b.At)
+				if a := states[0].Tasks[0]; a.State == workflow.TaskRunning && a.At == 1 {
+					t.Fatalf("a's own report left a running at %d, want it moved on from its checker step", a.At)
+				}
+				if len(effects[1]) != 1 || effects[1][0].Kind != workflow.EffectRefuse || effects[1][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+					t.Fatalf("b's report answered %+v, want one refusal HANDOFF_NOT_CURRENT_PHASE", effects[1])
+				}
+				if b := states[1].Tasks[1]; b.State != workflow.TaskRunning || b.At != 2 {
+					t.Fatalf("b's report left b %s at %d, want it running at x (2)", b.State, b.At)
 				}
 			},
 		},
@@ -4485,6 +4493,12 @@ func lostRolePair(aEntry int64) workflow.State {
 func lostRoleReport() workflow.Report {
 	return workflow.Report{Key: "checker-b-1", Claim: genIssue + "/checker-b", Role: "checker", Task: "b", Generation: 3,
 		Serving: 3, Entry: 1, Commit: "h2", Verdict: workflow.VerdictPass, Record: "rec-b", Version: 1, Session: "s-b"}
+}
+
+// lostRoleOwnReport is a's checker claim reporting a pass of a's step, of its run of entry 2.
+func lostRoleOwnReport() workflow.Report {
+	return workflow.Report{Key: "checker-a-2", Claim: genIssue + "/checker-a", Role: "checker", Task: "a", Generation: 3,
+		Serving: 3, Entry: 2, Commit: "h2", Verdict: workflow.VerdictPass, Record: "rec-a", Version: 1, Session: "s-a"}
 }
 
 // rejoinRoundBefore is the copy's Faults/ApprovalAfterRejoin.lean beforeState: a implements and passed again at a1 after
