@@ -67,7 +67,6 @@ build:ci --lockfile_mode=error
 # same command (action rewinding) instead of failing the build. Without it a lost input fails the
 # action that needed it, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable
 # recovery)", and every target that action reaches fails to build.
-# why: .github/ci-notes/ci-caches.md#the-remote-cache
 build:ci --rewind_lost_inputs
 # A failed build stops no other target of the command (a failing test never did: --test_keep_going
 # is Bazel's default): the targets the failure does not reach still build and run, and those it
@@ -82,12 +81,11 @@ build:ci --keep_going
 # reached 7.2 GB in a test-arm64 leg, which then swapped and lost its runner (run 49293949881).
 # Half the runner's memory leaves the other half for them. An action whose own reservation is
 # larger still runs, alone.
-# why: .github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions
 build:ci --local_resources=memory=8000
 # CI's sandbox (linux-sandbox, the host's sockets blocked) is not part of --config=ci: setup-bazel
 # adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
 # that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
-# takes them too (.github/ci-notes/ci-caches.md#the-sandbox).
+# takes them too.
 # Reuse Bazel's test results when their action inputs match. The test macros add external to
 # no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:

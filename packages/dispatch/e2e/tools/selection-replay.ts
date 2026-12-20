@@ -4,7 +4,7 @@
  *     [--out <dir>]`
  *
  *  What CI's own selection and Bazel's test cache would execute of the browser lane for each
- *  change of `changes.json` (BrowserSelect's `replay/changes.json`: the commits of a day and the
+ *  change of `changes.json` (the recorded commits of a day and the
  *  last 100 merged pull requests), at `--base`. Every run goes through `e2e/tools/browser-job.sh`
  *  (`--via job`, a build Job each, the default; `--via local`, a container of the browser image).
  *

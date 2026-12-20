@@ -67,9 +67,7 @@
 #            the command a person runs: each loss means another run published
 #            in between, so a chain that long means something keeps moving the
 #            tags. A commit left to another run loses an image and a version
-#            number of its own, never its change:
-#            .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-#            says why, and is the one copy of that reasoning. The run started
+#            number of its own, never its change. The run started
 #            here is a workflow_dispatch, which release-envoy-listener.yaml's
 #            workflow-level group keys on its run id, so it is a group of its
 #            own and no newer push replaces it while it waits.
@@ -138,7 +136,6 @@
 #            `pi_legion_version=`, which the caller appends to $GITHUB_OUTPUT,
 #            on exit 0, and nothing otherwise: a released version that is not
 #            X.Y.Z is `pair-version`'s ::error:: and exit 1.
-# why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
 # release:   make the GitHub release of <tag>, in $GITHUB_REPOSITORY, carry
 #            this run's <asset>s and be published. A release that does not
 #            exist is created (`--verify-tag`, with generated notes, or the
@@ -269,7 +266,6 @@
 #            <version> that is not X.Y.Z is refused before the checkout moves.
 #            The Codex plugin has no tag of its own: its step passes
 #            claude-envoy-v, and the steps after it read only name and stem.
-# why: .github/ci-notes/release.md#what-the-envoy-plugins-hand-over-check-refuses
 # legion-targets: print the targets .github/go-release-targets.json lists for
 #            legion, one <os>/<arch> a line in the list's order, and nothing
 #            else. Every script and workflow step of this repository that
@@ -308,7 +304,6 @@
 #            refused before the checkout moves; a list `legion-targets`
 #            refuses, and archives `handed` refuses, are their ::error:: and
 #            exit 1, with no SHA256SUMS written.
-# why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
 # no-credential: the tripwire a build job runs last: fail when a credential is
 #            reachable from the job. It prints presence and names, never a
 #            value: git configuration matching credential, insteadOf,

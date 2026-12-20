@@ -1783,7 +1783,7 @@ class Verdict(unittest.TestCase):
         # A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry: no
         # step of pr-title or ci-ok that reads the attempt runs on a merge group's attempt 2. The
         # merge bot reads attempt 1 of its staging run alone, so ci-ok's first step refuses its
-        # re-run attempts (.github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict).
+        # re-run attempts.
         refusal = "Refuse a re-run attempt of a merge-bot staging run"
 
         def attempt_steps(document, case):

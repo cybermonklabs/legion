@@ -163,6 +163,7 @@ bun_test(
         # Workflow files and scripts the lane's tests read as text.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
+        "//docs/solutions/browser-replay:changes.json",
         "//packages/contracts:reads_dispatch_harness",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
         # it.
@@ -1137,7 +1138,6 @@ test_suite(
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        # why: .github/ci-notes/dispatch-browser.md#alone-budget
         timeout = "long" if project == "chromium-alone" else "moderate",
         command = [_RUN_IDENTITY] + _BUILT + [
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
@@ -1488,7 +1488,6 @@ _LAYOUT_PROJECT = "chromium-layout"
 # in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
 # under. exclusive runs it alone in its leg.
 # slow: its one attempt measured above 600 s, so pull requests leave it out.
-# why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
     command = [_RUN_IDENTITY] + _BUILT + [

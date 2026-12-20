@@ -821,7 +821,6 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
 # go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
 # (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go

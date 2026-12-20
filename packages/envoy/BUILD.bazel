@@ -1250,8 +1250,8 @@ step_test(
 # receiver from, by its wrapper, .github/scripts/test-intake-receiver-image.sh, which runs
 # `docker buildx build --load --provenance=false` under a tag of its own and then requires
 # check-intake-receiver-image.sh to pass the image and to refuse, with its inventory exit, a
-# disposable copy that adds the Bazel-built listener (.github/ci-notes/ci-job-test-x86_64.md, "The
-# intake receiver's image"). Its data are the Dockerfile, the .dockerignore and each COPY source, the
+# disposable copy that adds the Bazel-built listener. Its data are the Dockerfile, the .dockerignore
+# and each COPY source, the
 # command's non-test Go sources among them (intake_receiver_go_srcs), so a change to a test file of
 # those packages builds no image. The wrapper, the checker and the listener are in its deps
 # (intake_receiver_image_check), not its data: no build reads them, and
@@ -1671,7 +1671,6 @@ sh_binary(
 # Job test-x86_64: `gofmt -l` of packages/envoy, which fails naming each file gofmt would change,
 # with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects), in the
 # tree of :gofmt_command's declared files (source_tree), in the sandbox.
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 with_tools_test(
     name = "gofmt",
@@ -1688,7 +1687,6 @@ with_tools_test(
 # .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
 # THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
 # does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 step_test(
     name = "pack_envoy_binaries",

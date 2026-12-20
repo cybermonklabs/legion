@@ -99,7 +99,7 @@ describe("render.sh prints the Job of one browser-cover shard", () => {
 
 describe("the replay's recorded inputs are what their readers take", () => {
   test("changes.json: a day's 47 commits and the last 100 merged pull requests, as selection-replay.ts reads them", () => {
-    const changes = readChanges(readFileSync(at("../tools/replay/changes.json"), "utf8"));
+    const changes = readChanges(readFileSync(at("../../../../docs/solutions/browser-replay/changes.json"), "utf8"));
     expect([...new Set(changes.map((change) => change.set))]).toEqual(["today", "last100"]);
     expect(changes.filter((change) => change.set === "today")).toHaveLength(47);
     const merged = changes.filter((change) => change.set === "last100");

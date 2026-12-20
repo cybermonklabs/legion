@@ -6,7 +6,6 @@
 # identities are computed, or after setup-bazel ends, and it stops after its one pass. It is only a
 # warm-up: runtime-inputs reads every byte itself, so this changes no key, and a file it misses is
 # read from the disk.
-# why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
 #
 # warm-runner-inputs.sh LIST DONE
 #   LIST  the runner's tool list (tools/bazelci/runtimeinputs/runner_tools.txt), one name a line

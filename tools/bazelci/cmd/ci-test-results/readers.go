@@ -41,9 +41,11 @@ var raceLegs []byte
 //go:embed pinned/go_legs_groups.py
 var raceGroups []byte
 
+// The pinned copies leave out the citations of files this repository no longer holds:
+// docs/testing/shared-actions-proof-reader.md gives each copy's hash beside its source's.
 var racePins = []readerPin{
-	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs.py", SHA256: "c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs.py"},
-	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs_groups.py", SHA256: "c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs_groups.py"},
+	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs.py", SHA256: "3184428c8d43c18a002a678fbbe56df8cb2868de4faa2367a83d51fef03db5bd", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs.py"},
+	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs_groups.py", SHA256: "1bd9c97afe9ef9447360f3af815eee7eae621009a2dc6ed6a4a286a1f6a5453d", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs_groups.py"},
 }
 
 // readerOptions are the fixed typed options of the kept comparator. Base and Head are the

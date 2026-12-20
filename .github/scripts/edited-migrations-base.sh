@@ -11,8 +11,7 @@
 # The `targets` job of .github/workflows/ci.yaml runs it, on every route, and writes what it prints
 # to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
 # the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
-# (.github/scripts/with-legion-base.sh;
-# .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg checks in
+# (.github/scripts/with-legion-base.sh). Each test leg checks in
 # `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The pr-title
 # job runs it for the quality report's base. On a merge group, .github/scripts/merge-group-entries.sh
 # runs it to list the pull requests from the base to the group's head for find-pr-payload.sh,
@@ -29,8 +28,7 @@
 #     first parent would check the group's own entry alone; from main a group checks every entry
 #     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
-#     failed, and this is what makes that safe
-#     (.github/ci-notes/ci-job-targets.md#the-comparison-base). Once the group ahead has
+#     failed, and this is what makes that safe. Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a push of the merge bot's refs/heads/automation/merge-bot/ branch (a staging): the merge
 #     base of HEAD with main, as for a merge_group event. A staging is built on main or on the
