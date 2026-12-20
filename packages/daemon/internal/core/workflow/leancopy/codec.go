@@ -659,7 +659,7 @@ func MarkRow(at int64, o workflow.Row) workflow.Row {
 		Reason: leancodec.MarkString(at+16, o.Reason), ReviewedHead: leancodec.MarkString(at+17, o.ReviewedHead),
 		Reviews: leancodec.MarkList(at+18, o.Reviews, MarkReviewRead), ReportKey: leancodec.MarkString(at+19, o.ReportKey),
 		MainFailureRecorded: leancodec.MarkBool(at+20, o.MainFailureRecorded),
-		MainFailureEntry: leancodec.MarkInt64(at+21, o.MainFailureEntry), MainFailureAttempt: leancodec.MarkInt64(at+22, o.MainFailureAttempt),
+		MainFailureEntry:    leancodec.MarkInt64(at+21, o.MainFailureEntry), MainFailureAttempt: leancodec.MarkInt64(at+22, o.MainFailureAttempt),
 		MainFailureNoRun: leancodec.MarkBool(at+23, o.MainFailureNoRun)}
 }
 

@@ -998,8 +998,8 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 	for name, run := range map[string]func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
 		"the planted faults' run": wfFaultRun, "a fail with no step before it runs again": wfRunAgainRun,
-		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
-		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
+		"busy start work point":                   func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
+		"free start work point":                   func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
 		"own tester fails a task already on main": wfOwnFailureOnMain,
 	} {
 		l, start, evs := run()

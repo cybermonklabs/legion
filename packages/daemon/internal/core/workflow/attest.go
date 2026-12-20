@@ -337,7 +337,7 @@ func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 func (st *stepping) recordDefect(t Task, failed, role, head, summary, record, key string, allOnMain bool) {
 	entry, ok := entryRun(st.s.Runs, t.ID, t.At, role)
 	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: role, Head: head,
-		Why: mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed, summary, record, !ok),
+		Why:        mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed, summary, record, !ok),
 		SourceTask: t.ID, SourcePlace: t.At, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
 		ReportKey: key, AllOnMain: allOnMain, NoRun: !ok}})
 }
