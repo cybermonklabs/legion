@@ -176,7 +176,7 @@ again the review of one that implements (`UnstoodRules.pass_reenters_unstood`). 
 theorem rule : UnstoodMoves Workflow.settlePass := by
   intro st hN ha hl j hj hw hu hok hlets
   cases hi : implements (st.s.tasks.getD j default)
-  · obtain ⟨-, -, hR⟩ := UnstoodRules.pass_rejoins_unstood st hN ha hl
+  · obtain ⟨_, -, hR⟩ := UnstoodRules.pass_rejoins_unstood st hN ha hl
     rw [(hR j hj hi hw hu hok).1]
     show WaitJoin ≠ WaitAttestation
     decide
