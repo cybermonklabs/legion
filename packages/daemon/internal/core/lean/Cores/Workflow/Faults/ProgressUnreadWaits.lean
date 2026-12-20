@@ -278,7 +278,7 @@ theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   exact refute_excluded_of before_inv before_keptAll (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) acts_loads
     ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding, planted_excluded.nothingToMerge,
-      planted_excluded.onMain, planted_excluded.pending⟩
+      planted_excluded.onMain, planted_excluded.runsCurrent, planted_excluded.pending⟩
     hout hm hf hn
 
 /-- The control: the copy's step meets the same fact's contract, and returns `c` to its implementation step, running

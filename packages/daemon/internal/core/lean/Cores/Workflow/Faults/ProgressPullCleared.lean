@@ -151,7 +151,7 @@ theorem gitHub_stuck : ¬ Progressing (fun _ => True) gitHubPlanted :=
 
 theorem gitHub_stated : Close.StatedExcluded gitHubPlanted :=
   ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel⟩
+    by decide +kernel, by decide +kernel⟩
 
 /-- **GitHub's write without the own-row rule refutes the guarantee**, over every write relation that admits it. -/
 theorem gitHub_refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
@@ -231,7 +231,7 @@ theorem clear_stuck : ¬ Progressing (fun _ => True) clearPlanted :=
 
 theorem clear_stated : Close.StatedExcluded clearPlanted :=
   ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel⟩
+    by decide +kernel, by decide +kernel⟩
 
 theorem clear_refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : W takenClosed treeCleared [] []) (K : State → Prop) (hK : K takenClosed)
@@ -293,7 +293,7 @@ theorem restart_stuck : ¬ Progressing (fun _ => True) restartPlanted :=
 
 theorem restart_stated : Close.StatedExcluded restartPlanted :=
   ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel⟩
+    by decide +kernel, by decide +kernel⟩
 
 /-- **The old clear, then the merger's start, refutes the guarantee**, for every invariant of the evidence
 `takenClosed` keeps and every loads condition the fact meets. -/

@@ -206,23 +206,18 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t hO => h t hO.1 hO, fun h t _ hO => h t hO⟩
 
-/-- The rulings of LEGION (2026-12-20 12:01:17Z to 13:02:12Z) this branch has yet to carry out, or that LEGION has yet
-to give, each excluded until then: (0) the open run of an idle task's step is the run the core reads there
-(`OpenRunCurrent`), which no core event keeps (`RunsCurrentFindings.lean`, `cx3_breaks`, `cx4_breaks`) and which Go's
-loader gives at each load (one open run per place, the unique index `step_starts_open_run`); (1) the implementer's
-report while the issue's pull request closed moves by M7, its close notice widened to every phase
+/-- The rulings of LEGION (2026-12-20 13:02:12Z) this branch has yet to carry out, each excluded until it does: (1) the
+implementer's report while the issue's pull request closed moves by M7, its close notice widened to every phase
 (`ImplementationPullStall`); (3) an attester whose input has not passed moves by M6, widened (`AttestingInputStall`);
 (4) a recorded approval names its head (`ApprovalHeadlessStall`). No field of this structure survives the branch. -/
 structure PendingRulings (s : State) : Prop where
-  openRunCurrent : OpenRunCurrent s
   implementationPull : NoImplementationPullStall s
   attestingInput : NoAttestingInputStall s
   approvalHeadless : NoApprovalHeadlessStall s
 
 instance (s : State) : Decidable (PendingRulings s) :=
-  decidable_of_iff (OpenRunCurrent s ∧ NoImplementationPullStall s ∧ NoAttestingInputStall s ∧
-      NoApprovalHeadlessStall s)
-    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
+  decidable_of_iff (NoImplementationPullStall s ∧ NoAttestingInputStall s ∧ NoApprovalHeadlessStall s)
+    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩
 
 /-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
 next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `ProgressCloseCx3.lean` build each). The settle's
@@ -248,6 +243,7 @@ structure Excluded (s : State) : Prop where
   headsRecorded : HeadsRecorded s
   nothingToMerge : NoNothingToMerge s
   onMain : NoReviewOnMainRefused s ∧ NoReviewInputsOnMainStall s
+  runsCurrent : OpenRunCurrent s
   pending : PendingRulings s
 
 /-- **The exclusions the guarantee states** (`ProgressStated.lean`): `Excluded` without the four fields the invariants
@@ -261,12 +257,18 @@ work does not stand (`Cx.cx_workNotStandingImpl`); `nothingToMerge`, the merger 
 request of, every completion refused 409 MERGE_NO_PULL_REQUEST (LEGION 2026-12-20 11:08:59Z; closed later by plan task
 t-g1-mr; `Witnesses/ReportRefusals.lean`, `NothingToMerge`); `onMain`, temporary, a reviewer's owed report refused 409
 FAILED_INPUTS_ON_MAIN where its task's own work, or every input its step attests, is on main (LEGION 2026-12-20
-13:02:12Z (2); deleted when t-g1-f3's rule, `infra-6532/g1-f3-on-r2-wip` d9909934, is in the copy). -/
+13:02:12Z (2); deleted when t-g1-f3's rule, `infra-6532/g1-f3-on-r2-wip` d9909934, is in the copy). One field is a
+premise, not a stall: `runsCurrent`, the open run of an idle task's step is the run the core reads there, with its
+stored phase (`OpenRunCurrent`, LEGION 2026-12-20 14:12:38Z (A)): no core event keeps it, since the copy keeps the run
+of a start it withdrew (`RunsCurrentFindings.lean`, `cx3_breaks`, `cx4_breaks`), while Go's loader gives it at every
+load, the open run of a place being its newest (`corerun/workflowcore/load.go:489-533`, the unique index
+`step_starts_open_run`; its loader test is pending its name). -/
 structure StatedExcluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   workNotStanding : ¬ WorkNotStanding s
   nothingToMerge : NoNothingToMerge s
   onMain : NoReviewOnMainRefused s ∧ NoReviewInputsOnMainStall s
+  runsCurrent : OpenRunCurrent s
   pending : PendingRulings s
 
 /-! ## What the close leaves of the attesting tasks -/
@@ -346,9 +348,8 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
       · exact NextMove.notice _ (NoticeOwed.acceptance hi hacc) (hR _ _ (NoticeOwed.acceptance hi hacc))
       have hs : (stepAt t t.«at»).2 = true := (hstp hi.1).resolve_right fun h => hu ⟨hi.1, hi.2, h.1⟩
       exact NextMove.report hi hu (report_open (nodup_of_inv hI) hI.2.1.1 ht hi hs hso hacc hr h1 h2 h3 hc
-        (runsLoaded_of_inv hI hC.pending.openRunCurrent) ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull,
-          hC.onMain.2,
-          hC.pending.attestingInput, hC.pending.approvalHeadless⟩)
+        (runsLoaded_of_inv hI hC.runsCurrent) ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull,
+          hC.onMain.2, hC.pending.attestingInput, hC.pending.approvalHeadless⟩)
     · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
       have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩

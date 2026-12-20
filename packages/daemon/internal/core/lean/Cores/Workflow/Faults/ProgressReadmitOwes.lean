@@ -309,7 +309,7 @@ theorem refutes_of (W : State → State → List (String × Int64) → List (Str
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
   exact hn ((h (fun _ => True) s0 acts 101 [] [] before_invGo hK (acts_ok W hW) hL).2
     ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding, planted_excluded.nothingToMerge,
-      planted_excluded.onMain, planted_excluded.pending⟩
+      planted_excluded.onMain, planted_excluded.runsCurrent, planted_excluded.pending⟩
     (fun _ _ _ => trivial) hout idleTask ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old re-admission, for every invariant of the
