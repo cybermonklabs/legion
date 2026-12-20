@@ -4569,7 +4569,11 @@ func TestLean_RunsCurrentFindings_cx4_breaks(t *testing.T) {
 var witnessesAgentInputCycle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.AgentInputCycle",
 	"Workflow.Witnesses.AgentInputCycle.cycle_no_move",
 	"Workflow.Witnesses.AgentInputCycle.w_refused",
-	"Workflow.Witnesses.AgentInputCycle.control",
+	"Workflow.Witnesses.AgentInputCycle.control")
+
+// The cycle's close-hypothesis theorems live in CycleExcluded.lean (namespace Workflow.Witnesses.AgentInputCycle), a
+// module AgentInputCycle does not import, so they are read from that module.
+var witnessesCycleExcluded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.CycleExcluded",
 	"Workflow.Witnesses.AgentInputCycle.attestSettled",
 	"Workflow.Witnesses.AgentInputCycle.not_excluded",
 	"Workflow.Witnesses.AgentInputCycle.attestingInput_fails",
@@ -4588,19 +4592,19 @@ func TestLean_AgentInputCycle_control(t *testing.T) {
 }
 
 func TestLean_AgentInputCycle_attestSettled(t *testing.T) {
-	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.attestSettled")
+	witnessesCycleExcluded.Check(t, "Workflow.Witnesses.AgentInputCycle.attestSettled")
 }
 
 func TestLean_AgentInputCycle_not_excluded(t *testing.T) {
-	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.not_excluded")
+	witnessesCycleExcluded.Check(t, "Workflow.Witnesses.AgentInputCycle.not_excluded")
 }
 
 func TestLean_AgentInputCycle_attestingInput_fails(t *testing.T) {
-	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.attestingInput_fails")
+	witnessesCycleExcluded.Check(t, "Workflow.Witnesses.AgentInputCycle.attestingInput_fails")
 }
 
 func TestLean_AgentInputCycle_close_fixed(t *testing.T) {
-	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.close_fixed")
+	witnessesCycleExcluded.Check(t, "Workflow.Witnesses.AgentInputCycle.close_fixed")
 }
 
 func TestLean_ReportRefusals_Headless_taken(t *testing.T) {
