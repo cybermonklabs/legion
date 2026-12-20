@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+    The start of a next change's working copy at the issue's branch no longer times out on a large
+    tree. Before, its first read and its fetch each snapshotted the working copy, and each snapshot
+    walked the whole tree: about a minute under gVisor. Both shared a fixed two-minute budget, so the
+    fetch timed out and the change's task waited. Now only the read right before the move and the
+    move itself snapshot, so a start whose working copy already stands at the branch takes no
+    snapshot, and the start runs within `slow_command_timeout_seconds` (300 s by default), as the
+    adoption of a working copy does. The adoption reads the working copy once without a snapshot
+    and snapshots it only in its change.
+time: 2026-12-20T08:40:57Z
+custom:
+    Issue: pr11129
