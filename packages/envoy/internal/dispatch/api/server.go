@@ -1581,7 +1581,11 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // one that did had ended. The check runs beside the handler, which holds pooled connections of its
 // own while it admits the socket, so it marks a context of its own for the pool
 // (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
-// which names the caller the socket was admitted as (accesslog.Detached).
+// which names the caller the socket was admitted as (accesslog.Detached). A document socket's
+// heartbeat starts only once its admission has recorded what admitted it (recordSocketAdmission,
+// admitDocumentSocket): before that there is nothing to hold the socket to, and an admission that
+// takes longer than a heartbeat, a project read slowed by load say, is still being decided rather
+// than refused; one that refuses the socket ends the request, and the heartbeat with it.
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -1614,6 +1618,13 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 		defer closeConnection(nil)
 		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
 		go func() {
+			if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
+				select {
+				case <-ctx.Done():
+					return
+				case <-record.recorded:
+				}
+			}
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
 			// when the caller is resolved again rather than shortening the interval.
 			heartbeat := s.clock().NewTimer(s.deps.StreamHeartbeat)

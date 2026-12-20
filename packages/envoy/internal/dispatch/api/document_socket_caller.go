@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -152,8 +151,9 @@ func (s *server) admitDocumentSocket(socket documentSocket) http.HandlerFunc {
 				return
 			}
 		}
-		if admitted, held := r.Context().Value(socketAdmissionKey{}).(*atomic.Pointer[socketAdmission]); held {
-			admitted.Store(admissionOf(page))
+		if record, held := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
+			record.admitted = admissionOf(page)
+			close(record.recorded)
 		}
 		socket.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly})))
 	}
@@ -167,20 +167,29 @@ func (s *server) admitDocumentSocket(socket documentSocket) http.HandlerFunc {
 // stands. A broker-issued token is the exception: its proof is spent, so the broker is asked only
 // whether it still holds the token live (callerStillResolves), and the credential that admitted
 // the socket stands for it, since the broker fixes a token's scopes and list for its whole life.
-// Then the credential must still read the project of the room's document (readsDocument). A
-// revoked credential, and a person taken off a private project's list or whose project is made
-// private, close the socket at the next heartbeat, as a sign-in that no longer resolves does: with
-// no close frame. A socket no admission admitted keeps nothing open.
+// A broker token with no recorded admission therefore has no credential to stand for it and is
+// refused (errSocketNotAdmitted). The heartbeat starts only once the admission has recorded what
+// admitted it (whileCallerResolves), however long the admission takes, so a heartbeat finds none
+// only through a defect. Then the credential must still read the project of the room's document
+// (readsDocument). A revoked credential, and a person taken off a private project's list or whose
+// project is made private, close the socket at the next heartbeat, as a sign-in that no longer
+// resolves does: with no close frame.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
-	admitted, _ := r.Context().Value(socketAdmissionKey{}).(*atomic.Pointer[socketAdmission])
 	var held *socketAdmission
-	if admitted != nil {
-		held = admitted.Load()
+	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
+		select {
+		case <-record.recorded:
+			held = record.admitted
+		default:
+		}
 	}
 	var page pageCaller
 	if _, presented := ciphertoken.Presented(r); presented {
-		if err := s.callerStillResolves(r); err != nil || held == nil {
+		if err := s.callerStillResolves(r); err != nil {
 			return err
+		}
+		if held == nil {
+			return errSocketNotAdmitted
 		}
 		page = held.page
 	} else {
@@ -208,6 +217,11 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 // admitted it no longer holds what admitted it (documentSocketStillResolves).
 var errSocketCredentialChanged = errors.New("the token this document socket was admitted with has changed its scopes since")
 
+// errSocketNotAdmitted is a document socket's heartbeat finding no recorded admission for a
+// broker-issued token, whose spent proof the heartbeat cannot check again
+// (documentSocketStillResolves).
+var errSocketNotAdmitted = errors.New("no admission of this document socket records the broker token it presented")
+
 // socketAdmission is what admitted a document socket, which its heartbeat holds it to
 // (documentSocketStillResolves): the page's credential, and its scopes and read-only mark as
 // admittedCredential records them.
@@ -232,12 +246,22 @@ func admissionOf(page pageCaller) *socketAdmission {
 
 type socketAdmissionKey struct{}
 
+// socketAdmissionRecord is where a document socket's admission records what admitted it
+// (admitDocumentSocket): admitted, written once, and then recorded closed. The socket's heartbeat
+// starts only once recorded is closed (whileCallerResolves), so it never judges a socket whose
+// admission is still being decided, and it reads admitted only after the write.
+type socketAdmissionRecord struct {
+	admitted *socketAdmission
+	recorded chan struct{}
+}
+
 // recordSocketAdmission gives a document socket's request the place its admission records what
-// admitted it (admitDocumentSocket), outside whileCallerResolves, so the heartbeat's copy of the
-// request reads it too. It is an atomic pointer because the heartbeat runs beside the admission.
+// admitted it (socketAdmissionRecord), outside whileCallerResolves, so the heartbeat's copy of the
+// request reads it too, and waits for it before it starts.
 func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		next(w, r.WithContext(context.WithValue(r.Context(), socketAdmissionKey{}, new(atomic.Pointer[socketAdmission]))))
+		record := &socketAdmissionRecord{recorded: make(chan struct{})}
+		next(w, r.WithContext(context.WithValue(r.Context(), socketAdmissionKey{}, record)))
 	}
 }
 

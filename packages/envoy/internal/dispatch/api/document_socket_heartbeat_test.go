@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,9 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -55,6 +60,8 @@ type documentSocketTokenRig struct {
 	sockets *servedSockets
 	// artifactID is the spec's document, once createSpec has made it.
 	artifactID string
+	// database is the server's database, which a row locks to hold a request in its reads.
+	database *store.Store
 }
 
 // documentSocketPerson is the person signed in on a documentSocketTokenRig.
@@ -75,6 +82,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	ctx := context.Background()
 	rig := &documentSocketTokenRig{verifierClock: &verifierClock{fake: fake}, broker: ciphertokentest.NewStubBroker(t)}
 	database := storetest.Open(t)
+	rig.database = database
 	rig.verifier = stubBrokerTokens(t, rig.broker, func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now })(database)
 	rig.sessions = peoplestore.NewPgSessionStore(database.Pool)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
@@ -442,6 +450,149 @@ func TestADocumentSocketUpgradePresentingATokenBesideACookieIsTheTokens(t *testi
 			t.Fatalf("%s beside a cookie that resolves: the document socket's upgrade answered %v (%v), want 401: the token decides", beside.name, response, err)
 		}
 	}
+}
+
+// A broker-issued token's heartbeat on a document socket stands on the admission that recorded
+// it (admitDocumentSocket), since its proof is spent: with no admission recorded, a token the
+// broker still holds live is refused, and the socket is not kept open on a heartbeat that read no
+// project. The control asks the broker alone (callerStillResolves), which keeps the token.
+func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-token-the-broker-issued"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	request := caller.presenting(t, http.MethodGet, "/ws/doc/0193b4c2-7d1e-7a00-8000-000000000001", token, nil)
+	request = request.WithContext(context.WithValue(request.Context(), socketAdmissionKey{}, &socketAdmissionRecord{recorded: make(chan struct{})}))
+	if err := rig.served.callerStillResolves(request); err != nil {
+		t.Fatalf("the broker's answer for the token alone refused it (%v), want it live", err)
+	}
+	if err := rig.served.documentSocketStillResolves(request); !errors.Is(err, errSocketNotAdmitted) {
+		t.Fatalf("a broker token's heartbeat with no admission recorded answered %v, want errSocketNotAdmitted", err)
+	}
+}
+
+// A document socket's heartbeat starts only once its admission has recorded what admitted it
+// (whileCallerResolves), so an admission that takes longer than a heartbeat is decided, not cut
+// short. Here a broker token's upgrade waits in its read of the document's project
+// (readsDocument) behind a lock the row holds on the projects table, while the server's clock
+// moves one heartbeat past the upgrade: no heartbeat is armed while it waits. Let go, the
+// admission admits the socket, which syncs its document and arms its first heartbeat as the
+// admission records itself, and the socket stays open through two heartbeats after that and
+// still serves. Control: start the heartbeat with the request, as before; a heartbeat then comes
+// mid-admission, finds no admission recorded for the broker token (errSocketNotAdmitted) and ends
+// the request, so the upgrade is refused.
+func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T) {
+	t.Parallel()
+	const heartbeat = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-admission-waits"
+	answer := liveNamedTokenAt(caller.jkt, opened)
+	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	rig.broker.Says(token, answer)
+	rig.createSpec(t)
+
+	lock, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the lock's transaction: %v", err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(t.Context(), `lock table public.projects in access exclusive mode`); err != nil {
+		t.Fatalf("lock the projects table: %v", err)
+	}
+
+	// The upgrade, dialed as syncedPeer.connect dials it but on a goroutine of the row's own, since
+	// it answers only once the admission has gone on past the lock.
+	headers := presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/doc/"+rig.artifactID, token, nil))
+	socketID := strconv.FormatInt(rig.sockets.next.Add(1), 10)
+	headers.Set(socketHeader, socketID)
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	peer := &syncedPeer{
+		wsURL: "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + rig.artifactID, sockets: rig.sockets,
+		headers: headers, artifactID: rig.artifactID, doc: crdt.New(),
+	}
+	type dialed struct {
+		conn *docspeer.Peer
+		err  error
+	}
+	dialing, stop := context.WithCancel(context.Background())
+	answered := make(chan dialed, 1)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		conn, err := docspeer.DialContext(dialing, peer.wsURL+"?schema_version="+version, headers, rig.artifactID, peer.doc)
+		answered <- dialed{conn: conn, err: err}
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		<-returned
+		select {
+		case late := <-answered:
+			if late.conn != nil {
+				late.conn.Close()
+			}
+		default:
+		}
+	})
+	const projectRead = "%left join public.projects p on p.key = a.project_key%"
+	testwait.Until(t, "the upgrade's admission to wait on the projects lock in its read of the document's project (the sessions waiting there)", func() (int, bool) {
+		select {
+		case got := <-answered:
+			t.Fatalf("the upgrade answered (%v) before its admission waited on the lock, so this row proves nothing", got.err)
+		default:
+		}
+		waiting, err := storetest.CountLockWaits(context.Background(), rig.database, projectRead)
+		if err != nil {
+			t.Fatalf("read the lock waits: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+
+	first := opened.Add(heartbeat)
+	armed := fake.Armed()
+	armedMidAdmission := slices.ContainsFunc(armed, first.Equal)
+	if armedMidAdmission {
+		t.Errorf("a heartbeat is armed for %s past the upgrade while its admission waits (deadlines armed: %v), want none until the admission records itself", heartbeat, armed)
+	}
+	reads := rig.verifierClock.reads.Load()
+	fake.Set(first)
+	// A heartbeat armed mid-admission (the control's) is let resolve the token before the admission
+	// goes on, so it judges the socket while the admission still waits.
+	if armedMidAdmission {
+		waitUntil(t, "the heartbeat armed mid-admission to resolve the token (a read of the verifier's clock)", func() bool {
+			return rig.verifierClock.reads.Load() > reads
+		})
+	}
+	if err := lock.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the admission go on: %v", err)
+	}
+	got := testwait.Receive(t, "the upgrade to answer once its admission went on past the lock", answered)
+	if got.err != nil {
+		t.Fatalf("the upgrade whose admission outlasted a heartbeat was refused (%v), want it admitted", got.err)
+	}
+	testcleanup.Add(t, got.conn.Close)
+	conn := &docstest.Peer{Peer: got.conn}
+	if _, err := conn.AwaitAuthentication(t, version); err != nil {
+		t.Fatalf("authenticate the socket whose admission outlasted a heartbeat: %v", err)
+	}
+	peer.mu.Lock()
+	peer.conn, peer.socketID = conn, socketID
+	peer.mu.Unlock()
+	peer.barrier(t)
+
+	// The admission recorded itself with the fake at first, so the socket's first heartbeat is one
+	// heartbeat on. The heartbeat after two seen armed proves the first one's check let the socket
+	// stay (driveHeartbeats).
+	driveHeartbeats(t, fake, first.Add(heartbeat), 2, heartbeat, 1)
+	select {
+	case <-conn.Ended:
+		t.Fatalf("the socket whose admission outlasted a heartbeat ended after its first heartbeat, want it open")
+	default:
+	}
+	peer.barrier(t)
 }
 
 // A socket admitted by a broker-issued token resolves that token again on each heartbeat
