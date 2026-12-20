@@ -12,7 +12,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { useDetailsRefusal } from "../issue/HeaderDetails";
+import { useSidebarRefusal } from "../issue/IssueSidebar";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -238,9 +238,9 @@ export function IssuePriorityLine({
       })
     : apiErrorMessage(write.error, notSaved);
   const failureIsPageWords = stopped || saveFailure === notSaved;
-  // A refused save stands under the header while Details is closed, named by its row; a stopped
+  // A refused save is reported to its sidebar row, which a folded sidebar opens to; a stopped
   // write is no refusal.
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
+  useSidebarRefusal(write.error !== null && !stopped ? saveFailure : null);
   // In a row of Details, with no priority to stand beside, the trigger says what it does, as the
   // labels' says "Add a label", because that panel raises no tooltip that could say it instead.
   // Its name then begins with the words it draws and ends with the joining word and the issue's

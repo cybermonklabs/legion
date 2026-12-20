@@ -19,7 +19,7 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueDueDate } from "./useIssueDueDate";
 
 /** Where the control is drawn, which decides how its parts lay out. */
@@ -145,8 +145,8 @@ export type DueDateControlFailure = {
  * repository is: in Dispatch's words, with Retry where the write store offers it. A save the
  * reader stopped says what it may have done. A failed write shows `QueryError`, unless the host
  * says it in a line of its own (`sayFailure`), as the new issue page's Details does. In a row of
- * today's header's Details a refusal is also reported to the row (`useDetailsRefusal`), which
- * says it under the header while Details is closed.
+ * today's issue sidebar a refusal is also reported to the row (`useSidebarRefusal`), so the
+ * page opens a folded sidebar to it.
  *
  * On a closed issue Dispatch refuses its due date (`ISSUE_CLOSED`), so the box and its clear
  * control are disabled (`disabled`) and a refusal's line offers no Retry.
@@ -214,7 +214,7 @@ export function DueDateControl({
       ? (write.error ?? `Could not update the due date of ${issueKey}.`)
       : DUE_DATE_REFUSAL_WORDS[words];
   const retry = disabled || words !== undefined ? undefined : write.retry;
-  useDetailsRefusal(write.failed && !stopped ? message : null);
+  useSidebarRefusal(write.failed && !stopped ? message : null);
   const box = useRef<HTMLInputElement>(null);
   // The draft goes back to the issue's day as it is written: the control draws the day written
   // from the press on (`dueDate`), and a rollback puts the previous one back under it.

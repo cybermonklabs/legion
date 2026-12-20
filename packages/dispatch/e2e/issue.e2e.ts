@@ -19,7 +19,7 @@ import { needsYouCards } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
-import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import { issueDetailsRow, issueSidebar, openIssueDetails } from "./issue-details";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -759,7 +759,7 @@ async function subscribeSession(issueKey: string): Promise<void> {
   ]);
 }
 
-test("issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone", async ({
+test("issue header keeps each group whole, its properties in the sidebar, and the whose-turn indicator in view at every width @phone", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -793,21 +793,20 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     const header = page.getByTestId("issue-header");
     const indicator = page.getByTestId("issue-whose-turn");
     const close = page.getByRole("button", { name: "Close issue" });
-    const detailsButton = issueDetailsButton(page);
     await expect(indicator).toHaveText("Waiting on you (1)");
-    // Details is closed until the reader opens it: its rows are not on the page.
-    await expect(detailsButton).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    // At 390 px the sidebar stands after the body, under the tabs.
+    await expect(issueSidebar(page)).toBeAttached();
+    expect(await top(issueSidebar(page))).toBeGreaterThan(
+      await top(page.getByRole("tablist", { name: "Issue detail" }))
+    );
 
-    // The State group keeps the status and the priority on one line; Close and Details end the
-    // header's last line together, after the labels.
+    // The State group keeps the status and the priority on one line; Close stands on the line
+    // above it, with the pin and the "⋯" menu.
     const stateRow = await top(listTrigger(header, "Status"));
     expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
-    expect(await top(close)).toBe(await top(detailsButton));
-    expect(await top(close)).toBeGreaterThan(stateRow);
-    expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);
+    expect(await top(close)).toBeLessThan(stateRow);
     expect(await inView(indicator, 390)).toBe(true);
-    expect(await inView(detailsButton, 390)).toBe(true);
+    expect(await inView(close, 390)).toBe(true);
     // At 390 px with touch on, a line of this header is at least 44 px tall. The header measured
     // 314 px, so one extra line reaches 358 px and fails.
     const phoneHeader = await header.boundingBox();
@@ -817,19 +816,17 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await page.screenshot({ path: phoneShot });
     await testInfo.attach("issue header (390px)", { contentType: "image/png", path: phoneShot });
 
-    // Open, Details holds who opened the issue, the subscribers and the GitHub link, as its
-    // reference and never its raw address, and the page still never scrolls sideways.
+    // Open, the sidebar holds who opened the issue and the GitHub link, as its reference and
+    // never its raw address, and the page still never scrolls sideways.
     const details = await openIssueDetails(page);
-    await expect(details.getByTestId("issue-details-opened-by")).toContainText("alice");
-    const subscribers = details.getByRole("button", { name: "Subscribers: 1" });
-    const link = details.getByRole("link", { name: "#1051 sjawhar/legion" });
-    await expect(subscribers).toBeVisible();
+    await expect(issueDetailsRow(page, "opened-by")).toContainText("alice");
+    const link = issueDetailsRow(page, "pull-requests").getByRole("link", { name: /#1051/ });
     await expect(link).toBeVisible();
+    await expect(details).toBeVisible();
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
     ).toHaveCount(0);
     await expect(pageFits()).resolves.toBe(true);
-    await detailsButton.click();
 
     await page.setViewportSize({ height: 900, width: 1280 });
     // The shell swaps its phone bar for the sidebar, and the margin its sheet for the column, in
@@ -839,8 +836,6 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
     await expect(indicator).toHaveText("Waiting on you (1)");
     expect(await inView(indicator, 1280)).toBe(true);
-    // Two labels leave room for Close and Details on their line.
-    expect(await middle(close)).toBe(await middle(detailsButton));
     // Measured 134 px at 1280 px (2026-11-23), under the bound the header had before.
     const desktopHeader = await header.boundingBox();
     expect(desktopHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(140);
@@ -849,11 +844,11 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await page.setViewportSize({ height: 900, width: 1536 });
     await expect(indicator).toHaveText("Waiting on you (1)");
     expect(await inView(indicator, 1536)).toBe(true);
-    // At a desktop width a row of Details draws its value beside its name.
+    // At a desktop width a row of the sidebar draws its value beside its label.
     await openIssueDetails(page);
-    const routeRow = page.getByTestId("issue-details-route");
-    const nameTop = await top(routeRow.locator("dt"));
-    const valueTop = await top(routeRow.locator("dd"));
+    const routeRow = issueDetailsRow(page, "route");
+    const nameTop = await top(routeRow.locator(":scope > span"));
+    const valueTop = await top(routeRow.locator(":scope > div"));
     // Beside it: the two share a line (baseline alignment moves the taller value a few pixels).
     expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
     await expect(pageFits()).resolves.toBe(true);
@@ -1558,65 +1553,6 @@ test("an issue's whole title wraps at every width, whether prose or one unbroken
         fullPage: true,
       });
     }
-  } finally {
-    await context.close();
-  }
-});
-
-// Whether Details is open is the reader's, and nothing else's: closed until they open it, then
-// open for them on every issue they go to, until they close it, and then closed on every issue.
-// Open, it draws a pull request under "Pull requests" and any other link under "Links", each a
-// list the layout rule caps (`pull-requests`, `links`).
-test("Details stays as the reader left it, open or closed, from one issue to the next", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const first = await createIssue({ project: "CORE", title: "First issue" });
-  const second = await createIssue({ project: "CORE", title: "Second issue" });
-  const third = await createIssue({ project: "CORE", title: "Third issue" });
-  const notes = "https://example.com/design-notes/issue-header-details";
-  await patchIssue(second.key, {
-    external_links: [
-      { kind: "github_pr", url: "https://github.com/sjawhar/legion/pull/2051" },
-      { kind: "url", url: notes },
-    ],
-  });
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    const heading = (title: string) =>
-      page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title });
-    await page.goto(`/issues/${first.key}`);
-    await expect(heading("First issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
-
-    await openIssueDetails(page);
-    await page.goto(`/issues/${second.key}`);
-    await expect(heading("Second issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "true");
-    await expect(issueDetailsRow(page, "repository")).toBeVisible();
-    // The pull request is a row of its own, and the plain link is under Links, as its address.
-    const pullRequests = issueDetailsRow(page, "pull-requests");
-    await expect(pullRequests.locator("dt")).toHaveText("Pull requests");
-    await expect(pullRequests.locator('[data-layout-group="pull-requests"] a')).toHaveAttribute(
-      "href",
-      "https://github.com/sjawhar/legion/pull/2051"
-    );
-    const links = issueDetailsRow(page, "links");
-    await expect(links.locator("dt")).toHaveText("Links");
-    await expect(
-      links.locator('[data-layout-group="links"]').getByRole("link", { name: notes })
-    ).toHaveAttribute("href", notes);
-    await expect(pullRequests.getByRole("link", { name: notes })).toHaveCount(0);
-
-    await issueDetailsButton(page).click();
-    await expect(page.getByTestId("issue-details")).toBeHidden();
-    await page.goto(`/issues/${third.key}`);
-    await expect(heading("Third issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
   } finally {
     await context.close();
   }

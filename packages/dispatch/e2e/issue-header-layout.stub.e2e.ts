@@ -9,7 +9,6 @@
 import { expect, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
-import { issueDetailsButton } from "./issue-details";
 import { pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
@@ -56,7 +55,6 @@ test("today's issue header below its title, with Details closed, is at most 360 
     for (const width of [360, 1280]) {
       await openIssue(page, scene, width);
       const header = page.getByTestId("issue-header");
-      await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
       // The header's bottom less the title block's bottom, and where each group sits inside the
       // header (its top and height), for the record.
       const measured = await header.evaluate((element) => {

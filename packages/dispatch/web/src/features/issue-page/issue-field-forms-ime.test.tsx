@@ -5,15 +5,15 @@ import { type ReactNode, useState } from "react";
 
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import type { IssueDetails, UserIssueState } from "../../api/types";
+import { BlockedByControl } from "../issue/BlockedByControl";
+import { useIssueBlockedBy } from "../issue/useIssueBlockedBy";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
-import { BlockedByControl } from "./BlockedByControl";
 import { blockedByControlName } from "./details-names";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { PROPERTY_LABELS } from "./page-structure";
 import { draw, undraw } from "./shared-controls-fixture";
-import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
 /** The issue whose fields the forms edit: the margin fixture's issue, waiting on none, with no
@@ -42,7 +42,7 @@ function BlockedByRow(): ReactNode {
       issue={issue}
       onDraft={setDraft}
       onEditing={setEditing}
-      titleOf={() => undefined}
+      listMax={10}
       write={write}
     />
   );

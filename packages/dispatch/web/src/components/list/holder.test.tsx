@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -415,8 +415,6 @@ const planner: Subscriber = {
   title: "Planner",
   topics: [],
 };
-
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
 /** Opens the header's subscriber list, in Details, and presses Planner's Unsubscribe and the
  *  dialog's Confirm, the Confirm on the held clock when `held`. */

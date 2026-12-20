@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
@@ -169,10 +169,6 @@ async function openTitleEditor(): Promise<HTMLInputElement> {
   await user.click(await screen.findByRole("button", { name: "Edit title" }));
   return (await screen.findByLabelText("Issue title")) as HTMLInputElement;
 }
-
-// A row that reads alice's identity keeps Details open for her once it opens it; each row starts
-// with it closed.
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
 async function openRouteEditor(): Promise<HTMLInputElement> {
   const existing = screen.queryByLabelText("Message route");

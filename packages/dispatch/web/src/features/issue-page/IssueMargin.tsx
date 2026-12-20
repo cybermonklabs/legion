@@ -11,6 +11,7 @@ import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from ".
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
+import { BlockedByControl } from "../issue/BlockedByControl";
 import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
@@ -23,6 +24,7 @@ import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
+import { useIssueBlockedBy } from "../issue/useIssueBlockedBy";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -31,7 +33,6 @@ import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-ta
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
   retryRead,
@@ -74,7 +75,6 @@ import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, DUE_DATE_REFUSALS, FILE_WORDS, PROGRESS_NOUNS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
-import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useMarginSections } from "./useMarginSections";
 import { usePriorityHandOffs } from "./usePriorityHandOffs";
@@ -650,11 +650,10 @@ export function IssueMarginPanel({
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}
-            focusFallback={developmentHeading}
+            listMax={10}
             issue={issue}
             onDraft={setBlockedByDraft}
             onEditing={setBlockedByEditing}
-            titleOf={titleOf}
             write={blockedByWrite}
           />
           {/* The blockers are drawn by their keys where their titles could not be read, and the

@@ -3,33 +3,52 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { type ClickBounds, clickBounds, setExpanded } from "./settled";
 
 /**
- * Today's issue header's Details (`web/src/features/issue/HeaderDetails.tsx`): the properties a
- * reader does not act on in the header itself - what the issue advances, who opened it, its
- * message route, subscribers, what references it, its parent, repository, components and links -
- * each a row of a name and a value with the control that edits it. Closed until the reader opens
- * it; then kept open for them in that browser, on every issue, until they close it.
+ * Today's issue sidebar (`web/src/features/issue/IssueSidebar.tsx`): every property Details held,
+ * in its groups. Beside the body from 1280 px, folded under the header from 761 to 1279 px, after
+ * the body at 760 px and below.
  */
-export function issueDetailsButton(page: Page): Locator {
-  return page.getByTestId("issue-header").getByRole("button", { exact: true, name: "Details" });
+export function issueSidebar(page: Page): Locator {
+  return page.locator("[data-issue-sidebar]");
 }
 
-/** Opens Details as a reader does, by its button, unless it is open already, and answers its
- *  panel once it is drawn. Whether it is open is read once the header shows the button: the
- *  reader's choice is read from this browser as the header mounts. `bounds` are the click
- *  helpers' (`e2e/settled.ts`), the suite's unless the caller passes others. */
+/** The disclosure that opens the folded sidebar (761 to 1279 px). */
+export function issueSidebarFold(page: Page): Locator {
+  return page.locator("[data-sidebar-fold] button[aria-controls]");
+}
+
+/** Answers the sidebar once it is drawn, opening its fold first where the page folds it. `bounds`
+ *  are the click helpers' (`e2e/settled.ts`). */
 export async function openIssueDetails(
   page: Page,
   bounds: ClickBounds = clickBounds
 ): Promise<Locator> {
-  const button = issueDetailsButton(page);
-  await setExpanded("the issue header's Details", button, "open", button, bounds);
-  const panel = page.getByTestId("issue-header").getByTestId("issue-details");
-  await expect(panel).toBeVisible();
-  return panel;
+  const sidebar = issueSidebar(page);
+  await expect(sidebar).toBeAttached();
+  const fold = issueSidebarFold(page);
+  if ((await fold.count()) > 0) {
+    await setExpanded("the issue sidebar's fold", fold, "open", fold, bounds);
+  }
+  await expect(sidebar).toBeVisible();
+  return sidebar;
 }
 
-/** One row of Details by its id (`issue-details-<id>`): `advances`, `opened-by`, `route`,
- *  `subscribers`, `referenced-by`, `parent`, `repository`, `components`, `pull-requests`, `links`. */
+/** The sidebar's label of each row a test names by Details' old id. */
+const ROW_LABELS: Readonly<Record<string, string>> = {
+  advances: "Advances",
+  components: "Components",
+  links: "Links",
+  "opened-by": "Opened by",
+  parent: "Parent",
+  "pull-requests": "Pull requests",
+  repository: "Repository",
+  route: "Messages go to",
+};
+
+/** One row of the sidebar, by its id: `advances`, `opened-by`, `route`, `parent`, `repository`,
+ *  `components`, `pull-requests`, `links`. Referenced by stands under the body, and the agents
+ *  following in the header's "⋯" menu. */
 export function issueDetailsRow(page: Page, id: string): Locator {
-  return page.getByTestId("issue-header").getByTestId(`issue-details-${id}`);
+  const label = ROW_LABELS[id];
+  if (label === undefined) throw new Error(`the sidebar has no row for ${id}`);
+  return issueSidebar(page).locator(`[data-sidebar-row="${label}"]`);
 }

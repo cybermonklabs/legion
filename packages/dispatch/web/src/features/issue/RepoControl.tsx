@@ -38,7 +38,7 @@ import {
   badgeSelectPageWrapper,
   badgeSelectTruncatedBadge,
 } from "./badge-select";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
 
@@ -218,8 +218,8 @@ export function RepoControl({
 }
 
 /**
- * The issue's repository as the value of the Repository row of today's issue header's Details
- * (`HeaderDetails`), which names it, so it draws no `Repository:` of its own: a badge naming the
+ * The issue's repository as the value of the Repository row of today's issue sidebar, which
+ * names it, so it draws no `Repository:` of its own: a badge naming the
  * repository the issue resolves to (its own, else its nearest ancestor's in its own project, else
  * the project's default, muted when not its own; "No repository" when none resolves), which is the
  * trigger of the shared list's single pick (`MultiSelect`), laid over the badge as
@@ -234,8 +234,8 @@ export function RepoControl({
  * the whole name with what it means (`, inherited or the project's default` where it is not the
  * issue's own). For an inherited name the trigger's own title says only what it means, so the
  * badge's title is the one place a cut name can be read back; for the issue's own repository the
- * trigger's title is the whole name too. A write Dispatch refused is said to Details as well
- * (`useDetailsRefusal`), which says it under the header while it is closed.
+ * trigger's title is the whole name too. A write Dispatch refused is said to the sidebar's row as
+ * well (`useSidebarRefusal`), so the page opens a folded sidebar to it.
  *
  * The list holds Inherit first, which clears the issue's own repository, then the project's
  * default repository (Settings → Projects), then the issue's own repository where it is another;
@@ -277,9 +277,9 @@ function RepositoryList({
   const descriptionId = useId();
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
-  // A name that is no `owner/name` is refused in the open list alone, which Details cannot be
-  // closed over, so the write Dispatch refused is the one refusal Details is told.
-  useDetailsRefusal(
+  // A name that is no `owner/name` is refused in the open list alone, so the write Dispatch
+  // refused is the one refusal the sidebar's row is told.
+  useSidebarRefusal(
     write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null
@@ -530,7 +530,7 @@ function RepositoryBox({
     : write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useSidebarRefusal(refusal);
   // The issue's own repository and the one it resolves to, as every part of the control draws
   // them: the write's `shown` (`IssueFieldWrite.shown`), and while that is a pick the host does
   // not pass, the repository the pick resolves to as the caches draw it (`pickLook`), which for

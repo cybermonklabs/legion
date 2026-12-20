@@ -21,7 +21,7 @@ import {
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -323,9 +323,6 @@ function renderIssuePage(
   window.setTimeout(syncOpenedDocuments);
   return { ...view, runtime, syncOpenedDocuments };
 }
-
-// Details is the reader's to open, and stays open for them: each row starts with it closed.
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
 async function openSubscribedAgents(count: number) {
   const user = userEvent.setup();
