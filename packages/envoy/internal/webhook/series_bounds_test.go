@@ -157,12 +157,9 @@ func TestWebhookDeliveryLabelFormsAndCombinationLimit(t *testing.T) {
 					}
 					return true
 				})
-				wantCause, wantEvent, wantHook := "limit", "ping", first
-				if scenario == "forms" {
-					wantCause, wantEvent, wantHook = "form", longest, testHook
-				}
-				if record.Level != slog.LevelWarn || fields["metric"] != deliveriesMetric || fields["cause"] != wantCause || fields["refused.route"] != "github" || fields["refused.event"] != wantEvent || fields["refused.hook"] != wantHook {
-					t.Errorf("warning level %s fields %v; want cause=%s event=%q hook=%q", record.Level, fields, wantCause, wantEvent, wantHook)
+				// A form failure logs nothing, so in both scenarios the one warning is the cap's.
+				if record.Level != slog.LevelWarn || fields["metric"] != deliveriesMetric || fields["cause"] != "limit" || fields["refused.route"] != "github" || fields["refused.event"] != "ping" || fields["refused.hook"] != first {
+					t.Errorf("warning level %s fields %v; want cause=limit event=ping hook=%q", record.Level, fields, first)
 				}
 			}
 			if warned != 1 {

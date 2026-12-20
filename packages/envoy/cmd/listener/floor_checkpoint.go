@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -56,9 +57,16 @@ type floorDurable struct {
 	// floor passed or uncounted; Floor is the acknowledgement floor (AckFloor.Stream) last read.
 	Frontier uint64 `json:"frontier"`
 	Floor    uint64 `json:"floor"`
+	// Start is the durable's starting floor in this epoch, across its generations: the floor at the
+	// first read that tracked it, or a lower first floor of a replacement. Its counted range runs
+	// unbroken from Start to Frontier, so nothing at or below Start was read for it.
+	Start uint64 `json:"start"`
 	// Observed is the stream sequence through which Pending holds every stored message above
 	// Frontier that matches Filters.
 	Observed uint64 `json:"observed"`
+	// Below is what a replacement made below the old generation's frontier keeps of the old
+	// generation until it has observed through that frontier.
+	Below *floorBelow `json:"below,omitempty"`
 	// Gone says the server answered that it holds no such consumer (bus.SessionConsumers.
 	// ConsumerGone): the state keeps the generation, so a durable made again under the name is
 	// told from a floor advance, and it observes nothing more.
@@ -66,12 +74,45 @@ type floorDurable struct {
 	// Pending is each matching sequence above Frontier, through Observed, that no floor advance
 	// has counted yet, ascending.
 	Pending floorRuns `json:"pending,omitempty"`
+	// Counted is each sequence above Frontier that a read already counted as uncounted: a hole it
+	// counted as unread, and each sequence the bound closed into a span (floorCounter.bound). No
+	// later read counts one of them again, as a hole, as floor passed or in a replacement's
+	// observation. It may reach above Observed, which a retiring read that its read bound cut short
+	// moves back.
+	Counted floorSpans `json:"counted,omitempty"`
 	// Replacement is the durable made again under the name, while the interval between Frontier
 	// and its first floor is not classified whole: Created, Filters and Pending stay the old
 	// generation's, by which each read classifies the interval as far as its read frontier
 	// reaches, until a committed read frontier passes the first floor and the replacement becomes
 	// the generation the state keeps. A recreation interval is so never split across reads.
 	Replacement *floorReplacement `json:"replacement,omitempty"`
+}
+
+// floorBelow is, of a replacement whose first floor lies below the old generation's frontier, the
+// durable's starting floor (floorDurable.Start), the old frontier and the old filters, and whether
+// the replacement's filters match what the old ones did not (Wider). Between that starting floor
+// and that frontier the earlier generations counted every stored sequence their filters matched and
+// every hole they read past, so the replacement counts there only a stored sequence the old filters
+// did not match; at or below the starting floor nothing was read for the durable, and the
+// replacement counts there as a first read does (floorPlan.belowHoles).
+type floorBelow struct {
+	Start    uint64   `json:"start"`
+	Frontier uint64   `json:"frontier"`
+	Filters  []string `json:"filters,omitempty"`
+	Wider    bool     `json:"wider,omitempty"`
+}
+
+// counted reports whether the old generation of b counted sequence, whose subject is subject.
+func (b *floorBelow) counted(sequence uint64, subject string) bool {
+	return b != nil && sequence > b.Start && sequence <= b.Frontier && floorMatches(b.Filters, subject)
+}
+
+// end is the old frontier of b, through which its rules hold, and 0 where there is none.
+func (b *floorBelow) end() uint64 {
+	if b == nil {
+		return 0
+	}
+	return b.Frontier
 }
 
 // floorReplacement is a durable's replacement generation: its Created, its filters and the floor
@@ -95,10 +136,16 @@ func (s *floorState) clone() *floorState {
 		copied := *durable
 		copied.Filters = slices.Clone(durable.Filters)
 		copied.Pending = slices.Clone(durable.Pending)
+		copied.Counted = slices.Clone(durable.Counted)
 		if durable.Replacement != nil {
 			replacement := *durable.Replacement
 			replacement.Filters = slices.Clone(replacement.Filters)
 			copied.Replacement = &replacement
+		}
+		if durable.Below != nil {
+			below := *durable.Below
+			below.Filters = slices.Clone(below.Filters)
+			copied.Below = &below
 		}
 		next.Durables[name] = &copied
 	}
@@ -122,6 +169,19 @@ func (s *floorState) pending() int {
 	}
 	return n
 }
+
+// held is how much the state's durables hold against the pending bound together: each pending
+// sequence, and each span of counted sequences.
+func (s *floorState) held() int {
+	n := 0
+	for _, durable := range s.Durables {
+		n += durable.held()
+	}
+	return n
+}
+
+// held is how much the durable holds against the pending bound.
+func (d *floorDurable) held() int { return len(d.Pending) + len(d.Counted) }
 
 // addUncounted grows the uncounted total of value and reason by n.
 func (s *floorState) addUncounted(value, reason string, n uint64) {
@@ -178,6 +238,18 @@ func decodeFloorState(raw json.RawMessage) (*floorState, error) {
 		}
 		if len(durable.Pending) > 0 && (durable.Pending[0] <= durable.Frontier || durable.Pending[len(durable.Pending)-1] > durable.Observed) {
 			return nil, fmt.Errorf("%w: the durable %s holds pending sequences outside (%d, %d]", errFloorStateMalformed, name, durable.Frontier, durable.Observed)
+		}
+		if len(durable.Counted) > 0 && durable.Counted[0].First <= durable.Frontier {
+			return nil, fmt.Errorf("%w: the durable %s holds counted sequences at or below its frontier %d", errFloorStateMalformed, name, durable.Frontier)
+		}
+		if slices.ContainsFunc(durable.Pending, durable.Counted.contains) {
+			return nil, fmt.Errorf("%w: the durable %s holds a sequence both pending and counted", errFloorStateMalformed, name)
+		}
+		if durable.Start > durable.Frontier {
+			return nil, fmt.Errorf("%w: the durable %s starts at %d, past its frontier %d", errFloorStateMalformed, name, durable.Start, durable.Frontier)
+		}
+		if below := durable.Below; below != nil && (below.Start > below.Frontier || below.Frontier <= durable.Observed) {
+			return nil, fmt.Errorf("%w: the durable %s keeps an old generation from %d through %d, which its observation through %d does not lie below", errFloorStateMalformed, name, below.Start, below.Frontier, durable.Observed)
 		}
 	}
 	if state.Durables == nil {
@@ -242,6 +314,99 @@ func (r *floorRuns) UnmarshalJSON(data []byte) error {
 		end = first + length - 1
 	}
 	*r = sequences
+	return nil
+}
+
+// floorSpan is the stream sequences First through Last, both included.
+type floorSpan struct{ First, Last uint64 }
+
+// floorSpans is a set of stream sequences held as spans, ascending, apart and never adjacent, so a
+// run of holes or of evicted sequences takes one span whatever its length. The checkpoint holds it
+// as floorRuns does: pairs of the gap from the end of the span before and the span's length.
+type floorSpans []floorSpan
+
+// union is s with every sequence of add.
+func (s floorSpans) union(add ...floorSpan) floorSpans {
+	if len(add) == 0 {
+		return s
+	}
+	all := append(slices.Clone(s), add...)
+	slices.SortFunc(all, func(a, b floorSpan) int { return cmp.Compare(a.First, b.First) })
+	out := all[:1]
+	for _, span := range all[1:] {
+		if end := &out[len(out)-1]; span.First <= end.Last+1 {
+			end.Last = max(end.Last, span.Last)
+			continue
+		}
+		out = append(out, span)
+	}
+	return out
+}
+
+// within is how many sequences of first through last s holds.
+func (s floorSpans) within(first, last uint64) uint64 {
+	var n uint64
+	i, _ := slices.BinarySearchFunc(s, first, func(span floorSpan, sequence uint64) int { return cmp.Compare(span.Last, sequence) })
+	for ; i < len(s) && s[i].First <= last; i++ {
+		n += min(s[i].Last, last) - max(s[i].First, first) + 1
+	}
+	return n
+}
+
+// contains reports whether s holds sequence.
+func (s floorSpans) contains(sequence uint64) bool { return s.within(sequence, sequence) == 1 }
+
+// above is s without each sequence at or below frontier.
+func (s floorSpans) above(frontier uint64) floorSpans {
+	i, _ := slices.BinarySearchFunc(s, frontier+1, func(span floorSpan, sequence uint64) int { return cmp.Compare(span.Last, sequence) })
+	out := slices.Clone(s[i:])
+	if len(out) > 0 && out[0].First <= frontier {
+		out[0].First = frontier + 1
+	}
+	return out
+}
+
+// MarshalJSON writes the spans of s as gap and length pairs.
+func (s floorSpans) MarshalJSON() ([]byte, error) {
+	encoded := make([]uint64, 0, 2*len(s))
+	var end uint64
+	for _, span := range s {
+		encoded = append(encoded, span.First-end, span.Last-span.First+1)
+		end = span.Last
+	}
+	return json.Marshal(encoded)
+}
+
+// UnmarshalJSON reads the pairs MarshalJSON writes. A span of no sequence, one that does not start
+// past the span before it with a sequence between them, or more spans than the pending bound, are
+// no set this counting writes.
+func (s *floorSpans) UnmarshalJSON(data []byte) error {
+	var encoded []uint64
+	if err := json.Unmarshal(data, &encoded); err != nil {
+		return err
+	}
+	if len(encoded)%2 != 0 {
+		return errors.New("the spans hold an odd count of numbers")
+	}
+	if len(encoded)/2 > floorPendingBound {
+		return fmt.Errorf("the spans hold more than the %d a durable may hold", floorPendingBound)
+	}
+	spans := make(floorSpans, 0, len(encoded)/2)
+	var end uint64
+	for i := 0; i < len(encoded); i += 2 {
+		gap, length := encoded[i], encoded[i+1]
+		least := uint64(2)
+		if i == 0 {
+			least = 1
+		}
+		if gap < least || length == 0 || gap > ^uint64(0)-end || length-1 > ^uint64(0)-(end+gap) {
+			return fmt.Errorf("the span at %d, a gap of %d and %d sequences, does not follow the span before it", i/2, gap, length)
+		}
+		first := end + gap
+		end = first + length - 1
+		spans = append(spans, floorSpan{First: first, Last: end})
+	}
+	*s = spans
 	return nil
 }
 

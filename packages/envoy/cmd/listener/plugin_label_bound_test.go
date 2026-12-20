@@ -97,12 +97,9 @@ func TestPluginFormsAndSharedCombinationLimit(t *testing.T) {
 			if len(warned) != 1 {
 				t.Fatalf("shared plugin table warnings = %v, want exactly one across registration and live-session metrics", warned)
 			}
-			wantCause, wantPlugin, wantVersion := "limit", "plugin", "1024"
-			if scenario == "forms" {
-				wantCause, wantPlugin, wantVersion = "form", "bad\x01plugin", "valid"
-			}
-			if fields := warned[0]; fields["metric"] != "envoy_registrations_total" || fields["cause"] != wantCause || fields["refused.plugin"] != wantPlugin || fields["refused.plugin_version"] != wantVersion {
-				t.Errorf("first plugin table refusal = %v, want registrations metric, %s, and pair (%q,%q)", fields, wantCause, wantPlugin, wantVersion)
+			// A form failure logs nothing, so in both scenarios the one warning is the cap's.
+			if fields := warned[0]; fields["metric"] != "envoy_registrations_total" || fields["cause"] != "limit" || fields["refused.plugin"] != "plugin" || fields["refused.plugin_version"] != refusedVersion {
+				t.Errorf("first plugin table refusal = %v, want registrations metric, limit, and pair (%q,%q)", fields, "plugin", refusedVersion)
 			}
 		})
 	}

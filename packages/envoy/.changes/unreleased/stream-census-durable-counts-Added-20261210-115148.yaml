@@ -16,7 +16,8 @@ body: |-
   (`envoy_service_durable_floor_passed_messages_total`, `envoy_service_durable_uncounted_total`,
   `envoy_service_durable_ack_floor`, `envoy_service_durable_pending_sequences`), with
   `envoy_service_durable_floor_epoch_start_seconds` identifying the committed counting epoch;
-  a reading takes the totals of the listeners that serve the newest epoch start.
+  a reading takes the totals of the listeners that serve the newest epoch start. Each message
+  counts once; past the pending bound, `uncounted{reason="bound"}` is an upper bound.
   The listener also writes a census record of each registration, relay socket, its process and
   its stop, numbered within its process lifetime, and serves `envoy_census_record_sequence_issued`
   beside that lifetime (`envoy_jetstream_api_lifetime_id`, `envoy_jetstream_api_lifetime_start_seconds`).
@@ -49,7 +50,9 @@ body: |-
   Client-chosen labels have length and form checks. Registration and live-session metrics share
   a limit of 1,024 plugin/version pairs, and the webhook delivery counter admits at most 64
   route/event/hook combinations. Excess combinations count under `other`, with one warning per
-  table; the live-session gauge sums overflow sessions rather than dropping them.
+  table at its first combination past the cap; a value outside its form counts as `other` in its
+  own label and logs nothing. The live-session gauge sums overflow sessions rather than dropping
+  them.
 
   The listener and Dispatch serve `envoy_logical_publishes_total`,
   `envoy_logical_publish_records_total` and `envoy_logical_publish_retries_total` for logical

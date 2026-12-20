@@ -572,7 +572,7 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_service_durable_floor_passed_messages_total` | listener | counter | `durable` | the committed total of stored messages, matching the durable's filter, that the advances of its acknowledgement floor passed: no count of acknowledgements ("Service durables", below) | maximum for each `durable` among the listeners that serve the newest epoch start, never the sum |
 | `envoy_service_durable_uncounted_total` | listener | counter | `durable`; `reason`: `unread`, `bound`, `recreated`, `other` | the committed total of messages the floor counting could not count, by reason | maximum for each `durable` and `reason` among the listeners that serve the newest epoch start, never the sum |
 | `envoy_service_durable_floor_epoch_start_seconds` | listener | gauge | none | the UTC Unix time at which the committed floor checkpoint's epoch began, served from the same snapshot as its totals | the newest value across listeners names the epoch whose totals a reading takes; a changed timestamp starts a new count with unknown coverage before it |
-| `envoy_service_durable_pending_sequences` | listener | gauge | none | the matching sequences the census holder keeps for the floor counting, at most 1,000,000 | per listener, against that bound |
+| `envoy_service_durable_pending_sequences` | listener | gauge | none | the matching sequences the census holder keeps pending for the floor counting; with the spans of counted sequences, at most 1,000,000 ("Service durables", below) | per listener, against that bound |
 | `envoy_service_durable_ack_floor` | listener | gauge | `durable` | the lowest acknowledgement floor (`AckFloor.Stream`) among the durables of the value, from the last read of the consumer list; only the census holder serves it, and only while it holds the pin: a listener that loses its hold stops serving every sample of it at once, and after a pin lapses on a quiet stream, no listener serves it until the next stored message pins one | the holder's sample: no other listener serves one; a missing sample is no observation, never a zero or a durable that stopped |
 | `envoy_census_record_sequence_issued` | listener | gauge | none | the highest census record sequence number the process issued, each number issued before its record is written ("Census records") | per process, read with that process's lifetime below |
 | `envoy_jetstream_api_lifetime_id` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail, `envoy-infra topology`, `envoy-infra buckets` | gauge | `part`: `0`, `1`, `2`, `3` | the id of the process's lifetime as four unsigned 32-bit parts, part 0 the id's first 8 hexadecimal digits; registered once from the process's one identity (`metrics.RegisterProcessLifetime`), which the JetStream API counter bank serves beside its counters too | per process: the four parts give back the 128-bit id exactly |
@@ -967,14 +967,23 @@ A message that the floor counting cannot count is counted in `envoy_service_dura
 
 - `unread`: a sequence known to match that the stream removed before the holder classified it.
   A stream hole whose subject the holder never read counts here too, as an upper bound, since whether it matched the filter is unknown.
+  So does, at the read that reaches a recreated durable's first floor, each sequence above that floor that the stream removed and that the old generation held pending, and, where the old filters do not match every subject the new ones do, every removed sequence there, whose match under the new filters is unknown.
+  The checkpoint keeps, for each durable, the spans of sequences above its frontier that a read already counted as uncounted (each hole counted here, and each sequence counted as `bound`), so no later read counts one of them again: neither that recreated durable's read nor a read past a read that the read bound cut short.
 
 - `recreated`: the durable was created again, with a new creation time (`Created`).
   The matching messages between the old durable's committed frontier and the first floor of the new one count here, by the old durable's filters.
   The checkpoint keeps each durable's `Created` beside its frontier, and keeps the old durable's identity while the durable is absent, so a delete and a create while no listener counts is never taken for a floor advance.
   A read classifies the interval as far as its read frontier reaches: until a committed read frontier passes the replacement's first floor, the checkpoint keeps the old generation's `Created` and filters and the replacement's `Created`, filters and first floor, and the next read goes on classifying the interval, this holder's or a successor's, ending at that first floor, never at a later floor of the replacement.
+  The checkpoint also keeps each durable's starting floor in the epoch: the floor at the first read that tracked it, lowered to a replacement's first floor where that is lower, so its counted range runs unbroken from the starting floor to its frontier across its generations, and a new epoch starts it again at the durable's floor.
+  A replacement whose first floor lies below the old generation's frontier counts nothing twice there: between the starting floor and that frontier the earlier generations counted every stored sequence their filters matched and every hole they read past, so the replacement counts only a stored sequence its filters match and the old ones did not, and no hole; at or below the starting floor nothing was read for the durable, so the replacement counts there as a first read does, a matching stored sequence when its floor passes it and a hole once as `unread`.
+  One case cannot be counted exactly: a replacement whose filters match what the old ones did not, made below the old frontier, meets a hole there that was a sequence the old generation read as stored and unmatched and the stream removed since.
+  It cannot be told from a hole the old generation already counted, so it counts nowhere, and the read that meets such holes logs one WARN naming the durable, their range and how many there are, the record of the loss.
 
-- `bound`: the holder keeps at most 1,000,000 pending matching sequences across all floor-counted durables, at most 8 MB (`envoy_service_durable_pending_sequences`; a test build sets `-X main.floorPendingBoundBuild=<n>`).
-  Past that bound, the oldest pending sequence of the durable that holds the most counts here, in the same checkpoint commit.
+- `bound`: the holder keeps at most 1,000,000 entries across all floor-counted durables: each pending matching sequence and each span of counted sequences takes one, at most 16 MB (`envoy_service_durable_pending_sequences` serves the pending sequences; a test build sets `-X main.floorPendingBoundBuild=<n>`).
+  Past that bound, the durable that holds the most closes its lowest entries, pending sequences and counted spans alike, into one counted span, as many as frees the excess, in the same checkpoint commit, so its oldest pending sequences go first.
+  A durable with one entry closes nothing, so a bound below the number of durables can be passed by at most one entry for each durable.
+  Each sequence of the closed span that no span held counts here once: the pending sequences it closes, and the sequences between its entries.
+  Those between them include sequences that did not match the filter, so past the bound `bound` is an upper bound, as `unread` is for a hole: closing them without counting them would leave a removed sequence that a later replacement's filters match counted nowhere.
 
 - `other`: a reason outside the list.
 
@@ -1018,27 +1027,30 @@ The registration and live-session series preserve the plugin and version that th
 No label holds a session id, a role name, a topic or a hook URL.
 A value outside its form becomes `other` in that label alone.
 
-| Label | Its form | Expected values |
+| Label | Its form | Expected count |
 | --- | --- | --- |
-| `plugin` | empty or printable ASCII, at most 64 bytes | the deployed plugins |
-| `plugin_version` | empty or printable ASCII, at most 64 bytes | the deployed builds of each plugin |
+| `plugin` | empty or printable ASCII, at most 64 bytes | 3: the deployed plugins |
+| `plugin_version` | empty or printable ASCII, at most 64 bytes | one for each deployed version of each plugin |
 | `route` | the handler sets `github` or `slack` | 2 |
-| `event` | lowercase ASCII letters, digits and underscores, at most 64 bytes | the App's GitHub events and Slack's `mention` and `message` |
-| `hook` | empty, `none`, or at most 20 decimal digits | the App's webhook id and Slack's `none` |
+| `event` | lowercase ASCII letters, digits and underscores, at most 64 bytes | 19: the 17 events of the action list (below) and the 2 Slack kinds |
+| `hook` | empty, `none`, or at most 20 decimal digits | 2: the App's one webhook and Slack's `none` |
 
 `envoy_registrations_total` and `envoy_live_sessions` share one table of at most 1,024 pairs of plugin and version per listener process, so the two stay in step: a pair the counter names is a pair the gauge names.
 OpenTelemetry's [cardinality limit](https://opentelemetry.io/docs/specs/otel/metrics/sdk/#cardinality-limits) is per metric; this shared table departs from it to keep that agreement.
 A new pair past that cap becomes `(other, other)` in both metrics.
+The table is expected to hold one pair for each version of the 3 plugins that registers while the process runs: at the busiest release rate seen, about 6 to 9 new pairs a day, so a process would run about 110 days before it filled the table.
 The registration counter has at most 3,075 samples: 1,024 admitted pairs and one overflow pair, each with its three `resume` values.
 The live-session gauge has at most 1,025 samples and adds every live session whose pair was refused to its overflow sample, so its sum still counts the live sessions.
 
 `envoy_webhook_deliveries_total` admits at most 64 combinations of route, event and hook per listener process.
 Slack's two fixed combinations, `(slack, message, none)` and `(slack, mention, none)`, occupy two slots from the start.
 A new combination past that cap becomes `(route, other, other)`: the handler's route keeps its value.
+The table is expected to hold 19 combinations: `github` with each of the 17 events and the App's hook, and Slack's two.
 The combination whose client-chosen labels are all `other` consumes no slot in either table, whether supplied directly or produced by form checks.
 A combination whose event is `other`, by its form, past the cap or as sent, carries the action `other`, or `none` where its payload has no action: its event no longer names the schema its actions come from.
 The webhook counter has at most 8,592 samples: each of the 62 remaining combinations can serve the 21 actions of `pull_request`, plus `none` and `other`, with six results (138 samples); the two Slack combinations and the GitHub overflow combination each serve `none` and `other` with six results (12 samples).
-Each table logs one WARN on its first form or combination-limit refusal, and none on a later one, naming the metric that first refused, the cause and the original refused values, each limited to 64 bytes in that log: one for webhook deliveries and one shared by registrations and live sessions.
+Each table logs one WARN at its first combination past the cap (`cause=limit`), and none at a later one, naming the metric that first refused and the original refused values, each limited to 64 bytes in that log: one for webhook deliveries and one shared by registrations and live sessions.
+A value outside its form logs nothing: it already shows as `other` in its own label, and must not use up the WARN that tells an operator the table is full and real new builds or hooks now count as `other`.
 The route-only webhook refusal and body-size metrics have no client-chosen event or hook label: their routes remain the two handler values.
 The refusal counter has at most six samples (two routes, three reasons), the body-size histogram 22 (two routes, eight explicit buckets plus `+Inf`, sum and count), and its maximum gauge two.
 The CI observation metric keeps its four fixed outcome values.
@@ -1255,7 +1267,7 @@ Neither `settleEvent`, `done.published`, the first send nor `backOffAttempt` is 
 The end of the hold reports unresolved outcomes and drops their evidence, since the next holder may publish those events.
 A later hold cannot recover ownership from that discarded evidence.
 The committing hold uses the transports its own native sends selected.
-A destination with no role forward recorded by an earlier hold proves `jetstream`: the outbox sends topic and session destinations only through `window.PublishAsync`.
+A destination that is not a role route proves `jetstream`: the outbox sends topic and session destinations only through `window.PublishAsync`.
 A role destination recorded by an earlier hold makes the logical publication `unobserved`, whether that hold forwarded, kept or skipped it: its recorded role subject does not distinguish those paths.
 A committed event with no native send and no earlier recorded destination uses `unobserved` too: an event with no destination, such as an ownerless event, commits published with no send.
 No transport or ownership evidence is retained across holds, and transport classification emits no WARN.
@@ -1372,7 +1384,7 @@ The one exception is the listener's kept lane, which passes `kept_lane` at each 
 | --- | --- |
 | `none` | Every SDK request, from a context's trace, and no raw request or operation. |
 | `durable` | The operations of a legacy context's consumer methods: `AddConsumer`, `UpdateConsumer`, `ConsumerInfo`, `DeleteConsumer` and `Subscribe`. The raw request of `Client.UpdateExistingConsumer`, with its operation. The raw requests of a naming family's adoption and correction of a consumer (`Client.ConsumerAdoptable`, `Client.ConsumerInfo`, `Client.UpdateConsumer`), each with its operation, whichever family asks: the listener's own durable's, and a session family's adoption of its candidate. The operation of the create of ClickHouse's durable at the listener's start (`Client.EnsureClickHouseDurable`), whose `CONSUMER.CREATE` is an SDK request of a typed context. |
-| `kv` | The operations of a legacy context's bucket and message methods: `KeyValue`, `CreateKeyValue`, `AccountInfo` (the first request of a bucket's create), `GetMsg` and `GetLastMsg` (a key's read from the stream's leader, and the session relay's read of the stored message a paused frame names, `probeIncarnationMatches`). Each raw page of a bucket's key list (`KeyValue.StoredKeys`, which `HeldEntries` and `internal/kvwatch`'s scans read through: Dispatch's webhook redelivery sweep and `redeliver-webhooks`, and the CI record's webhook marks) and each raw request of a records copy (`internal/bus/kvrecords`, which no program of this module reaches, and library tests prove), each with its operation. Each request of the session consumers' selection store (`Client.SelectionStore`, `consumernames.KVStore`): a record's or the sentinel's read, a raw `STREAM.MSG.GET` with an operation of kind `api`, and a write to a key, a publish that counts no API request, with an operation of kind `publish`; the fresh naming mode's records, the fixed mode's read of the cutover marker and the census's reads of the listeners' durables' records among them. |
+| `kv` | The operations of a legacy context's bucket and message methods: `KeyValue`, `CreateKeyValue`, `AccountInfo` (the first request of a bucket's create), `GetMsg` and `GetLastMsg` (a key's read from the stream's leader, and the session relay's read of the stored message a paused frame names, `probeIncarnationMatches`). Each raw page of a bucket's key list (`KeyValue.StoredKeys`, which `HeldEntries` and every `internal/kvwatch` key scan read through: the listener's role-claim scan at its start, its interest markers and Legion agents, Dispatch's webhook redelivery sweep and `redeliver-webhooks`, and the CI record's webhook marks) and each raw request of a records copy (`internal/bus/kvrecords`, which no program of this module reaches, and library tests prove), each with its operation. Each request of the session consumers' selection store (`Client.SelectionStore`, `consumernames.KVStore`): a record's or the sentinel's read, a raw `STREAM.MSG.GET` with an operation of kind `api`, and a write to a key, a publish that counts no API request, with an operation of kind `publish`; the fresh naming mode's records, the fixed mode's read of the cutover marker and the census's reads of the listeners' durables' records among them. |
 | `stream_subjects` | The operations of a legacy context's stream methods, `AddStream`, `UpdateStream`, `StreamInfo` and `PurgeStream`, whichever stream they name: the notification stream's ensure, migration and subject reads, and a bucket stream's create, raise and reads. Each raw `CONSUMER.NAMES` page of the migration (above), with its operation. Each raw `STREAM.INFO` of `bus.ServedStreamConfig`, `envoy-infra buckets create`'s read of a bucket's stream, and each raw `STREAM.CREATE` of a copied bucket's create-only open on a client's own context (`bus.CreateMissingCopiedBucket`), each with its operation. The kept lane's discovery operation counts under `kept_lane`, while its SDK request stays `none`. |
 | `stream_state` | The raw `STREAM.INFO` of the notification stream's identity and sequences (`StreamID`, `StreamIDAndLastSequence`, `FirstStoredSequence`, and the stream read `SessionConsumers` shares), with its operation, but for the kept-role sweep's reads, which count under `kept_lane`. |
 | `stored_read` | Each raw stored-message read of the notification stream, a `STREAM.MSG.GET` (`NextStoredMessage`, `LastStoredMessage`, `StoredMessageExists`, `FirstStoredMessageSince` and every read built on them, Dispatch's outbox's read of a lane's drain cursor, `ReadKeptRoleCursor`, among them), and the filtered `STREAM.INFO` of `LastStoredSequence`, each with its operation, but for the kept lane's reads, which count under `kept_lane`. |
@@ -1733,7 +1745,8 @@ So a kill before a commit leaves the previous record to replay, and a kill after
 A kill between the commit and the listener's publication of its samples loses no count, and a kill after the publication counts nothing twice.
 
 Every listener that may run the census watches the bucket's keys with the store's watcher, and serves the totals of the newest committed record it holds, so a listener that does not count serves them too.
-A listener with no valid record serves no sample and no made-up 0, so the largest value across listeners is the newest committed one, even while another listener still serves an older record.
+A listener with no valid record serves no sample and no made-up 0.
+Within one census baseline or one floor epoch, the largest value across listeners is the newest committed one, even while another listener still serves an older record; across them, a reading follows "Reading the census" and "Service durables".
 Each snapshot keeps its key and the bucket incarnation it was read from.
 A listener serves only the incarnation it watches: after a reconnect it publishes nothing from an incarnation it no longer watches, and an older value counts only as a committed value of its own stream epoch, never as the current position.
 A read or a write that finds the bucket gone opens it again with the store's bounded open, which creates it, and the store then serves the new incarnation alone, with no `uncounted` sample until a record exists in it.

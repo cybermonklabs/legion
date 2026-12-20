@@ -486,6 +486,23 @@ func requireDurable(t *testing.T, what string, state *floorState, name string, f
 	}
 }
 
+// requireCountedSpans fails unless state tracks the durable name with spans counted.
+func requireCountedSpans(t *testing.T, what string, state *floorState, name string, spans floorSpans) {
+	t.Helper()
+	if durable := state.Durables[name]; durable == nil || !slices.Equal(durable.Counted, spans) {
+		t.Fatalf("%s: the checkpoint tracks %s with counted spans %+v, want %+v", what, name, state.Durables[name], spans)
+	}
+}
+
+// requireHeldWithin fails unless the durables of state hold at most bound together, pending
+// sequences and spans of counted sequences.
+func requireHeldWithin(t *testing.T, what string, state *floorState, bound int) {
+	t.Helper()
+	if held := state.held(); held > bound {
+		t.Fatalf("%s: the checkpoint's durables hold %d pending sequences and counted spans, past the bound %d", what, held, bound)
+	}
+}
+
 // F1. A durable the first list read finds, with no checkpoint state, takes its generation, its
 // filter and its current floor as its baseline: no acknowledgement made before counts.
 func TestAFirstFloorReadSetsABaseline(t *testing.T) {
@@ -618,16 +635,17 @@ func TestARecreatedDurableCountsItsUnseenIntervalUncounted(t *testing.T) {
 // removes before the read that meets the replacement, is one no floor passed and no read hands
 // over: it counts once as unread where it may match. With the old filter, that is a message the old
 // generation held pending, and not one it read and found unmatched; with a filter that matches
-// more, it is every such sequence, whose match the holder cannot know. The replacement's floor
-// passes them later and counts none of them again.
+// more, it is every such sequence, whose match the holder cannot know. A hole the old generation
+// already counted as unread when it read past it counts in neither case again. The replacement's
+// floor passes them later and counts none of them again.
 func TestARemovedSequenceAboveARecreatedDurablesFirstFloorCountsUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		what, filter string
 		unread       uint64
 	}{
-		{"made again with its filter", floorWakeSubject, 1},
-		{"made again with a filter that matches more", "notifications.team.>", 2},
+		{"made again with its filter", floorWakeSubject, 2},
+		{"made again with a filter that matches more", "notifications.team.>", 3},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			t.Parallel()
@@ -638,9 +656,13 @@ func TestARemovedSequenceAboveARecreatedDurablesFirstFloorCountsUnread(t *testin
 			stored := rig.storeN(t, floorWakeSubject, 3)
 			other := rig.store(t, floorOtherSubject)
 			pending := rig.store(t, floorWakeSubject)
+			hole := rig.store(t, floorWakeSubject)
 			unmatched := rig.store(t, floorOtherSubject)
 			last := rig.store(t, floorWakeSubject)
+			rig.deleted(t, hole)
 			a.read(t)
+			_, state := rig.checkpoint(t)
+			requireCounted(t, "at the read that met the hole", state, floorWakeValue, 0, map[string]uint64{floorUncountedUnread: 1})
 			wake.acked(t, stored...)
 			wake.config.FilterSubject = row.filter
 			wake.remade(t, other+1)
@@ -648,7 +670,7 @@ func TestARemovedSequenceAboveARecreatedDurablesFirstFloorCountsUnread(t *testin
 			a.read(t)
 
 			uncounted := map[string]uint64{floorUncountedRecreated: 3, floorUncountedUnread: row.unread}
-			_, state := rig.checkpoint(t)
+			_, state = rig.checkpoint(t)
 			requireCounted(t, "at the read that met the durable made again", state, floorWakeValue, 0, uncounted)
 			requireDurable(t, "at the read that met the durable made again", state, floorWake, other, other, []uint64{last})
 			wake.acked(t, last)
@@ -659,6 +681,318 @@ func TestARemovedSequenceAboveARecreatedDurablesFirstFloorCountsUnread(t *testin
 			a.served(t, "once the new generation's floor passed the removed sequences", floorUncountedSeries(floorWakeValue, floorUncountedUnread), row.unread)
 		})
 	}
+}
+
+// floorLostWarning is the message of the WARN a wider replacement made below its old frontier logs
+// for the holes it cannot count.
+const floorLostWarning = "floor counting: a replacement made below its old frontier, whose filters match more than the old ones, meets holes it cannot count"
+
+// A durable made again with its first floor below the old generation's frontier: between the two,
+// the old generation counted every stored sequence its filter matched and every hole it read past,
+// so the replacement counts there only a stored sequence its filter matches and the old one did
+// not. A sequence only the wider filter matches that the stream removed after the old read cannot
+// be told from a hole the old generation counted, so it counts nowhere, and one WARN says so.
+func TestAReplacementBelowTheOldFrontierCountsEachSequenceOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		what, filter      string
+		hole, removeOther bool
+		passed, unread    uint64
+		warnings          int
+	}{
+		{what: "the same filter", filter: floorWakeSubject, passed: 2},
+		{what: "the same filter over a hole the old generation counted", filter: floorWakeSubject, hole: true, passed: 2, unread: 1},
+		{what: "a filter that matches more", filter: "notifications.team.>", passed: 3},
+		{what: "a filter that matches more, its new match removed after the old read", filter: "notifications.team.>", removeOther: true, passed: 2, warnings: 1},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			t.Parallel()
+			rig := newFloorCountRig(t)
+			wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+			a := rig.holder(t, "a")
+			a.read(t)
+			first := rig.store(t, floorWakeSubject)
+			other := rig.store(t, floorOtherSubject)
+			if row.hole {
+				rig.deleted(t, rig.store(t, floorWakeSubject))
+			}
+			second := rig.store(t, floorWakeSubject)
+			a.read(t)
+			wake.acked(t, first, second)
+			wake.awaitFloor(t, second)
+			a.read(t)
+			old := map[string]uint64{floorUncountedUnread: row.unread}
+			_, state := rig.checkpoint(t)
+			requireCounted(t, "once the old generation's floor passed its messages", state, floorWakeValue, 2, old)
+
+			wake.config.FilterSubject = row.filter
+			wake.remade(t, first)
+			delivered := []uint64{first, second}
+			if row.removeOther {
+				rig.deleted(t, other)
+			} else if row.filter != floorWakeSubject {
+				delivered = []uint64{first, other, second}
+			}
+			a.read(t)
+			wake.acked(t, delivered...)
+			wake.awaitFloor(t, second)
+			a.read(t)
+			_, state = rig.checkpoint(t)
+			requireCounted(t, "once the replacement's floor passed them", state, floorWakeValue, row.passed, old)
+			if durable := state.Durables[floorWake]; durable.Below != nil {
+				t.Fatalf("the replacement keeps the old generation %+v after it observed past its frontier %d", durable.Below, second)
+			}
+			if lines := a.logs.Lines(floorLostWarning); strings.Count(lines, "\n") != row.warnings {
+				t.Fatalf("the counter logged %q, want %d WARNs of the holes it cannot count", lines, row.warnings)
+			} else if row.warnings > 0 && (!strings.Contains(lines, fmt.Sprintf(`"first":%d`, other)) || !strings.Contains(lines, `"holes":1`)) {
+				t.Fatalf("the WARN %q does not name the hole %d and its count", lines, other)
+			}
+		})
+	}
+}
+
+// A replacement whose first floor lies below the durable's starting floor: nothing at or below
+// that starting floor was read for the durable, so there the replacement counts as a first read
+// does, a matching stored sequence once as floor passed and a hole once as unread.
+func TestAReplacementBelowTheOldStartingFloorCountsItAsAFirstRead(t *testing.T) {
+	t.Parallel()
+	rig := newFloorCountRig(t)
+	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+	stored := rig.storeN(t, floorWakeSubject, 5)
+	rig.deleted(t, stored[3])
+	wake.acked(t, stored[0], stored[1], stored[2], stored[4])
+	wake.awaitFloor(t, stored[4])
+	a := rig.holder(t, "a")
+	a.read(t)
+	later := rig.store(t, floorWakeSubject)
+	a.read(t)
+	wake.acked(t, later)
+	wake.awaitFloor(t, later)
+	a.read(t)
+	_, state := rig.checkpoint(t)
+	requireCounted(t, "once the old generation's floor passed its one message", state, floorWakeValue, 1, nil)
+	if start := state.Durables[floorWake].Start; start != stored[4] {
+		t.Fatalf("the checkpoint keeps the durable's starting floor %d, want %d", start, stored[4])
+	}
+
+	wake.remade(t, stored[1])
+	a.read(t)
+	wake.acked(t, stored[1], stored[2], stored[4], later)
+	wake.awaitFloor(t, later)
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "once the replacement's floor passed them", state, floorWakeValue, 4, map[string]uint64{floorUncountedUnread: 1})
+}
+
+// The durable's starting floor holds across its generations: a replacement takes the lower of it
+// and its own first floor, so a later replacement made below the earlier one's first floor counts
+// nothing an earlier generation counted, whether that one was made below its old frontier or above
+// it, where the gap between counted as recreated.
+func TestAReplacementCountsNothingAnEarlierGenerationCounted(t *testing.T) {
+	t.Parallel()
+	t.Run("made below its frontier, then below the first replacement's floor", func(t *testing.T) {
+		t.Parallel()
+		rig := newFloorCountRig(t)
+		wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+		stored := rig.storeN(t, floorWakeSubject, 1)
+		wake.acked(t, stored[0])
+		wake.awaitFloor(t, stored[0])
+		a := rig.holder(t, "a")
+		a.read(t)
+		stored = append(stored, rig.storeN(t, floorWakeSubject, 4)...)
+		wake.acked(t, stored[1:]...)
+		wake.awaitFloor(t, stored[4])
+		a.read(t)
+		wake.remade(t, stored[3])
+		a.read(t)
+		stored = append(stored, rig.storeN(t, floorWakeSubject, 2)...)
+		wake.acked(t, stored[3:]...)
+		wake.awaitFloor(t, stored[6])
+		a.read(t)
+		_, state := rig.checkpoint(t)
+		requireCounted(t, "once the first replacement's floor passed its messages", state, floorWakeValue, 6, nil)
+
+		wake.remade(t, stored[2])
+		a.read(t)
+		wake.acked(t, stored[2:]...)
+		wake.awaitFloor(t, stored[6])
+		a.read(t)
+		_, state = rig.checkpoint(t)
+		requireCounted(t, "once the second replacement's floor passed them", state, floorWakeValue, 6, nil)
+	})
+	t.Run("made above its frontier, then below the first replacement's floor", func(t *testing.T) {
+		t.Parallel()
+		rig := newFloorCountRig(t)
+		wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+		a := rig.holder(t, "a")
+		a.read(t)
+		stored := rig.storeN(t, floorWakeSubject, 3)
+		a.read(t)
+		wake.acked(t, stored...)
+		wake.awaitFloor(t, stored[2])
+		a.read(t)
+		stored = append(stored, rig.storeN(t, floorWakeSubject, 2)...)
+		wake.remade(t, stored[4]+1)
+		a.read(t)
+		stored = append(stored, rig.store(t, floorWakeSubject))
+		wake.acked(t, stored[5])
+		wake.awaitFloor(t, stored[5])
+		a.read(t)
+		counted := map[string]uint64{floorUncountedRecreated: 2}
+		_, state := rig.checkpoint(t)
+		requireCounted(t, "once the first replacement's floor passed its message", state, floorWakeValue, 4, counted)
+
+		wake.remade(t, stored[4])
+		a.read(t)
+		wake.acked(t, stored[4:]...)
+		wake.awaitFloor(t, stored[5])
+		a.read(t)
+		_, state = rig.checkpoint(t)
+		requireCounted(t, "once the second replacement's floor passed them", state, floorWakeValue, 4, counted)
+	})
+}
+
+// A retiring read that the read bound cuts short moves Observed back to where it stopped, under a
+// hole the old generation counted as unread when it read past it: the next read meets that hole
+// above Observed and counts it no more.
+func TestAHoleAboveARetiringReadCutShortCountsOnce(t *testing.T) {
+	t.Parallel()
+	rig := newFloorCountRig(t)
+	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+	a := rig.holder(t, "a", readingAtMost(3))
+	a.read(t)
+	stored := rig.storeN(t, floorWakeSubject, 6)
+	hole := stored[4]
+	rig.deleted(t, hole)
+	a.read(t)
+	a.read(t)
+	_, state := rig.checkpoint(t)
+	requireCounted(t, "once the old generation read past the hole", state, floorWakeValue, 0, map[string]uint64{floorUncountedUnread: 1})
+
+	wake.config.FilterSubject = "notifications.team.>"
+	wake.remade(t, stored[0])
+	a.read(t)
+	if _, state = rig.checkpoint(t); state.Durables[floorWake].Observed != stored[2] {
+		t.Fatalf("the retiring read observed through %d, want the read bound to stop it at %d", state.Durables[floorWake].Observed, stored[2])
+	}
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "once the replacement read past the hole", state, floorWakeValue, 0, map[string]uint64{floorUncountedUnread: 1})
+
+	kept := slices.DeleteFunc(slices.Clone(stored), func(sequence uint64) bool { return sequence == hole })
+	wake.acked(t, kept...)
+	wake.awaitFloor(t, stored[5])
+	a.read(t)
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "once the replacement's floor passed them all", state, floorWakeValue, uint64(len(kept)), map[string]uint64{floorUncountedUnread: 1})
+}
+
+// A pending sequence the bound evicted counts once, as bound: when the stream removes it and a
+// replacement whose filter matches more meets it as a hole, it is no unread hole, and when the
+// replacement reads one the stream still holds, it observes it no more.
+func TestASequenceTheBoundEvictedCountsOnceAcrossAReplacement(t *testing.T) {
+	t.Parallel()
+	rig := newFloorCountRig(t)
+	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+	a := rig.holder(t, "a", boundedAt(2))
+	a.read(t)
+	stored := rig.storeN(t, floorWakeSubject, 3)
+	a.read(t)
+	_, state := rig.checkpoint(t)
+	requireCounted(t, "past the bound", state, floorWakeValue, 0, map[string]uint64{floorUncountedBound: 2})
+	requireDurable(t, "past the bound", state, floorWake, 0, 0, stored[2:])
+	requireCountedSpans(t, "past the bound", state, floorWake, floorSpans{{First: stored[0], Last: stored[1]}})
+
+	wake.config.FilterSubject = "notifications.team.>"
+	wake.remade(t, stored[0])
+	rig.deleted(t, stored[0])
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "at the read that met the replacement", state, floorWakeValue, 0, map[string]uint64{floorUncountedBound: 2})
+	requireDurable(t, "at the read that met the replacement", state, floorWake, 0, 0, stored[2:])
+
+	wake.acked(t, stored[1:]...)
+	wake.awaitFloor(t, stored[2])
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "once the replacement's floor passed them", state, floorWakeValue, 1, map[string]uint64{floorUncountedBound: 2})
+}
+
+// The pending bound is shared by every durable, so another durable's floor can free room before a
+// replacement's read: a sequence the bound evicted that the stream still holds is then not closed
+// again in that read, and only the replacement's own skip keeps it from counting a second time.
+func TestASequenceTheBoundEvictedCountsOnceWhenTheTableHasRoomAgain(t *testing.T) {
+	t.Parallel()
+	rig := newFloorCountRig(t)
+	const freeing = "legion-go-acme-github"
+	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+	github := rig.durable(t, freeing, []string{floorOtherSubject})
+	a := rig.holder(t, "a", boundedAt(4))
+	a.read(t)
+	other := rig.storeN(t, floorOtherSubject, 2)
+	stored := rig.storeN(t, floorWakeSubject, 3)
+	a.read(t)
+	_, state := rig.checkpoint(t)
+	requireCounted(t, "past the bound", state, floorWakeValue, 0, map[string]uint64{floorUncountedBound: 2})
+	requireCountedSpans(t, "past the bound", state, floorWake, floorSpans{{First: stored[0], Last: stored[1]}})
+
+	github.acked(t, other...)
+	github.awaitFloor(t, other[1])
+	a.read(t)
+	wake.remade(t, stored[0])
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireDurable(t, "at the read that met the replacement", state, floorWake, stored[0]-1, stored[0]-1, stored[2:])
+
+	wake.acked(t, stored...)
+	wake.awaitFloor(t, stored[2])
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "once the replacement's floor passed them", state, floorWakeValue, 1, map[string]uint64{floorUncountedBound: 2})
+}
+
+// Past the bound, a durable whose filter matches every other sequence gives up its oldest pending
+// sequences, and where one joins no span of counted sequences its two lowest spans close into one:
+// the gap between them counts once as bound, though it did not match, so a gap sequence a
+// replacement's wider filter matches is counted, once, even after the stream removed it. What the
+// durable keeps stays within the bound, and no later read counts the gap again.
+func TestPastTheBoundAClosedGapCountsOnceAsBound(t *testing.T) {
+	t.Parallel()
+	rig := newFloorCountRig(t)
+	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+	a := rig.holder(t, "a", boundedAt(3))
+	a.read(t)
+	var stored []uint64
+	for range 3 {
+		stored = append(stored, rig.store(t, floorWakeSubject), rig.store(t, floorOtherSubject))
+	}
+	stored = append(stored, rig.store(t, floorWakeSubject))
+	a.read(t)
+	_, state := rig.checkpoint(t)
+	requireCounted(t, "past the bound", state, floorWakeValue, 0, map[string]uint64{floorUncountedBound: 3})
+	requireDurable(t, "past the bound", state, floorWake, 0, 0, []uint64{stored[4], stored[6]})
+	requireCountedSpans(t, "past the bound", state, floorWake, floorSpans{{First: stored[0], Last: stored[2]}})
+	requireHeldWithin(t, "past the bound", state, 3)
+
+	wake.config.FilterSubject = "notifications.team.>"
+	wake.remade(t, stored[0])
+	rig.deleted(t, stored[1])
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "at the read that met the replacement", state, floorWakeValue, 0, map[string]uint64{floorUncountedBound: 5})
+	requireDurable(t, "at the read that met the replacement", state, floorWake, 0, 0, stored[5:])
+	requireHeldWithin(t, "at the read that met the replacement", state, 3)
+
+	kept := slices.DeleteFunc(slices.Clone(stored), func(sequence uint64) bool { return sequence == stored[1] })
+	wake.acked(t, kept...)
+	wake.awaitFloor(t, stored[6])
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "once the replacement's floor passed them all", state, floorWakeValue, 2, map[string]uint64{floorUncountedBound: 5})
+	a.read(t)
+	_, state = rig.checkpoint(t)
+	requireCounted(t, "after a later read", state, floorWakeValue, 2, map[string]uint64{floorUncountedBound: 5})
 }
 
 // F6. A matching sequence the holder read, which the stream removes before the floor passes it,
@@ -685,8 +1019,9 @@ func TestADeletedMatchingSequenceCountsUncounted(t *testing.T) {
 }
 
 // F7. Past the pending bound, the oldest pending sequence of the durable that holds the most is
-// classified as bound in the same checkpoint and leaves the list, never in silence; the floor's
-// later pass counts only what stayed pending, so each message counts once.
+// classified as bound in the same checkpoint and leaves the list, never in silence, and joins the
+// span of counted sequences the bound takes one of; the floor's later pass counts only what stayed
+// pending, so each message counts once.
 func TestAPendingFloorBoundClassifiesInsteadOfDropping(t *testing.T) {
 	t.Parallel()
 	rig := newFloorCountRig(t)
@@ -697,15 +1032,16 @@ func TestAPendingFloorBoundClassifiesInsteadOfDropping(t *testing.T) {
 	a.read(t)
 
 	_, state := rig.checkpoint(t)
-	requireCounted(t, "past the bound", state, floorWakeValue, 0, map[string]uint64{floorUncountedBound: 2})
-	requireDurable(t, "past the bound", state, floorWake, 0, 0, stored[2:])
-	a.served(t, "past the bound", floorPendingMetric, 2)
+	requireCounted(t, "past the bound", state, floorWakeValue, 0, map[string]uint64{floorUncountedBound: 3})
+	requireDurable(t, "past the bound", state, floorWake, 0, 0, stored[3:])
+	requireCountedSpans(t, "past the bound", state, floorWake, floorSpans{{First: stored[0], Last: stored[2]}})
+	a.served(t, "past the bound", floorPendingMetric, 1)
 
 	wake.acked(t, stored...)
 	wake.awaitFloor(t, stored[3])
 	a.read(t)
 	_, state = rig.checkpoint(t)
-	requireCounted(t, "once the floor passed them all", state, floorWakeValue, 2, map[string]uint64{floorUncountedBound: 2})
+	requireCounted(t, "once the floor passed them all", state, floorWakeValue, 1, map[string]uint64{floorUncountedBound: 3})
 	a.served(t, "once the floor passed them all", floorPendingMetric, 0)
 }
 

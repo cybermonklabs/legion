@@ -148,26 +148,28 @@ func TestALiveListenerHoldsEachClientChosenLabelToItsBound(t *testing.T) {
 
 	const session, refusedSession = "ses_label_bounds", "ses_label_refused"
 	long := strings.Repeat("v", 65)
+	// A form failure counts as other in its own label and logs no WARN: each table's one WARN is for
+	// its first combination past the cap.
 	step("a plugin outside its form", func() { register(session, "bad\x01plugin", "valid") },
-		nil, map[string]float64{registrationPair("other", "valid"): 1}, 0, 1)
+		nil, map[string]float64{registrationPair("other", "valid"): 1}, 0, 0)
 	step("a version outside its form", func() { register(session, "valid", long) },
-		nil, map[string]float64{registrationPair("valid", "other"): 1}, 0, 1)
+		nil, map[string]float64{registrationPair("valid", "other"): 1}, 0, 0)
 	step("a pair named other", func() { register(session, "other", "other") },
-		nil, map[string]float64{registrationPair("other", "other"): 1}, 0, 1)
+		nil, map[string]float64{registrationPair("other", "other"): 1}, 0, 0)
 	step("a pair wholly outside its forms", func() { register(session, "bad\x01plugin", long) },
-		nil, map[string]float64{registrationPair("other", "other"): 1}, 0, 1)
+		nil, map[string]float64{registrationPair("other", "other"): 1}, 0, 0)
 	step("an event outside its form", func() { github("Bad_Event", "1", ping) },
-		map[string]float64{deliveryCell("github", "other", "1", "none"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "other", "1", "none"): 1}, nil, 0, 0)
 	step("an event outside its form, with an action", func() { github("Issues", "1", issue) },
-		map[string]float64{deliveryCell("github", "other", "1", "other"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "other", "1", "other"): 1}, nil, 0, 0)
 	step("a hook outside its form", func() { github("ping", "not_digits", ping) },
-		map[string]float64{deliveryCell("github", "ping", "other", "none"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "ping", "other", "none"): 1}, nil, 0, 0)
 	step("an event with digits", func() { github("future_event_2", "none", ping) },
-		map[string]float64{deliveryCell("github", "future_event_2", "none", "none"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "future_event_2", "none", "none"): 1}, nil, 0, 0)
 	step("a delivery named other", func() { github("other", "other", ping) },
-		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 0, 0)
 	step("a delivery wholly outside its forms", func() { github("Bad_Event", "not_digits", ping) },
-		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 0, 0)
 
 	// Slack's two combinations and the three that the form steps admitted hold 5 of the 64 slots.
 	filled := map[string]float64{}
@@ -178,13 +180,13 @@ func TestALiveListenerHoldsEachClientChosenLabelToItsBound(t *testing.T) {
 		for i := range 59 {
 			github("ping", fmt.Sprint(100+i), ping)
 		}
-	}, filled, nil, 1, 1)
+	}, filled, nil, 0, 0)
 	step("a webhook combination past the cap", func() { github("future_event_3", "159", ping) },
-		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 1, 0)
 	step("a second webhook combination past the cap, with an action its event names", func() { github("issues", "160", issue) },
-		map[string]float64{deliveryCell("github", "other", "other", "other"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "other", "other", "other"): 1}, nil, 1, 0)
 	step("the first refused webhook combination again", func() { github("future_event_3", "159", ping) },
-		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 1, 1)
+		map[string]float64{deliveryCell("github", "other", "other", "none"): 1}, nil, 1, 0)
 	// The two pairs that the form steps admitted hold 2 of the 1,024 slots.
 	filled = map[string]float64{}
 	for i := range 1022 {
@@ -194,7 +196,7 @@ func TestALiveListenerHoldsEachClientChosenLabelToItsBound(t *testing.T) {
 		for i := range 1022 {
 			register(session, "plugin", fmt.Sprint(i))
 		}
-	}, nil, filled, 1, 1)
+	}, nil, filled, 1, 0)
 	step("a plugin pair past the cap", func() { register(refusedSession, "plugin", "1022") },
 		nil, map[string]float64{registrationPair("other", "other"): 1}, 1, 1)
 	step("a second plugin pair past the cap", func() { register(refusedSession, "second", "refused") },
@@ -236,9 +238,9 @@ func TestALiveListenerHoldsEachClientChosenLabelToItsBound(t *testing.T) {
 	if len(warned) != 2 {
 		t.Fatalf("label table WARNs = %q, want one for each table", warned)
 	}
-	for i, metric := range []string{"envoy_registrations_total", "envoy_webhook_deliveries_total"} {
-		if line := warned[i]; !strings.Contains(line, "WARN") || !strings.Contains(line, "metric="+metric+" ") || !strings.Contains(line, "cause=form") {
-			t.Errorf("WARN %d = %q, want a WARN naming %s and its form refusal", i, line, metric)
+	for i, metric := range []string{"envoy_webhook_deliveries_total", "envoy_registrations_total"} {
+		if line := warned[i]; !strings.Contains(line, "WARN") || !strings.Contains(line, "metric="+metric+" ") || !strings.Contains(line, "cause=limit") {
+			t.Errorf("WARN %d = %q, want a WARN naming %s and its first combination past the cap", i, line, metric)
 		}
 	}
 }

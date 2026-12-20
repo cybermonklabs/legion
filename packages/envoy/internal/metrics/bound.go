@@ -16,7 +16,9 @@ type BoundLabel struct {
 
 // LabelBound shares admitted label combinations across metrics. Form failures replace only the
 // offending label; combinations beyond the limit replace only client-chosen labels. The combination
-// whose client-chosen labels are all Other is excluded from the limit. The table warns once.
+// whose client-chosen labels are all Other is excluded from the limit. The table warns once, at its
+// first combination past the limit: a form failure already shows as Other in its own label, and
+// must not use up the warning that tells an operator the table is full.
 type LabelBound struct {
 	labels []BoundLabel
 	names  []string
@@ -49,18 +51,17 @@ func (r *Registry) LabelBound(limit int, labels ...BoundLabel) *LabelBound {
 }
 
 // Admit rewrites values in place for metric and returns them, in the bound's label order. Its first
-// refusal logs the metric and original values, each cut to 64 bytes, once for the shared table.
+// refusal past the limit logs the metric and original values, each cut to 64 bytes, once for the
+// shared table.
 func (b *LabelBound) Admit(metric string, values ...string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	cause := ""
 	var invalid uint64
 	var buf [256]byte
 	key := buf[:0]
 	other := true
 	for i, value := range values {
 		if form := b.labels[i].Form; form != nil && !form(value) {
-			cause = "form"
 			invalid |= 1 << i
 			value = Other
 		}
@@ -72,14 +73,12 @@ func (b *LabelBound) Admit(metric string, values ...string) []string {
 	}
 	_, held := b.held[string(key)]
 	overflow := !other && !held && len(b.held) >= b.limit
-	if overflow {
-		cause = "limit"
-	} else if !other && !held {
+	if !overflow && !other && !held {
 		b.held[string(key)] = struct{}{}
 	}
-	if cause != "" && !b.warned {
+	if overflow && !b.warned {
 		b.warned = true
-		slog.Warn("envoy metric label values counted as other", slog.String("metric", metric), slog.String("cause", cause), slog.Group("refused", b.refused(values)...))
+		slog.Warn("envoy metric label values counted as other", slog.String("metric", metric), slog.String("cause", "limit"), slog.Group("refused", b.refused(values)...))
 	}
 	for i := range values {
 		if overflow && !b.labels[i].Fixed || invalid&(1<<i) != 0 {

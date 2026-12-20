@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -31,8 +32,9 @@ import (
 	"github.com/sjawhar/envoy/servicedurables"
 )
 
-// floorPendingBound is the most matching sequences the census holder keeps pending for the floor
-// counting, across every floor-counted durable: at 8 bytes a sequence, 8 MB.
+// floorPendingBound is the most the census holder keeps for the floor counting, across every
+// floor-counted durable: each pending sequence and each span of counted sequences (floorDurable)
+// takes one, at 8 and 16 bytes, so at most 16 MB.
 const floorPendingBound = 1_000_000
 
 // floorResolveRounds bounds the reads back of a commit of the checkpoint whose answer was lost and
@@ -90,7 +92,8 @@ const (
 	// passed it, or, as an upper bound, a hole whose match the holder cannot know: one whose
 	// subject it never read, or one only a recreated durable's old filters were matched against.
 	floorUncountedUnread = "unread"
-	// floorUncountedBound: a pending sequence the bound evicted (floorPendingBound).
+	// floorUncountedBound: a pending sequence the bound closed into a span of counted sequences, or
+	// a sequence between the entries it closed, matching or not (floorCounter.bound).
 	floorUncountedBound = "bound"
 	// floorUncountedRecreated: a matching message between the old generation's frontier and the
 	// first floor of the durable made again.
@@ -722,6 +725,7 @@ func floorCovers(outer, filters []string) bool {
 // observing. A sequence above observedBefore was never read for it, so a hole there is unread.
 type floorPlan struct {
 	durable *floorDurable
+	name    string
 	value   string
 	// recreated says the classification is of a generation the durable left: what it counts is
 	// recreated, and the pending sequences above through are the old generation's, dropped once
@@ -742,8 +746,19 @@ type floorPlan struct {
 	observedBefore uint64
 	observeFilters []string
 	observed       floorRuns
+	// below is the durable's old generation where a replacement was made below its frontier
+	// (floorDurable.Below), which that range's stored sequences and holes are counted against.
+	below *floorBelow
 
 	matched, removed, unread uint64
+	// took is each hole the plan counted as unread above through, which the durable keeps counted
+	// (floorDurable.Counted).
+	took []floorSpan
+	// lost is how many holes the plan met, of a wider replacement made below the old frontier,
+	// between the old generation's starting floor and its frontier, from lostFirst through
+	// lostLast: holes that the old generation counted as unread cannot be told from sequences it
+	// read as stored and unmatched that the stream removed since, so none of them counts.
+	lost, lostFirst, lostLast uint64
 }
 
 // classifies reports whether the plan classifies an interval.
@@ -765,11 +780,13 @@ func (p *floorPlan) scanFrom(last uint64) uint64 {
 	return from
 }
 
-// stored is one stored message the read handed over.
+// stored is one stored message the read handed over. A sequence the durable keeps counted was
+// counted as uncounted already, and one the old generation counted below its frontier was counted
+// by it (floorBelow), so neither counts again nor is observed.
 func (p *floorPlan) stored(sequence uint64, subject string) {
 	if sequence > p.from && sequence <= p.through {
 		if sequence > p.observedBefore {
-			if floorMatches(p.classifyFilters, subject) {
+			if floorMatches(p.classifyFilters, subject) && !p.durable.Counted.contains(sequence) && !p.below.counted(sequence, subject) {
 				p.matched++
 			}
 			return
@@ -784,7 +801,7 @@ func (p *floorPlan) stored(sequence uint64, subject string) {
 		}
 		return
 	}
-	if p.observing && sequence > p.observeAfter && floorMatches(p.observeFilters, subject) {
+	if p.observing && sequence > p.observeAfter && floorMatches(p.observeFilters, subject) && !p.durable.Counted.contains(sequence) && !p.below.counted(sequence, subject) {
 		p.observed = append(p.observed, sequence)
 	}
 }
@@ -794,8 +811,13 @@ func (p *floorPlan) stored(sequence uint64, subject string) {
 // generation drops its pending sequences above through, which no floor passed, and the replacement
 // observes that range again; so a hole there at or below observedBefore is unread too where the
 // old generation held it pending, or, where its filters do not cover the replacement's (covered),
-// every one, since the hole's match is then unknown.
+// every one, since the hole's match is then unknown. A hole the durable keeps counted counts in
+// neither case (take), and one at or below the old frontier of a replacement made below it counts
+// as belowHoles says.
 func (p *floorPlan) holes(first, last uint64) {
+	if low, high := max(first, p.observeAfter+1), min(last, p.below.end()); p.retires() && high >= low {
+		p.belowHoles(low, high)
+	}
 	if low, high := max(first, p.through+1), min(last, p.observedBefore); p.retires() && high >= low {
 		if p.covered {
 			start, _ := slices.BinarySearch(p.pending, low)
@@ -803,14 +825,49 @@ func (p *floorPlan) holes(first, last uint64) {
 			if found {
 				end++
 			}
-			p.unread += uint64(end - start)
+			for _, sequence := range p.pending[start:end] {
+				p.take(sequence, sequence)
+			}
 		} else {
-			p.unread += high - low + 1
+			p.take(low, high)
 		}
 	}
 	first = max(first, p.from+1, p.observedBefore+1)
-	if last >= first && (p.observing || p.classifies()) {
-		p.unread += last - first + 1
+	if last < first || !p.observing && !p.classifies() {
+		return
+	}
+	if high := min(last, p.below.end()); high >= first {
+		p.belowHoles(first, high)
+		first = high + 1
+	}
+	if last >= first {
+		p.take(first, last)
+	}
+}
+
+// belowHoles is the holes first through last at or below the old frontier of a replacement made
+// below it (floorBelow): at or below the old generation's starting floor, where nothing was read
+// for it, each counts as unread (take); above it the old generation counted each hole it read past
+// as unread, so none counts again, and those a wider replacement meets are lost.
+func (p *floorPlan) belowHoles(first, last uint64) {
+	if high := min(last, p.below.Start); high >= first {
+		p.take(first, high)
+	}
+	if low := max(first, p.below.Start+1); last >= low && p.below.Wider {
+		if p.lost == 0 {
+			p.lostFirst = low
+		}
+		p.lost += last - low + 1
+		p.lostLast = last
+	}
+}
+
+// take counts as unread each hole of first through last that the durable does not keep counted,
+// and keeps those above through counted, so no later read counts them again.
+func (p *floorPlan) take(first, last uint64) {
+	p.unread += last - first + 1 - p.durable.Counted.within(first, last)
+	if last > p.through {
+		p.took = append(p.took, floorSpan{First: max(first, p.through+1), Last: last})
 	}
 }
 
@@ -905,9 +962,9 @@ func (f *floorCounter) plan(listed map[string]*jetstream.ConsumerInfo, missing m
 		prev := next.Durables[name]
 		switch {
 		case prev == nil:
-			durable := &floorDurable{Created: info.Created, Filters: filters, Frontier: floor, Floor: floor, Observed: floor}
+			durable := &floorDurable{Created: info.Created, Filters: filters, Frontier: floor, Floor: floor, Start: floor, Observed: floor}
 			next.Durables[name] = durable
-			plans = append(plans, &floorPlan{durable: durable, value: value, from: floor, through: floor,
+			plans = append(plans, &floorPlan{durable: durable, name: name, value: value, from: floor, through: floor,
 				observing: true, observeAfter: floor, observedBefore: floor, observeFilters: filters})
 		case prev.Replacement != nil || (!prev.Created.IsZero() && !info.Created.Equal(prev.Created)):
 			if prev.Replacement == nil || !info.Created.Equal(prev.Replacement.Created) {
@@ -919,21 +976,27 @@ func (f *floorCounter) plan(listed map[string]*jetstream.ConsumerInfo, missing m
 			}
 			replacement := *prev.Replacement
 			reached := min(replacement.FirstFloor, last)
-			plan := &floorPlan{durable: prev, value: value, recreated: true, from: prev.Frontier, through: max(reached, prev.Frontier),
+			plan := &floorPlan{durable: prev, name: name, value: value, recreated: true, from: prev.Frontier, through: max(reached, prev.Frontier),
 				classifyFilters: prev.Filters, pending: prev.Pending, observedBefore: prev.Observed}
 			if replacement.FirstFloor <= last {
 				plan.observing, plan.observeAfter, plan.observeFilters = true, replacement.FirstFloor, replacement.Filters
 				plan.covered = floorCovers(prev.Filters, replacement.Filters)
+				prev.Below = nil
+				if replacement.FirstFloor < prev.Frontier {
+					prev.Below = &floorBelow{Start: prev.Start, Frontier: prev.Frontier, Filters: slices.Clone(prev.Filters), Wider: !plan.covered}
+				}
+				plan.below = prev.Below
 				prev.Created, prev.Filters, prev.Frontier, prev.Replacement = replacement.Created, replacement.Filters, replacement.FirstFloor, nil
+				prev.Start = min(prev.Start, replacement.FirstFloor)
 			} else {
 				prev.Frontier = plan.through
 			}
 			plans = append(plans, plan)
 			prev.Floor, prev.Gone = floor, false
 		default:
-			plan := &floorPlan{durable: prev, value: value, from: prev.Frontier, through: max(prev.Frontier, through),
+			plan := &floorPlan{durable: prev, name: name, value: value, from: prev.Frontier, through: max(prev.Frontier, through),
 				classifyFilters: filters, pending: prev.Pending, observedBefore: prev.Observed,
-				observing: true, observeAfter: max(prev.Observed, through), observeFilters: filters}
+				observing: true, observeAfter: max(prev.Observed, through), observeFilters: filters, below: prev.Below}
 			plans = append(plans, plan)
 			if prev.Created.IsZero() {
 				prev.Created = info.Created
@@ -951,8 +1014,8 @@ func (f *floorCounter) plan(listed map[string]*jetstream.ConsumerInfo, missing m
 			durable.Gone = true
 			continue
 		}
-		plans = append(plans, &floorPlan{durable: durable, value: servicedurables.Label(name), from: durable.Frontier, through: durable.Frontier,
-			pending: durable.Pending, observedBefore: durable.Observed, observing: true, observeAfter: durable.Observed, observeFilters: durable.Filters})
+		plans = append(plans, &floorPlan{durable: durable, name: name, value: servicedurables.Label(name), from: durable.Frontier, through: durable.Frontier,
+			pending: durable.Pending, observedBefore: durable.Observed, observing: true, observeAfter: durable.Observed, observeFilters: durable.Filters, below: durable.Below})
 	}
 	return next, plans
 }
@@ -968,10 +1031,17 @@ func (f *floorCounter) counted(next *floorState, plans []*floorPlan, last uint64
 			kept = slices.DeleteFunc(slices.Clone(kept), func(sequence uint64) bool { return sequence <= plan.through || retired })
 		}
 		durable.Pending = append(kept, plan.observed...)
+		durable.Counted = durable.Counted.union(plan.took...).above(durable.Frontier)
 		if retired {
 			durable.Observed = last
 		} else {
 			durable.Observed = max(durable.Observed, last)
+		}
+		if durable.Below != nil && durable.Observed >= durable.Below.Frontier {
+			durable.Below = nil
+		}
+		if plan.lost > 0 {
+			f.warnLost(plan)
 		}
 		if plan.recreated {
 			next.addUncounted(plan.value, floorUncountedRecreated, plan.matched+plan.removed)
@@ -986,21 +1056,66 @@ func (f *floorCounter) counted(next *floorState, plans []*floorPlan, last uint64
 	return next
 }
 
-// bound evicts pending sequences past the counter's bound: while the durables hold more, the oldest
-// pending sequence of the durable that holds the most, the first of them by name where several
-// hold as many, leaves its list and counts as uncounted for bound.
+// warnLost logs, once until the counter next commits, the holes a wider replacement made below the
+// old frontier met that count nowhere (floorPlan.lost): the one case the floor counting cannot count
+// exactly, so it is not lost in silence.
+func (f *floorCounter) warnLost(plan *floorPlan) {
+	key := fmt.Sprintf("lost %s %d-%d", plan.name, plan.lostFirst, plan.lostLast)
+	if f.warned[key] {
+		return
+	}
+	f.warned[key] = true
+	f.cfg.logger.Warn("floor counting: a replacement made below its old frontier, whose filters match more than the old ones, meets holes it cannot count",
+		slog.String("durable", plan.name), slog.Uint64("first", plan.lostFirst), slog.Uint64("last", plan.lostLast), slog.Uint64("holes", plan.lost))
+}
+
+// bound keeps the durables within the counter's bound, which each pending sequence and each span
+// of counted sequences takes one of. While they hold more, the durable that holds the most, the
+// first of them by name where several hold as many, closes its lowest entries into one span
+// (floorDurable.closeLowest), as many as frees the excess or all it holds. So its oldest pending
+// sequences go first, and each sequence between them that no span held counts as uncounted for
+// bound once, matching or not: past the bound, bound is an upper bound, as unread is for a hole,
+// rather than leave a sequence that did match counted nowhere. A durable with one entry closes
+// nothing, so a bound below the number of durables can stay passed.
 func (f *floorCounter) bound(state *floorState) {
-	excess := state.pending() - f.cfg.bound
 	names := slices.Sorted(maps.Keys(state.Durables))
-	for ; excess > 0; excess-- {
+	for excess := state.held() - f.cfg.bound; excess > 0; excess = state.held() - f.cfg.bound {
 		most := ""
 		for _, name := range names {
-			if most == "" || len(state.Durables[name].Pending) > len(state.Durables[most].Pending) {
+			if held := state.Durables[name].held(); held > 1 && (most == "" || held > state.Durables[most].held()) {
 				most = name
 			}
 		}
+		if most == "" {
+			return
+		}
 		durable := state.Durables[most]
-		durable.Pending = durable.Pending[1:]
-		state.addUncounted(servicedurables.Label(most), floorUncountedBound, 1)
+		state.addUncounted(servicedurables.Label(most), floorUncountedBound, durable.closeLowest(min(excess+1, durable.held())))
 	}
+}
+
+// closeLowest closes the durable's n lowest entries, pending sequences and spans of counted
+// sequences alike, into one span of counted sequences, and answers how many of its sequences no
+// span held before: the pending sequences it closes and the sequences between the entries.
+func (d *floorDurable) closeLowest(n int) uint64 {
+	var first, last, held uint64
+	pending, spans := 0, 0
+	for taken := range n {
+		var low, high uint64
+		if pending == len(d.Pending) || spans < len(d.Counted) && d.Counted[spans].First < d.Pending[pending] {
+			low, high = d.Counted[spans].First, d.Counted[spans].Last
+			held += high - low + 1
+			spans++
+		} else {
+			low, high = d.Pending[pending], d.Pending[pending]
+			pending++
+		}
+		if taken == 0 {
+			first = low
+		}
+		last = high
+	}
+	d.Pending = d.Pending[pending:]
+	d.Counted = d.Counted[spans:].union(floorSpan{First: first, Last: last})
+	return last - first + 1 - held
 }

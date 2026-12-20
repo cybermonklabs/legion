@@ -19,7 +19,7 @@ const (
 // reader's clock or the stream's creation. A scrape sends no request.
 func (s *Store) RegisterCensusSeries(r *metrics.Registry) {
 	uncounted := metrics.NewSnapshotCounter(UncountedSeries,
-		"U, the census record's committed count of stream sequences the stream removed before the census read them; a reading takes its largest value across the listeners of one baseline, never the sum")
+		"U, the census record's committed count of stream sequences the stream removed before the census read them; a reading takes its largest value among the listeners that serve the newest envoy_stream_census_baseline_timestamp_seconds, never the sum")
 	sequence := metrics.NewSnapshotGauge(BaselineSequenceSeries,
 		"The stream sequence at which the committed census record's count starts, served with U from one snapshot")
 	written := metrics.NewSnapshotGauge(BaselineTimestampSeries,

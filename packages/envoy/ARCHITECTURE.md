@@ -73,8 +73,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
 
-- A listener never creates a missing bucket whose acknowledged writes another writer may need.
-  The census bucket is the exception: its frontier and floor totals have explicit coverage epochs, so recreating it starts a visible count with unknown earlier coverage rather than claiming the erased state.
+- A listener never creates a bucket it copies (`bus.CopiedBuckets`), whose acknowledged writes another writer may need.
+  The census bucket, which a listener copies and creates, is no copied bucket: its frontier and floor totals have explicit coverage epochs, so recreating it starts a visible count with unknown earlier coverage rather than claiming the erased state.
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
