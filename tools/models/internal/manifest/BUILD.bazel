@@ -46,6 +46,7 @@ go_test(
         "//packages/daemon/internal/agentsession/gateway:all_files",  # keep
         "//packages/daemon/internal/agentsession/sessionlog:all_files",  # keep
         "//packages/daemon/internal/core/agentsession:all_files",  # keep
+        "//packages/daemon/internal/core/agentsession/leancopy:all_files",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
