@@ -462,9 +462,8 @@ type plan struct {
 	// its github_app names (deploymentApps(cfg.Roles)). It is the one map every reader of a
 	// role's App takes, beside a role of an issue's plan (run's claimApps, roleApps): handed to
 	// each runtime's bundle source (appauth.GitHubBundles, in tmuxRuntime and sandboxRuntime), the
-	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), a
-	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
-	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
+	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), role
+	// identities (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
 	deploymentApps appauth.DeploymentApps
 	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's

@@ -162,19 +162,17 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 					t.Fatalf("build the %s's bundle for %s: %v", role, tc.repo, err)
 				}
 			}
-			for _, runtimeName := range []string{"tmux", "kubernetes"} {
-				owners, want := p.appOwners(runtimeName), tc.owners
-				for role, want := range map[claim.Role][]string{
-					claim.RoleImplementer: want.implementer, claim.RoleReviewer: want.reviewer, claim.RoleController: want.controller,
-				} {
-					app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if got := owners(app, role); !slices.Equal(got, want) {
-						t.Errorf("under %s, appOwners(%s) = %q, want %q: the installed owners the %s's container holds a directory for",
-							runtimeName, role, got, want, role)
-					}
+			owners := p.appOwners()
+			for role, want := range map[claim.Role][]string{
+				claim.RoleImplementer: tc.owners.implementer, claim.RoleReviewer: tc.owners.reviewer, claim.RoleController: tc.owners.controller,
+			} {
+				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := owners(app, role); !slices.Equal(got, want) {
+					t.Errorf("appOwners(%s) = %q, want %q: the installed owners the %s's container holds a directory for",
+						role, got, want, role)
 				}
 			}
 		})
@@ -182,10 +180,10 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 }
 
 // A role the deployment defines is named the owners of the App its github_app setting names, read
-// from the plan's one map of the deployment's roles (plan.deploymentApps): in a pane, which holds
-// its role's own App's bundle, the checker, set to implement, is named the implement App's owners
-// and the critic, set to review, the review App's. A role nothing defines holds no bundle, so its
-// addressing names no owner.
+// from the plan's one map of the deployment's roles (plan.deploymentApps): its container holds
+// its role's own App's bundle, so the checker, set to implement, is named the implement App's
+// owners and the critic, set to review, the review App's. A role nothing defines holds no bundle,
+// so its addressing names no owner.
 func TestAppOwnersOfADeploymentRoleAreItsAppsOwners(t *testing.T) {
 	t.Parallel()
 	source := appOwnersSource{installed: map[appauth.AppRole][]string{appauth.Implement: {"acme", "globex"}, appauth.Review: {"acme"}}}
@@ -196,7 +194,7 @@ func TestAppOwnersOfADeploymentRoleAreItsAppsOwners(t *testing.T) {
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
 	}
-	owners := p.appOwners("tmux")
+	owners := p.appOwners()
 	for role, want := range map[claim.Role][]string{"checker": {"acme", "globex"}, "critic": {"acme"}, "ghost": nil} {
 		// The App each launch resolves its role to (resolveClaimRole); ghost resolves to none, the
 		// empty App, which holds no bundle.
@@ -280,7 +278,7 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 			if !maps.Equal(source.reads, tc.reads) {
 				t.Errorf("the key proof read the Apps' installations %v times, want %v", source.reads, tc.reads)
 			}
-			owners := p.appOwners("tmux")
+			owners := p.appOwners()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 				if err != nil {

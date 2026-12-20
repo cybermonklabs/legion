@@ -20,36 +20,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// appOwners answers the installed owners the role's App reaches, using the boot proof until
-// the first bundle has been built and excluding owners whose directories could not be minted.
-func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim.Role) []string {
-	return func(app appauth.AppRole, role claim.Role) []string {
+// appOwners is the owner accounts the addressing of every launch of a role names as the ones its
+// own GitHub App is installed on (specs.appOwners, daemon.RepositoriesClause): the owners that App
+// was last read installed on (appauth.Installed: its last gh bundle, or, while none has been
+// built, the boot's proof of its key), which costs the launch no read of its own, less every one
+// a mint of that App left out (appauth.LeftOut) and every login that is no directory's name.
+// Those are the directories the role's container holds under either runtime: a tmux pane holds
+// its own role's bundle, and each role of a Kubernetes issue pod projects its own App's bundle
+// into its own gh volume, so the pod's other App is no part of the answer. The rule is
+// appauth.AddressingDirs for that one App and the zero repository, which also names one directory
+// for each owner a configured rename moved a repository away from; that is no installed owner,
+// so it is never one of these.
+//
+// app is the App the claim's role acts as on its issue, which the launch resolved once
+// (resolveClaimRole). A role that acts as no App (app "") holds no bundle, and an App no bundle
+// or proof has read yet has no read to report, so the addressing of either names no owner.
+func (p plan) appOwners() func(app appauth.AppRole, role claim.Role) []string {
+	return func(app appauth.AppRole, _ claim.Role) []string {
 		if app == "" {
 			return nil
 		}
-		roles := []appauth.AppRole{app}
-		if runtimeName == "kubernetes" {
-			var err error
-			if roles, err = sandbox.PodAppRoles(role, p.deploymentApps); err != nil {
-				return nil
-			}
-		}
 		owners, read := p.installed.Owners(app)
-		for _, other := range roles {
-			if _, otherRead := p.installed.Owners(other); !otherRead {
-				read = false
-			}
-		}
 		if !read {
 			return nil
 		}
-		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, roles, ghrepo.Repository{})
+		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, []appauth.AppRole{app}, ghrepo.Repository{})
 		return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
 	}
 }
@@ -190,7 +190,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		rolePromptFiles: cfg.RolePromptFiles,
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
-		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
+		appOwners: p.appOwners(), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,

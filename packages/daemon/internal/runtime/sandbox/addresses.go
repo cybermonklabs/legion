@@ -889,17 +889,6 @@ func podAppRoles(deployed appauth.DeploymentApps, roles []claim.Role) ([]appauth
 	return apps, nil
 }
 
-// PodAppRoles is podAppRoles of the pod role runs in (podKindFor) under a deployment that defines
-// deployed: both Apps for a workflow role, whose issue pod runs roles of both, each projecting
-// its own bundle (gitHubBundles, volumes), and the review App alone for the project controller;
-// an issue pod's roles are Legion's and each role of deployed (issueRolesOf), each acting as its
-// App. A caller that says which owners a role's token reaches in a pod of this runtime reads them
-// for these Apps together (internal/daemon's plan.appOwners), as the drift check does
-// (movedGhDirs). A role of the pod that acts as no App is AppRoleFor's error.
-func PodAppRoles(role claim.Role, deployed appauth.DeploymentApps) ([]appauth.AppRole, error) {
-	return podAppRoles(deployed, podKindFor(role).roles(issueRolesOf(deployed)))
-}
-
 // ghOwnerDirs is the owner directories of a gh directory set, in the order they come: the names
 // holding no slash, where a repository's directory a pod launched before INFRA-2543 projects is
 // `<owner>/<repo>`. It is what movedGhDirs compares, a repository directory a pod lacks being no

@@ -99,11 +99,9 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve coder on %s: %v", issue, err)
 		}
-		for _, runtimeName := range []string{"tmux", "kubernetes"} {
-			if got, want := p.appOwners(runtimeName)(resolved.app, "coder"), owners[issue]; !slices.Equal(got, want) {
-				t.Errorf("under %s, appOwners of coder on %s (App %q) = %q, want %q: the owners of the implement App, LEGION-43's coder's alone",
-					runtimeName, issue, resolved.app, got, want)
-			}
+		if got, want := p.appOwners()(resolved.app, "coder"), owners[issue]; !slices.Equal(got, want) {
+			t.Errorf("appOwners of coder on %s (App %q) = %q, want %q: the owners of the implement App, LEGION-43's coder's alone",
+				issue, resolved.app, got, want)
 		}
 	}
 
@@ -112,7 +110,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, planRole: planRole,
-		appOwners: p.appOwners("tmux"),
+		appOwners: p.appOwners(),
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}

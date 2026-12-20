@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Under Kubernetes, a role's launch addressing names every owner its own GitHub App
+  reaches, as it does under tmux: each role of an issue pod projects its own App's bundle. Before,
+  it named only the owners both of the pod's Apps reach, so a role was not told of an owner
+  whose directory its container held when the pod's other App was not installed there.
+time: 2026-12-20T20:58:03Z
+custom:
+  Issue: INFRA-4192
