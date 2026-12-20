@@ -420,6 +420,16 @@ theorem Rf.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' rf_step
 
+theorem Rf.tellOnce {st : Stepping} {t : Task} {kind : String} {entry : Int64} {pull head claim role body : String}
+    (h : Rf X G st) : Rf X G (tellOnce st t kind entry pull head claim role body) := by
+  ok_unfold [Workflow.tellOnce]
+  repeat' rf_step
+
+theorem Rf.tellFailStands {st : Stepping} {t : Task} {role head claim : String} {failed : List String}
+    (h : Rf X G st) : Rf X G (tellFailStands st t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact Rf.tellOnce h
+
 theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : Rf X G st) : Rf X G (tellReviewerOnce st t row other kind words) := by
   ok_unfold [Workflow.tellReviewerOnce]
@@ -437,6 +447,14 @@ theorem Rf.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} 
 theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Rf X G st) :
     Rf X G (tellRejection st t row other) := by
   unfold Workflow.tellRejection
+  split
+  · exact Rf.tellReviewerOnce h
+  · exact h
+
+theorem Rf.tellRequestOnMain {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Rf X G st) :
+    Rf X G (tellRequestOnMain st t row at') := by
+  unfold Workflow.tellRequestOnMain
+  dsimp only
   split
   · exact Rf.tellReviewerOnce h
   · exact h
@@ -524,7 +542,7 @@ theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G s
   ok_unfold [Workflow.returnAttested]
   repeat' rf_step
 
-theorem Rf.recordDefect {st : Stepping} {t : Task} {failed role head summary record key : String} {allOnMain : Bool}
+theorem Rf.recordDefect {st : Stepping} {t failed : Task} {role head summary record key : String} {allOnMain : Bool}
     (h : Rf X G st) : Rf X G (recordDefect st t failed role head summary record key allOnMain) := by
   ok_unfold [Workflow.recordDefect]
   repeat' rf_step

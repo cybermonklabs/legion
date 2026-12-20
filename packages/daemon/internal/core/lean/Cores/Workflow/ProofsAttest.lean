@@ -73,16 +73,23 @@ theorem TellsOnly.tasks {st p : Stepping} (h : TellsOnly st p) : p.s.tasks = st.
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
   rw [hs]
 
-/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message, or does nothing. -/
-theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind words) := by
-  unfold tellReviewerOnce
+/-- `tellOnce` to the reviewer's role writes its told record and tells the reviewer by a role message, or does
+nothing. -/
+theorem tellOnce_shape (st : Stepping) (t : Task) (kind : String) (entry : Int64) (pull head claim body : String) :
+    TellsOnly st (tellOnce st t kind entry pull head claim Reviewer body) := by
+  unfold tellOnce
   dsimp only [Id.run, pure, bind]
   split
   · exact TellsOnly.refl st
   · split
     · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
     · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
+
+/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message, or does nothing. -/
+theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
+    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind words) := by
+  unfold tellReviewerOnce
+  exact tellOnce_shape _ _ _ _ _ _ _ _
 
 /-- `tellRejection` tells only (`TellsOnly`). -/
 theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :

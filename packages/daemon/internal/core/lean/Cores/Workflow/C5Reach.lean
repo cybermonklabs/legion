@@ -50,6 +50,7 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Pre s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Pre s t r st → Pre s t r (emit st f).2
   | rows {st : Stepping} (rows : List Row) : Pre s t r st → Pre s t r { st with s.rows := rows }
+  | told {st : Stepping} (told : List Told) : Pre s t r st → Pre s t r { st with s.told := told }
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Pre s t r st →
       Pre s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Pre s t r st →
@@ -96,34 +97,63 @@ theorem ReachAt.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} 
     (h : ReachAt s t r st) (hq : Quiet f) : ReachAt s t r (emit st f).2 := ReachAt.plain f hq h
 
 theorem Pre.defect {s : State} {t : Core.Time} {r : Report} {st : Stepping}
-    (task : Task) (failed role head summary record key : String) (allOnMain : Bool) (h : Pre s t r st) :
+    (task failed : Task) (role head summary record key : String) (allOnMain : Bool) (h : Pre s t r st) :
     Pre s t r (recordDefect st task failed role head summary record key allOnMain) := by
   unfold recordDefect
   apply Pre.plain _ (by
     simp [Quiet, EffectRecordDefect, EffectOpen, EffectClose, EffectMoot, EffectOweTask,
       EffectOweEntry, EffectAwaitAgent]) h
 
+/-- A tell once (`tellOnce`): its told record and, where it tells, a role message. -/
+theorem Pre.tellOnce {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (kind : String) (entry : Int64) (pull head claim role body : String) (h : Pre s t r st) :
+    Pre s t r (tellOnce st T kind entry pull head claim role body) := by
+  unfold Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · split
+    · exact Pre.plain _ (by
+        simp [Quiet, EffectRoleMessage, EffectOpen, EffectClose, EffectMoot, EffectOweTask,
+          EffectOweEntry, EffectAwaitAgent]) (Pre.told _ h)
+    · exact Pre.told _ h
+
+theorem Pre.tellFailStands {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (role head claim : String) (failed : List String) (h : Pre s t r st) :
+    Pre s t r (tellFailStands st T role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact Pre.tellOnce _ _ _ _ _ _ _ _ h
+
+theorem Pre.tellRequestOnMain {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (row : Row) (at' : Core.Time) (h : Pre s t r st) :
+    Pre s t r (tellRequestOnMain st T row at') := by
+  unfold Workflow.tellRequestOnMain Workflow.tellReviewerOnce
+  dsimp only
+  split
+  · exact Pre.tellOnce _ _ _ _ _ _ _ _ h
+  · exact h
+
 theorem Pre.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (task : Task) (row : Row) (report : Report) (h : Pre s t r st) :
     Pre s t r (recordMergedDefects st task row report).2 := by
-  have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Pre s t r x →
-      Pre s t r (ids.foldl (fun x id => recordDefect x task id report.role report.commit row.summary row.record k b)
-        x) := by
-    intro ids
+  have hf : ∀ (tasks : List Task) (ids : List String) (x : Stepping) (k : String) (b : Bool), Pre s t r x →
+      Pre s t r (ids.foldl (fun x id => recordDefect x task (taskOf tasks id).1 report.role report.commit
+        row.summary row.record k b) x) := by
+    intro tasks ids
     induction ids with
     | nil => intro x k b hx; exact hx
     | cons id ids ih =>
       intro x k b hx
       simp only [List.foldl_cons]
-      exact ih _ _ _ (Pre.defect task id report.role report.commit row.summary row.record k b hx)
+      exact ih _ _ _ (Pre.defect task _ report.role report.commit row.summary row.record k b hx)
   unfold recordMergedDefects
   dsimp only
   generalize onMainFailure st.s (namedFailed st.s task row) = b
   generalize (namedFailed st.s task row).filter (fun id => onMain (taskOf st.s.tasks id).1) = ids
-  have hx := hf ids st (if b = true then report.key else "") b h
+  have hx := hf st.s.tasks ids st (if b = true then report.key else "") b h
   cases b
   · exact hx
-  · exact Pre.rows _ hx
+  · exact Pre.tellFailStands _ _ _ _ _ (Pre.rows _ hx)
 
 theorem ReachAt.goesOnFailed {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (c : Handoff) (n : Notice) (w : StepRecord) (h : Pre s t r st) :
@@ -161,6 +191,7 @@ elab "reach_at_step" : tactic => do
     | _, false => `(tactic| apply ReachAt.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply Pre.pullRequest)
+    | some ``Workflow.tellRequestOnMain, true => `(tactic| apply Pre.tellRequestOnMain)
     | some ``Workflow.keepAttestations, true => `(tactic| apply Pre.keep)
     | some ``Workflow.mergerCompleted, true => `(tactic| apply Pre.merger)
     | some ``Workflow.Stepping.mk, true => `(tactic| apply Pre.rows)
@@ -325,6 +356,7 @@ theorem Pre.kept {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : P
   | merger entry _ ih => exact ih
   | plain f _ _ ih => exact ih
   | rows rows _ ih => exact ih
+  | told _ _ ih => exact ih
   | lateReview ti entry c row _ ih => exact tellLateReview_kept ih ti entry c row
   | pullRequest T commit pr _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
@@ -753,8 +785,9 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals repeat' (first
-      | (unfold goesOnFailed; apply waits_moveOn <;>
-          first | simpa [recordDefect, emit] using h | simpa [SrcAt, recordDefect, emit] using hs)
+      | (unfold goesOnFailed; apply waits_moveOn <;> first
+          | simpa [recordDefect, emit, tellFailStands_tasks] using h
+          | simpa [SrcAt, recordDefect, emit, tellFailStands_tasks] using hs)
       | with_reducible exact h
       | with_reducible refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ (fun _ _ q hq => hq)
       | with_reducible refine forIn_keep' (fun q : Stepping => Waits s r q.s.tasks) ?_ ?_
@@ -928,8 +961,8 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
     repeat' split
     all_goals repeat' (first
       | (unfold goesOnFailed
-         rw [ids_moveOn _ _ _ _ _ (by simpa [recordDefect, emit] using hN)
-           (by simpa [recordDefect, emit] using hti)]
+         rw [ids_moveOn _ _ _ _ _ (by simpa [recordDefect, emit, tellFailStands_tasks] using hN)
+           (by simpa [recordDefect, emit, tellFailStands_tasks] using hti), tellFailStands_tasks]
          rfl)
       | with_reducible rfl
       | with_reducible refine forIn_keep' (fun q : Stepping => ids q.s.tasks = ids P.s.tasks) ?_ ?_

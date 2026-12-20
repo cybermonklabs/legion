@@ -781,6 +781,16 @@ theorem Ph.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' ph_step
 
+theorem Ph.tellOnce {st : Stepping} {t : Task} {kind : String} {entry : Int64} {pull head claim role body : String}
+    (h : Ph st) : Ph (tellOnce st t kind entry pull head claim role body) := by
+  ok_unfold [Workflow.tellOnce]
+  repeat' ph_step
+
+theorem Ph.tellFailStands {st : Stepping} {t : Task} {role head claim : String} {failed : List String} (h : Ph st) :
+    Ph (tellFailStands st t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact Ph.tellOnce h
+
 theorem Ph.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : Ph st) : Ph (tellReviewerOnce st t row other kind words) := by
   ok_unfold [Workflow.tellReviewerOnce]
@@ -798,6 +808,14 @@ theorem Ph.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} 
 theorem Ph.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
     Ph (tellRejection st t row other) := by
   unfold Workflow.tellRejection
+  split
+  · exact Ph.tellReviewerOnce h
+  · exact h
+
+theorem Ph.tellRequestOnMain {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Ph st) :
+    Ph (tellRequestOnMain st t row at') := by
+  unfold Workflow.tellRequestOnMain
+  dsimp only
   split
   · exact Ph.tellReviewerOnce h
   · exact h
@@ -919,7 +937,7 @@ theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   repeat' ph_step
 
 /-- The record of a defect of work on main (`recordDefect`, R7) emits its effect alone and writes no evidence. -/
-theorem Ph.recordDefect {st : Stepping} {t : Task} {failed role head summary record key : String}
+theorem Ph.recordDefect {st : Stepping} {t failed : Task} {role head summary record key : String}
     {allOnMain : Bool} (h : Ph st) : Ph (recordDefect st t failed role head summary record key allOnMain) := by
   ok_unfold [Workflow.recordDefect]
   repeat' ph_step
