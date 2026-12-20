@@ -225,14 +225,17 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 		return
 	}
+	if next.status != 0 && next.status != http.StatusOK {
+		w.Header().Set("Content-Type", "application/json")
+	} else {
+		w.Header().Set("Content-Type", "text/event-stream")
+	}
+	// A row's own headers come last, so a row can answer a 2xx under another content type.
 	for k, v := range next.headers {
 		w.Header().Set(k, v)
 	}
 	if next.status != 0 && next.status != http.StatusOK {
-		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(next.status)
-	} else {
-		w.Header().Set("Content-Type", "text/event-stream")
 	}
 	// The flush puts the answer on the connection now, so a connection that broke under it is
 	// a write error here rather than one the server meets after the handler has returned.
