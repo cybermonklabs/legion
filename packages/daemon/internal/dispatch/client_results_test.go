@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -38,7 +39,9 @@ func resultsFixture(t *testing.T, name string) []byte {
 // whole, every check of it: its document, the branches it names, what it is compared with (the
 // named commit, a pull request's head, a branch with the merge of the work on it, a linked
 // repository's branch) and why nothing is, its answer and reason, the results that decide it and
-// their commit, each subject's state, and the current deploy of a live check. An answer for
+// their commit, each subject's state, and the current deploy of a live check. Every fixture of the
+// directory is one of these reads but issue-with-a-backlog-child, an issue read the children
+// read's test decodes, and two before-merge answers the close wait's tests read. An answer for
 // another issue than the one read is refused.
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
@@ -182,6 +185,25 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			}
 		})
 	}
+	t.Run("every fixture is read", func(t *testing.T) {
+		files, err := filepath.Glob(filepath.Join(resultsFixtureDir, "*.json"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("list the fixtures of %s: %v (%d files)", resultsFixtureDir, err, len(files))
+		}
+		read := map[string]bool{
+			"issue-with-a-backlog-child":                      true,
+			"before-merge-fail-second-pull-request-open":      true, // record/close_wait_test.go
+			"before-merge-no-result-second-pull-request-open": true, // record/close_wait_test.go
+		}
+		for _, tc := range cases {
+			read[tc.fixture] = true
+		}
+		for _, file := range files {
+			if name := strings.TrimSuffix(filepath.Base(file), ".json"); !read[name] {
+				t.Errorf("the fixture %s is read by no case of this test", name)
+			}
+		}
+	})
 	t.Run("an answer for another issue", func(t *testing.T) {
 		body := resultsFixture(t, "code-pass")
 		for _, at := range []string{"", c1} {

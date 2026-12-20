@@ -218,10 +218,10 @@ func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 
 // A Dispatch fact already recorded is not read again: a second delivery of one stored event makes
 // no read and runs no handler, not even its ReadFact, and its line, its stream position and a
-// replay of it keep the bookkeeping of a duplicate. Another project's event and an event that
-// decodes to no fact make no read either. A recorded id is a duplicate on any subject: the same
-// event delivered again on another issue's subject makes no read, prepares and applies nothing,
-// and writes the duplicate line, naming that subject, and no not-stored line.
+// replay of it keep the bookkeeping of a duplicate. Another project's event makes no read
+// either. A recorded id is a duplicate on any subject: the same event delivered again on another
+// issue's subject makes no read, prepares and applies nothing, and writes the duplicate line,
+// naming that subject, and no not-stored line.
 func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a second delivery of a stored event, and a replay of it", func(t *testing.T) {

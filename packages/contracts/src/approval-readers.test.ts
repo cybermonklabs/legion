@@ -22,8 +22,9 @@ import * as contract from "./dispatch-api";
  *   named so that change knows what it owes). Where a later change deleted the reader, or a part
  *   of it, the entry keeps its id and says what went and the pull request that took it
  *   (`removed`); an entry whose whole reader went anchors, holds and owes nothing. The tests read
- *   an entry's `id` and its `anchors`, and `REPLAYS` below holds each contract parser's replays
- *   under the id of its entry. `reads`, `mode`, `held`, `later` and `removed` are the inventory's
+ *   an entry's `id` and its `anchors`, but D1-D6's anchors, and `REPLAYS` below holds each
+ *   contract parser's replays under the id of its entry. `reads`, `mode`, `held`, `later` and
+ *   `removed` are the inventory's
  *   record: no test reads them.
  * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
  *   the artifact that nests it, the version, or a field of the review payload or of the version.

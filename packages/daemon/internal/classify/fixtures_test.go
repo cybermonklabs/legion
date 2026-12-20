@@ -299,11 +299,8 @@ func (fixture fixtureGate) record(issue string) record.DesignGate {
 }
 
 type fixtureState struct {
-	Issues       map[string]json.RawMessage    `json:"issues"`
-	Gates        map[string]fixtureGate        `json:"gates"`
-	PRs          map[string]fixturePullRequest `json:"prs"`
-	PRByBranch   map[string]string             `json:"prByBranch"`
-	PRTombstones map[string]json.RawMessage    `json:"prTombstones"`
+	Issues map[string]json.RawMessage `json:"issues"`
+	Gates  map[string]fixtureGate     `json:"gates"`
 }
 
 type fixtureDispatchInput struct {
