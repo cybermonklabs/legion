@@ -546,6 +546,7 @@ MODULES = {
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
+        "Cores.Workflow.Faults.PlaceZeroOwnRun",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
@@ -965,6 +966,9 @@ MODULES = {
     "Cores.Workflow.Faults.PassedHoldEnd": [
         "Cores.Workflow.HeldCompletion",
     ],
+    "Cores.Workflow.Faults.PlaceZeroOwnRun": [
+        "Cores.Workflow.SettleAttest",
+    ],
     "Cores.Workflow.Faults.ProgressAttesterUnreadWaits": [
         "Cores.Workflow.ProgressStated",
     ],
@@ -1346,6 +1350,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReportFrame": [
         "Cores.Workflow.C5Reach",
+        "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.ProgressReportRound": [
         "Cores.Workflow.ProgressEntryMoves",
@@ -1774,6 +1779,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.OnMainWaitingPasses",
             "Cores.Workflow.Faults.OtherPlaceReport",
             "Cores.Workflow.Faults.OweLeavesPlace",
+            "Cores.Workflow.Faults.PlaceZeroOwnRun",
             "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
             "Cores.Workflow.Faults.ProgressGateUnreadWaits",
             "Cores.Workflow.Faults.ProgressLackingWaits",

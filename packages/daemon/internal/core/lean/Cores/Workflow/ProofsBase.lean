@@ -35,11 +35,11 @@ abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
 abbrev place (s : State) (r : Report) : Int64 := rolePlace (task s r) r.role
 /-- `entry`: the role's run at the task's place, or where the role runs no place of the task
-(`place` is 0), its run of the highest entry on the issue. -/
+(`place` is 0), the report's own run where it is a run of the task and the role (`ownRunOn`). -/
 abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
 
 abbrev entryOf (s : State) (r : Report) : Run × Bool :=
-  if (place s r == 0) = true then roleEntryRun s.runs r.role else ((entryAt s r).1, (entryAt s r).2)
+  if (place s r == 0) = true then ownRunOn s r (task s r).id else ((entryAt s r).1, (entryAt s r).2)
 
 abbrev entry (s : State) (r : Report) : Run := (entryOf s r).1
 
