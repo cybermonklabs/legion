@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,12 +31,17 @@ func ReadPhaseCompletion(ctx context.Context, pool *Pool, token claim.Token) (su
 }
 
 // upsertClaimAndWork writes ordinary claim fields, then the explicit work operations carried by
-// this decision, under the same row lock and in the same transaction.
-func upsertClaimAndWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	if err := upsertClaim(ctx, tx, c); err != nil {
-		return err
+// this decision, under the same row lock and in the same transaction. It answers the message mark
+// the row holds after the write (upsertClaim), which the work operations leave as it is.
+func upsertClaimAndWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, error) {
+	mark, err := upsertClaim(ctx, tx, c)
+	if err != nil {
+		return time.Time{}, err
 	}
-	return advancePhaseWork(ctx, tx, c)
+	if err := advancePhaseWork(ctx, tx, c); err != nil {
+		return time.Time{}, err
+	}
+	return mark, nil
 }
 
 func advancePhaseWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {

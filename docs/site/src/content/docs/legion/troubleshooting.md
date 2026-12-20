@@ -1811,7 +1811,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   role's session must be left for the task's agent while the Envoy listener still names that
   session as the role's holder. The relaunch is tried again every `probe_interval_seconds` and
   admits the claim once nothing waits. An admission refused for good ends the claim's session as
-  above.
+  above, and so does a cleanup of the tree reserved meanwhile: the tree's close retires the claim.
 - **`supervise: the store did not answer the boot's relaunch of a launch the previous daemon left;
   trying it again at the probe interval`** means the daemon's Postgres did not answer one of these
   calls of the boot's relaunch of a launch the previous daemon began and never finished: the

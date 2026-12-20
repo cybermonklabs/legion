@@ -239,8 +239,18 @@ func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, 
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
+// AdmitClaim writes c and answers it as written, with the message mark its row holds after the
+// write, as the store does (store.AdmitClaim): the write keeps or ends the row's mark by the
+// store's rule and never sets it from c (supervisetest.WrittenMark).
 func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	s.mu.Lock()
+	held := s.current
+	s.mu.Unlock()
+	c.MessageMarkAt = supervisetest.WrittenMark(held, held.Token == c.Token, c)
+	if err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	return c, nil
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }

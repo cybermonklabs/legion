@@ -127,9 +127,12 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // exactly as it was. A failure the rule owes owes nothing: nothing of this decision has reached
 // memory before the admission lands — the forget, the record of
 // start's agent and admitted all run after it — so memory is what the row holds. An admission
-// that lands moving the row into queued from another state ends the row's message mark
-// (store.PutClaim), and memory's with it: a launch waiting across its tree's close is admitted
-// so (admitForOpenRun).
+// that lands gives memory the message mark its row holds after the write (Store.AdmitClaim): the
+// write ends the row's mark where it moves the row into queued from another state, as a launch
+// waiting across its tree's close is admitted (admitForOpenRun), and keeps one a wake made on a row
+// already queued. Memory takes the row's answer rather than guess which the row held from the last
+// claim write it saw answered (rowState): a write whose commit's answer was lost leaves that guess
+// wrong.
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
@@ -182,9 +185,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		return m.writeUnanswered("AdmitClaim", err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	if c.State == StateQueued && m.rowState != StateQueued {
-		m.claim.MessageMarkAt = time.Time{}
-	}
+	m.claim.MessageMarkAt = bound.MessageMarkAt
 	m.rowState = bound.State
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
@@ -519,9 +520,9 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 // of a phase is judged by its phase and run (stepStands). A task of no phase is judged by the fence
 // of its kind: a retro of a run by whether that retro is still open (retroAfterCloseHolds), a
 // retro's wake and a production check look by theirs (retroWakeHolds, lookHolds), and a root
-// architect's task of a run by whether its run is the one the root stands in now and the root has
-// an architect to hear it (rootRunHolds). A task of an earlier run fails its fence, and a task no
-// fence of a run judges, an operator's own among them, is left to the claim's next start.
+// architect's task of a run by whether its run is the tree's run its architect runs on and the
+// root has an architect to hear it (rootRunHolds). A task of an earlier run fails its fence, and a
+// task no fence of a run judges, an operator's own among them, is left to the claim's next start.
 //
 // The work is the task's phase, run and plan task, and the task's agent: the admission records
 // that agent as the session's and leaves the session of another agent behind (revive), as the open
@@ -556,10 +557,11 @@ func (m *Machine) rootTaskOfRun(d Delivery) bool {
 	return d.Phase == "" && d.Generation != 0 && m.claim.treeRoot()
 }
 
-// rootRunHolds is whether d, a root architect's task of a run (rootTaskOfRun), is of the run the
-// root issue stands in now (Deps.RootRun) and the root has an architect to hear it (rootHears), so
-// a launch for it starts an architect of that run that is sent it. A task of an earlier run waits
-// for the root's next start, which may supersede it (supersedes). The error is a read's.
+// rootRunHolds is whether d, a root architect's task of a run (rootTaskOfRun), is of the tree's
+// run its architect runs on (Deps.RootRun), which a root's next change leaves, and the root has an
+// architect to hear it (rootHears), so a launch for it starts an architect of that run that is sent
+// it. A task of an earlier run waits for the root's next start, which may supersede it
+// (supersedes). The error is a read's.
 func (m *Machine) rootRunHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.RootRun == nil {
 		return false, nil
@@ -589,13 +591,15 @@ func (m *Machine) rootRunHolds(ctx context.Context, d Delivery) (bool, error) {
 // to launching once the admission has bound it, so the launch after it is judged as a waiting
 // launch is: its lifecycle check's retry (relaunchRefused) and the judge of its start
 // (startLeftWhileParked) own what follows. The admission's write ends the row's message mark, and
-// memory's with it (revive). An admission that did not land leaves the claim as before, launching
-// with its mark, which is what its row holds. One that waits — a store that did not answer, or the
-// clear of the session a forget asks, which waits for the Envoy listener to free the claim's role
-// (mayForget) — waits for the same relaunch at the probe interval, which meets the stale epoch
-// again and admits the claim once nothing waits. One an answer refused ends the claim's session
-// as a stale epoch otherwise does, the mark with it (ended). A claim write the store refused is
-// left to its rebuild.
+// memory takes the row's (revive). An admission that did not land leaves the claim as before,
+// launching with its mark, which is what its row holds. One that waits — a store that did not
+// answer, or the clear of the session a forget asks, which waits for the Envoy listener to free the
+// claim's role (mayForget, ErrForgetWaitsForRole) — waits for the same relaunch at the probe
+// interval, which meets the stale epoch again and admits the claim once nothing waits. One an
+// answer refused ends the claim's session as a stale epoch otherwise does, the mark with it
+// (ended): a closed or absent lifecycle, and a cleanup the tree reserved between the stale check
+// and the admission, which is a wait to an ordinary start (wait.ErrWaiting) but here the tree's own
+// refusal, whose close retires the claim. A claim write the store refused is left to its rebuild.
 func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, start StartWork, stale error) error {
 	m.log.Info("supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim holds a task of the open run; admitting it at the open epoch for that task",
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
@@ -609,7 +613,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch f
 	if err == nil || admitted || m.relaunch != nil || m.refusal != nil {
 		return err
 	}
-	if m.launchUnmade(ctx, err, StateQueued) || errors.Is(err, wait.ErrWaiting) {
+	if m.launchUnmade(ctx, err, StateQueued) || errors.Is(err, ErrForgetWaitsForRole) {
 		m.log.Warn("supervise: the admission at the open epoch waits; trying the relaunch again at the probe interval", "error", err)
 		return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
 	}

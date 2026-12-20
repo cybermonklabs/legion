@@ -1143,7 +1143,9 @@ type Event interface{ isEvent() }
 // written separately: the delivery changes on every send, the claim far less often.
 type Store interface {
 	// AdmitClaim binds a new or reactivated claim to an open durable tree lifecycle and writes it
-	// in that same short transaction. A cleanup reservation refuses before runnable work exists.
+	// in that same short transaction. A cleanup reservation refuses before runnable work exists. It
+	// answers the claim as written: the epoch it bound, and the message mark the row holds after
+	// the write, which the write never sets from the claim it is sent (store.PutClaim).
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	// CheckLaunch rechecks the bound lifecycle before a claim persists StateLaunching or calls the
 	// runtime; it returns the named cleanup wait without charging a launch failure.
@@ -1463,8 +1465,9 @@ type Deps struct {
 	// asked only about a root architect's task of a run — never a phase worker's, never a task of
 	// no run such as an operator's or a production check's. nil sends every delivery.
 	RootHears func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	// RootRun is the generation of the run the root issue of c's tree stands in now
-	// (record.Issue.Generation), 0 where the daemon records no issue for the tree
+	// RootRun is the run the root's architect of c's tree runs on, the tree's run
+	// (record.Issue.ArchitectGeneration), which a root architect's task is stamped with and a
+	// root's next change leaves; 0 where the daemon records no issue for the tree
 	// (internal/daemon's workflowRuntime.rootRun). It is asked only about a root architect's task
 	// of a run held by a launch that waited across its tree's close and reopen (openRunTask): such a
 	// task is of the run that reopened only where its generation is this one, and a task of an

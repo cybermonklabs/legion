@@ -126,6 +126,13 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 // globally serialized transaction. The caller receives the epoch it must carry through every later
 // launch; runtime work happens after this transaction commits. The project controller's claim
 // (`controller: daemon`) belongs to no tree, so it binds no lifecycle: it is written at epoch zero.
+//
+// It answers the claim as written, with the message mark its row holds after the write
+// (claims.message_mark_at), which the write's own statement answers (upsertClaim's returning). The
+// write never sets that mark from the claim it is sent (putClaim): it ends it where the write moves
+// the row into queued from another state, and keeps one a wake made on a row already queued, so
+// the caller takes the row's mark rather than guess which of the two the row held (supervise's
+// revive).
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
 	if !controller {
@@ -134,14 +141,19 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if controller {
 			c.TreeEpoch = 0
-			return s.putClaim(ctx, tx, c)
+		} else {
+			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
+			if err != nil {
+				return err
+			}
+			c.TreeEpoch = epoch
 		}
-		epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
+		mark, err := s.putClaim(ctx, tx, c)
 		if err != nil {
 			return err
 		}
-		c.TreeEpoch = epoch
-		return s.putClaim(ctx, tx, c)
+		c.MessageMarkAt = mark
+		return nil
 	})
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)

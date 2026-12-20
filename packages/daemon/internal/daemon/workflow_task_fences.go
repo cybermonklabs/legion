@@ -305,10 +305,12 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 	return hears, nil
 }
 
-// rootRun answers supervise's Deps.RootRun from the issue record: the generation of the run the
-// root issue of c's tree stands in now, which a root architect's task of a run held by a launch
-// that waited across the tree's close and reopen must be of to launch the claim. A tree no issue
-// backs stands in no run, and answers 0.
+// rootRun answers supervise's Deps.RootRun from the issue record: the run the root's architect of
+// c's tree runs on, the tree's run (record.Issue.ArchitectGeneration), which is the run a root
+// architect's task is stamped with (the workflow's start of it, record.Issue.GenerationOf), and
+// which such a task held by a launch that waited across the tree's close and reopen must be of to
+// launch the claim. A root's next change raises the root's own generation and leaves this run. A
+// tree no issue backs stands in no run, and answers 0.
 func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
 	root, err := w.recordedIssue(ctx, c.Tree)
 	if err != nil {
@@ -317,7 +319,7 @@ func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint6
 	if root == nil {
 		return 0, nil
 	}
-	return root.Generation, nil
+	return root.ArchitectGeneration(), nil
 }
 
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when

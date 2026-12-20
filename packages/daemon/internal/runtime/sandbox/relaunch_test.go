@@ -2373,7 +2373,11 @@ type supervisedSandboxStore struct {
 	supervisetest.Holds
 }
 
+// AdmitClaim writes c and answers it as written, with the message mark its row holds after the
+// write, as the store does (store.AdmitClaim): the write keeps or ends the row's mark by the
+// store's rule and never sets it from c (supervisetest.WrittenMark).
 func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
+	c.MessageMarkAt = supervisetest.WrittenMark(s.claim, s.claim.Token == c.Token, c)
 	s.claim = c
 	return c, nil
 }

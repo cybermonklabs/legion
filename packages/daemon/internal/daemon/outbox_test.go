@@ -4139,10 +4139,12 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 }
 
 // The answer supervise asks before it launches a claim that waited across its tree's close and
-// reopen for a root architect's task of a run: the generation of the run the root issue of the
-// claim's tree stands in now. It is the root's generation, read from the record, not the claim's
-// issue's: a claim of a child issue is answered its tree root's run. A tree no issue backs stands
-// in no run and answers 0.
+// reopen for a root architect's task of a run: the run the root's architect runs on, the tree's run
+// (record.Issue.ArchitectGeneration), read from the root issue's record, which is the run a root
+// architect's task is stamped with. A claim of a child issue is answered its tree root's run. A
+// root's next change raises the root's own generation and leaves the tree's run, so a root after a
+// next change is answered the run it stood in before it. A tree no issue backs stands in no run and
+// answers 0.
 func TestRootRunAnswersTheRunTheTreesRootStandsIn(t *testing.T) {
 	t.Parallel()
 	root := retroRunningTree()
@@ -4151,13 +4153,17 @@ func TestRootRunAnswersTheRunTheTreesRootStandsIn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		issues []record.Issue
-		claim  supervise.Claim
-		want   uint64
+		// nextChange raises the root's own generation as its next change does once it is seeded.
+		nextChange bool
+		claim      supervise.Claim
+		want       uint64
 	}{
 		{name: "the root's own claim", issues: []record.Issue{root, child},
 			claim: supervise.Claim{Tree: root.Key, Issue: root.Key, Role: claim.RoleArchitect}, want: 3},
 		{name: "a claim of a child of the tree", issues: []record.Issue{root, child},
 			claim: supervise.Claim{Tree: root.Key, Issue: child.Key, Role: claim.RoleImplementer}, want: 3},
+		{name: "the root's own claim after the root's next change", issues: []record.Issue{root, child}, nextChange: true,
+			claim: supervise.Claim{Tree: root.Key, Issue: root.Key, Role: claim.RoleArchitect}, want: 3},
 		{name: "a tree no issue backs", claim: supervise.Claim{Tree: "LEGION-999", Issue: "LEGION-999", Role: claim.RoleArchitect}, want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4166,6 +4172,11 @@ func TestRootRunAnswersTheRunTheTreesRootStandsIn(t *testing.T) {
 			records := record.NewStore()
 			for _, issue := range tc.issues {
 				putOutboxIssue(t, pool, records, issue)
+			}
+			if tc.nextChange {
+				changed := root
+				changed.Generation++
+				putOutboxIssue(t, pool, records, changed)
 			}
 			got, err := (&workflowRuntime{pool: pool, records: records}).rootRun(context.Background(), tc.claim)
 			if err != nil {
@@ -4563,8 +4574,18 @@ func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, 
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
+// AdmitClaim writes c and answers it as written, with the message mark its row holds after the
+// write, as the store does (store.AdmitClaim): the write keeps or ends the row's mark by the
+// store's rule and never sets it from c (supervisetest.WrittenMark).
 func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	s.mu.Lock()
+	held, stored := s.claims[c.Token]
+	s.mu.Unlock()
+	c.MessageMarkAt = supervisetest.WrittenMark(held, stored, c)
+	if err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	return c, nil
 }
 
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
