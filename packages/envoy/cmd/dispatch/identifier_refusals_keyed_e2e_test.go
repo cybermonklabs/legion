@@ -1301,6 +1301,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 		}
 		<-auxW.Exited
 		identifierRetainWStderr(t, w.Role+"-aux-abandoned-status-change", []*dispatchProcess{auxW})
+		identifierRecordRoutesHit(t, w.Input.Role, w.Role+"-aux-abandoned-status-change", auxW.Output.String())
 		// A dead client's backend still queued on the row lock would run step 2's update once the lock
 		// is released, so it is ended first.
 		_, _ = w.Pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, blockedPID)
