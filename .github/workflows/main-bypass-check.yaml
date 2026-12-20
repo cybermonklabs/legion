@@ -18,9 +18,10 @@ name: CI (main bypass check)
 # as the push leaves it, every commit the push carried included. The queue lands a group by
 # pushing that group's own tested head onto main. The merge train tests its group on a
 # force-march/ branch and squash-merges the group's pull requests onto main, so the landing's
-# commits name the trees of the group's merges, the last one the tree the group run passed. The
-# merge bot tests a staging ref of main and its batch, then squash-merges each pull request once
-# it has posted merge-bot, as its GitHub App, on that pull request's head. A train or a staging
+# commits name the trees of the group's merges, the last squash of an octopus merge's pull
+# requests its tree, and the last one the tree the group run passed. The merge bot tests a
+# staging ref of main and its batch, then squash-merges each pull request once it has posted
+# merge-bot, as its GitHub App, on that pull request's head. A train or a staging
 # can also land each member by an admin squash-merge whose message names, in two trailers, the
 # run that merged and tested it and the member. So a push from any of them carries nothing
 # untested, and a push carrying anything no run passed arrives with a head that is the head of no
@@ -153,6 +154,12 @@ jobs:
           first_parents() {
             git log --first-parent -n 100 --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
           }
+          # group_history <commit>: as first_parents, with each commit's parents too, which rule B
+          # reads to count the pull requests an octopus merge lands one squash commit each for.
+          group_history() {
+            git log --first-parent -n 100 --format='%H %T %P' "$1" |
+              jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], tree: .[1], parents: .[2:]}]'
+          }
           # The tree the push's head names, and the head's history. The checkout fetched
           # github.sha, which is the push's head; this fetch adds the commits under it without
           # their trees, so a fault in either fails the step rather than hand the decision less.
@@ -196,7 +203,7 @@ jobs:
                 inputs=$(jq -c '.inputs // null' "$RUNNER_TEMP/event-fields-$id/event-fields.json")
               fi
               if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$head" </dev/null; then
-                group=$(first_parents "$head")
+                group=$(group_history "$head")
               fi
             fi
             jq -nc --argjson run "$run" --argjson ci_ok "$ci_ok" --argjson inputs "$inputs" --argjson group "$group" \
