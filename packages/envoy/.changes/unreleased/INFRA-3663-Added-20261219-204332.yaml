@@ -8,6 +8,8 @@ body: |-
   delivered it through its webhook. A body past the hub's maximum payload is published as a marker
   that names the delivery, its object and, for a status, its context. A check run or check suite is
   recorded in the CI record first, and the delivery is answered 503 when its copy is not stored.
+  A copy's `github published` line names the delivery's `object_id` and `change_key` beside the
+  App's `target_id`; a `workflow_job`'s identity is its job id and its status and conclusion.
   Every other envelope of the delivery is published as before, and so is the CI lane while
   `ENVOY_CI_LANE` is on. Dispatch's delivery intake no longer receives the copies: its durable
   `delivery-events` now filters on each other GitHub kind (consumer generation 3), and Dispatch's
