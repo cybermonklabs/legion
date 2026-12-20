@@ -580,9 +580,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	if holdsPlaceholder && routed != nil {
 		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
-		// line every call writes, marked owner_lookup (ownerLookupFields).
+		// line every call writes, marked owner_lookup (ownerLookupFields), naming the call's caller.
 		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
-			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: asked.secret, slot: asked.slot, way: rules.Lookup(asked.secret).Way}}
+			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: asked.secret, slot: asked.slot, way: rules.Lookup(asked.secret).Way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
 		picked, refusal := s.chooseGitHubAccount(r.Context(), r, graphql, routed, owners)
@@ -1626,17 +1626,19 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 }
 
 // ownerLookupFields is the call line of one owner lookup the chooser sent GitHub for a call
-// (githubOwnerLookup): the call's own answer id and grant, the secret and slot the lookup went
-// under, GET /repositories/{id} on GitHub's API host - or, for a nodes(ids:) read of a stored
-// token's mutation targets, POST /graphql and node_ids, how many ids it asked about - GitHub's
-// status as both the line's status and its upstream_status, the slot's account and installation,
-// and owner_lookup, which tells it from the call's own line. GitHub counts each lookup against the
-// token as it counts any call.
+// (githubOwnerLookup): the call's own answer id, grant and caller, the secret and slot the lookup
+// went under, GET /repositories/{id} on GitHub's API host - or, for a nodes(ids:) read of a stored
+// token's mutation targets, POST /graphql and node_ids, how many ids it asked about - and its route
+// (githubRoute's), GitHub's status as both the line's status and its upstream_status, the slot's
+// account and installation, the rate-limit headers GitHub answered it with, and owner_lookup,
+// which tells it from the call's own line. GitHub counts each lookup against the token as it
+// counts any call.
 func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
 	if asked.graphql {
 		lookup = &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/graphql"}}
 	}
+	c.route = githubRoute(lookup.Method, lookup.URL.Path, githubGraphQL{})
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
 	if asked.graphql {
 		fields = append(fields, "node_ids", asked.nodes)
@@ -1650,7 +1652,7 @@ func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	if asked.installation != 0 {
 		fields = append(fields, "installation", asked.installation)
 	}
-	return fields
+	return answer.ClipFields(append(fields, asked.rate.fields()...))
 }
 
 // kindBinds is whether a kind binds host on port: port 443, a kind that exists and whose hosts
