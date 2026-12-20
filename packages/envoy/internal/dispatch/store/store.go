@@ -299,7 +299,7 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withCancelledClose(withRequestTime(config.ConnConfig.Tracer)))
+	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	if watch != nil {
 		watch.evidenceAfter = options.evidenceAfter
 		watch.spansAfter = options.spansAfter
