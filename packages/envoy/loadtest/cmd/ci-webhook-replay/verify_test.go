@@ -17,8 +17,8 @@ type verifyCase struct {
 }
 
 // goodRun is a run in which every delivery has its one outcome: a check run applied with its run's
-// row, a workflow job acknowledged, a workflow run applied, a status parked at its copy's place,
-// and a push, which no CI copy stands for, ignored.
+// row, a workflow job acknowledged, a workflow run and a status applied, and a push, which no CI
+// copy stands for, ignored.
 func goodRun() verifyCase {
 	at := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
 	const epoch = 1_766_088_000_000_000
@@ -40,7 +40,7 @@ func goodRun() verifyCase {
 			"run-1": {Effects: map[string]int{"ci_check_run": 1}},
 			"job-1": {Effects: map[string]int{"ci_job_ack": 1}},
 			"wfr-1": {Effects: map[string]int{"ci_workflow_run": 1}},
-			"st-1":  {Parked: []parkedRow{{Kind: "status", Reason: "no_handler", Seq: 14, Epoch: epoch}}},
+			"st-1":  {Effects: map[string]int{"ci_status": 1}},
 		},
 		runs: map[int64]bool{90_000_000_000: true},
 	}
@@ -49,8 +49,8 @@ func goodRun() verifyCase {
 // Verify passes a run in which every CI delivery has its one copy and its one outcome, and a copy
 // delivered again at its sequence; and it names the delivery of each break: a missing, doubled,
 // mislabelled, invalid or altered copy, an answer that is not 2xx, a missing, doubled or wrong
-// claim, a delivery applied and parked, a parked row with another reason or place, a held claim,
-// a check run with no row, and a run in which nothing was sent or no copy was seen.
+// claim, a delivery applied and parked, a delivery parked and not applied, a held claim, a check
+// run with no row, and a run in which nothing was sent or no copy was seen.
 func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 	if problems := judge(goodRun().sent, goodRun().copies, goodRun().facts, goodRun().runs); len(problems) != 0 {
 		t.Fatalf("the good run has mismatches: %v", problems)
@@ -81,15 +81,11 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 		{"applied and parked", "run-1", func(c *verifyCase) {
 			c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_check_run": 1}, Parked: []parkedRow{{Kind: "check_run", Reason: "poison", Seq: 10}}}
 		}},
-		{"parked as poison", "st-1", func(c *verifyCase) { c.facts["st-1"].Parked[0].Reason = "poison" }},
-		{"parked at another sequence", "st-1", func(c *verifyCase) { c.facts["st-1"].Parked[0].Seq = 99 }},
-		{"parked twice", "st-1", func(c *verifyCase) {
-			f := c.facts["st-1"]
-			f.Parked = append(f.Parked, f.Parked[0])
-			c.facts["st-1"] = f
-		}},
 		{"a workflow run parked, not applied", "wfr-1", func(c *verifyCase) {
 			c.facts["wfr-1"] = dbFacts{Parked: []parkedRow{{Kind: "workflow_run", Reason: "no_handler", Seq: 12}}}
+		}},
+		{"a status parked, not applied", "st-1", func(c *verifyCase) {
+			c.facts["st-1"] = dbFacts{Parked: []parkedRow{{Kind: "status", Reason: "no_handler", Seq: 14}}}
 		}},
 		{"a held claim", "job-1", func(c *verifyCase) {
 			f := c.facts["job-1"]

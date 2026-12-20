@@ -16,14 +16,13 @@ import (
 
 // ciKinds are the events whose copies dispatch-ci reads, each with the effect Dispatch's build
 // claims for one in applied_deliveries (internal/dispatch/cievents: runs.go, suites.go,
-// workflow_runs.go, jobs_ack.go), or "" for a kind it has no handler for, which it parks with
-// reason no_handler.
+// workflow_runs.go, statuses.go, jobs_ack.go). The build has a handler for each, so none is parked.
 var ciKinds = map[string]string{
 	"check_run":    "ci_check_run",
 	"workflow_job": "ci_job_ack",
 	"workflow_run": "ci_workflow_run",
 	"check_suite":  "ci_check_suite",
-	"status":       "",
+	"status":       "ci_status",
 }
 
 // parkedRow is a ci_event_parked row of one delivery.
@@ -44,13 +43,10 @@ type dbFacts struct {
 // judge compares each CI delivery of sent with its copies and the record, and answers one line
 // for each mismatch; none means every delivery matched. A delivery answered 2xx must have exactly
 // one copy on the stream, a copy whose kind is its event and whose payload is the body sent, and
-// exactly one outcome: for check_run one ci_check_run claim and the run's ci_check_runs row
-// (runs, by check-run id), for check_suite, workflow_run and workflow_job one claim of the kind's
-// effect, and for the other kinds one ci_event_parked row with reason no_handler at the copy's
-// stream epoch and sequence; no other CI
-// claim, no other parked row and no held row. A delivery not answered 2xx is a mismatch itself,
-// and so is any copy or row of it. No CI delivery, or no copy at all, is a mismatch: an empty
-// reading is never a pass.
+// exactly one outcome: one claim of its kind's effect, and for check_run the run's ci_check_runs
+// row (runs, by check-run id); no other CI claim, no parked row and no held row. A delivery not
+// answered 2xx is a mismatch itself, and so is any copy or row of it. No CI delivery, or no copy at
+// all, is a mismatch: an empty reading is never a pass.
 func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs map[int64]bool) []string {
 	var problems []string
 	byGUID := map[string]sentLine{}
@@ -124,21 +120,14 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 		if f.Held > 0 {
 			problems = append(problems, fmt.Sprintf("%s %d held claims never settled", prefix, f.Held))
 		}
-		if effect != "" {
-			if f.Effects[effect] == 0 {
-				problems = append(problems, fmt.Sprintf("%s no %s claim", prefix, effect))
-			}
-			if len(f.Parked) > 0 {
-				problems = append(problems, fmt.Sprintf("%s applied and also parked: %+v", prefix, f.Parked))
-			}
-			if s.Event == "check_run" && len(stored[id]) > 0 && !runs[c.RunID] {
-				problems = append(problems, fmt.Sprintf("%s no ci_check_runs row for check run %d", prefix, c.RunID))
-			}
-			continue
+		if f.Effects[effect] == 0 {
+			problems = append(problems, fmt.Sprintf("%s no %s claim", prefix, effect))
 		}
-		want := parkedRow{Kind: s.Event, Reason: "no_handler", Seq: c.Sequence, Epoch: c.Epoch}
-		if len(f.Parked) != 1 || f.Parked[0] != want {
-			problems = append(problems, fmt.Sprintf("%s parked rows %+v, want one %+v", prefix, f.Parked, want))
+		if len(f.Parked) > 0 {
+			problems = append(problems, fmt.Sprintf("%s parked: %+v", prefix, f.Parked))
+		}
+		if s.Event == "check_run" && len(stored[id]) > 0 && !runs[c.RunID] {
+			problems = append(problems, fmt.Sprintf("%s no ci_check_runs row for check run %d", prefix, c.RunID))
 		}
 	}
 	return problems
