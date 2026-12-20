@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -208,6 +209,9 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 	var sent int
 	var retryAt time.Time
 	last := "no call was answered"
@@ -222,7 +226,7 @@ func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 		}
 		post.Header.Set("Authorization", "Bearer "+listenerTestToken)
 		post.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(post)
+		response, err := client.Do(post)
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Sprintf("%s (call %d had no answer by then: %v)", last, sent, err), false
