@@ -724,7 +724,7 @@ func (b *broker) approveOnPage(ctx context.Context, recordID string) error {
 		name, value := match[1], html.UnescapeString(match[2])
 		switch {
 		case firstOnly[name] && form.Has(name):
-		case firstOnly[name], name == "printed", name == "profile_digest":
+		case firstOnly[name], name == "printed", name == "scope_digest":
 			form.Add(name, value)
 		}
 	}
