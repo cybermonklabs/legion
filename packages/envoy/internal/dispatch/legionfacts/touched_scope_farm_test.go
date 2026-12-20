@@ -23,11 +23,14 @@ import (
 )
 
 // The workload's rig: INFRA's size, 9,192 issues, as legiontest.Seed writes it (six issues a tree),
-// and the observations the workload writes, one at a time.
+// and the observations the workload writes, one at a time, ten on each of ten trees in turn, as a
+// working tree is observed again and again: the first observation of each tree finds it cold, and
+// each later one finds it held by the process that last computed it.
 const (
 	workloadTrees        = 1532
 	workloadIssues       = 9192
 	workloadObservations = 100
+	workloadTouchedTrees = 10
 	// workloadHourly is the observations an hour of the hour of 12 December 2026 that
 	// dispatch://INFRA-7766's R6 readings measured in production (8,865), which the rows an hour
 	// below are scaled by: arithmetic, not a reading.
@@ -68,14 +71,16 @@ var factsReads = []factsRead{
 // release run the loop (run), each with its own listener hub on the channels the server's loop
 // wakes on (dispatch_events, legion.StateChannel, delivery.ChangesChannel), its own safe horizon
 // and its own lease connection, as the server's two replicas do. Once the boot passes settle, the
-// test resets pg_stat_statements and writes 100 observations, one at a time, each a phase of
-// another open issue with the announcement the Legion intake sends in its transaction
-// (legion.NotifyRead), and waits for the feeds' cursors to reach their heads and stay there
-// before the next. It then logs, for each class of factsReads, the calls and rows over the
-// workload, a row per observation and an hour at production's rate of observations, and fails
-// unless the rows the reads of issues and of legion_current answered stay within a twentieth of
-// the project's issues for each observation: a pass that reads the project's issues reads all
-// 9,192 of them.
+// test resets pg_stat_statements and writes 100 observations, one at a time, each a move of the
+// phase of the open issue of one of ten trees, the ten in turn, with the announcement the Legion
+// intake sends in its transaction (legion.NotifyRead), and waits for the feeds' cursors to reach
+// their heads and stay there before the next. It then logs, for each class of factsReads, the
+// calls and rows over the workload, a row per observation and an hour at production's rate of
+// observations, and fails unless the rows the reads of issues and of legion_current answered stay
+// within a twentieth of the project's issues for each observation: a pass that reads the
+// project's issues reads all 9,192 of them. The calls of the scope's whole observations are the
+// cold reads of a tree: ten at least, one for each tree's first observation, and one more each
+// time the process that computes a tree no longer holds its inputs.
 //
 // A server that does not preload pg_stat_statements has no cost to read: the test fails saying
 // UNKNOWN, and never reads zero.
@@ -108,8 +113,8 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 	}
 	started := time.Now()
 	for index := range workloadObservations {
-		issue := fixture.Open[(index*97)%len(fixture.Open)]
-		phase := []string{legion.PhaseTesting, legion.PhaseReviewing}[index%2]
+		issue := fixture.Open[((index%workloadTouchedTrees)*97)%len(fixture.Open)]
+		phase := []string{legion.PhaseTesting, legion.PhaseReviewing}[(index/workloadTouchedTrees)%2]
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `
 				insert into legion_observations (project, issue_key, field, value, observed_at)
