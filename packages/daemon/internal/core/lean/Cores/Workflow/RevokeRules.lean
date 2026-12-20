@@ -149,18 +149,19 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   · rw [hout (h1 hh)]; exact hw _
 
 /-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation:
-it leaves it as it was, or makes it done (`settle_moves_frame`). -/
+it leaves it as it was, makes it done, or holds it waiting for a verifying (`settle_moves_frame`). -/
 theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (j : Nat)
     (himp : implements (st.s.tasks.getD j default) = true)
     (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
     ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
   obtain ⟨-, -, -, -, m, -, hj⟩ := settle_moves_frame st hN
-  rcases hj j with h1 | h1 | ⟨hp, -⟩
+  rcases hj j with h1 | h1 | ⟨hp, -⟩ | ⟨-, h1⟩
   · rw [h1]
   · rw [h1]
   · rcases hp with hp | hp
     · exact absurd hp hw
     · rw [himp] at hp; exact absurd hp (by decide)
+  · rw [h1]
 
 /-! ## Where the revoke meets the attestation wait
 

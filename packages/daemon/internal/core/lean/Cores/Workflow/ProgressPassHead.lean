@@ -894,6 +894,10 @@ theorem Ph.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   rw [Workflow.clearRejoinedRound_eq]
   exact h
 
+/-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone, which the rule does not read. -/
+theorem Ph.waitVerifying {st : Stepping} {ti : Nat} (h : Ph st) : Ph (waitVerifying st ti) := by
+  rw [RejoinVerifyingFrame.waitVerifying_frame]; exact h
+
 theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step

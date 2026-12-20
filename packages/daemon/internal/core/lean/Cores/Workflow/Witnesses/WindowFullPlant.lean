@@ -35,10 +35,10 @@ theorem gateWith_copy : gateWith gateInputBlocked = mergeAttested := rfl
 /-- Plant G: the gate holds the merge only for another task that is not finished. -/
 def oldGate : Stepping → Nat → Bool × Stepping := gateWith fun _ u => !inputDone u
 
-/-- `rejoinAttester`, its guard on a task that verifies read only where `guarded`. -/
+/-- `rejoinAttester`, its guard on a task that verifies (the hold, `waitVerifying`) read only where `guarded`. -/
 def rejoinWith (guarded : Bool) (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if guarded && st.s.tasks.any (fun t => t.state == TaskVerifying) then
-    return st
+    return waitVerifying st ti
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t

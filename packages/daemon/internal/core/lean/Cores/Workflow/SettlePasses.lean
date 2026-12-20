@@ -86,8 +86,9 @@ def HeldReleased (B C : Stepping) : Prop :=
 
 /-- One pass of doc.go's first pass from `st`: the settle's pass of the attestations, as `settle_moves` states it,
 keeping the event's time, the open runs and the settings the later passes read. Each task does what its rule says
-(`AttestRule`): made done where its attestation is complete, sent back to its first attesting place, or moved on; and
-the pass is the chain of its tasks' steps from the tasks the rounds leave (`SettleAttest.SettleStep`). -/
+(`AttestRule`): made done where its attestation is complete, sent back to its first attesting place, or, passed while a
+task verifies, waiting for that verifying (`waitVerifying`), or moved on; and the pass is the chain of its tasks' steps
+from the tasks the rounds leave (`SettleAttest.SettleStep`). -/
 def AttestationsSettled (st A : Stepping) : Prop :=
   SettleKeeps.Kept st A ∧
   ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
@@ -98,7 +99,9 @@ def AttestationsSettled (st A : Stepping) : Prop :=
          (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+         ((st.s.tasks.getD j default).state = TaskPassed ∧
+          A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
     (st.s.attests = true → st.s.lingers = false →
       (∀ j, j < st.s.tasks.length → SettleAttest.AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleAttest.SettleChain st A)

@@ -260,12 +260,21 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     rw [hq'] at ho
     exact ho
 
-/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
+/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. One held
+while a task verifies (`waitVerifying`) passed, so it is no live start either. -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · exact Calm.refl _
+  · by_cases hw : RejoinVerifyingFrame.Writes x ti
+    · rw [RejoinVerifyingFrame.waitVerifying_eq x ti hw]
+      refine calm_set rfl rfl rfl rfl rfl (fun o h => h) ?_
+      rintro - ⟨h1, -, -⟩ -
+      have h2 : (x.s.tasks.getD ti default).state = TaskRunning := h1
+      rw [hw.1] at h2
+      exact absurd h2 (by decide)
+    · rw [RejoinVerifyingFrame.waitVerifying_noop x ti hw]
+      exact Calm.refl _
   · split
     · exact Calm.refl _
     · rw [clearRejoinedRound_eq, mootOwed_eq]

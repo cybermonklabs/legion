@@ -65,18 +65,23 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · rfl
+  · rw [RejoinVerifyingFrame.waitVerifying_frame]
   · split
     · rfl
     · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
-/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join. -/
+/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join, and the
+task it holds while a task verifies waits for that verifying. -/
 theorem rejoinAttester_no_wait (st : Stepping) (ti : Nat) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
     ∀ u ∈ (rejoinAttester st ti).s.tasks, u.wait ≠ WaitAttestation := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · exact h
+  · intro u hu
+    rcases RejoinVerifyingFrame.waitVerifying_mem st ti u hu with hu | ⟨t, -, -, rfl⟩
+    · exact h u hu
+    · show WaitVerifying ≠ WaitAttestation
+      decide
   · split
     · exact h
     · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]

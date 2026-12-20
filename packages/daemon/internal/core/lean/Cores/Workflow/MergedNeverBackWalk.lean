@@ -1710,14 +1710,17 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
     · exact hsame
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
-      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | ⟨hi, -⟩
+      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | heq | ⟨hi, -⟩
       · rw [heq]; exact hsame
+      · rw [heq]; exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.frame_waitVerifying y _)
+      cases hv : (y.s.tasks.any fun u => u.state == TaskVerifying)
+      case true =>
+        rw [SettleAttest.rejoin_verifying y _ hv]
+        exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.frame_waitVerifying y _)
+      case false =>
       cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
-      · rw [SettleAttest.rejoin_noop y _ hok']; exact hsame
-      cases hv : (y.s.tasks.any fun u => u.state == TaskVerifying)
-      case true => rw [SettleAttest.rejoin_verifying y _ hv]; exact hsame
-      case false =>
+      · rw [SettleAttest.rejoin_noop y _ hv hok']; exact hsame
       have hfr := (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).1
       generalize hk : (taskIndex y.s.tasks t.id).1 = k at hm hi hok' hra hti hfr
       have hline : (y.s.tasks.getD k default).line = (a.s.tasks.getD k default).line := by
@@ -1778,10 +1781,14 @@ theorem MergedNeverBack.SettleInv.rejoinDone {a y : Stepping} {k : Nat} (hI : Me
   cases hm : onMain (y.s.tasks.getD k default)
   · exact ⟨r, hR, KeepsMerged.rejoinAttester hy hm, fun i hi =>
       MergedNeverBack.joinWait_frame hfr (fun he => hi (by rw [he]; exact hra)) (hJ i hi)⟩
-  rcases (SettleFrame.rejoin_frame y k).2 with heq | ⟨hi, -⟩
+  rcases (SettleFrame.rejoin_frame y k).2 with heq | heq | ⟨hi, -⟩
   · rw [heq]; exact ⟨r, hR, hy, hJ⟩
+  · rw [heq]
+    exact ⟨r, hR, KeepsMerged.waitVerifying hy, fun i hi =>
+      MergedNeverBack.joinWait_frame (SettleFrame.frame_waitVerifying y k) (fun he => hi (by rw [he]; exact hra))
+        (hJ i hi)⟩
   cases hok' : (stepAt (y.s.tasks.getD k default) (firstAttesting (y.s.tasks.getD k default))).2
-  · rw [SettleAttest.rejoin_noop y _ hok']; exact ⟨r, hR, hy, hJ⟩
+  · rw [SettleAttest.rejoin_noop y _ hv hok']; exact ⟨r, hR, hy, hJ⟩
   have hline : (y.s.tasks.getD k default).line = (a.s.tasks.getD k default).line := by
     rw [← hra]; exact (core_eq (hy.task k).1.1).2.2
   have himpA : implements (a.s.tasks.getD k default) = false := by

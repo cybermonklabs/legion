@@ -95,7 +95,7 @@ theorem moved_breaks {s : State} {r : Report} {pre : Stepping} (hNT : NoTaskMove
   obtain ⟨-, m, hm, hall⟩ := hF
   have hm0 : m = [] := (List.append_eq_nil_iff.mp hm.symm).2
   have hpre := getD_at_of_noTaskMoves hNT 0
-  rcases hall 0 with h | h | ⟨-, h | ⟨f, hf, -⟩⟩
+  rcases hall 0 with h | h | ⟨-, h | ⟨f, hf, -⟩⟩ | ⟨-, h⟩
   · have := congrArg Task.«at» h
     rw [hat, hpre] at this
     exact hne this
@@ -103,6 +103,11 @@ theorem moved_breaks {s : State} {r : Report} {pre : Stepping} (hNT : NoTaskMove
   · exact hw h
   · rw [hm0] at hf
     exact absurd hf (by simp)
+  · have h2 : ((moved s r).1.tasks.getD 0 default).«at» = (pre.s.tasks.getD 0 default).«at» := by
+      have := congrArg Task.«at» h
+      exact this
+    rw [hat, hpre] at h2
+    exact hne h2
 
 theorem refutes_held : ¬ ValidReportAdvances heldMoves := by
   intro h

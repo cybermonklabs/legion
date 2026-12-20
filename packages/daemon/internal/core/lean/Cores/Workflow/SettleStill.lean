@@ -11,10 +11,12 @@ each task the rule moves on is held at the merge's gate), the pass from its outp
 The finish leaves its state *finished* (`Finished`): no passed task's attestation complete (`Stable`), every tell of
 an input's head that state calls for told (`TellsDone`), and every ancestry read it calls for asked (`ReadsDone`); the
 rounds on a finished state change nothing (`rounds_finished`). A pass that moves no task keeps its state finished: a
-rejoin only lowers what the readers read (`RejoinMono`), and a hold's gate read on a finished state is its ancestry read
-alone. So the next pass's finish changes nothing; its rule rejoins nothing (a task the rule rejoins on the output was
-rejoined by the pass, and a rejoined task waits for its join), and each task it moves on is one the pass held, whose
-gate stays shut (a rejoin opens no gate) and whose ancestry read is asked already.
+rejoin, or while a task verifies the hold of a passed task waiting for that verifying (`waitVerifying`, LEGION's (B') of
+2026-12-20 00:57:40Z), only lowers what the readers read or leaves it (`RejoinMono`), and a hold's gate read on a
+finished state is its ancestry read alone. So the next pass's finish changes nothing; its rule rejoins nothing (a task
+the rule rejoins on the output was rejoined by the pass, and a rejoined task waits for its join) and holds nothing anew
+(a task it holds was held by the pass, and waits for the verifying already); and each task it moves on is one the pass
+held at the gate, whose gate stays shut (a rejoin or a hold opens no gate) and whose ancestry read is asked already.
 -/
 
 namespace Workflow
