@@ -2491,8 +2491,8 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 	// The same rows once PB has numbered more issues than every other project together: a reader
-	// who may not read PB then walks the cut chain from the issues it may read (v2ReaderWalks) in
-	// place of cutting the stored rows, and answers the same.
+	// who may not read PB then reads its cut roots from the parents of the issues it may read
+	// (v2ReaderCutsFromSeen) in place of the children of PB's issues, and answers the same.
 	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
 		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
 	}

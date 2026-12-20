@@ -37,11 +37,13 @@ body: |-
   with the answers it gave before. Once the boot's fills of `priority_members` and
   `issue_resolved` record themselves done, a page of it that names `priority=` or `advances=`
   reads each issue's priority and `advances` entries from those stored tables for a reader who
-  sees every project, and from them less what an issue it may not read cuts for a reader whose
-  hidden projects hold fewer issues than its readable ones, in place of a walk of every issue's
-  chain; other readers walk down from the issues they may read that state the priority. Its plain
-  reads plan every statement for its own values whatever the connection's `plan_cache_mode`, since
-  a generic plan cannot leave out the filters a request does not name. `issues` carries its own
+  sees every project, and from them less what an issue it may not read cuts for any other reader,
+  found by a walk down from the issues it may read whose parent it may not read, in place of a
+  walk of every issue's chain. Its plain reads plan every statement for its own values whatever
+  the connection's `plan_cache_mode`, since a generic plan cannot leave out the filters a request
+  does not name, and run at a `work_mem` of 32 MB set for the read's own transaction, so each set
+  of issues a `priority=` or `advances=` read tests every issue against is hashed once rather than
+  read again for each issue. `issues` carries its own
   autovacuum settings (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`),
   since with the defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
   its pages were not all-visible the planner left those indexes for a sequential scan and a sort.

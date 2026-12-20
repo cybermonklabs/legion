@@ -23,9 +23,10 @@ import (
 // The two readers of TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue beside person-0, who
 // may read every project, each a restricted member, who sees a project by its access list alone.
 // keySetWalkReader is on the list of Production's largest project alone: it may read 7,558 of the
-// corpus's 17,502 issues, fewer than it may not, so it walks the cut chain (v2ReaderWalks).
-// keySetCutReader is on the list of every project but the one of fewest issues, so it cuts the
-// stored rows (v2ReaderCutsTheStored).
+// corpus's 17,502 issues, fewer than it may not, so it reads its cut roots from the parents of the
+// issues it may read (v2ReaderCutsFromSeen). keySetCutReader is on the list of every project but
+// the one of fewest issues, so it reads them from the children of the issues it may not
+// (v2ReaderCutsFromHidden).
 const (
 	keySetWalkReader = "largest-project-reader@example.com"
 	keySetCutReader  = "every-project-but-one-reader@example.com"
@@ -33,10 +34,11 @@ const (
 
 // The key sets a read tests each issue against (issueListFilters says why each is a term computed
 // once): priorityKeySets hold the issues that inherit a priority, the walking terms'
-// (issuePriorityFilterTerms, issuePriorityFilterTermsV2WithAccess) and the stored texts' walk
-// (issueChainFilterTermsV2Stored); advancesKeySets hold the issues that advance a priority.
+// (issuePriorityFilterTerms, issuePriorityFilterTermsV2WithAccess), and those that resolve one
+// from beyond a cut, the stored texts' (issueChainFilterTermsV2Stored); advancesKeySets hold the
+// issues that advance a priority.
 var (
-	priorityKeySets = []string{"priority_inherited", "priority_inherited_walk"}
+	priorityKeySets = []string{"priority_inherited", "priority_tainted"}
 	advancesKeySets = []string{"advancing"}
 )
 
@@ -58,11 +60,11 @@ type keySetRead struct {
 // is not hashed runs again for each issue it tests, and so does the inner side of a nested loop.
 //
 // The reads are those whose key sets are the largest, on Production's corpus, on both routes:
-// priority=none as keySetWalkReader, who reads the walk arm of the stored texts; every level and
-// none at once as person-0 and as keySetCutReader, which keeps every issue; and advances=none as
-// those two. Each is made before the fills of priority_members and issue_resolved end, when /api/v2
-// sends the walking terms, and once they end, when it sends the stored texts; /api/v1's listing of
-// the largest project and of every project, which reads the walking terms always, is read before.
+// priority=none, every level and none at once, which keeps every issue, and advances=none, each as
+// keySetWalkReader, as person-0 and as keySetCutReader. Each is made before the fills of
+// priority_members and issue_resolved end, when /api/v2 sends the walking terms, and once they end,
+// when it sends the stored texts; /api/v1's listing of the largest project and of every project,
+// which reads the walking terms always, is read before.
 //
 // Each statement is run under the plan made for its arguments and under the generic plan, and again
 // under the plan made for its arguments at the work_mem the server runs it at, cut by the corpus's
@@ -94,7 +96,7 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
-	}{{keySetWalkReader, v2ReaderWalks}, {keySetCutReader, v2ReaderCutsTheStored}} {
+	}{{keySetWalkReader, v2ReaderCutsFromSeen}, {keySetCutReader, v2ReaderCutsFromHidden}} {
 		viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: reader.login, Credential: personCredential, Proven: true})
 		if err != nil {
 			t.Fatalf("resolve %s: %v", reader.login, err)
@@ -114,8 +116,10 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	for _, route := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.LargestProject + "/issues"} {
 		reads = append(reads,
 			keySetRead{keySetWalkReader, route + "?priority=none&limit=250", priorityKeySets},
+			keySetRead{keySetWalkReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
 			keySetRead{issuelistseed.Login(0), route + "?" + everyLevel + "&limit=250", priorityKeySets},
 			keySetRead{keySetCutReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
+			keySetRead{keySetWalkReader, route + "?advances=none&limit=250", advancesKeySets},
 			keySetRead{issuelistseed.Login(0), route + "?advances=none&limit=250", advancesKeySets},
 			keySetRead{keySetCutReader, route + "?advances=none&limit=250", advancesKeySets},
 		)
@@ -257,13 +261,15 @@ func keySetScans(nodes []explaintest.Node, sets []string) int {
 // keySetReadsPerIssue names each node of nodes, explaintest.Nodes' answer, that runs more than once
 // and reads one of sets or a term read from one: the scan itself, or a node above it up to the
 // subplan it runs under, that subplan's root included. A term's own plan runs once, as the
-// statement's init plan, so the climb ends at its root too.
+// statement's init plan, so the climb ends at its root too. A recursive term reads its own work
+// table once for each level of its walk, not for each issue a read tests, so that WorkTable Scan
+// is not one of them.
 func keySetReadsPerIssue(nodes []explaintest.Node, sets []string) []string {
 	terms := keySetTerms(nodes, sets)
 	var repeated []string
 	named := map[int]bool{}
 	for scan, node := range nodes {
-		if !terms[node.CTE] {
+		if !terms[node.CTE] || node.Type == "WorkTable Scan" {
 			continue
 		}
 		for at := scan; at >= 0; at = nodes[at].Parent {

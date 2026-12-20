@@ -282,20 +282,22 @@ var issuePriorityFilterTermsV2WithAccess = refs.IssueInheritingDescentSeen("prio
 // is a level the request named ($7), or any priority where it asked for none ($8).
 const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`
 
-// The three readers the stored texts tell apart (issueChainFilterTermsV2Stored), each decided once
-// for the statement in its own snapshot by a subquery that names no column of its rows:
+// The readers the stored texts tell apart (issueChainFilterTermsV2Stored), each decided once for
+// the statement in its own snapshot by a subquery that names no column of its rows:
 // v2ReaderSeesEveryProject, a reader who sees every project (access.EveryProjectClause), whose
-// view of a chain is the whole chain; v2ReaderCutsTheStored, a reader who may not read some project
-// and whose hidden projects number fewer issues than its readable ones (projects.next_number, the
-// count of the issues each project has numbered); and v2ReaderWalks, a reader who may read fewer
-// issues than it may not. The size decides only which read is cheaper, since each reads the cut
-// chain exactly: the hidden issues a stored read must undo, or the readable ones a walk reaches.
+// view of a chain is the whole chain, and a reader who may not read some project, whose cut roots
+// (v2_cut_roots) are read from the smaller side: v2ReaderCutsFromHidden, whose hidden projects
+// number fewer issues than its readable ones (projects.next_number, the count of the issues each
+// project has numbered), reads the children of its hidden issues; v2ReaderCutsFromSeen, who may
+// read fewer issues than it may not, reads the parents of the issues it may read. The size decides
+// only which read is cheaper, since both find the same cut roots.
 var (
 	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
 	v2ReaderHidesTheLesser   = `(select coalesce(sum(p.next_number) filter (where not ` + access.ProjectClause("p.key", "$19") + `), 0)
 			<= coalesce(sum(p.next_number) filter (where ` + access.ProjectClause("p.key", "$19") + `), 0) from projects p)`
-	v2ReaderCutsTheStored = `not (` + v2ReaderSeesEveryProject + `) and ` + v2ReaderHidesTheLesser
-	v2ReaderWalks         = `not (` + v2ReaderSeesEveryProject + `) and not ` + v2ReaderHidesTheLesser
+	v2ReaderCuts           = `not (` + v2ReaderSeesEveryProject + `)`
+	v2ReaderCutsFromHidden = v2ReaderCuts + ` and ` + v2ReaderHidesTheLesser
+	v2ReaderCutsFromSeen   = v2ReaderCuts + ` and not ` + v2ReaderHidesTheLesser
 )
 
 // v2ProjectsOfReader is the array of the projects the reader ($19) may read, or of those it may not
@@ -334,50 +336,54 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 // (answerIssueListV2): `advancing` and `advances_originating`, which the advances arm tests as the
 // walking texts' (issueListAdvancesFilter), and `priority_keys`, every issue whose priority as the
 // reader resolves it is one the request names, or none where it asks for none, which the stored
-// texts' priority arm tests (issuePlainStoredFilterArmsV2). Each is the answer of one of three
+// texts' priority arm tests (issuePlainStoredFilterArmsV2). Each is the answer of one of two
 // reads, which the reader decides:
 //
 //   - v2ReaderSeesEveryProject: the stored rows. Such a reader's cut chain is the whole stored
 //     chain, so priority_members (its live priorities, priorityMembersLive) and issue_resolved hold
 //     what the walk answers it: the membership and its own and inherited flags are the descent's
 //     and own=true's climb, and the resolved priority is the climb's, each to parentDepthCap links.
-//   - v2ReaderCutsTheStored: the stored rows less those an issue the reader may not read cuts. An
-//     issue loses an entry exactly when such an issue stands between it and the nearest issue at or
-//     above it that states the entry: that issue is itself a member, and advances_tainted walks
-//     down from each hidden member through each child that does not state the priority, so it
-//     reaches exactly the issues whose nearest statement lies at or above a hidden one. An issue
-//     that states a priority and carries it from above originates it to the reader where its
-//     parent is so reached. An inherited priority comes from the nearest issue above with one of
-//     its own, every issue between holding none, so an issue that priority_tainted reaches from a
-//     hidden issue that resolves a priority, through issues with none of their own, resolves none
-//     to the reader: nothing it may read above it holds one. Each test of priority_tainted is a
-//     conjunct of its own arm, which Postgres plans as a hashed join against the walk's rows read
-//     once; under a disjunction it is a subplan that scans the walk again for each row.
-//   - v2ReaderWalks: the cut walks (issueAdvancesFilterTermsNamed, priority_descent), whose seeds of
-//     priority_descent are read by the projects the reader may read (v2ProjectsOfReader), the own
-//     priorities of the issues of those projects, and, where the request asks for none, the issues
-//     of those projects with no priority of their own that the descent does not reach. That test
-//     is a conjunct of its own arm, an anti-join against the walk's rows read once, as each test
-//     of priority_tainted is: under the level arm's disjunction it would be a subplan that Postgres
-//     hashes only while the walk's estimated rows fit in hash_mem, and scans the walk again for
-//     each issue where they do not (issueListPriorityFilter).
+//   - v2ReaderCuts: the stored rows less those an issue the reader may not read cuts, found by a
+//     walk down from the reader's cut roots alone (v2_cut_roots): the issues of a project it may
+//     read whose parent is in a project it may not. Where an issue's chain to the issue its value
+//     comes from stays among issues the reader may read, the stored value is the reader's. Where
+//     it passes a hidden issue, the lowest hidden issue on it has a child on the chain the reader
+//     may read, a cut root, and every issue from that child down to the issue holds no value of
+//     its own, so the walk down from the cut root through issues with no value of their own, and
+//     only those the reader may read, reaches the issue, which the cut leaves with none. An issue
+//     that holds a value of its own stops the walk, and the stored answer below it stands, since
+//     the reader may read that value. So priority_tainted holds the issues that resolve a priority
+//     from beyond a cut, and advances_tainted each issue and priority whose nearest statement at or
+//     above it lies beyond one; an issue that states a priority and carries it from above
+//     originates it to the reader where it is a cut root or its parent is so reached. The walk
+//     grows with the cut roots, not with the reader's projects, whose every issue a walk down from
+//     their priorities would read. Each test of a tainted term is a conjunct of its own arm, which
+//     Postgres plans as a hashed join against the walk's rows read once; under a disjunction it is
+//     a subplan that scans the walk again for each row.
 //
 // Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
-// and a statement reads one arm: the others, and the walks' terms they alone read, read nothing.
-var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNow, false, issueSeenV2("$19"), "advancing_walk", "advances_originating_walk") + `, ` +
-	refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"), issuePriorityDescentSeedV2+` and c.project_key = any(`+v2ProjectsOfReader(true)+`)`) + `, priority_inherited_walk as (
-		select key, level as priority from priority_descent where depth > 0
+// and a statement reads one arm: the others, and the terms they alone read, read nothing.
+var issueChainFilterTermsV2Stored = `v2_cut_roots as (
+		select c.key, c.priority
+		from issues p ` + refs.IssueChildrenLateral("c", "p.key") + `
+		where ` + v2ReaderCutsFromHidden + ` and p.project_key = any(` + v2ProjectsOfReader(false) + `)
+		  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+		union all
+		select c.key, c.priority
+		from issues c
+		join issues p on p.key = c.parent_key
+		where ` + v2ReaderCutsFromSeen + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+		  and p.project_key = any(` + v2ProjectsOfReader(false) + `)
 	), advances_tainted as (
-		select h.key, m.priority_id as priority, 0 as depth
-		from issues h
-		join priority_members m on m.issue_key = h.key
+		select c.key, m.priority_id as priority, 0 as depth
+		from v2_cut_roots c
+		join priority_members m on m.issue_key = c.key
 		` + priorityMembersLive + `
-		where ` + v2ReaderCutsTheStored + ` and ` + issueAdvancesAskedV2 + `
-		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
+		where ` + issueAdvancesAskedV2 + ` and not m.own
 		union all
 		select c.key, t.priority, t.depth + 1
 		from advances_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
-		where t.depth < ` + parentDepthCapSQL + `
+		where t.depth < ` + parentDepthCapSQL + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
 		  and not exists (
 			select 1 from priority_members s
 			where s.priority_id = t.priority and s.issue_key = c.key and s.own
@@ -391,10 +397,8 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		select m.issue_key, m.priority_id = any($11::text[])
 		from priority_members m
 		` + priorityMembersLive + `
-		where ` + v2ReaderCutsTheStored + ` and not $15::boolean and ` + issueAdvancesAskedV2 + `
+		where ` + v2ReaderCuts + ` and not $15::boolean and ` + issueAdvancesAskedV2 + `
 		  and not exists (select 1 from advances_tainted t where t.key = m.issue_key and t.priority = m.priority_id)
-		union all
-		select key, named from advancing_walk where ` + v2ReaderWalks + `
 	), advances_originating as (
 		select m.issue_key as key, m.priority_id = any($11::text[]) as named
 		from priority_members m
@@ -404,23 +408,22 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		select m.issue_key, m.priority_id = any($11::text[])
 		from priority_members m
 		` + priorityMembersLive + `
-		where ` + v2ReaderCutsTheStored + ` and ` + issueAdvancesOwnAskedV2 + `
-		  and (not m.inherited or exists (
+		where ` + v2ReaderCuts + ` and ` + issueAdvancesOwnAskedV2 + `
+		  and (not m.inherited
+		       or exists (select 1 from v2_cut_roots c where c.key = m.issue_key)
+		       or exists (
 			select 1 from issues p join advances_tainted t on t.key = p.parent_key
 			where p.key = m.issue_key and t.priority = m.priority_id
 		  ))
-		union all
-		select key, named from advances_originating_walk where ` + v2ReaderWalks + `
 	), priority_tainted as (
-		select h.key, 0 as depth
-		from issues h
-		join issue_resolved r on r.issue_key = h.key
-		where ` + v2ReaderCutsTheStored + ` and ` + issuePriorityAskedV2 + `
-		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
+		select c.key, 0 as depth
+		from v2_cut_roots c
+		join issue_resolved r on r.issue_key = c.key
+		where c.priority is null and ` + issuePriorityAskedV2 + `
 		union all
 		select c.key, t.depth + 1
 		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
-		where c.priority is null and t.depth < ` + parentDepthCapSQL + `
+		where c.priority is null and t.depth < ` + parentDepthCapSQL + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
 	), priority_keys as (
 		select r.issue_key as key
 		from issue_resolved r
@@ -428,28 +431,17 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		union all
 		select r.issue_key
 		from issue_resolved r
-		where ` + v2ReaderCutsTheStored + ` and r.priority_source is null and ` + priorityResolvedAskedV2 + `
+		where ` + v2ReaderCuts + ` and r.priority_source is null and ` + priorityResolvedAskedV2 + `
 		union all
 		select r.issue_key
 		from issue_resolved r
-		where ` + v2ReaderCutsTheStored + ` and r.priority_source is not null and r.priority = any($7::smallint[])
+		where ` + v2ReaderCuts + ` and r.priority_source is not null and r.priority = any($7::smallint[])
 		  and not exists (select 1 from priority_tainted t where t.key = r.issue_key)
 		union all
 		select r.issue_key
 		from issue_resolved r
-		where ` + v2ReaderCutsTheStored + ` and $8::boolean and r.priority_source is not null
+		where ` + v2ReaderCuts + ` and $8::boolean and r.priority_source is not null
 		  and exists (select 1 from priority_tainted t where t.key = r.issue_key)
-		union all
-		select key from priority_inherited_walk where ` + v2ReaderWalks + ` and priority = any($7::smallint[])
-		union all
-		select c.key
-		from issues c
-		where ` + v2ReaderWalks + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `) and c.priority = any($7::smallint[])
-		union all
-		select c.key
-		from issues c
-		where ` + v2ReaderWalks + ` and $8::boolean and c.priority is null and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-		  and not exists (select 1 from priority_inherited_walk w where w.key = c.key)
 	)`
 
 // priorityResolvedAskedV2 is the test of a row of issue_resolved aliased r that priority= reads
