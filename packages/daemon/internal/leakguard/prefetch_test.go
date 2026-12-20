@@ -356,3 +356,86 @@ func TestAPushUnderNoLazyFetchFetchesNothing(t *testing.T) {
 		t.Errorf("the push reached the promisor %d times under GIT_NO_LAZY_FETCH=1, want none", n)
 	}
 }
+
+// The shared check fetches the destination's default-branch tip into the clone where the clone
+// lacks it, before it reads the push, and the guard's read of the push counts that tip as held,
+// although in a partial clone the guard lists the push before the shared check runs
+// (Guard.relistPush). The destination's main is A-B-C with v1 at A, and B adds a line the rules
+// refuse; the clone, made when main was B, lacks C; the push is a new branch, B-W, whose W is
+// clean. With a stand-in shared check that fetches the destination's main, B is the
+// destination's and the push passes, from a blobless clone as from a full one. Its control: with a
+// stand-in that fetches nothing, the clone holds no tip that reaches B, and the push is refused
+// for B's line, so the case can fail.
+func TestAPushListedBeforeTheSharedCheckCountsTheTipItFetches(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	seed := filepath.Join(root, "seed")
+	fixture.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+	noAutoMaintenance(fixture, "git", seed)
+	write := func(dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(dir, message string) string {
+		t.Helper()
+		fixture.Run(dir, "git", "add", "-A")
+		fixture.Run(dir, "git", "commit", "--quiet", "--no-edit", "-m", message)
+		return fixture.Run(dir, "git", "rev-parse", "HEAD")
+	}
+	write(seed, "readme.md", "a line of ordinary prose\n")
+	a := commit(seed, "A")
+	fixture.Run(seed, "git", "tag", "v1", a)
+	write(seed, "notes.md", heldLine)
+	b := commit(seed, "B, which adds a line the rules refuse")
+	promisor := destinationAt(t, fixture, seed, "main", "refs/tags/v1")
+	fixture.Run(promisor, "git", "config", "uploadpack.allowFilter", "true")
+	fixture.Run(promisor, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+	write(seed, "readme.md", "a line of ordinary prose\nanother one\n")
+	c := commit(seed, "C")
+	destination := destinationAt(t, fixture, seed, c+":"+heldMain, "refs/tags/v1")
+
+	const fetchesMain = `cat >/dev/null
+git fetch --quiet --no-tags "$2" refs/heads/main || exit 2
+exit 0
+`
+	// push makes a clone of the promisor at B, blobless where filter is set, adds W on a new
+	// branch, and reads the push through a guard whose shared check is check.
+	push := func(t *testing.T, filter bool, check string) error {
+		t.Helper()
+		repo := filepath.Join(t.TempDir(), "repo")
+		argv := []string{"git", "clone", "--quiet"}
+		if filter {
+			argv = append(argv, "--filter=blob:none")
+		}
+		fixture.Run(root, append(argv, "file://"+promisor, repo)...)
+		noAutoMaintenance(fixture, "git", repo)
+		if got := fixture.Run(repo, "git", "rev-parse", "HEAD"); got != b {
+			t.Fatalf("the clone is at %s, want B %s", got, b)
+		}
+		if _, err := fixture.Try(repo, "git", "cat-file", "-e", c); err == nil {
+			t.Fatalf("the clone holds C %s before the push, so the case would prove nothing", c)
+		}
+		fixture.Run(repo, "git", "checkout", "--quiet", "-b", "work")
+		write(repo, "work.md", "a clean line of the branch\n")
+		w := commit(repo, "W")
+		guard := New(Options{
+			Check:      leakguardtest.Write(t, t.TempDir(), check),
+			Visibility: answers(Public, nil),
+			RoleState:  t.TempDir(),
+			Env:        withRules(t, fixtureenv.Isolated(t.TempDir())),
+			Stderr:     &bytes.Buffer{},
+		})
+		return guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: destination,
+			Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: w, RemoteRef: "refs/heads/work", RemoteSHA: noSHA}}})
+	}
+	reports(t, refusal(t, push(t, true, leakguardtest.Passes)).Lines, "notes.md: "+leakguardtest.RulesHostClass)
+	if err := push(t, false, fetchesMain); err != nil {
+		t.Errorf("the push from a full clone whose shared check fetches the destination's main: %v, want it to pass", err)
+	}
+	if err := push(t, true, fetchesMain); err != nil {
+		t.Errorf("the push from a blobless clone whose shared check fetches the destination's main: %v, want it to pass, as from a full clone", err)
+	}
+}
