@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A Legion controller's heartbeat that names a default-branch workflow run subject the listener
+  withholds from it now takes the unchanged registration path, as every other unchanged heartbeat
+  does. The unchanged path planned the session's topics without the controller's hold, so its plan
+  never matched the kept registration's, and each such heartbeat ran the full path: two
+  `CONSUMER.INFO` requests and an Info `listener subscribe` line every 90 s. Each heartbeat's answer
+  still names the withheld subject.
+time: 2026-12-20T03:27:48Z
+custom:
+    Issue: INFRA-6331

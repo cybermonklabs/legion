@@ -76,6 +76,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if err != nil {
 		return registeredSession{}, nil, nil
 	}
+	// The plan is the full path's: a controller's default-branch run topics are withheld as there
+	// (withholdControllerRuns), so a heartbeat that names one finds the plan its kept registration holds.
+	plan, runs := withholdControllerRuns(d.registry, body.SessionID, plan, body.RoleTopics)
 	plan, leftOut := planWithoutLeftOut(body.SessionID, plan)
 	if !slices.Equal(plan.Topics, kept.registered.plan.Topics) || !slices.Equal(plan.Roles, kept.registered.plan.Roles) ||
 		!slices.Equal(plan.LeftOut, kept.registered.plan.LeftOut) || !slices.EqualFunc(leftOut, kept.registered.leftOut, filterLeftOut.equal) {
@@ -87,6 +90,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	registered := kept.registered
 	registered.row, registered.plan = row, plan
 	registered.dropped, registered.leftOut = dropped, leftOut
+	registered.controllerRuns = runs
 	registered.unchanged = true
 	registered.epochChanged, registered.returning = false, false
 	registered.uncaptured = kept.uncaptured
