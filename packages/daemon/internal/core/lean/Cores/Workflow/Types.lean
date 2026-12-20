@@ -409,6 +409,17 @@ structure RoleEntry where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.LostWorker`: a point the core keeps of a lost worker: the session of `claim` working the run of `entry`
+of the step at `place` of `task` ended at `at`, the `n`th such point of that claim's run. -/
+structure LostWorker where
+  claim : String
+  task : String
+  place : Int64
+  entry : Int64
+  «at» : Core.Time
+  n : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.StepEntry`: one run of a step as the record counts it (`record.StepEntry`): its task, the kind and the
 place of its place, and the count of starts of that place that began it. The zero value is no run. -/
 structure StepEntry where
@@ -458,6 +469,9 @@ structure State where
   /-- Go's `OpenStep`: the open run of a step of the event's task (`record.Store.OpenStep`), which the architect's
   move back is fenced on (LEGION's answer to Q10, 2026-12-17 23:01Z). -/
   openStep : StepEntry := default
+  /-- Go's `LostWorkers`: the points the core keeps of the lost workers of the issue's generation (`workerLostJudge`),
+  in the order the core kept them. -/
+  lostWorkers : List LostWorker := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
@@ -575,6 +589,9 @@ later the sessions core's failed to start): a request between cores, no hold (LE
 structure WorkerLost where
   claim : String
   role : String
+  /-- Go's `Limit`: the deployment's launch_failure_limit, the number of such ends of one run of a step within the hour
+  after which the core owes its entry no more (`workerLostJudge`); 0 bounds nothing. -/
+  limit : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where
@@ -691,6 +708,9 @@ structure PullRequestKey where
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
+/-- Tells the architect that the core owes the entry of a step whose worker's sessions ended too often within the hour
+no more (`workerLostJudge`). -/
+def NoticeRestartsStopped : String := "worker-restarts-stopped"
 
 structure Notice where
   to : String

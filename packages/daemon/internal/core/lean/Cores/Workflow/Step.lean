@@ -264,10 +264,12 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
       merge := { repo := t.pullRepo, number := t.pullNumber } }).2
   return st
 
-def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
-    Stepping := Id.run do
+/-- Go's `enter` and `enterFresh`: the start is fresh where `fresh` (`Owe.fresh`). The retry of a step no run has
+entered passes the retry's Fresh (`retryJudge`); every move enters with `fresh` false. -/
+def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) : Stepping := Id.run do
   let st := forgetRunningAgent st t.id
-  let (holds, st) := holdsStart st t movedBack carried ended
+  let (holds, st) := holdsStart st t movedBack carried ended reason
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
@@ -280,9 +282,9 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
+    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason, fresh } st.«at»
     return tellEnded st ended
-  return enterReady st t step claim movedBack carried reason ended false default
+  return enterReady st t step claim movedBack carried reason ended false default fresh
 
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
@@ -875,7 +877,7 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     st := removeAgentWait st i
     let t := { t with wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    let (holds, st') := holdsStart st t w.start.movedBack w.start.report default
+    let (holds, st') := holdsStart st t w.start.movedBack w.start.report default w.start.reason
     st := st'
     if holds then
       st := rememberHeldRetroAgent st t.id
@@ -1139,8 +1141,9 @@ def backwardJudge (s : State) (b : Backward) : BackwardJudged :=
 /-- Go's `applyBackward`: a move back of the task at `ti` to `target` that nothing refuses. A move out of the retro or
 the merge first carries the open defects of the task's generation (`carry_defects`, before the start that names them;
 LEGION's answer to Q11, accepted 2026-12-17 23:49Z); the task returns to the place (`moveBack`), its owner is told the
-phase-finished notice in the move's words, and the reason is posted on the issue. A move back out of the merge ends
-no retro beside it (LEGION's answer to Q9, R13). -/
+phase-finished notice in the move's words, and the reason is posted on the issue, but where the move holds the start
+for the issue's open children: there the wait, named by the move's words, stands in for the move. A move back out of
+the merge ends no retro beside it (LEGION's answer to Q9, R13). -/
 def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : Stepping :=
   let s := st.s
   let t := s.tasks.getD ti default
@@ -1155,7 +1158,8 @@ def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : S
         kind := EffectCarryDefects, step := { (default : StepRecord) with task := t.id, place := t.«at», role := here.role } }).2
     else st
   let st := moveBack st ti target b.reason ended ending.2
-  (emit st { (default : Effect) with
+  if (st.s.tasks.getD ti default).state == TaskAwaitingChildren then st
+  else (emit st { (default : Effect) with
     kind := EffectPost, message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason } }).2
 
 /-- Go's `backward`: a move back (`request_backward_move`): its refusal changes nothing, else it moves
@@ -1197,19 +1201,49 @@ def retryScope (s : State) (r : Retry) : Nat := Id.run do
   return 0
 
 /-- What a retry or a lost worker decides: a refusal, which changes nothing; nothing; the start of the task at `ti`
-held again from `since` as `start`; or `o`, the entry its step stands on, owed with its open, or re-sent where the core
-owes it already. -/
+held again from `since` as `start`; `o`, the entry its step stands on, owed with its open, or re-sent where the core
+owes it already; the start of the task at `ti`'s step entered as a move enters it, fresh where `fresh`, where no run of
+that step was ever entered; or, for a lost worker at its bound, no owe and the issue's architect told that the restarts
+stopped. `lost`, where set, is the point of the lost worker the core keeps (`State.lostWorkers`), with a re-owe or a
+stop, and `limit` the bound it was judged under. -/
 inductive Restart where
   | refused (status : Int64) (code words : String)
   | nothing
   | rehold (ti : Nat) (start : Owe) (since : Core.Time)
-  | reowe (o : Owe)
+  | reowe (o : Owe) (lost : Option LostWorker)
   | resend (o : Owe)
+  | enter (ti : Nat) (fresh : Bool) (reason : String)
+  | stopped (o : Owe) (lost : LostWorker) (limit : Int64)
+  /-- A retry whose step an open child holds: the start of the task at `ti` held for the children, `reason` the
+  retry's. -/
+  | awaitChildren (ti : Nat) (reason : String)
   deriving DecidableEq, Repr, Inhabited
+
+/-- The points of a lost worker of `p`'s claim at `p`'s task, place and entry (Go's condition in `lostAtRun` and
+`keepLost`). -/
+def sameRun (q p : LostWorker) : Bool :=
+  q.claim == p.claim && q.task == p.task && q.place == p.place && q.entry == p.entry
+
+/-- Go's `lostWorkerWindow`: the hour within which the points of a lost worker count toward its bound. -/
+def lostWorkerWindow : Core.Time := 60 * 60 * 1000
+
+/-- Go's `lostAtRun`: the number of the points the state keeps of lost workers of `p`'s claim at `p`'s task, place and
+entry, at `p`'s time or within the hour before it. -/
+def lostAtRun (s : State) (p : LostWorker) : Int64 :=
+  Int64.ofNat (s.lostWorkers.filter fun q => sameRun q p && q.«at» ≤ p.«at» && q.«at» > p.«at» - lostWorkerWindow).length
+
+/-- Go's `keepLost`: adds the point `p`, where set, to the lost workers the state keeps, numbered after every point the
+state keeps of the same claim at the same task, place and entry (`LostWorker.n`). -/
+def keepLost (st : Stepping) : Option LostWorker → Stepping
+  | none => st
+  | some p =>
+    let n := st.s.lostWorkers.foldl (fun n q => if sameRun q p && q.n ≥ n then q.n + 1 else n) p.n
+    { st with s.lostWorkers := st.s.lostWorkers ++ [{ p with n }] }
 
 /-- Go's `restartOut`: what a retry's or a lost worker's decision does. A start held again is held as a hand-off of a
 busy agent's start holds it (`awaitAgent`): the task's owes at its place and role withdrawn, its running agent
-forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. -/
+forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. A lost worker's re-owe and
+stop keep its point first. -/
 def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effect
   | .refused status code words => refuse { s, effects := [], «at» } status code words
   | .nothing => (s, [])
@@ -1221,11 +1255,29 @@ def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effe
     let st := forgetRunningAgent st t.id
     let st := waitAgent st t step start since
     (st.s, st.effects)
-  | .reowe o =>
-    let st := owe { s, effects := [], «at» } EffectOweEntry o
+  | .reowe o lost =>
+    let st := keepLost { s, effects := [], «at» } lost
+    let st := owe st EffectOweEntry o
     (st.s, st.effects)
   | .resend o =>
     let st := (emit { s, effects := [], «at» } { (default : Effect) with kind := EffectOweEntry, owe := { o with resent := true } }).2
+    (st.s, st.effects)
+  | .enter ti fresh reason =>
+    let st := Workflow.enter { s, effects := [], «at» } (s.tasks.getD ti default) false default reason default fresh
+    (st.s, st.effects)
+  | .stopped o lost limit =>
+    let st := keepLost { s, effects := [], «at» } (some lost)
+    let st := (emit st { (default : Effect) with
+      kind := EffectNotice
+      notice := { (default : Notice) with
+        to := s.owner, kind := NoticeRestartsStopped, task := o.task, place := o.place, role := o.role,
+        phase := o.phase, why := restartsStoppedWords s.issue o limit } }).2
+    (st.s, st.effects)
+  | .awaitChildren ti reason =>
+    let t := s.tasks.getD ti default
+    let step := (stepAt t t.«at»).1
+    let st := Workflow.awaitChildren { s, effects := [], «at» } ti t false default
+      { (default : Notice) with phase := step.phase, role := step.role, why := reason } reason
     (st.s, st.effects)
 
 /-- Go's `heldStartIn`: over the held starts `ws`, the last of generation `gen`, task `task` and place `place`: the
@@ -1265,8 +1317,12 @@ works the step now. A start held for a busy agent stays held: a fresh retry hold
 since, where it was not fresh (Fresh := old ∨ new), and a plain retry, or a fresh one of a start held fresh, changes
 nothing. A task that runs free at its step has the entry its step stands on owed again to the step's worker, raising no
 entry: re-sent where the core owes it already, so one owe stands for it, else owed with its open, fresh where the retry
-asks for a fresh session (`Owe.fresh`, which the sessions core reads at the start). A task that waits for its join or
-its attestation, or whose step no run has entered, is refused. -/
+asks for a fresh session (`Owe.fresh`, which the sessions core reads at the start). Where no run of that step was ever
+entered (a store from before runs), the retry owes the step's start as a move's entry does (`enter`: a new entry, its
+owe with its open, fresh as the retry asks), as the engine's restart of the phase did (LEGION's decision of 2026-12-18
+08:56Z). An open child that holds the step's phase holds the retried start for the children first (`childrenHold`,
+`awaitChildren`), its reason the retry's, as the engine's retry of the phase did. A task that waits for its join or its
+attestation is refused. -/
 def retryJudge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
   let ti := retryScope s r
   let t := s.tasks.getD ti default
@@ -1283,12 +1339,14 @@ def retryJudge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
     else .rehold ti { (heldStart s t (stepWorker s t r.role) r.reason «at»).2.1 with
         claim := claimOf s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase, fresh := true }
       (heldStart s t (stepWorker s t r.role) r.reason «at»).1
-  else if !runsFreeAt s.tasks t.id t.«at» || !(entryRun s.runs t.id t.«at» r.role).2 ||
-      (entryRun s.runs t.id t.«at» r.role).1.entry == 0 then
+  else if !runsFreeAt s.tasks t.id t.«at» then
     .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (stoodAt t))
+  else if childrenHold { s, effects := [], «at» } t step.phase then .awaitChildren ti r.reason
+  else if !(entryRun s.runs t.id t.«at» r.role).2 || (entryRun s.runs t.id t.«at» r.role).1.entry == 0 then
+    .enter ti r.fresh r.reason
   else if owes s.owed (stepWorker s t r.role) (entryRun s.runs t.id t.«at» r.role).1 then
     .resend (retryOwe s t step r)
-  else .reowe (retryOwe s t step r)
+  else .reowe (retryOwe s t step r) none
 
 /-- Go's `retry`. -/
 def retry (s : State) («at» : Core.Time) (r : Retry) : State × List Effect := restartOut s «at» (retryJudge s «at» r)
@@ -1301,12 +1359,15 @@ def lostRun (s : State) (w : WorkerLost) : Option Run := Id.run do
       latest := some run
   return latest
 
-/-- Go's `workerLostJudge`: the session of a step's worker ended with none running (LEGION, 2026-12-17 23:11Z): where
-its claim's run is the one the step stands on, at a place of that role where the task runs free, and the core owes no
-task for that entry, the entry is owed again to the claim with its open, so the obligation of a task owed to a desired
-worker with no running session stands, told to the issue's architect (INFRA-6532 R7). Nothing else changes: no hold,
-no new entry, and in a lingering tree or an issue out of the workflow nothing at all. -/
-def workerLostJudge (s : State) (w : WorkerLost) : Restart :=
+/-- Go's `workerLostJudge`: the session of a step's worker ended with none running at `at` (LEGION, 2026-12-17
+23:11Z): where its claim's run is the one the step stands on, at a place of that role where the task runs free, and the
+core owes no task for that entry, the entry is owed again to the claim with its open, so the obligation of a task owed
+to a desired worker with no running session stands, told to the issue's architect (INFRA-6532 R7). Each such end is a
+point the core keeps (`State.lostWorkers`): once `w.limit` of them, this one counted, fall within the hour at that
+claim's run, the entry is not owed again, and the architect is told that the restarts stopped. A limit of 0 bounds
+nothing. Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of the workflow nothing at
+all. -/
+def workerLostJudge (s : State) («at» : Core.Time) (w : WorkerLost) : Restart :=
   if s.lingers || s.outOfWorkflow || w.claim == "" then .nothing
   else match lostRun s w with
     | none => .nothing
@@ -1315,13 +1376,18 @@ def workerLostJudge (s : State) (w : WorkerLost) : Restart :=
       if run.entry == 0 || (entryRun s.runs run.task run.place w.role).1.entry != run.entry ||
           !runsFreeAt s.tasks run.task run.place || owes s.owed w.claim run || !(stepAt t run.place).2 ||
           (stepAt t run.place).1.role != w.role then .nothing
-      else .reowe { (default : Owe) with
-        claim := w.claim, role := w.role, task := run.task, place := run.place, phase := (stepAt t run.place).1.phase,
-        entry := run.entry, movedBack := run.movedBack }
+      else
+        let o : Owe := { (default : Owe) with
+          claim := w.claim, role := w.role, task := run.task, place := run.place, phase := (stepAt t run.place).1.phase,
+          entry := run.entry, movedBack := run.movedBack }
+        let point : LostWorker :=
+          { claim := w.claim, task := run.task, place := run.place, entry := run.entry, «at», n := 1 }
+        if w.limit > 0 && lostAtRun s point + 1 ≥ w.limit then .stopped o point w.limit
+        else .reowe o (some point)
 
 /-- Go's `workerLost`. -/
 def workerLost (s : State) («at» : Core.Time) (w : WorkerLost) : State × List Effect :=
-  restartOut s «at» (workerLostJudge s w)
+  restartOut s «at» (workerLostJudge s «at» w)
 
 /-- Go's `stepStanding` (`settle.go`). -/
 def stepStanding (t : Task) : Int64 × Bool :=

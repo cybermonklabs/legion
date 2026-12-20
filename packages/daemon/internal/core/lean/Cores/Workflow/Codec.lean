@@ -466,6 +466,19 @@ instance : Wire StepEntry where
     pure (⟨task, kind, place, starts⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire LostWorker where
+  put x rest := Wire.put x.claim <| Wire.put x.task <| Wire.put x.place <| Wire.put x.entry <| Wire.put x.at <|
+    Wire.put x.n rest
+  get bs := do
+    let (claim, bs) ← Wire.get (α := String) bs
+    let (task, bs) ← Wire.get (α := String) bs
+    let (place, bs) ← Wire.get (α := Int64) bs
+    let (entry, bs) ← Wire.get (α := Int64) bs
+    let («at», bs) ← Wire.get (α := Core.Time) bs
+    let (n, bs) ← Wire.get (α := Int64) bs
+    pure (⟨claim, task, place, entry, «at», n⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire State where
   put x rest := Wire.put x.issue <| Wire.put x.tree <| Wire.put x.generation <| Wire.put x.owner <|
     Wire.put x.lingers <| Wire.put x.mergerOwed <| Wire.put x.receipts <| Wire.put x.attests <|
@@ -476,7 +489,8 @@ instance : Wire State where
     Wire.put x.childrenWaitedAt <| Wire.put x.openChildren <| Wire.put x.beneath <|
     Wire.put x.resting <| Wire.put x.linked <| Wire.put x.closeHeld <| Wire.put x.entries <|
     Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents <|
-    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <| Wire.put x.openStep rest
+    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <| Wire.put x.openStep <|
+    Wire.put x.lostWorkers rest
   get bs := do
     let (issue, bs) ← Wire.get (α := String) bs
     let (tree, bs) ← Wire.get (α := String) bs
@@ -515,11 +529,12 @@ instance : Wire State where
     let (treeWaits, bs) ← Wire.get (α := Bool) bs
     let (mergeCannotLand, bs) ← Wire.get (α := Bool) bs
     let (openStep, bs) ← Wire.get (α := StepEntry) bs
+    let (lostWorkers, bs) ← Wire.get (α := List LostWorker) bs
     pure (⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, openStep⟩, bs)
+      mergeCannotLand, openStep, lostWorkers⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AttestationRead where
@@ -619,11 +634,12 @@ instance : Wire Retry where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire WorkerLost where
-  put x rest := Wire.put x.claim <| Wire.put x.role rest
+  put x rest := Wire.put x.claim <| Wire.put x.role <| Wire.put x.limit rest
   get bs := do
     let (claim, bs) ← Wire.get (α := String) bs
     let (role, bs) ← Wire.get (α := String) bs
-    pure (⟨claim, role⟩, bs)
+    let (limit, bs) ← Wire.get (α := Int64) bs
+    pure (⟨claim, role, limit⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Event where
@@ -1057,6 +1073,10 @@ instance : Mark StepEntry where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.place,
     Mark.mark (p + 4) x.starts⟩
 
+instance : Mark LostWorker where
+  mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
+    Mark.mark (p + 4) x.entry, Mark.mark (p + 5) x.at, Mark.mark (p + 6) x.n⟩
+
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.issue, Mark.mark (p + 2) x.tree, Mark.mark (p + 3) x.generation,
     Mark.mark (p + 4) x.owner, Mark.mark (p + 5) x.lingers, Mark.mark (p + 6) x.mergerOwed,
@@ -1072,7 +1092,7 @@ instance : Mark State where
     Mark.mark (p + 30) x.entries, Mark.mark (p + 31) x.agentWaiters,
     Mark.mark (p + 32) x.runningAgentsKnown, Mark.mark (p + 33) x.runningAgents,
     Mark.mark (p + 34) x.openRuns, Mark.mark (p + 35) x.treeWaits, Mark.mark (p + 36) x.mergeCannotLand,
-    Mark.mark (p + 37) x.openStep⟩
+    Mark.mark (p + 37) x.openStep, Mark.mark (p + 38) x.lostWorkers⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,
@@ -1105,7 +1125,7 @@ instance : Mark Retry where
     Mark.mark (p + 4) x.fresh, Mark.mark (p + 5) x.reason⟩
 
 instance : Mark WorkerLost where
-  mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.role⟩
+  mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.limit⟩
 
 instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,

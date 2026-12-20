@@ -36,7 +36,8 @@ def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : S
         kind := EffectCarryDefects, step := { (default : StepRecord) with task := t.id, place := t.«at», role := here.role } }).2
     else st
   let st := moveBack st ti target b.reason ended ending.2
-  (emit st { (default : Effect) with
+  if (st.s.tasks.getD ti default).state == TaskAwaitingChildren then st
+  else (emit st { (default : Effect) with
     kind := EffectPost, message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason } }).2
 
 /-- The copy's move back, counting the return twice. -/

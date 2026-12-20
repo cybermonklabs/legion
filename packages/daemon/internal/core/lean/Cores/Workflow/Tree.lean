@@ -159,8 +159,12 @@ def childCycleSentences («open» : List OpenChild) : String := Id.run do
         s!" {child.key} is blocked_by {child.cycle}, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off."
   return sentences
 
-def heldCause («from» : Phase) (ended : String) (movedBack : Bool) : String :=
-  if «from» == Reviewing && movedBack then "a review asked for changes"
+/-- Go's `heldCause`: what the start a wait holds was for: the reason of the notice the move would have told of the step
+it ended (`replaced`: a move back's "moved back to … by the …: …"), as main's engine read it first; else the review that
+moved the task, or else the completion of the step it left. -/
+def heldCause («from» : Phase) (ended : String) (movedBack : Bool) (replaced : String := "") : String :=
+  if replaced != "" then replaced
+  else if «from» == Reviewing && movedBack then "a review asked for changes"
   else if «from» == Reviewing then "a review approved the head"
   else s!"the {ended} completed {«from»}"
 
@@ -226,13 +230,17 @@ def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase && !merged &&
     s.childrenWait.start == "" && s.tasks.length <= 1
 
-def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice) :
-    Stepping := Id.run do
+/-- Go's `awaitChildren`: `t`'s start held at its place on the issue's wait on its open children. The wait's reason
+names what the held start was for (`heldCause`, the move's notice words first); the await_children effect carries the
+move's own `reason` (`Owe.reason`), which the held task names, and that cause (`Notice.why`), which names the record's
+wait. -/
+def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
+    (reason : String := "") : Stepping := Id.run do
   let s := st.s
   let mut st := st
   let step := (stepAt t t.«at»).1
   let «from» := ended.phase
-  let cause := heldCause «from» ended.role movedBack
+  let cause := heldCause «from» ended.role movedBack ended.why
   let mut children : List String := []
   for child in s.openChildren do
     if !children.contains child.key then
@@ -249,7 +257,8 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
     kind := EffectAwaitChildren
     owe := { (default : Owe) with
       claim := claimOf st.s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
-      movedBack, report := carried } }).2
+      movedBack, report := carried, reason }
+    notice := { (default : Notice) with why := cause } }).2
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
@@ -258,14 +267,16 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
       why := awaitingChildrenWords s.issue t cause s.openChildren } }).2
   return st
 
-def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice) :
-    Bool × Stepping := Id.run do
+/-- Go's `holdsStart`: whether the move that put `t` at its place holds the start there rather than entering it, and
+that hold; `reason` is the move's reason and `ended` its notice of the step it ended. -/
+def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
+    (reason : String := "") : Bool × Stepping := Id.run do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (hold, ok) := retroHoldOf st.s t
   if ok then
     return (true, holdRetro st ti { t with retroHeldMovedBack := movedBack } hold ended)
   if childrenHold st t ended.phase then
-    return (true, awaitChildren st ti t movedBack carried ended)
+    return (true, awaitChildren st ti t movedBack carried ended reason)
   let mut st := st
   if (heldBefore t).2 && t.retroHeldTold != [] then
     st := { st with s.tasks := putTask st.s.tasks ti { t with retroHeldTold := [] } }
