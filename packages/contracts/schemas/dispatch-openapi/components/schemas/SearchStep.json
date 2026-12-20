@@ -1,5 +1,11 @@
 {
   "properties": {
+    "calls": {
+      "items": {
+        "$ref": "#/components/schemas/SearchEmbedCall"
+      },
+      "type": "array"
+    },
     "name": {
       "type": "string"
     },
