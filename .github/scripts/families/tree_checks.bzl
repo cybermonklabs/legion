@@ -4,6 +4,7 @@ its base, each with its harnesses.
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
 load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:build_cache.bzl", "go_build_cache")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//bazel/tools:go_module_command.bzl", "go_module_command")
@@ -399,15 +400,27 @@ def tree_checks_targets():
         version_out = "golangci-lint.version",
     )
 
+    # The standard library and every package of another module packages/envoy builds with,
+    # compiled once as the boundary check's go commands compile them (bazel/go/build_cache.bzl):
+    # its key holds no Go source of this repository, so the check's run on a change reads them
+    # warm and compiles only this repository's packages.
+    go_build_cache(
+        name = "dispatch_boundary_go_cache",
+        srcs = ["//:go_work"],
+        module = "packages/envoy",
+        packages = "//packages/envoy:go_tree_srcs_for_boundary",
+        proxy = "@go_module_proxy//:proxy",
+    )
+
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy, in the sandbox over its declared files, with the declared go and
     # module tree, the declared zig cc, which compiles the C of the cgo packages golangci-lint loads
-    # and go run builds (cgo is on, as on CI's runners, whose gcc it replaces), the golangci-lint
-    # above and the pinned git, which makes the history the mode script reads and lists the files
-    # prove copies. The change the mode reads on a pull request is the change base's bytes at its
-    # paths (@dispatch_boundary_base, keyed on LEGION_BASE_SHA and CI_COMPARISON_KIND) against the
-    # head's, and the event is inherited, so the result is reused until one of them or a declared
-    # file changes.
+    # and go run builds (cgo is on, as on CI's runners, whose gcc it replaces), the warm build cache
+    # above, the golangci-lint above and the pinned git, which makes the history the mode script
+    # reads and lists the files prove copies. The change the mode reads on a pull request is the
+    # change base's bytes at its paths (@dispatch_boundary_base, keyed on LEGION_BASE_SHA and
+    # CI_COMPARISON_KIND) against the head's, and the event is inherited, so the result is reused
+    # until one of them or a declared file changes.
     tool_harness_test(
         name = "dispatch_boundary",
         timeout = "long",
@@ -416,6 +429,7 @@ def tree_checks_targets():
             "dispatch-modules-mode.sh",
             ":golangci-lint",
             ":golangci-lint.version",
+            ":dispatch_boundary_go_cache",
             # The change base's bytes at the paths the mode reads.
             "@dispatch_boundary_base//:base",
             # The module notes, which check and prove read and prove copies whole.
@@ -439,6 +453,7 @@ def tree_checks_targets():
         ],
         env = {
             "LEGION_DISPATCH_BOUNDARY_BASE": "$(rlocationpath @dispatch_boundary_base//:base)",
+            "LEGION_GO_BUILD_CACHE": "$(rlocationpath :dispatch_boundary_go_cache)",
             "LEGION_GOLANGCI_LINT": "$(rlocationpath :golangci-lint)",
             "LEGION_GOLANGCI_MODULE_VERSION": "$(rlocationpath :golangci-lint.version)",
         },

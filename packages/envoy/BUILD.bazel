@@ -58,6 +58,15 @@ exports_files(
     ],
 )
 
+# The boundary check's warm build cache (//.github/scripts:dispatch_boundary_go_cache) compiles the
+# packages of other modules this directory's packages build with, which go_tree_srcs lists.
+# keep
+alias(
+    name = "go_tree_srcs_for_boundary",
+    actual = ":go_tree_srcs",
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
 # that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep

@@ -21,6 +21,10 @@ that external_importpaths does not name, a dep's own included, is left out: the 
 from its proxy or its module cache. The rules Gazelle writes for another module keep a package's
 files private to it, and an internal package private to that module, but Bazel checks visibility
 on direct dependencies alone, so a dep that imports the package reaches its files.
+
+Its output group external_importpaths is one file, <name>.external_importpaths: the import path of
+every package of another module the deps build with, one a line in byte order, which a
+go_build_cache (bazel/go/build_cache.bzl) compiles ahead of a test's go commands.
 """
 
 load(":inner_archive.bzl", "go_archive", "inner_archive")
@@ -28,10 +32,12 @@ load(":inner_archive.bzl", "go_archive", "inner_archive")
 def _go_srcs_impl(ctx):
     external = {importpath: True for importpath in ctx.attr.external_importpaths}
     found = {}
+    others = {}
     files = []
     for dep in ctx.attr.deps:
         for package in go_archive("go_srcs", dep).transitive.to_list():
             if package.label.workspace_name:
+                others[package.importpath] = True
                 if package.importpath not in external:
                     # A package the host go fetches from its proxy or its module cache.
                     continue
@@ -44,7 +50,12 @@ def _go_srcs_impl(ctx):
     if missing:
         fail("go_srcs: the deps of %s build with no package of another module %s" % (ctx.label, ", ".join(missing)))
     files = depset(files)
-    return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
+    listing = ctx.actions.declare_file(ctx.label.name + ".external_importpaths")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(others)]))
+    return [
+        DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files)),
+        OutputGroupInfo(external_importpaths = depset([listing])),
+    ]
 
 go_srcs = rule(
     implementation = _go_srcs_impl,

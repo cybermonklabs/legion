@@ -350,7 +350,10 @@ case $tool in
     ssh-keygen -q -t ed25519 -N '' -C tools-test -f "$TEST_TMPDIR/deploy" || fail "ssh-keygen could not write an ed25519 key"
     [[ $(<"$TEST_TMPDIR/deploy.pub") == "ssh-ed25519 "*" tools-test" ]] || fail "ssh-keygen wrote no ed25519 public key: $(<"$TEST_TMPDIR/deploy.pub")"
     read -r kind key _ <"$TEST_TMPDIR/deploy.pub"
-    [ "$(ssh-keygen -y -f "$TEST_TMPDIR/deploy")" = "$kind $key" ] || fail "ssh-keygen -y did not read back the public key"
+    # -y prints the type and key, and the comment the private key carries.
+    derived=$(ssh-keygen -y -f "$TEST_TMPDIR/deploy") || fail "ssh-keygen -y could not read the private key"
+    read -r derived_kind derived_key _ <<<"$derived"
+    [ "$derived_kind $derived_key" = "$kind $key" ] || fail "ssh-keygen -y read back '$derived', not the public key $kind $key"
     echo "tools.test.sh ssh_keygen: $found wrote an ed25519 key and read its public half back"
     ;;
   go | go_notices)
