@@ -412,7 +412,8 @@ func subjectTokenTypes(types map[string]oauth2.RFC8693TokenType, registry *ident
 // names (issuersKeyFunc).
 func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
 	types := map[string]oauth2.RFC8693TokenType{
-		tokenTypeAccessToken: &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
+		tokenTypeAccessToken:                        &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
+		oauthwire.SubjectTokenTypeRegisteredSession: &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypeRegisteredSession},
 		// The proxy placeholder, the one other type a caller may ask for: a result entry's run
 		// (grantResult) and a person's sign-in traded for the approve capability (grantApprove)
 		// ask for it, and exchangeGrant answers it. It is no subject type.
@@ -656,6 +657,10 @@ func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
+	if slices.Contains(r.PostForm[FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession) {
+		p.delegationGrant(w, r)
+		return
+	}
 	approve, err := p.approveFlag(r.PostForm)
 	if err != nil {
 		p.writeError(ctx, w, nil, err)

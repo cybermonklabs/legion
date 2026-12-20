@@ -40,6 +40,7 @@ go_test(
     name = "reviewer_test",
     srcs = [
         "define_test.go",
+        "delegation_test.go",
         "helpers_test.go",
         "input_test.go",
         "model_test.go",
