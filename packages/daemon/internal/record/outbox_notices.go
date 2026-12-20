@@ -150,8 +150,8 @@ type Notice struct {
 	// carries none.
 	Held []HeldIssue `json:"held,omitempty"`
 	// Silent is every issue of the project whose phase worker is one nothing will prompt
-	// (workflow.SilentPhaseWorker), and every one whose worker's own
-	// report of background work has stood past its bound, which the daemon never prompts
+	// (workflow.SilentPhaseWorker), and every one whose worker's own session has reported
+	// background work running for longer than its bound, which the daemon never prompts
 	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
 	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
 	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
@@ -630,10 +630,13 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 // It lives here beside BlockedIssue, below its reader, for the same reason that one does: one
 // shape of the fact, named where every reader of the notice can see it.
 //
-// BackgroundSince is set on an entry of the other kind alone: a worker whose own session's
-// report of background work has stood past `worker_background_hours`
-// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is the
-// moment of that report (RoleClaim.ActivityAt), and absent from a plain silence's entry.
+// BackgroundSince is set on an entry of the other kind alone: a worker whose own session has
+// reported background work running for longer than `worker_background_hours`
+// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is when the
+// session first reported that work running, in the stretch of reports that have each said it runs
+// since (RoleClaim.ActivityBackgroundSince): the newest report is no measure, since a session
+// reports at every turn's end and on each change of what it reads. It is absent from a plain
+// silence's entry.
 //
 // Silent is text rather than a number of seconds or a time.Duration, and it is
 // time.Duration.String's own text rounded to the minute ("2h30m0s"): the controller reads this

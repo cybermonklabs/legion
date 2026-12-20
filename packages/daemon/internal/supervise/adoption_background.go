@@ -11,11 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// AdoptionBackgroundHold identifies a live launch holding adoption. Since is the stored
-// activity report's time, or the last turn's end when AwaitingReport is true. RetryAt is when an
-// AwaitingReport hold lapses: that turn's end plus the grace the daemon gives the turn's report.
-// Nothing need tell the waiting claim of that moment, so its machine decides the adoption again
-// then (TimerAdoptionRetry). A report of running work has no such moment, and its RetryAt is zero.
+// AdoptionBackgroundHold identifies a live launch holding adoption. Since is when the holder's
+// session first reported its background work running, in the stretch of reports that have each
+// said it runs since (ActivityReport.BackgroundSince), so a session that reports at the end of
+// every turn does not move it; it is the last turn's end when AwaitingReport is true. RetryAt is
+// when an AwaitingReport hold lapses: that turn's end plus the grace the daemon gives the turn's
+// report. Nothing need tell the waiting claim of that moment, so its machine decides the adoption
+// again then (TimerAdoptionRetry). A report of running work has no such moment, and its RetryAt
+// is zero.
 type AdoptionBackgroundHold struct {
 	Holder           claim.Token
 	HolderGeneration uint64
