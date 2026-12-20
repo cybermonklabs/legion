@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Once a day one run of Dispatch's webhook redelivery sweep lists the App webhook's newest
+  attempts back to the last sweep's start less two minutes, the bound before the 30-second
+  look-back, so the look-back is measured in production. Each failed delivery past where the 30
+  seconds would have ended its listing, with no OK attempt and no record in the redelivery bucket,
+  is asked for as any other; its request counts under `caller="webhook_redelivery_late"` in
+  `envoy_dispatch_github_requests_total`, a WARN line `webhook redelivery found a failed attempt
+  the look-back missed` names it with `lateness=`, and the sweep's summary line counts it in
+  `late=`. Every summary line now carries `lateness_check=` and `late=`. The redelivery bucket's
+  `cursor` gains `checked`, the start of the last check; the first check comes a day after a
+  build with it first writes the cursor, and an older build ignores the member.
+time: 2026-12-20T06:45:53Z
+custom:
+  Issue: INFRA-3663

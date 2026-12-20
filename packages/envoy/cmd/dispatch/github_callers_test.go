@@ -111,7 +111,9 @@ import (
 //     and ArtifactZip).
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
-//   - webhook_redelivery: redeliver/listing.go and sweep.go.
+//   - webhook_redelivery: redeliver/listing.go and sweep.go. Its daily check's request for a
+//     failed delivery the look-back missed counts as webhook_redelivery_late (redeliver.LateCaller),
+//     which the row does not reach: the check needs a cursor that names a check a day old.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
 //     (mergecancel.Worker.Pass), its event's asking run recorded (mergecancel.RecordRun) so the

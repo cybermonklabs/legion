@@ -16,21 +16,26 @@ import (
 )
 
 // ageCheck sets back the time the cursor says the last lateness check ran by ago, as a cursor a
-// sweep wrote that long after the check reads.
+// sweep wrote that long after the check reads. The cursor's other members stay as they were, byte
+// for byte: a judged id read as a float64 would lose its last digits.
 func (h *harness) ageCheck(ago time.Duration) {
 	h.t.Helper()
 	entry, err := h.state.Get("cursor")
 	if err != nil {
 		h.t.Fatalf("read the sweep's cursor: %v", err)
 	}
-	var cursor map[string]any
+	var cursor map[string]json.RawMessage
 	if err := json.Unmarshal(entry.Value(), &cursor); err != nil {
 		h.t.Fatalf("decode the sweep's cursor %q: %v", entry.Value(), err)
 	}
 	if _, held := cursor["checked"]; !held {
 		h.t.Fatalf("the sweep's cursor %q names no lateness check", entry.Value())
 	}
-	cursor["checked"] = h.clock.Now().Add(-ago).Format(time.RFC3339Nano)
+	checked, err := json.Marshal(h.clock.Now().Add(-ago))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	cursor["checked"] = checked
 	value, err := json.Marshal(cursor)
 	if err != nil {
 		h.t.Fatal(err)
@@ -185,5 +190,30 @@ func TestTheDailyCheckDoesNotCountADeliveryASweepAlreadyRead(t *testing.T) {
 	}
 	if got := github.caller(read.ID); got == redeliver.LateCaller || got == "" {
 		t.Fatalf("the day's check asked for the delivery the first sweep read under caller %q, want the sweep's own", got)
+	}
+}
+
+// A failed attempt the look-back missed of a delivery GitHub has an OK attempt for needs nothing:
+// the day's check asks for nothing and counts nothing late. Here someone else had GitHub redeliver
+// the late failure, and GitHub logged that OK attempt above the newest attempt judged.
+func TestTheDailyCheckCountsNoDeliveryGitHubDelivered(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := h.clock.Now()
+	newest := h.deliverAt("guid-newest-judged", "workflow_job", http.StatusOK, start.Add(-time.Second))
+	h.sweep(redeliver.Options{})
+	h.ageCheck(redeliver.LatenessCheckEvery)
+
+	h.clock.Advance(redeliver.Interval)
+	h.webhook.RecordListedBelow(newest, githubtest.Attempt{GUID: "guid-late", Event: "workflow_job", Payload: []byte(`{}`)},
+		"completed", 7, http.StatusServiceUnavailable, newest.DeliveredAt.Add(-time.Minute))
+	h.deliverAt("guid-late", "workflow_job", http.StatusOK, h.clock.Now().Add(-5*time.Second))
+	runningSweep(h.sweeper())
+
+	if got := h.logs.count("webhook redelivery sweep", " lateness_check=true ", " late=0 "); got != 1 {
+		t.Fatalf("the day's check logged lateness_check=true late=0 %d times, want once:\n%s", got, h.logs)
+	}
+	if got := h.requests(); len(got) != 0 {
+		t.Fatalf("the day's check requested %v, want nothing: GitHub delivered the late failure's delivery", got)
 	}
 }

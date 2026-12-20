@@ -47,6 +47,15 @@
 // failure, a rate limit or a cap cuts short leaves its progress, and the next sweep takes it up at
 // the first page this one did not finish.
 //
+// Once a day (latenessCheckEvery) one running sweep lists its newest attempts back to its cursor
+// less cursorOverlap, the bound before the look-back, to measure the look-back in production. Each
+// failed delivery past where listingLookback would have ended that listing, with no OK attempt and
+// no record (no sweep read it), is one the look-back missed: the sweep asks for it as any other,
+// counts its request under the caller kind webhook_redelivery_late (LateCaller) in
+// envoy_dispatch_github_requests_total, logs it at WARN with its lateness, how far below the
+// judged attempt GitHub's time puts it, and counts it in the summary line's late=, whose
+// lateness_check= says the sweep was the day's check. The cursor keeps when the last check ran.
+//
 // The running sweep reads the rest of the deliveries it must decide from an index of its records,
 // keyed by the minute each next needs a sweep (index.go), rather than from every record the bucket
 // holds, so what one sweep costs follows what is due and not what three days of deliveries left
@@ -125,10 +134,11 @@
 //     expired_reason, in_flight and pending when false or empty. A record is open while it is
 //     neither delivered nor expired and its delivery names a GUID (record.open), so a record with
 //     the zero delivery is not open, whatever else it holds.
-//   - cursor (cursorKey): at, indexed and judged (cursorRecord): at is the start of the last
-//     complete running sweep, which always writes indexed true (writeCursor), and judged, left out
-//     until GitHub has listed the sweep any attempt, holds the id and delivered_at GitHub gave the
-//     newest attempt the sweeps have listed (judgedAttempt).
+//   - cursor (cursorKey): at, indexed, judged and checked (cursorRecord): at is the start of the
+//     last complete running sweep, which always writes indexed true (writeCursor); judged, left
+//     out until GitHub has listed the sweep any attempt, holds the id and delivered_at GitHub gave
+//     the newest attempt the sweeps have listed (judgedAttempt); and checked is the start of the
+//     last lateness check, or of the sweep that started the day when none has run.
 //   - index (indexKey): the back-fill marker, whose one member at (indexMarker) is the start of the
 //     sweep whose back-fill gave every open record an index entry (backfillIndex). The marker is
 //     fresh while at is no further behind than Lookback (indexFresh); a running sweep back-fills,

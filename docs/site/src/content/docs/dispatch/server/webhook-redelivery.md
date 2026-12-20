@@ -88,13 +88,17 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   So a sweep sends one listing request for each 100 attempts from GitHub's newest down to that end, and one for the page that reaches past them: at 1,000 deliveries a minute the 30 seconds alone are 500 attempts, five requests.
   A cursor that names no judged attempt sends the sweep back to that sweep's start less two minutes by time alone.
   After a listing an earlier sweep left unfinished, the newest attempts are listed back to that sweep's start less two minutes, and at no attempt GitHub lists above the newest one that sweep judged; the rest of the unfinished listing ends at no attempt GitHub lists above the judged one either.
+  Once a day one running sweep lists its newest attempts back to that sweep's start less two minutes instead, to measure the 30 seconds in production.
+  Each failed delivery it finds past where the 30 seconds would have ended its listing, that GitHub recorded no OK attempt for and that no sweep read (the bucket holds no record of it), is one the 30 seconds missed: the sweep asks for it as any other, logs it at WARN as `webhook redelivery found a failed attempt the look-back missed` with `lateness=`, how far below the newest judged attempt GitHub's time puts it, and counts its request under `caller="webhook_redelivery_late"` in `envoy_dispatch_github_requests_total`.
+  That sweep's summary line carries `lateness_check=true`, and `late=` counts those deliveries; every other sweep logs `lateness_check=false late=0`.
+  The cursor keeps when the last check ran, and the first check comes a day after a build with it first writes the cursor.
   To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
   It reads the index from two minutes before its last sweep's start up to now, and over the last three days when it has no cursor yet.
   The operator command reads every record in the bucket instead, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
   After a gap in sweeping (Dispatch down), the running sweep resumes its listing where its cursor says, back to GitHub's three days.
   The first sweep ever made, with no cursor, looks back 72 hours.
 
-The cursor (the start of the last complete sweep and the newest attempt it judged), one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, and the marker that says when a back-fill last gave every open record an entry live in the JetStream KV bucket `envoy_webhook_redelivery`.
+The cursor (the start of the last complete sweep, the newest attempt it judged and the start of the last daily check), one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, and the marker that says when a back-fill last gave every open record an entry live in the JetStream KV bucket `envoy_webhook_redelivery`.
 Its 72-hour TTL matches GitHub's horizon, and an index entry a sweeper died before deleting expires with the records.
 A sweep that meets open records an older build wrote without entries gives each one an entry and then writes the marker, which holds the moment that sweep started, at or before the scan it read the records with.
 Once that moment is further behind than the sweep's look-back, the next sweep reads every record again, so the whole-bucket read costs one sweep an hour at most for as long as those back-fills land:
