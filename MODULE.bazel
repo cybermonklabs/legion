@@ -716,9 +716,10 @@ deb_package(
     package = "wget",
 )
 
-# strace, Ubuntu 24.04's build that the runner images install, with the libunwind it links, without
-# a host apt install (bazel/tools/defs.bzl's strace tool): the negative control of
-# .github/scripts/dispatch-browser-run-reads.test.sh traces its drive with it.
+# strace, Ubuntu 24.04's build that the runner images install, with the libunwind its amd64 build
+# links (the arm64 build links glibc alone), without a host apt install (bazel/tools/defs.bzl's
+# strace tool): the negative control of .github/scripts/dispatch-browser-run-reads.test.sh traces
+# its drive with it.
 deb_package(
     name = "strace",
     executables = {"strace": "usr/bin/strace"},

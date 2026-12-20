@@ -179,7 +179,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `ip` declares Ubuntu 24.04's iproute2 `ip`, the build the runner images install, with the libbpf, libelf, libmnl and libcap it links, locked and unpacked the same way; `packages/dispatch/e2e/own-network.sh` makes its veth pair and addresses with it, so the targets that run that script name it.
 
-- `strace` declares Ubuntu 24.04's strace, the build the runner images install, with the libunwind it links, locked and unpacked as `tmux` is; the negative control of `.github/scripts/dispatch-browser-run-reads.test.sh` traces its drive with it.
+- `strace` declares Ubuntu 24.04's strace, the build the runner images install, with the libunwind its amd64 build links (the arm64 build links glibc alone), locked and unpacked as `tmux` is; the negative control of `.github/scripts/dispatch-browser-run-reads.test.sh` traces its drive with it.
 
 - `weed` declares SeaweedFS 3.97's `weed`, the release archive `MODULE.bazel` pins for each CPU type (`//bazel/seaweedfs:weed`); the Dispatch browser groups that start their own file store (`.github/scripts/dispatch-browser-shard-suite.sh`) name it.
 
