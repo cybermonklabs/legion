@@ -86,6 +86,76 @@ test("a message that only quotes a reminder, or carries none, is left as it is",
   expect(newestMessage(body())).toBe("null");
 });
 
+// People's answers as pi-envoy appends them: the failure line a read that missed its 800 ms
+// appends, as the pr-10206 merge group's request carried it, and a list from its marker to its
+// closing sentence (session-answers.ts, session-answers-context.ts).
+const FAILURE_LINE =
+  "[Dispatch: people's answers from the last 72 hours could not be read (Dispatch did not answer within 800 ms); run `dispatch answers`.]";
+const LIST_MARKER =
+  "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+const LIST_END =
+  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+const LIST_TEXT = `${LIST_MARKER}\n\n2026-12-18T18:05:20.181Z · user alice · answered your ask\nA second answer.`;
+
+test("people's answers after the newest message are not the newest message, in each form pi-envoy appends them", () => {
+  const turn = { role: "user", content: [{ type: "text", text: "Settle now." }] };
+  const forms = [
+    { role: "user", content: FAILURE_LINE },
+    { role: "user", content: [{ type: "text", text: FAILURE_LINE }] },
+    // A list's two blocks, and the same list as one string, as the host joins them.
+    {
+      role: "user",
+      content: [
+        { type: "text", text: LIST_TEXT },
+        { type: "text", text: LIST_END, cache_control: { type: "ephemeral" } },
+      ],
+    },
+    { role: "user", content: `${LIST_TEXT}\n${LIST_END}` },
+  ];
+  for (const answers of forms) {
+    expect(newestMessage(body(turn, answers))).toBe(JSON.stringify(turn));
+    expect(ownMessages(body(turn, answers))).toHaveLength(2);
+  }
+  expect(newestMessage(body({ role: "user", content: FAILURE_LINE }))).toBe("null");
+});
+
+test("a message that only begins like people's answers is the newest message", () => {
+  const turn = { role: "user", content: [{ type: "text", text: "Settle now." }] };
+  const kept = [
+    // The failure line cut short, and the failure line with a request after it in one message.
+    { role: "user", content: FAILURE_LINE.slice(0, -2) },
+    { role: "user", content: `${FAILURE_LINE}\nSettle now.` },
+    // The failure line's block beside a block of the turn's own.
+    {
+      role: "user",
+      content: [
+        { type: "text", text: FAILURE_LINE },
+        { type: "text", text: "Settle now." },
+      ],
+    },
+    // A list's marker with no closing sentence, and one with words after the sentence.
+    { role: "user", content: `${LIST_MARKER} and then a request.` },
+    { role: "user", content: `${LIST_TEXT}\n${LIST_END}\nSettle now.` },
+    // The failure line as the assistant's words.
+    { role: "assistant", content: [{ type: "text", text: FAILURE_LINE }] },
+    // A message quoting the line.
+    { role: "user", content: `Read this: ${FAILURE_LINE}` },
+  ];
+  for (const message of kept) {
+    expect(newestMessage(body(turn, message))).toBe(JSON.stringify(message));
+  }
+  // A side question before a request that only begins like the failure line is not the newest.
+  const question = {
+    role: "user",
+    content: [{ type: "text", text: "<btw>\nWhat is up?\n</btw>" }],
+  };
+  const request: Request = {
+    path: "/anthropic/v1/messages",
+    body: body(question, { role: "user", content: `${FAILURE_LINE}\nSettle now.` }),
+  };
+  expect(isSelfCheck(request)).toBe(false);
+});
+
 test("a side question is a side question when the host sends its reminder after it", () => {
   const question = {
     role: "user",

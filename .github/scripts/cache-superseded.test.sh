@@ -251,6 +251,19 @@ check "warns that entry 403 built a diverged commit" \
   "$(contains "$out" '::warning::entry 403 built a commit that diverged')"
 check "fetches main's history, then SIDE, which main's lacks, by its SHA" \
   "$(is "$(git_runs fetch)/$(contains "$(cat "$work/git-trace")" "built-in: git fetch .* origin $SIDE")" 2/true)"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# The check above shows the trace holds the run's two fetches. The harness clears every inherited
+# GIT_ variable, GIT_TRACE_BARE among them, so each record starts a line with its time and source
+# line. A path argument holding a newline and then a whole launch record would read as a launch
+# and fail this check; it cannot hide a real one.
+maintenance_launch='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: run_command: git maintenance run --auto\([[:space:]]\|$\)'
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and starts no git maintenance, which would outlive the run" \
+  "$(is "$(contains "$(cat "$work/git-trace")" "$maintenance_launch")" false)"
 check "makes no API read" "$(is "$(api_reads)" 0)"
 
 echo "case: build mode: an unfetchable build commit keeps the entry whose build order could not be read"
