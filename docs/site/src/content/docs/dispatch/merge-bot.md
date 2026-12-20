@@ -121,8 +121,10 @@ print modes leave the window's policy unchanged. Both exclude the window's check
 `merge-window` or `Legion merge order`, and the bot's `merge-bot` check. Each check counts only
 from the App that the rules name for it (`integration_id` in `/rules/branches/{branch}`, as the
 window's last read recorded it): a commit status of that name, or a check run of it by another
-App, counts for nothing, as GitHub's ruleset counts it. A check that no rule pins to an App
-counts from every producer of its name, a commit status included, and each must succeed.
+App, counts for nothing, as GitHub's ruleset counts it. A newer run of the name by another App
+does not hide the run of the App the rules name, since the CI record and the window's view keep
+the newest run of each check name per App. A check that no rule pins to an App counts from every
+producer of its name, a commit status included, and each must succeed.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
