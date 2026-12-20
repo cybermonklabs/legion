@@ -1,11 +1,13 @@
 package executor
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -336,6 +338,24 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone", res, groupGone(pgid))
 		}
 	})
+	t.Run("a deadline after toolwrap died", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		run := r.command("orphan", shellArgs{Command: `echo $$ > pid; sleep 30 & wait`})
+		run.Deadline = 300 * time.Millisecond
+		if err := r.e.Run(testwait.Context(t), run); err != nil {
+			t.Fatal(err)
+		}
+		pgid, _ := r.pidIn("pid")
+		if err := syscall.Kill(r.record("orphan").Supervisor, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+		res := r.result("orphan")
+		if res.Status != event.StatusTimeout || !groupGone(pgid) {
+			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone, toolwrap or not", res, groupGone(pgid))
+		}
+	})
 	t.Run("the session's environment only", func(t *testing.T) {
 		t.Parallel()
 		if os.Getenv("HOME") == "" {
@@ -519,6 +539,34 @@ func TestReconcileFromRecords(t *testing.T) {
 			t.Fatalf("Reconcile answered %+v, %v, record left %v; want unstarted missing and its record gone", got, err, fileExists(path))
 		}
 	})
+	t.Run("a starting record whose toolwrap lives is live, and its result says the tool did not run", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		stdin, rec := r.held("held")
+		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"held"}})
+		if err != nil || len(got.Live) != 1 || got.Live[0] != "held" {
+			t.Fatalf("Reconcile answered %+v, %v; want held live while its toolwrap lives", got, err)
+		}
+		if r.record("held") == nil || !alive(rec.Supervisor, rec.SupervisorStart) {
+			t.Fatal("Reconcile dropped the record or killed the toolwrap of a live starting call")
+		}
+		// The executor that would send go is gone: standard input ends.
+		_ = stdin.Close()
+		r.requireNotStarted("held")
+	})
+	t.Run("a live starting call whose toolwrap is killed ends as not started", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		_, rec := r.held("killed")
+		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"killed"}})
+		if err != nil || len(got.Live) != 1 {
+			t.Fatalf("Reconcile answered %+v, %v; want killed live", got, err)
+		}
+		if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		r.requireNotStarted("killed")
+	})
 	t.Run("lease loss kills nothing", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
@@ -542,6 +590,73 @@ func TestReconcileFromRecords(t *testing.T) {
 			t.Fatalf("result %+v, want ok", res)
 		}
 	})
+}
+
+// held starts a toolwrap for call by hand, as an executor would, and holds it at the gate: its
+// standard input stays open, with no go line, until the test closes it. It answers that input and
+// the starting record toolwrap wrote.
+func (r *rig) held(call string) (io.WriteCloser, *Record) {
+	r.t.Helper()
+	if err := toolwrapCopyRefusal(); err != nil {
+		r.t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.MkdirAll(sessionDir(r.dir, r.sid), 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	r.log.plan(r.t, r.sid, call)
+	spec, err := json.Marshal(Spec{
+		Session: r.sid, Call: call, Epoch: r.epoch, Record: recordPath(r.dir, r.sid, call), Output: outputPath(r.dir, r.sid, call),
+		Argv: []string{"sh", "-c", "touch ran"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: r.work, Grace: 500,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	wrap := exec.Command(self)
+	wrap.Env = []string{toolwrapEnv + "=1"}
+	stdin, err := wrap.StdinPipe()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	stdout, err := wrap.StdoutPipe()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := wrap.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = wrap.Wait()
+	})
+	if _, err := stdin.Write(append(spec, '\n')); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(stdout).ReadBytes('\n'); err != nil {
+		r.t.Fatalf("toolwrap answered nothing: %v", err)
+	}
+	rec := r.record(call)
+	if rec == nil || rec.State != StateStarting {
+		r.t.Fatalf("toolwrap left the record %+v, want starting", rec)
+	}
+	return stdin, rec
+}
+
+// requireNotStarted waits for call's one result and requires it to say that the tool did not run,
+// with the tool's mark absent and the record reported.
+func (r *rig) requireNotStarted(call string) {
+	r.t.Helper()
+	res := r.result(call)
+	if res.Status != event.StatusError || len(res.Result.Content) != 2 || !strings.Contains(res.Result.Content[1].Text, "did not run") || fileExists(r.file("ran")) {
+		r.t.Fatalf("result %+v; want an error that says the tool did not run", res)
+	}
+	if _, n, _ := r.log.result(r.t, r.sid, call); n != 1 {
+		r.t.Fatalf("%d results for %s, want 1", n, call)
+	}
+	testwait.Eventually(r.t, "the record of "+call+" to be reported", func() bool { return r.record(call).Reported })
 }
 
 // A driver in another process reaches the executor through Handler and Client, with each

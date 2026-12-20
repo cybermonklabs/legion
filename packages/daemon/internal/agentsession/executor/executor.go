@@ -5,12 +5,14 @@
 // restarted executor, or a new driver after a crash, attach to a tool still running, collect one
 // that ended, and report a call with no record left as missing.
 //
-// A record still starting is missing too, whether or not its toolwrap still runs. One executor
-// holds a directory (a flock) and holds a session's command slot from the starting record until
-// the record says running, so a starting record a command finds was left by an executor that died
-// before it released the tool. The tool cannot have run: toolwrap makes the record running before
-// it opens the gate. Reconcile kills such a toolwrap, which keeps the gate shut, and drops the
-// record.
+// A record still starting is live while its toolwrap lives: the tool counts as started from the
+// moment toolwrap is spawned, so a call whose record is left is never shown as one that may have
+// run. Only a starting record with no live toolwrap is missing, and dropped. One executor holds a
+// directory (a flock) and a session's command slot from the starting record until the record says
+// running, so a starting record a command finds was left by an executor that died before it
+// released the tool. Toolwrap makes the record running before it opens the gate; when its standard
+// input ends without the go line, it keeps the gate shut and records the call exited as not
+// started, so the live call's result says the tool did not run.
 package executor
 
 import (
@@ -163,8 +165,8 @@ type session struct {
 }
 
 // New opens the executor's directory, which no other executor may hold, and resumes the calls its
-// records leave unreported: it follows each running call to its end and reports each exited one,
-// and drops each starting record, whose executor died before its tool could run.
+// records leave unreported: it follows each running call, and each starting call whose toolwrap
+// lives, to its end, reports each exited one, and drops each starting record with no live toolwrap.
 func New(cfg Config) (*Executor, error) {
 	switch {
 	case cfg.ID == "", cfg.Dir == "", len(cfg.Toolwrap) == 0, cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
@@ -205,7 +207,10 @@ func New(cfg Config) (*Executor, error) {
 // Close stops following calls and frees the directory. It kills nothing: toolwrap keeps each
 // running tool, and the next executor of the directory reports it.
 func (e *Executor) Close() error {
+	// Under e.mu, so no follow can pass its check of e.ctx and add to e.wg after the wait.
+	e.mu.Lock()
 	e.cancel()
+	e.mu.Unlock()
 	e.wg.Wait()
 	return e.lock.Close()
 }
@@ -236,9 +241,9 @@ func (e *Executor) resume() error {
 				continue
 			}
 			switch {
-			case rec.State == StateStarting:
+			case rec.State == StateStarting && !alive(rec.Supervisor, rec.SupervisorStart):
 				e.dropStarting(rec)
-			case rec.State == StateRunning, !rec.Reported:
+			case rec.State == StateStarting, rec.State == StateRunning, !rec.Reported:
 				e.follow(sid, call, nil)
 			}
 		}
@@ -359,7 +364,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	}
 	if err := sup.release(); err != nil {
 		sup.abort(e.cfg.Grace)
-		if rec, rerr := readRecord(path); rerr == nil && (rec == nil || rec.State == StateStarting) {
+		if rec, rerr := readRecord(path); rerr == nil && (rec == nil || rec.State == StateStarting || rec.Ended == EndedNotStarted) {
 			e.removeCall(r.Session, r.Call)
 			return fmt.Errorf("executor: toolwrap ended before it released %s, so the tool did not run: %w", r.Call, err)
 		}
@@ -570,9 +575,9 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 }
 
 // Reconcile sorts calls as live, exited or missing (Reconciliation), and follows each live or
-// unreported call to its result. A starting record is missing: its executor died before its tool
-// could run, so the record is dropped. A running record whose toolwrap and tool are both gone with
-// no exit recorded is exited, as a call whose end is unknown.
+// unreported call to its result. A starting record is live while its toolwrap lives, and missing
+// once no toolwrap of it is left, when the record is dropped. A running record whose toolwrap and
+// tool are both gone with no exit recorded is exited, as a call whose end is unknown.
 func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error) {
 	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
@@ -592,6 +597,9 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 		switch {
 		case rec == nil:
 			out.Missing = append(out.Missing, call)
+		case rec.State == StateStarting && alive(rec.Supervisor, rec.SupervisorStart):
+			out.Live = append(out.Live, call)
+			e.follow(r.Session, call, nil)
 		case rec.State == StateStarting:
 			e.dropStarting(rec)
 			out.Missing = append(out.Missing, call)
@@ -614,8 +622,9 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	return out, nil
 }
 
-// dropStarting removes a starting record left by an executor that died before it released the
-// tool: toolwrap, if it still waits, is killed, which closes the gate, and the held shell with it.
+// dropStarting ends a starting record: toolwrap, if it still waits, is killed, which closes the
+// gate, and the held shell with it, and the record and files go. Kill does so for a cancel;
+// Reconcile and New, only once no toolwrap of the record is left.
 func (e *Executor) dropStarting(rec *Record) {
 	if alive(rec.Supervisor, rec.SupervisorStart) {
 		_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
@@ -627,14 +636,19 @@ func (e *Executor) dropStarting(rec *Record) {
 	e.removeCall(rec.Session, rec.Call)
 }
 
-// markLost records a running call whose toolwrap and tool are both gone as exited with its end
-// unknown. The caller holds the session's lock.
+// markLost records a call whose toolwrap and tool are both gone as exited: with its end unknown
+// when the record says running, and as not started when it still says starting, since toolwrap
+// makes the record running before it opens the gate. The caller holds the session's lock.
 func (e *Executor) markLost(sid uuid.UUID, call string) error {
 	path := recordPath(e.cfg.Dir, sid, call)
 	rec, err := readRecord(path)
 	if err != nil || rec == nil || rec.State == StateExited {
 		return err
 	}
-	rec.State, rec.Ended = StateExited, EndedLost
+	rec.Ended = EndedLost
+	if rec.State == StateStarting {
+		rec.Ended = EndedNotStarted
+	}
+	rec.State = StateExited
 	return writeRecord(path, rec)
 }

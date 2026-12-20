@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
 const (
@@ -76,11 +77,18 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 		if err := out.pump(false); err != nil {
 			return err
 		}
-		if !alive(rec.Supervisor, rec.SupervisorStart) && !alive(rec.PID, rec.Start) {
+		supervised := alive(rec.Supervisor, rec.SupervisorStart)
+		if !supervised && !alive(rec.PID, rec.Start) {
 			s := e.session(sid)
 			err := e.markLost(sid, call)
 			s.mu.Unlock()
 			if err != nil {
+				return err
+			}
+			continue
+		}
+		if !supervised && rec.State == StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
+			if err := e.endPastDeadline(sid, call); err != nil {
 				return err
 			}
 			continue
@@ -93,6 +101,23 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 		case <-tick.C:
 		}
 	}
+}
+
+// endPastDeadline stops the group of a running call whose toolwrap is gone once its deadline has
+// passed, as toolwrap would have, and records it exited by its deadline.
+func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
+	s := e.session(sid)
+	defer s.mu.Unlock()
+	path := recordPath(e.cfg.Dir, sid, call)
+	rec, err := readRecord(path)
+	if err != nil || rec == nil || rec.State != StateRunning || alive(rec.Supervisor, rec.SupervisorStart) {
+		return err
+	}
+	if start, ok := startTime(rec.PID); !ok || start == rec.Start {
+		stopGroup(rec.PGID, e.cfg.Grace, killBound)
+	}
+	rec.State, rec.Ended = StateExited, EndedTimeout
+	return writeRecord(path, rec)
 }
 
 // output is a follower's read of one call's output file.
@@ -172,7 +197,8 @@ func (o *output) pump(final bool) error {
 }
 
 // append appends evs to the log, and tries again after a backoff until the log takes them or the
-// executor closes.
+// executor closes. A refusal no retry can change (a session or call the log does not hold, an
+// event it does not take) is returned at once.
 func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	wait := retryFirst
 	for {
@@ -182,6 +208,9 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 		}
 		if e.ctx.Err() != nil {
 			return e.ctx.Err()
+		}
+		if errors.Is(err, sessionlog.ErrNoSession) || errors.Is(err, sessionlog.ErrNotPlanned) || errors.Is(err, sessionlog.ErrWriter) {
+			return err
 		}
 		e.cfg.Logf("executor: append %d events of session %s, again in %s: %v", len(evs), sid, wait, err)
 		select {
@@ -298,6 +327,8 @@ func ending(rec *Record) (event.ResultStatus, string) {
 		return event.StatusTimeout, "timed out"
 	case EndedLost:
 		return event.StatusError, "the tool's supervisor ended before it recorded how the tool ended, so the exit status is unknown"
+	case EndedNotStarted:
+		return event.StatusError, "the tool did not run: its executor ended before it released the tool"
 	}
 	switch {
 	case rec.ExitCode == nil:
