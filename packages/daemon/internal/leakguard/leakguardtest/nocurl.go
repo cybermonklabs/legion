@@ -44,7 +44,7 @@ const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 // Pass it as `go build -ldflags <NoNetworkLinked>`.
 // The linker uses only the last -ldflags, so other linked values must share that flag.
 // cmd/legion's TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks this module's tests for builds of `legion` that lack it.
-const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardLsRemoteOrigin=" + NoGitHub
+const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl
 
 // LegionLinkFlags is the -X flags that cmd/legion's tests and the push step's
 // harness in internal/leakguard (buildKit) link into each `legion` they build to run: NoNetworkLinked,
