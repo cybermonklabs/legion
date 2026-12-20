@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// A read of the seven that spells the rule in place of the constant (the plant in handAskOn) is
+// A read of the eight that spells the rule in place of the constant (the plant in handAskOn) is
 // reported at its name and at its copy, and a copy of the rule outside ask_rows.go in each
 // spelling the needle reads (no qualifier, spaced, a quoted qualifier holding a doubled quote, one
 // past ASCII, coalesce, a schema and a table in capitals, the column in capitals, quoted, and

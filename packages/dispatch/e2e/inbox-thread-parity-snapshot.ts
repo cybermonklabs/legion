@@ -66,6 +66,7 @@ import type {
   StageCapture,
   StagedParityRecord,
 } from "./acceptance/inbox-thread-parity-stages";
+import { chromiumLaunch } from "./chromium-network";
 import { nextFrames } from "./frames";
 import { processPinHeader, responseAttributionHeader } from "./harness-processes";
 import { inboxList, inboxPane, inboxRow, selectedRow, selectRow } from "./inbox-pane";
@@ -2254,11 +2255,11 @@ export async function launchPaintBrowsers(
 ): Promise<readonly [Browser, Browser]> {
   // External BeginFrames from different targets overlap in a browser's shared GPU process.
   const first = await stages.run("first-browser/launch", () =>
-    chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+    chromium.launch(chromiumLaunch({ args: [...PAINT_BROWSER_FLAGS] }))
   );
   try {
     const second = await stages.run("second-browser/launch", () =>
-      chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+      chromium.launch(chromiumLaunch({ args: [...PAINT_BROWSER_FLAGS] }))
     );
     return [first, second];
   } catch (error) {

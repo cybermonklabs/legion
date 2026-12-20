@@ -89,10 +89,8 @@ class RegistryPage extends Subscribed {
   #stale = false;
   #telling = false;
   #awaiting = 0;
-  // Each view's chunk array, kept while every chunk it holds stays the same array: a cut that
-  // changes a chunk drops the views holding it and keeps the rest, so an external-store reader
-  // sees a change only where one of its own chunks changed, and a new name in another chunk does
-  // not draw every reader on the page again.
+  // Each view's chunk array, built once and kept until a cut changes one of its chunks, since
+  // `chunksOf` runs on each query cache event a settling reader follows (`useRegistrySettled`).
   #views = new Map<string, readonly (readonly string[])[]>();
   // Readers of the polling mode must not subscribe to every change in page membership.
   readonly full = new ReaderCount();
