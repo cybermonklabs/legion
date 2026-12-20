@@ -449,12 +449,13 @@ def tree_checks_targets():
     # configurations, then the Bun list's policy against the list at the change base,
     # LEGION_BASE_SHA, which with-legion-base.sh hands it as BIOME_SLEEP_BASE once it has checked
     # that the checkout holds the commit; git fetches the base's list as it reads it
-    # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
-    # writes a canary test file there for each configuration that runs the plugin, which it
-    # removes before it ends. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over
-    # the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's
-    # four.
-    harness_test(
+    # (requires-network). Biome and the policy run with the declared bun and the declared Bun
+    # install, which bun_checkout publishes into the checkout before the run. It stays in the
+    # checkout for check_biome_tree's reason above, and it writes a canary test file there for each
+    # configuration that runs the plugin, which it removes before it ends. cpu:4, as
+    # shellcheck_changed: its command spent 141 CPU-seconds over the 809 test files in scope, 40 s
+    # of a native arm64 Job of 4 CPUs, so it reserves a leg's four.
+    tool_harness_test(
         name = "check_biome_sleeps",
         size = "medium",
         src = "with-legion-base.sh",
@@ -476,6 +477,10 @@ def tree_checks_targets():
             "cpu:4",
             "no-sandbox",
             "requires-network",
+        ],
+        tools = [
+            "bun",
+            "bun_checkout",
         ],
     )
 
