@@ -272,7 +272,7 @@ run_copy --source gs://example-bucket/dump --account eval@example.invalid --no-t
   report_has '.kind == "night" and .night == "2026-01-02" and .status == "partial"' &&
   report_has '.kind == "file" and .name == "dump/2026-01-01/projects.sql.gz" and .generation == "1729000000000017" and .timeCreated == "2026-01-01T02:00:00.000Z"' &&
   report_has '.kind == "ignored" and (.name | endswith("/embedding_sets.sql.gz"))' &&
-  [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 27 ]] &&
+  [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 29 ]] &&
   ! grep -Eq 'fixture-token|embedding_sets.sql.gz\?' "$work/calls" || fail
 pass
 
@@ -282,5 +282,5 @@ run_copy --source gs://example-bucket/dump --account eval@example.invalid --nigh
   [[ $(grep -c 'prefix=dump/2026-01-01/' "$work/calls") == 2 ]] &&
   ! grep -Fq 'prefix=dump/ ' "$work/calls" &&
   report_has '.kind == "night" and .night == "2026-01-01" and .status == "selected"' &&
-  [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 27 ]] || fail
+  [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 29 ]] || fail
 pass
