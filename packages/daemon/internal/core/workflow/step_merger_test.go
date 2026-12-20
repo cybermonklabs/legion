@@ -103,10 +103,15 @@ func mergerSequences() []sequence {
 		s.Generation = 4
 		s.Receipts = append(s.Receipts, MergerReceipt{Claim: cMerger, Commit: "m1", Generation: 4, Entry: 2})
 	})
-	// atMerge is task a running at its merge, its merger owed its first entry, the record holding its
-	// open pull request; atMergeNoPull is the same while the record holds no pull request of it.
+	// atMerge is task a running at its merge, its merger owed its first entry, with no pull request of
+	// its own while the record holds the issue's open pull request, another task's under several merges;
+	// atMergeNoPull holds no pull request at all; atMergeOwn holds a's own open pull request.
 	atMerge := retroOwesMerger(atRetro())
 	atMergeNoPull := with(atMerge, func(s *State) { s.PullRequest = PullRequest{} })
+	atMergeOwn := with(atMerge, func(s *State) {
+		s.Tasks[0].PullState, s.Tasks[0].PullHead = s.PullRequest.State, s.PullRequest.Head
+		s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = s.PullRequest.Repo, s.PullRequest.Number
+	})
 	const noPullWords = "the record holds no pull request of task a of LEG-7, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded"
 
 	return []sequence{
@@ -217,11 +222,20 @@ func mergerSequences() []sequence {
 			},
 		},
 		{
-			name:    "the merger's completion at its task's merge while the record holds its open pull request is taken and closes its owed task",
-			control: "the merger's completion at its merge is refused whatever pull request the record holds",
+			name:    "the merger's completion at its task's merge while the record holds another task's open pull request and none of its own is refused, unspent",
+			control: "rule 16a reads the issue's pull request, so another task's open pull request lets the completion be taken with no merge to report",
 			start:   atMerge,
 			steps: []step{
-				{NewReport(400, mergerReport()), with(atMerge, func(s *State) {
+				{NewReport(400, mergerReport()), refused(atMerge, 7),
+					[]Effect{refuse(7, 409, "MERGE_NO_PULL_REQUEST", noPullWords)}},
+			},
+		},
+		{
+			name:    "the merger's completion at its task's merge while the task holds its own open pull request is taken and closes its owed task",
+			control: "the merger's completion at its merge is refused whatever pull request the task holds",
+			start:   atMergeOwn,
+			steps: []step{
+				{NewReport(400, mergerReport()), with(atMergeOwn, func(s *State) {
 					s.Applied = []Applied{{Key: "merger"}, {Key: "retro"}}
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 400})
 					s.MovedAt = 400
