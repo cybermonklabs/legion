@@ -262,6 +262,22 @@ func init() {
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueStepCommitSet("/api/v2") },
 		},
 		{
+			id:      "r01-put-api-v1-issues-key-attestations-generation-task-attester-place-actor-id",
+			method:  http.MethodPut,
+			pattern: "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueAttestation("/api/v1") },
+		},
+		{
+			id:      "r01-put-api-v2-issues-key-attestations-generation-task-attester-place-actor-id",
+			method:  http.MethodPut,
+			pattern: "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueAttestation("/api/v2") },
+		},
+		{
 			id:      "r01-post-api-v1-issues-key-lenses-actor-id",
 			method:  http.MethodPost,
 			pattern: "/api/v1/issues/{key}/lenses",
@@ -644,6 +660,25 @@ func (c *actorRowCase) buildIssueStepCommitSet(prefix string) identifierBuiltReq
 	return c.built(actorRowReq{
 		path:    prefix + "/issues/" + issue.Key + "/steps/" + c.runID("step") + "/commit-set",
 		body:    body,
+		sources: actorRowWorkflowSources,
+	})
+}
+
+// buildIssueAttestation is the daemon's attestation of task t1 by place 1 of attester t1 in
+// generation 1: the ordinary form names the issue's daemon (daemonActor), whose write B and H take.
+func (c *actorRowCase) buildIssueAttestation(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	return c.built(actorRowReq{
+		path: prefix + "/issues/" + issue.Key + "/attestations/1/t1/t1/1",
+		body: map[string]any{
+			"actor":       c.daemonActor(issue.Key),
+			"step":        c.runID("step"),
+			"entry":       0,
+			"attempt":     0,
+			"source_head": idRefGitHubCommit,
+			"read_head":   idRefGitHubRollbackCommit,
+			"verdict":     "pass",
+		},
 		sources: actorRowWorkflowSources,
 	})
 }

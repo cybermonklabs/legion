@@ -91,19 +91,19 @@
     "byRow": {
       "1": {
         "refuses": 140,
-        "compat": 25,
+        "compat": 27,
         "reads": 0,
         "unread-at-base": 2,
-        "entries": 167,
-        "distinctMountsIncludingHead": 143
+        "entries": 169,
+        "distinctMountsIncludingHead": 145
       },
       "2": {
-        "refuses": 239,
-        "compat": 107,
+        "refuses": 255,
+        "compat": 115,
         "reads": 318,
         "unread-at-base": 0,
-        "entries": 664,
-        "distinctMountsIncludingHead": 195
+        "entries": 688,
+        "distinctMountsIncludingHead": 199
       },
       "3": {
         "refuses": 8,
@@ -259,24 +259,24 @@
       }
     },
     "totals": {
-      "entries": 921,
-      "refuses": 459,
-      "compat": 136,
+      "entries": 947,
+      "refuses": 475,
+      "compat": 146,
       "reads": 324,
       "unread-at-base": 2,
       "refusesWithoutControl": 12,
       "testHookEntries": 6,
       "headEntries": 162,
       "warningBuildReads": 842,
-      "warningBuildAbsent": 49,
-      "warningBuildIgnores": 30,
+      "warningBuildAbsent": 51,
+      "warningBuildIgnores": 54,
       "unreachableEntries": 8
     },
     "routes": {
-      "row1DistinctBodyActorMounts": 143,
-      "row2NonGetMountsExcludingHooks": 89,
+      "row1DistinctBodyActorMounts": 145,
+      "row2NonGetMountsExcludingHooks": 93,
       "row2TestHookMounts": 2,
-      "row2BodyActMounts": 21,
+      "row2BodyActMounts": 25,
       "row2GetMounts": 52,
       "row2GetQueryForms": 53,
       "labelFilterGetMounts": 3,
@@ -1233,6 +1233,22 @@
       "field": "path:session_id",
       "reason": "the raw path session id reaches the listener Interest call (subscribers.go:599-600) with no warning site and no text.IsSessionID check (scopeProject row); outside the warning-stage inventory, recorded for the parent",
       "source": "subscribers.go unsubscribeSession"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/v2/projects/{key}/legion-outages",
+      "version": 2,
+      "field": "actor.id",
+      "reason": "New at 7e7470c1 (#10082). No request's actor.id reaches bearerSessionActor, so B neither refuses nor stores a lone-CR body actor.id: the body declares no actor member (legion_outage.go:17-25 at B e8e1d26b and at H), the decoder ignores an undeclared member (decode_v2.go:1015-1017,1057 at both), and the one actor the handler hands requestWriter is the one it builds from {key} (legion_outage.go:56 and :123-124, through issue_create.go:106, at both), past callerIsProjectDaemon, for a caller whose project the project check resolved. The process family after-w-outages sends B and H a project daemon's join with each lone-CR form of a body actor.id, and each answers it as the ordinary join, storing the same rows and no CR; W, which does not mount the route, refuses every form 404 with no effect. No row and no list entry.",
+      "source": "legion_outage.go:17-25 (the body declares no actor and no labels; decode_v2.go:1012-1016,1057 ignore an undeclared member), :45-52 and :69 (callerIsProjectDaemon refuses every caller whose credential does not name this project's daemon session and the path's project), :123-124 (outageJoin builds the actor legion-daemon:<key>) through issue_create.go:106; project_scope.go:489-511 and :268-269 (for a caller whose credential names a project, the project check resolves {key} and refuses a key that names no project 404); contracts/generated.go:200 (ProjectKeyPattern ^[A-Z][A-Z0-9]{1,9}$, which holds no CR)"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/v2/projects/{key}/legion-outages",
+      "version": 2,
+      "field": "labels",
+      "reason": "New at 7e7470c1 (#10082). loneCRLabelsRefusal (issue_create.go:258 at H; B has no such check) reads the Labels of the createIssueInput literal outageJoin builds (legion_outage.go:124 at B e8e1d26b and at H), which sets none; the body declares no labels member, and the decoder ignores an undeclared one (decode_v2.go:1015-1017,1057 at both). The process family after-w-outages sends B and H a project daemon's join with each lone-CR form of a body label, and each answers it as the ordinary join, storing the same rows and no CR; W refuses every form 404 with no effect.",
+      "source": "legion_outage.go:17-25 (the body declares no actor and no labels; decode_v2.go:1012-1016,1057 ignore an undeclared member), :45-52 and :69 (callerIsProjectDaemon refuses every caller whose credential does not name this project's daemon session and the path's project), :123-124 (outageJoin builds the actor legion-daemon:<key>) through issue_create.go:106; project_scope.go:489-511 and :268-269 (for a caller whose credential names a project, the project check resolves {key} and refuses a key that names no project 404); contracts/generated.go:200 (ProjectKeyPattern ^[A-Z][A-Z0-9]{1,9}$, which holds no CR)"
     }
   ],
   "entries": [
@@ -34169,6 +34185,1347 @@
       "boundary": "v2_issues.go answerIssueListV2",
       "via": [],
       "notes": "Exact legacy read (Decision 1); the warning line goes."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-q-session-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}",
+      "version": 1,
+      "field": "?session",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-q-session-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}",
+      "version": 1,
+      "field": "?session",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-q-session-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}",
+      "version": 1,
+      "field": "?session",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-actor-id-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}",
+      "version": 1,
+      "field": "actor.id",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-actor-id-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}",
+      "version": 1,
+      "field": "actor.id",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-actor-id-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}",
+      "version": 1,
+      "field": "actor.id",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-commit-set-q-session-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}/commit-set",
+      "version": 1,
+      "field": "?session",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-commit-set-q-session-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}/commit-set",
+      "version": 1,
+      "field": "?session",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-commit-set-q-session-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}/commit-set",
+      "version": 1,
+      "field": "?session",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-commit-set-actor-id-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}/commit-set",
+      "version": 1,
+      "field": "actor.id",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-commit-set-actor-id-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}/commit-set",
+      "version": 1,
+      "field": "actor.id",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v1-issues-key-steps-id-commit-set-actor-id-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/steps/{id}/commit-set",
+      "version": 1,
+      "field": "actor.id",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-q-session-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}",
+      "version": 2,
+      "field": "?session",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-q-session-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}",
+      "version": 2,
+      "field": "?session",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-q-session-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}",
+      "version": 2,
+      "field": "?session",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-actor-id-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}",
+      "version": 2,
+      "field": "actor.id",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-actor-id-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}",
+      "version": 2,
+      "field": "actor.id",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-actor-id-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}",
+      "version": 2,
+      "field": "actor.id",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "New at fd27d708 (#11138): the step write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-commit-set-q-session-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}/commit-set",
+      "version": 2,
+      "field": "?session",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-commit-set-q-session-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}/commit-set",
+      "version": 2,
+      "field": "?session",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-commit-set-q-session-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}/commit-set",
+      "version": 2,
+      "field": "?session",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actingPerson"
+      ],
+      "notes": "New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads ?session (actingPerson). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-commit-set-actor-id-person-token",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}/commit-set",
+      "version": 2,
+      "field": "actor.id",
+      "branch": "person-token",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "interior",
+        "forms": [
+          "leading",
+          "interior",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A personal token of the assignee holding the person scope; B stores TrimSpace of the value as the run maker's act session, '' for a lone CR alone. New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-commit-set-actor-id-broker-own-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}/commit-set",
+      "version": 2,
+      "field": "actor.id",
+      "branch": "broker-own-session",
+      "class": "refuses",
+      "code": "ACT_SESSION_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": {
+        "form": "trailing",
+        "forms": [
+          "leading",
+          "trailing",
+          "only"
+        ],
+        "warningStatus": 200,
+        "warningCode": ""
+      },
+      "noControl": "",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "A broker-issued token of the assignee holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r02-put-api-v2-issues-key-steps-id-commit-set-actor-id-broker-other-session",
+      "row": 2,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/steps/{id}/commit-set",
+      "version": 2,
+      "field": "actor.id",
+      "branch": "broker-other-session",
+      "class": "compat",
+      "code": "ACTOR_SESSION_MISMATCH",
+      "status": 403,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "ignores",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": null,
+      "noControl": "A broker token whose value names another session is refused 403 ACTOR_SESSION_MISMATCH by B and H for every lone-CR form (Decision 5); W refuses each form 403 too, since requireIssueDaemon admits no person writer.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "ACTOR_SESSION_MISMATCH",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 403
+      },
+      "boundary": "steps.go requireStepWriter",
+      "via": [
+        "actSessionFromBody",
+        "warnLoneCRActSession"
+      ],
+      "notes": "New at fd27d708 (#11138): the commits write's second writer, the issue's assignee recording an acceptance on a credential that holds the person scope (requireStepWriter, steps.go:490-498 at H), which reads the body's act actor.id (actSessionFromBody). W 6cece6d2 mounts the route with requireIssueDaemon alone, which refuses every person credential 403 STEP_WRITER, so W's ordinary and lone-CR forms are refusals (the plan's rule for rows of branches opened after W); W-to-B: list v3 drafts WB-30 (person writes on the step and commit-set routes, W 403 STEP_WRITER, B 200) and WB-32 (main's STEP_WRITER sentence), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r01-put-api-v1-issues-key-attestations-generation-task-attester-place-actor-id",
+      "row": 1,
+      "method": "PUT",
+      "pattern": "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+      "version": 1,
+      "field": "actor.id",
+      "branch": "default",
+      "class": "compat",
+      "code": "STEP_WRITER",
+      "status": 403,
+      "keyed": false,
+      "testHook": false,
+      "warningBuild": "absent",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples"
+      ],
+      "control": null,
+      "noControl": "Only the issue's Legion daemon writes its attestations: on a credential that proves no session, isIssueDaemon admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon (steps.go:447-459 at H) refuses every nonblank lone-CR spelling 403 STEP_WRITER before any write, at B as at H; the only form (a lone CR alone) is 400 ACTOR_KIND first. W does not mount the route (warningBuild absent), so no build accepts a form.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "STEP_WRITER",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "STEP_WRITER",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "STEP_WRITER",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "only",
+          "status": 400,
+          "code": "ACTOR_KIND",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "attestations.go putIssueAttestation",
+      "via": [
+        "requireIssueDaemon",
+        "requireActor",
+        "actorFrom",
+        "recordedActor",
+        "bearerSessionActor"
+      ],
+      "notes": "New at fd27d708 (#11138): the daemon's attestation write, through requireIssueDaemon (attestations.go:90 at H). A compatible refusal: B refuses each lone-CR form as H does, so it takes no control. W-to-B: list v3 draft WB-31 (the attestation routes W does not mount), pending LINUX-2406's approval."
+    },
+    {
+      "id": "r01-put-api-v2-issues-key-attestations-generation-task-attester-place-actor-id",
+      "row": 1,
+      "method": "PUT",
+      "pattern": "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+      "version": 2,
+      "field": "actor.id",
+      "branch": "default",
+      "class": "compat",
+      "code": "STEP_WRITER",
+      "status": 403,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "absent",
+      "warningSince": "fd27d7085512a8158a7f7143f320a098896e565f",
+      "effects": [
+        "workflow_nodes",
+        "workflow_tuples",
+        "request_keys"
+      ],
+      "control": null,
+      "noControl": "Only the issue's Legion daemon writes its attestations: on a credential that proves no session, isIssueDaemon admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon (steps.go:447-459 at H) refuses every nonblank lone-CR spelling 403 STEP_WRITER before any write, at B as at H; the only form (a lone CR alone) is 400 ACTOR_KIND first. W does not mount the route (warningBuild absent), so no build accepts a form.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [
+        {
+          "form": "leading",
+          "status": 403,
+          "code": "STEP_WRITER",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "interior",
+          "status": 403,
+          "code": "STEP_WRITER",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "trailing",
+          "status": 403,
+          "code": "STEP_WRITER",
+          "effects": [],
+          "keyStoresAnswer": true
+        },
+        {
+          "form": "only",
+          "status": 400,
+          "code": "ACTOR_KIND",
+          "effects": [],
+          "keyStoresAnswer": true
+        }
+      ],
+      "ordinary": {
+        "status": 200
+      },
+      "boundary": "attestations.go putIssueAttestation",
+      "via": [
+        "requireIssueDaemon",
+        "requireActor",
+        "actorFrom",
+        "recordedActor",
+        "bearerSessionActor"
+      ],
+      "notes": "New at fd27d708 (#11138): the daemon's attestation write, through requireIssueDaemon (attestations.go:90 at H). A compatible refusal: B refuses each lone-CR form as H does, so it takes no control. W-to-B: list v3 draft WB-31 (the attestation routes W does not mount), pending LINUX-2406's approval."
     }
   ]
 }

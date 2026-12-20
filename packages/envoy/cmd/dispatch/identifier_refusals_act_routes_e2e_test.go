@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,6 +28,16 @@ func actRowSlug(s string) string {
 
 func actRowID(method, pattern, field, branch string) string {
 	return "r02-" + actRowSlug(method) + "-" + actRowSlug(pattern) + "-" + actRowSlug(strings.ReplaceAll(field, "?", "q-")) + "-" + actRowSlug(branch)
+}
+
+// actRowStepID is the random (version 4) uuid a case's acceptance run takes, the same on every side
+// of one case.
+func actRowStepID(entryID, form string, seq int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|acceptance", entryID, form, seq)))
+	sum[6] = sum[6]&0x0f | 0x40
+	sum[8] = sum[8]&0x3f | 0x80
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 func init() {
@@ -52,6 +64,8 @@ func init() {
 			{http.MethodPut, p + "/asks/{id}/followers/{session_id}", []string{"?session|other-session", "actor.id|other-session"}, false, false},
 			{http.MethodDelete, p + "/asks/{id}/followers/{session_id}", []string{"?session|other-session", "actor.id|other-session"}, false, false},
 			{http.MethodPost, p + "/artifacts/{id}/reviews", []string{"?session", "actor.id"}, false, true},
+			{http.MethodPut, p + "/issues/{key}/steps/{id}", []string{"?session", "actor.id"}, false, false},
+			{http.MethodPut, p + "/issues/{key}/steps/{id}/commit-set", []string{"?session", "actor.id"}, false, false},
 		} {
 			actRowRegisterMount(mount)
 		}
@@ -436,6 +450,30 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		case entry.Method == http.MethodPatch:
 			body["proven_sessions"] = false
 		}
+	case strings.Contains(pattern, "/steps/{id}"):
+		// The issue's assignee, the seeded person, records its acceptance of a pull request
+		// (requireStepWriter): the step write makes the run, and the commits write names the head it
+		// accepts of a run the person made first, under the case's own id, which the two sides of
+		// one case share.
+		issue := actRowSeedIssue(t, env, "Acceptance owner")
+		id := actRowStepID(entry.ID, form, env.Seq)
+		path = strings.ReplaceAll(strings.ReplaceAll(path, "{key}", issue.Key), "{id}", id)
+		acceptance := map[string]any{
+			"task": "default", "step": 4, "kind": "step", "role": "acceptance", "generation": 1,
+			"result": "passed", "ended_at": "2026-01-02T03:04:05Z", "repo": idRefGitHubOwner + "/" + idRefGitHubRepo, "pull_request": 12,
+		}
+		if !strings.HasSuffix(pattern, "/commit-set") {
+			body = acceptance
+			break
+		}
+		// W serves no person writer, so its step write refuses the seed as it refuses the commits
+		// write; every later build takes it.
+		seed := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPut, version+"/issues/"+issue.Key+"/steps/"+id, actRowJSON(acceptance))
+		seededOnW := strings.HasPrefix(env.Stack.Role, "W") && seed.status == http.StatusForbidden && seed.code() == "STEP_WRITER"
+		if seed.status != http.StatusOK && !seededOnW {
+			t.Fatalf("%s seed the assignee's acceptance run %s: status=%d body=%s", env.Stack.Role, id, seed.status, string(seed.body))
+		}
+		body["end_commit"] = idRefGitHubCommit
 	case strings.Contains(pattern, "/nodes/{id}/"):
 		issue := actRowSeedIssue(t, env, "Node owner")
 		var id string
