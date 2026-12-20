@@ -218,7 +218,7 @@ mark dispatch-ready
   unknown "the seed failed; see $OUT/seed.log"
 ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), read at \(.read_at)"' "$OUT/seed.json")
 "$DATA/bin/sim" explain -database "$DATABASE" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \
-  -out "$OUT/explain-before.json" > "$OUT/explain-before.log" 2>&1 || unknown "the first EXPLAIN failed; see $OUT/explain-before.log"
+  -record-source "$ENVOY/internal/dispatch/cievents/record.go" -out "$OUT/explain-before.json" > "$OUT/explain-before.log" 2>&1 || unknown "the first EXPLAIN failed; see $OUT/explain-before.log"
 mark seeded
 
 # The traffic starts; the run ends when every owed object is applied or its tail passes.
@@ -229,7 +229,7 @@ for i in "${!PIDS[@]}"; do [ "${PIDS[$i]}" != "$RUNNER" ] || unset 'PIDS[i]'; do
 mark traffic-ended
 
 "$DATA/bin/sim" explain -database "$DATABASE" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \
-  -out "$OUT/explain-after.json" > "$OUT/explain-after.log" 2>&1 || unknown "the second EXPLAIN failed; see $OUT/explain-after.log"
+  -record-source "$ENVOY/internal/dispatch/cievents/record.go" -out "$OUT/explain-after.json" > "$OUT/explain-after.log" 2>&1 || unknown "the second EXPLAIN failed; see $OUT/explain-after.log"
 psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 -c "select json_build_object('parked', count(*)) from ci_event_parked" > "$OUT/parked.json" ||
   unknown "the parked count could not be read"
 nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$OUT/dispatch-ci-end.json" 2> /dev/null || :

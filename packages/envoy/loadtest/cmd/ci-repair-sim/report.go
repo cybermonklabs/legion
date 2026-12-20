@@ -395,15 +395,17 @@ func needTenReading(dir string) Reading {
 	return read
 }
 
-// viewReading is plan line 792's view query time over the seeded rows, from explain's files.
+// viewReading is plan line 792's view query time over the seeded rows, from explain's files: the
+// step's own query, and the gave-up gap's query that every read of a head runs.
 func viewReading(dir string) Reading {
-	read := Reading{Name: "the view's query time", Rule: "under 100 ms over the seeded rows"}
+	read := Reading{Name: "the view's query time", Rule: "the step's query and the gave-up gap's query " +
+		"each under 100 ms over the seeded rows"}
 	files, _ := filepath.Glob(filepath.Join(dir, "explain-*.json"))
 	if len(files) == 0 {
 		read.Verdict, read.Value = Unknown, "no explain file"
 		return read
 	}
-	ok := true
+	ok, unknown := true, false
 	var parts []string
 	for _, f := range files {
 		var e Explain
@@ -416,10 +418,24 @@ func viewReading(dir string) Reading {
 		if e.Statements != nil {
 			stats = fmt.Sprintf("Dispatch ran it %d times, mean %.1f ms, max %.1f ms", e.Statements.Calls, e.Statements.MeanMillis, e.Statements.MaxMillis)
 		}
-		parts = append(parts, fmt.Sprintf("%s: max %.1f ms of %d runs (%s)", filepath.Base(f), e.MaxMillis, len(e.Runs), stats))
+		gaveUp := e.GaveUpUnknown
+		switch {
+		case e.GaveUp != nil:
+			gaveUp = fmt.Sprintf("the gave-up gap's query max %.1f ms of %d runs at %s", e.GaveUp.MaxMillis, len(e.GaveUp.Runs), e.GaveUp.Head)
+			ok = ok && e.GaveUp.Pass
+		case gaveUp == "":
+			gaveUp = "the gave-up gap's query was not timed"
+			fallthrough
+		default:
+			unknown = true
+		}
+		parts = append(parts, fmt.Sprintf("%s: max %.1f ms of %d runs (%s; %s)", filepath.Base(f), e.MaxMillis, len(e.Runs), stats, gaveUp))
 	}
 	read.Value = strings.Join(parts, "; ")
 	read.Verdict = verdict(ok)
+	if unknown {
+		read.Verdict = Unknown
+	}
 	return read
 }
 

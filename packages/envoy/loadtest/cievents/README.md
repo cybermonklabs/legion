@@ -134,9 +134,11 @@ unset, so no wait of the repair is shortened and its delivery reconcile runs at 
 `DISPATCH_GITHUB_API_BASE` names the stand-in.
 
 Before the traffic the run seeds 30 days of the CI record, the askable heads and a year's
-given-up need-10 rows (`sim seed`), and times the step's own query over them
-(`sim explain`, `EXPLAIN (ANALYZE, BUFFERS)` of the query read from `repair.go` with `go/ast`, so
-it is never a copy that can drift). It times it again after the run.
+given-up need-10 rows (`sim seed`), and times two queries over them (`sim explain`,
+`EXPLAIN (ANALYZE, BUFFERS)`): the step's own query, read from `repair.go` with `go/ast`, and the
+gave-up gap's query of one seeded head, read the same way from `record.go`, which every read of a
+head runs. Neither is a copy that can drift from the code it measures. It times both again after
+the run.
 
 `sim report` then writes `report.json` and `report.md`: one row for each reading of plan lines
 787-792, with its pass rule and its verdict, from the run's own files (`requests.jsonl`,

@@ -16,20 +16,33 @@ import (
 
 // stepQuery is the repair step's query of its due needs, read from the source of RepairStep's
 // dueNeeds (internal/dispatch/cievents/repair.go) at path, so the sampler and EXPLAIN run the
-// query the step runs, never a copy that can drift from it: the second argument of the first
-// Query call in dueNeeds, a string literal.
+// query the step runs, never a copy that can drift from it.
 func stepQuery(path string) (string, error) {
+	return queryIn(path, "dueNeeds", "ci_repair_needs")
+}
+
+// gaveUpQuery is the query of the gave-up gaps of one head, read from the source of Head.readGaveUp
+// (internal/dispatch/cievents/record.go) at path. Every read of a head runs it, so the run times it
+// beside the step's own query.
+func gaveUpQuery(path string) (string, error) {
+	return queryIn(path, "readGaveUp", "ci_repair_needs")
+}
+
+// queryIn is the SQL of the first Query call in the function named fn of the Go file at path: its
+// second argument, a string literal. It is an error where the file holds no such function or call,
+// or where the SQL does not name want.
+func queryIn(path, fn, want string) (string, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
 		return "", err
 	}
 	var query string
 	ast.Inspect(file, func(n ast.Node) bool {
-		fn, ok := n.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "dueNeeds" || query != "" {
+		decl, ok := n.(*ast.FuncDecl)
+		if !ok || decl.Name.Name != fn || query != "" {
 			return query == ""
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
+		ast.Inspect(decl.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok || query != "" {
 				return query == ""
@@ -44,10 +57,10 @@ func stepQuery(path string) (string, error) {
 		return false
 	})
 	if query == "" {
-		return "", fmt.Errorf("%s: no Query call with a string literal in dueNeeds", path)
+		return "", fmt.Errorf("%s: no Query call with a string literal in %s", path, fn)
 	}
-	if !strings.Contains(query, "ci_repair_needs") {
-		return "", fmt.Errorf("%s: dueNeeds's query does not read ci_repair_needs", path)
+	if !strings.Contains(query, want) {
+		return "", fmt.Errorf("%s: %s's query does not read %s", path, fn, want)
 	}
 	return query, nil
 }

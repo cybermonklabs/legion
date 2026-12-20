@@ -23,6 +23,19 @@ type Explain struct {
 	Plan       json.RawMessage `json:"plan,omitempty"`
 	Statements *StatementStats `json:"dispatch_executions,omitempty"`
 	Unknown    string          `json:"dispatch_executions_unknown,omitempty"`
+	// GaveUp times the gave-up gap's query of one seeded head (record.go readGaveUp), which every
+	// read of a head runs, nil where no head could be read.
+	GaveUp        *QueryTiming `json:"gave_up_gap_query,omitempty"`
+	GaveUpUnknown string       `json:"gave_up_gap_query_unknown,omitempty"`
+}
+
+// QueryTiming is one query's EXPLAIN ANALYZE times over the record, and the head it ran for.
+type QueryTiming struct {
+	Head      string          `json:"head"`
+	Runs      []float64       `json:"execution_ms"`
+	MaxMillis float64         `json:"max_ms"`
+	Pass      bool            `json:"pass_under_100ms"`
+	Plan      json.RawMessage `json:"plan,omitempty"`
 }
 
 // StatementStats are pg_stat_statements' counts of the step query's executions by Dispatch.
@@ -43,6 +56,7 @@ func explainCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
 	database := fs.String("database", "", "Dispatch's database URL")
 	source := fs.String("repair-source", "", "internal/dispatch/cievents/repair.go")
+	recordSource := fs.String("record-source", "", "internal/dispatch/cievents/record.go, whose readGaveUp query every read of a head runs")
 	out := fs.String("out", "", "the JSON file to write")
 	runs := fs.Int("runs", 5, "how many times to run EXPLAIN ANALYZE")
 	if err := fs.Parse(args); err != nil {
@@ -92,6 +106,52 @@ func explainCmd(ctx context.Context, args []string) error {
 	default:
 		result.Statements = &stats
 	}
-	fmt.Printf("explain: %d runs, max %.1f ms, pass %t\n", len(result.Runs), result.MaxMillis, result.Pass)
+	if *recordSource == "" {
+		result.GaveUpUnknown = "no -record-source: the gave-up gap's query was not timed"
+	} else if timing, err := explainGaveUp(ctx, conn, *recordSource, *runs); err != nil {
+		result.GaveUpUnknown = err.Error()
+	} else {
+		result.GaveUp = timing
+	}
+	fmt.Printf("explain: %d runs, max %.1f ms, pass %t; gave-up gap query %s\n",
+		len(result.Runs), result.MaxMillis, result.Pass, gaveUpLine(result))
 	return writeJSON(*out, result)
+}
+
+// gaveUpLine says what the gave-up gap's query read, for the command's own line.
+func gaveUpLine(e Explain) string {
+	if e.GaveUp == nil {
+		return e.GaveUpUnknown
+	}
+	return fmt.Sprintf("max %.1f ms, pass %t", e.GaveUp.MaxMillis, e.GaveUp.Pass)
+}
+
+// explainGaveUp times the gave-up gap's query of one seeded askable head, runs times.
+func explainGaveUp(ctx context.Context, conn *pgx.Conn, recordSource string, runs int) (*QueryTiming, error) {
+	query, err := gaveUpQuery(recordSource)
+	if err != nil {
+		return nil, err
+	}
+	var repo, sha string
+	if err := conn.QueryRow(ctx, `select repo, head_sha from pull_request_heads limit 1`).Scan(&repo, &sha); err != nil {
+		return nil, fmt.Errorf("read a head to time the gave-up gap's query for: %w", err)
+	}
+	timing := &QueryTiming{Head: repo + " at " + sha}
+	for range runs {
+		var plan []byte
+		if err := conn.QueryRow(ctx, "explain (analyze, buffers, format json) "+query, repo, sha).Scan(&plan); err != nil {
+			return nil, fmt.Errorf("explain the gave-up gap's query: %w", err)
+		}
+		var parsed []struct {
+			ExecutionTime float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(plan, &parsed); err != nil || len(parsed) != 1 {
+			return nil, fmt.Errorf("read the gave-up gap's plan: %v (%d plans)", err, len(parsed))
+		}
+		timing.Runs = append(timing.Runs, parsed[0].ExecutionTime)
+		timing.Plan = plan
+	}
+	timing.MaxMillis = slices.Max(timing.Runs)
+	timing.Pass = timing.MaxMillis < 100
+	return timing, nil
 }
