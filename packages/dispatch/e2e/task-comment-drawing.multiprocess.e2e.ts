@@ -476,7 +476,7 @@ test.afterEach(async ({}, testInfo) => {
   await attachRowEvidence(testInfo);
 });
 
-// The capture writes the pinned-main snapshot from the steps the transition rows recorded.
+// The capture writes transitions-main.json, what each step does with hiding off, from the steps the transition rows recorded.
 test.afterAll(() => {
   if (capturingTransitions) writeCapturedTransitions();
 });
