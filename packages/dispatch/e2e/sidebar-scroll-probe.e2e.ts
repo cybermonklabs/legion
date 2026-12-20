@@ -21,6 +21,7 @@ test("diagnose preference swap scroll", async ({ browser }) => {
     await nextFrames(page);
     await page.keyboard.press("Shift+M");
     await expect(detailsClose(page)).toBeFocused();
+    await page.evaluate(() => { document.documentElement.style.overflowAnchor = "none"; });
     await page.evaluate(() => {
       const report: string[] = [];
       const anchor = document.elementFromPoint(195, 200);
