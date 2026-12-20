@@ -8,7 +8,7 @@ merging (`endRetroAtReturn`, `workflow/retro.go:803-817` at daemon-cutover 1f57a
 `engine_transition.go:113-121`, and from a stopped task's start, `plan_stop.go:492-499`). It does not end it where a
 stopped task whose needs are not done waits at no act (`waitAtNoAct`, `plan_stop.go:484-491`), nor where a later version
 then removes that waiting task (`DeleteTasks`, `record/plan.go:1615-1649`, from `plan_given.go:528`): a named gap,
-pending t-retro-end (`infra-6532/retro-end-main`, `Engine.endRetroAtReturn`, which ends the retro at a stopped task's
+pending t-retro-end (`infra-6532/retro-end-main` 1c68939d, `Engine.endRetroBesideMerge`, the function above renamed, which ends the retro at a stopped task's
 start before its needs are read and where a version moves the merge away from the task that merges). The retro's run
 stays open at place 0, in the issue's generation, under a task that has not started
 and so stands at place 0 too.

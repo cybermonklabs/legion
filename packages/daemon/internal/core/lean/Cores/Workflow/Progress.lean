@@ -33,7 +33,7 @@ lemmas, `ProgressRelease.lean`):
   started: a task waiting at no act stands at no step (`Retro.place_zero_no_step`), so an open run at its place 0 is
   no run of its step, and its report moves no step of it (Main, 2026-12-20, on RunStartCheck's 1f: the retro beside
   the merge left open under a stopped task that waits at no act for its needs, `plan_stop.go:484-491` at 1f57adef, a
-  named gap pending t-retro-end, `infra-6532/retro-end-main`, `Engine.endRetroAtReturn`; `Faults/RetroAtNoAct.lean`).
+  named gap pending t-retro-end, `infra-6532/retro-end-main` 1c68939d, `Engine.endRetroBesideMerge`; `Faults/RetroAtNoAct.lean`).
   The proofs build M3 only for a task that has started (`Close.idle_direct`); a task
   waiting at no act moves by M9 or M6 (`Close.byRank_next`).
 - M4 `read`: the read of its own head is due (R24).
