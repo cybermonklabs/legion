@@ -1,0 +1,23 @@
+The worker's headless Markdown reader answers every read with the tree of the first Markdown it
+read, as a reader that kept one answer would. The rows that judge a Markdown surface after another
+Markdown was read in their worker then judge a tree that is not that surface's, and fail with a
+loss or an extra word on `live:a` or `version:a` (e2e/witness/surfaces.ts, `markdownTree`).
+
+--- a/packages/dispatch/e2e/witness/markdown-tree.ts
++++ b/packages/dispatch/e2e/witness/markdown-tree.ts
+@@ -17,12 +17,12 @@
+   )
+ );
+ const engine = await createHeadlessProof({ blockSchema });
++let first: unknown;
+ for await (const line of createInterface({ input: process.stdin })) {
+   const { id, markdown } = JSON.parse(line) as { id: number; markdown: string };
+   try {
+-    process.stdout.write(
+-      `${JSON.stringify({ id, tree: engine.parseMarkdown(markdown).toJSON() })}\n`
+-    );
++    first ??= engine.parseMarkdown(markdown).toJSON();
++    process.stdout.write(`${JSON.stringify({ id, tree: first })}\n`);
+   } catch (error) {
+     process.stdout.write(`${JSON.stringify({ error: String(error), id })}\n`);
+   }
