@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var (
@@ -1124,7 +1125,7 @@ func wtobFxTestWB11b(t *testing.T) {
 					"comments": {wtobFxRow("id=c1", "changed", map[string]any{"id": "c1", "issue_key": issue, "artifact_id": nil, "resolved": false},
 						map[string]any{"id": "c1", "issue_key": issue, "artifact_id": nil, "resolved": true})},
 					"issues": {wtobFxRow("key="+issue, "changed", before, after)},
-					"artifact_versions": {wtobFxRow("id=v2", "added", nil, map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(2), "renderer_version": wtobFxNum(10),
+					"artifact_versions": {wtobFxRow("id=v2", "added", nil, map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(2), "renderer_version": wtobFxNum(wtobWB19RendererB),
 						"markdown": v2Markdown, "search": v2Search, "created_at": now})},
 					"question_document_revisions": {wtobFxRow("q-new", "added", nil, map[string]any{"artifact_id": "doc-1", "weight": wtobFxNum(1), "xid": "800"})},
 					"document_search": {wtobFxRow("artifact_id=doc-1", "changed", map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(1), "search": v1Search, "created_at": earlier},
@@ -1271,7 +1272,7 @@ func wtobFxTestWB11b(t *testing.T) {
 					map[string]any{"id": "doc-1", "issue_key": "K-1", "last_seq": wtobFxNum(5)})},
 				"comments": {wtobFxRow("id=c1", "changed", map[string]any{"id": "c1", "artifact_id": "doc-1", "resolved": false}, map[string]any{"id": "c1", "artifact_id": "doc-1", "resolved": true})},
 				"artifact_versions": {wtobFxRow("artifact_id=doc-1,number=2", "added", nil,
-					map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(2), "renderer_version": wtobFxNum(10), "markdown": markdown})},
+					map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(2), "renderer_version": wtobFxNum(wtobWB19RendererB), "markdown": markdown})},
 				"text_trees": {tree(markdown)},
 				"search_items": {wtobFxRow("kind=document,id=doc-1", "changed", map[string]any{"kind": "document", "id": "doc-1", "text": "alpha"},
 					map[string]any{"kind": "document", "id": "doc-1", "text": "omega"})},
@@ -1981,6 +1982,12 @@ func wtobFxTestWB18(t *testing.T) {
 }
 
 func wtobFxTestWB19(t *testing.T) {
+	t.Run("B's renderer version is the entry's", func(t *testing.T) {
+		if pmdoc.RendererVersion != wtobWB19RendererB {
+			t.Fatalf("pmdoc.RendererVersion is %d, and WB-19 permits renderer_version B %d: a raise of B's renderer version needs its own approved W-to-B list entry before WB-19 pairs these rows",
+				pmdoc.RendererVersion, wtobWB19RendererB)
+		}
+	})
 	version := func(key string, renderer int64, extra string) r4TableRow {
 		return wtobFxRow(key, "added", nil, map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(2), "renderer_version": wtobFxNum(renderer), "body": extra})
 	}
@@ -1993,10 +2000,11 @@ func wtobFxTestWB19(t *testing.T) {
 	versions := func(b int64, extra string) identifierWToBCase {
 		return build(map[string][]r4TableRow{"artifact_versions": {version("artifact_id=doc-1,number=2", 9, "x")}}, map[string][]r4TableRow{"artifact_versions": {version("artifact_id=doc-1,number=2", b, extra)}})
 	}
-	wtobFxExpect(t, "renderer_version 9 to 10", true, wtobFxEffects(compareWToB, versions(10, "x"), wtobWB19Answer))
-	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, versions(10, "x"), wtobWB19Answer))
+	wtobFxExpect(t, "renderer_version 9 to 12", true, wtobFxEffects(compareWToB, versions(12, "x"), wtobWB19Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, versions(12, "x"), wtobWB19Answer))
+	wtobFxExpect(t, "renderer_version 9 to 10, B's before #9919", false, wtobFxEffects(compareWToB, versions(10, "x"), wtobWB19Answer))
 	wtobFxExpect(t, "renderer_version 9 to 11", false, wtobFxEffects(compareWToB, versions(11, "x"), wtobWB19Answer))
-	wtobFxExpect(t, "a version row that differs beyond renderer_version", false, wtobFxEffects(compareWToB, versions(10, "y"), wtobWB19Answer))
+	wtobFxExpect(t, "a version row that differs beyond renderer_version", false, wtobFxEffects(compareWToB, versions(12, "y"), wtobWB19Answer))
 	trees := func(content string) identifierWToBCase {
 		return build(map[string][]r4TableRow{"text_trees": {tree(8, "t")}}, map[string][]r4TableRow{"text_trees": {tree(10, content)}})
 	}

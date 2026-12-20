@@ -1520,8 +1520,8 @@ func (r *wtobFxRefusedWrite) checkRow(table string, row r4TableRow) error {
 			return fmt.Errorf("B's comments row of the write is not the decided comment")
 		}
 	case "artifact_versions":
-		if v, _ := wtobFxInt(after["renderer_version"]); v != 10 {
-			return fmt.Errorf("B's new document version carries renderer_version %d, not 10", v)
+		if v, _ := wtobFxInt(after["renderer_version"]); v != wtobWB19RendererB {
+			return fmt.Errorf("B's new document version carries renderer_version %d, not %d", v, wtobWB19RendererB)
 		}
 	case "text_trees":
 		if v, _ := wtobFxInt(after["version"]); v != 10 {
@@ -3966,8 +3966,15 @@ func wtobFxStampedRows(rows []r4TableRow, column string, value int64) bool {
 	})
 }
 
-// wtobWB19Answer permits renderer_version W 9 / B 10 on paired artifact_versions rows
-// (pmdoc/render.go:53 at W, :65 at B) and the text_trees version W 8 / B 10 the pairing resolves
+// WB-19's renderer_version on each side: the approved entry's values, never read from B's source,
+// since a raise of B's pmdoc.RendererVersion needs an entry of its own.
+const (
+	wtobWB19RendererW = 9
+	wtobWB19RendererB = 12
+)
+
+// wtobWB19Answer permits renderer_version W 9 / B 12 on paired artifact_versions rows
+// (pmdoc/render.go:53 at W, :66 at B) and the text_trees version W 8 / B 10 the pairing resolves
 // their keys across (pmdoc/display_tree_version.go:30), and binds such a text_trees row's
 // created_at to its side's own window (wtobFxOwnTime).
 func wtobWB19Answer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -3975,8 +3982,8 @@ func wtobWB19Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !ok {
 		return nil
 	}
-	if wtobFxStampedRows(b.Tables["artifact_versions"], "renderer_version", 10) && wtobFxStampedRows(w.Tables["artifact_versions"], "renderer_version", -1) {
-		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*].after.renderer_version", wtobFxVersionRule(9, 10)))
+	if wtobFxStampedRows(b.Tables["artifact_versions"], "renderer_version", wtobWB19RendererB) && wtobFxStampedRows(w.Tables["artifact_versions"], "renderer_version", -1) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*].after.renderer_version", wtobFxVersionRule(wtobWB19RendererW, wtobWB19RendererB)))
 	}
 	if wtobFxStampedRows(b.Tables["text_trees"], "version", 10) && wtobFxStampedRows(w.Tables["text_trees"], "version", -1) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:text_trees[*].after.version", wtobFxVersionRule(8, 10)))
@@ -4018,8 +4025,8 @@ func wtobFxOwnTime(lWin, rWin identifierTimeWindow) func(left, right any) (any, 
 }
 
 func wtobWB19Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	if wtobFxStampedRows(c.B.Tables["artifact_versions"], "renderer_version", 10) && wtobFxStampedRows(c.W.Tables["artifact_versions"], "renderer_version", -1) {
-		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*].renderer_version", wtobFxVersionRule(9, 10)))
+	if wtobFxStampedRows(c.B.Tables["artifact_versions"], "renderer_version", wtobWB19RendererB) && wtobFxStampedRows(c.W.Tables["artifact_versions"], "renderer_version", -1) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*].renderer_version", wtobFxVersionRule(wtobWB19RendererW, wtobWB19RendererB)))
 	}
 	if wtobFxStampedRows(c.B.Tables["text_trees"], "version", 10) && wtobFxStampedRows(c.W.Tables["text_trees"], "version", -1) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:text_trees[*].version", wtobFxVersionRule(8, 10)))
