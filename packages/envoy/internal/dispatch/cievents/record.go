@@ -23,6 +23,9 @@ const (
 	GapBodyOmitted = "body_omitted"
 	// GapGone: GitHub answered 404 or 410 to a read of the run itself.
 	GapGone = "gone"
+	// GapSuiteRunning and GapStatusBeforeLaneGap: scratch stand-ins for W2-E2/E3's names.
+	GapSuiteRunning        = "suite_running"
+	GapStatusBeforeLaneGap = "status_before_lane_gap"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
