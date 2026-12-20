@@ -260,7 +260,19 @@ func requireModuleVersion(t *testing.T, f *modfile.File, path, version string) {
 func TestModuleMergeTidy(t *testing.T) {
 	f := newModuleMergeFixture(t)
 	f.mapCommit(t)
+	// Where GOFLAGS is empty, go reads it from the go env file, so a -modfile there would take
+	// the fold's go mod tidy elsewhere unless the fold reads no such file.
+	goEnv := filepath.Join(t.TempDir(), "env")
+	redirect := filepath.Join(t.TempDir(), "redirect.mod")
+	if err := os.WriteFile(goEnv, []byte("GOFLAGS=-modfile="+redirect+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", goEnv)
 	f.run(t, "apply", "-C", f.dir, moduleMergeID)
+	t.Setenv("GOENV", "off")
+	if _, err := os.Lstat(redirect); !os.IsNotExist(err) {
+		t.Errorf("the fold followed the go env file's -modfile to %s: %v", redirect, err)
+	}
 	before := map[string]string{"go.mod": testrepo.Read(t, f.dir, "go.mod"), "go.sum": testrepo.Read(t, f.dir, "go.sum")}
 	moduleMergeGo(t, f.dir, "mod", "tidy")
 	for name, want := range before {

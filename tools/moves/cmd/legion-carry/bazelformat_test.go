@@ -309,10 +309,11 @@ func TestBazelFormatHandwritten(t *testing.T) {
 }
 
 // A basename-changing move must match fresh native Gazelle names even when rule-level keeps
-// protect already-correct rules. Explicit renames preserve kept attributes and references,
-// including the handwritten go_test_part. A rule-level keep protects edits, not a Go target's
-// name: a kept library left on its old name is refused like the missing-library, wrong-binary
-// and missing/wrong-test controls; successful moves leave the whole tree as native Gazelle writes it.
+// protect already-correct rules, and a moved package with no Go rules matches the none Gazelle
+// writes for it. Explicit renames preserve kept attributes and references, including the
+// handwritten go_test_part. A rule-level keep protects edits, not a Go target's name: a kept
+// library left on its old name is refused like the missing-library, wrong-binary and
+// missing/wrong-test controls; successful moves leave the whole tree as native Gazelle writes it.
 func TestBazelFormatRename(t *testing.T) {
 	c := newNative(t)
 	const old, moved = "packages/envoy/cmd/listener", "packages/envoy/cmd/stream"
@@ -322,6 +323,23 @@ func TestBazelFormatRename(t *testing.T) {
 		Sources: []string{old}, Destinations: []string{moved},
 		NonGoTargets: []string{"**/BUILD.bazel", "**/*.bzl"},
 		Writes:       []string{"**/*.go", "**/BUILD.bazel", "**/*.bzl"}, BazelFormat: true}
+	t.Run("a package with no Go rules", func(t *testing.T) {
+		t.Cleanup(func() {
+			testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
+		})
+		// Native Gazelle writes no fresh BUILD.bazel for a package it gives no rules, so the
+		// fresh-name comparison reads none for this script package's new path.
+		const scripts, tooling = "packages/envoy/infra/scripts", "packages/envoy/infra/tooling"
+		rules := c.print(t, "//"+scripts+":all", "kind name")
+		c.move(t, manifest.Manifest{ID: "20261208142500-tooling", Kind: manifest.FileRename,
+			Sources: []string{scripts}, Destinations: []string{tooling},
+			NonGoTargets: []string{"**/BUILD.bazel", "**/*.bzl"},
+			Writes:       []string{"packages/envoy/infra", "**/BUILD.bazel", "**/*.bzl"}, BazelFormat: true})
+		if got := c.print(t, "//"+tooling+":all", "kind name"); got != rules {
+			t.Errorf("%s's rules are\n%s\nand were\n%s", tooling, got, rules)
+		}
+		c.requireGazelleClean(t)
+	})
 	t.Run("rule-level keeps", func(t *testing.T) {
 		t.Cleanup(func() {
 			testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
