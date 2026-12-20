@@ -3882,6 +3882,9 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		deadLetterLine string
 		decideLine     string
 		allLines       []string
+		// levelComments is the refused and the decide comments, which the related-item check of
+		// the window's wake issue ranks level (identifierComparisonConfig.LevelSuggestions).
+		levelComments []string
 	}
 
 	// No pass ever settles the dead-letter and decide rows a probe seeds, so each role's probe runs
@@ -3951,13 +3954,24 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		if _, err := s.Pool.Exec(context.Background(), `UPDATE events SET created_at = 'epoch' WHERE id = $1`, decideEventID); err != nil {
 			t.Fatalf("%s inject D30 envelope validation failure: %v", s.Role, err)
 		}
+		// The keyword fill and the persisted event horizon key what they stored on this event's
+		// created_at, so to them the epoch is a reset of the log, which each takes up here rather
+		// than inside the window (r4EventLogResetOwed).
+		if err := r4AwaitEventLogReset(context.Background(), s.Pool, identifierKeywordFillBound, r4EventLogResetPoll); err != nil {
+			t.Fatalf("%s D30: %v", s.Role, err)
+		}
+		release := r4RequireAtWindows(t, s.Pool, "the event log's readers taking up the decide event's epoch time", func(ctx context.Context) (string, error) {
+			return r4EventLogResetOwed(ctx, s.Pool)
+		})
 
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
 		// The pass's writes, from the copies the case seeds to the records the pass makes, are the
-		// case's effects. The window ends at those records, before the decide copy's retry a second
-		// later (retry.Delay) moves its row again.
+		// case's effects. The decide copy fails each pass and backs off by retry.Delay, so the
+		// window holds several of its passes; its next_attempt_at, and the dead-letter copy's, bind
+		// through the back-off of each row's own attempt count (bindBackoff).
 		window := beginR4Window(t, s.Pool, s.Role+" D30 fallback pass")
+		release()
 		if _, err := s.Pool.Exec(context.Background(), `
 			INSERT INTO comment_fallback_copies
 				(comment_id, destination, event_id, session_id, next_attempt_at, attempt_count)
@@ -4071,6 +4085,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			deadLetterLine: deadLetterLine,
 			decideLine:     decideLine,
 			allLines:       lines,
+			levelComments:  []string{cOut.ID, decideComment.ID},
 		}
 	}
 
@@ -4131,6 +4146,18 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		}
 	}
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"comment_id": "comments.id"}, nil)
+	// The wake issue's title shares one word, D30, with the refused and the decide comments, whose
+	// bodies are as long, so its related-item check ranks the two level and offers each side's own
+	// least id of them.
+	levelSuggestions := func(cfg *r4ComparisonConfig, l, r fbObs) {
+		answer := cfg.AnswerConfigs["window:fallback"]
+		answer.LevelSuggestions = [2][]string{l.levelComments, r.levelComments}
+		cfg.AnswerConfigs["window:fallback"] = answer
+	}
+	if wOut != nil && bOut != nil {
+		levelSuggestions(&wb, *wOut, *bOut)
+	}
+	levelSuggestions(&bh, left, hOut)
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/fallback/"+form.name, wObs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {

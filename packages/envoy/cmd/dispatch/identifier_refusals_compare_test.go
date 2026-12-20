@@ -646,6 +646,10 @@ type identifierComparisonConfig struct {
 	// (identifierGroupPartialCompletions), and the delivery_changes rows the completions write by
 	// their content, each pair's seq bound one to one (identifierEffectContext.pairPartialChanges).
 	PartialCompletions []identifierPartialRow
+	// LevelSuggestions is, left first, the ids each side's case names as the items that the
+	// related-item check of a write in this answer's window ranks level, of which the check offers
+	// the least (identifierEffectContext.bindLevelSuggestion).
+	LevelSuggestions [2][]string
 	// Control marks a comparator control: a corrupted copy the comparison must find different,
 	// which the inventory records apart from the comparisons it counts (recordComparison).
 	Control bool
@@ -13012,16 +13016,25 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindRosterExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindEditNoticeDue(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRateLimitUntil(root, table, lPrior, rPrior, lAfter, rAfter, times)
+		c.bindLevelSuggestion(root, table, lBefore, rBefore, times)
 	}
 	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
 }
 
-// bindBackoff binds the next_attempt_at of an event the window backed off on each side, one whose
-// attempt_count the window raised, to its own row and its build's back-off: the record writes it as
-// the database's now() plus the back-off of the attempt it counts (identifierOutboxBackoff), so the
-// write time the clock rule holds inside the side's own window, plus that back-off's bounds, must
-// hold it (identifierBackoffOwn).
+// identifierBackedOffTables are the tables whose record writes a failed attempt's next_attempt_at
+// as the database's now() plus retry.Delay of the attempt it counts (identifierOutboxBackoff): the
+// events outbox's, and the fallback pass's of a comment's fallback copy, which writes
+// next_attempt_at = now() + o.retry_after (outbox/mentions.go fallbackRecordWrites, :1896 at W
+// 6cece6d2 and B 7e7470c1, :1897 at H) with retry_after retry.Delay(record.held.attempts+1) for a
+// failed copy (recordFallbackCopies, :1957 at W and B, :1958 at H).
+var identifierBackedOffTables = map[string]bool{"events": true, "comment_fallback_copies": true}
+
+// bindBackoff binds the next_attempt_at of a row the window backed off on each side
+// (identifierBackedOffTables), one whose attempt_count the window raised, to its own row and its
+// build's back-off: the record writes it as the database's now() plus the back-off of the attempt
+// it counts (identifierOutboxBackoff), so the write time the clock rule holds inside the side's own
+// window, plus that back-off's bounds, must hold it (identifierBackoffOwn).
 func (c *identifierEffectContext) bindBackoff(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	attempts := func(image map[string]any) int {
 		text, _ := jsonScalarString(image["attempt_count"])
@@ -13029,7 +13042,7 @@ func (c *identifierEffectContext) bindBackoff(root, table string, lPrior, rPrior
 		return n
 	}
 	backedOff := func(prior, after map[string]any) bool { return attempts(after) > attempts(prior) }
-	if table != "events" || lAfter["next_attempt_at"] == nil || rAfter["next_attempt_at"] == nil || !backedOff(lPrior, lAfter) || !backedOff(rPrior, rAfter) {
+	if !identifierBackedOffTables[table] || lAfter["next_attempt_at"] == nil || rAfter["next_attempt_at"] == nil || !backedOff(lPrior, lAfter) || !backedOff(rPrior, rAfter) {
 		return
 	}
 	lWin, rWin, windowed := c.windows()
@@ -13040,6 +13053,30 @@ func (c *identifierEffectContext) bindBackoff(root, table string, lPrior, rPrior
 			return
 		}
 		res.differ(fmt.Sprintf("%s is not its own write time plus its build's back-off: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("backoff", path, "next attempt is not its own write time plus its build's back-off", left, right))
+	}}
+}
+
+// bindLevelSuggestion binds the suggested_id of a write_suggestions row the window added on each
+// side, where the comparison names each side's items that the related-item check ranks level
+// (identifierComparisonConfig.LevelSuggestions), only where each side's value is the least id of
+// its own side's items. The check numbers its rows of one kind by own desc, r desc, updated_at
+// desc and then id (api/search.go:1120 at B 7e7470c1 and H, :1017 at W 6cece6d2), and the
+// updated_at of an issue's comment is its issue's (search.go:261 at B and H, :241 at W), so of the
+// comments of one issue that match alike it offers the one whose id sorts first. Each side drew
+// its own ids, so the two sides offer the comments of different places as often as not.
+func (c *identifierEffectContext) bindLevelSuggestion(root, table string, lBefore, rBefore map[string]any, times map[string]identifierTimestampBinding) {
+	lLevel, rLevel := c.cfg.LevelSuggestions[0], c.cfg.LevelSuggestions[1]
+	if table != "write_suggestions" || lBefore != nil || rBefore != nil || len(lLevel) == 0 || len(rLevel) == 0 {
+		return
+	}
+	lWant, rWant := slices.Min(lLevel), slices.Min(rLevel)
+	times[root+".after.suggested_id"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		if left == lWant && right == rWant {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "level-suggestion", Source: "each side's least id of the items its case names as ranked level by the related-item check"})
+			return
+		}
+		res.differ(fmt.Sprintf("%s is not each side's least id of the items its case names as ranked level: left=%v (want %s) right=%v (want %s)", path, left, lWant, right, rWant),
+			identifierGeneratedFact("level-suggestion", path, "suggestion is not its side's least id of the items ranked level", left, right))
 	}}
 }
 
@@ -21961,32 +21998,88 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
-	t.Run("a-backed-off-event's-next-attempt-binds-to-its-own-write-time-and-its-build's-back-off", func(t *testing.T) {
+	t.Run("a-backed-off-row's-next-attempt-binds-to-its-own-write-time-and-its-build's-back-off", func(t *testing.T) {
 		if lo, hi := identifierOutboxBackoff(3); lo != 4*time.Second || hi != 4*time.Second {
 			t.Fatalf("the third attempt's back-off is [%s, %s], want 4s", lo, hi)
 		}
 		if lo, hi := identifierOutboxBackoff(12); lo != 5*time.Minute || hi != 5*time.Minute {
 			t.Fatalf("the twelfth attempt's back-off is [%s, %s], want the five-minute cap", lo, hi)
 		}
-		backedOff := func(win identifierTimeWindow, attempt int, wait time.Duration) *identifierRequestEffectDelta {
-			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"events": {{Key: "id=7", Columns: map[string]any{
-				"operation": "added",
-				"after": map[string]any{"id": json.Number("7"), "attempt_count": json.Number(strconv.Itoa(attempt)),
-					"next_attempt_at": stamp(win.Start.Add(500 * time.Millisecond).Add(wait))},
+		const comment, destination = "0195d1a0-0000-7000-8000-00000000c001", "notifications.agent.r4-d30.dead"
+		copyRow := r4TableRow{Key: "comment_id=" + comment + ",destination=" + destination, Columns: map[string]any{"comment_id": comment, "destination": destination}}
+		rows := map[string]r4TableRow{
+			"events":                  {Key: "id=7", Columns: map[string]any{"id": json.Number("7")}},
+			"comment_fallback_copies": copyRow,
+			// A table whose writer backs off no attempt: its next_attempt_at keeps the clock rule.
+			"unbacked_attempts": copyRow,
+		}
+		backedOff := func(table string, win identifierTimeWindow, attempt int, wait time.Duration) *identifierRequestEffectDelta {
+			after := maps.Clone(rows[table].Columns)
+			after["attempt_count"] = json.Number(strconv.Itoa(attempt))
+			after["next_attempt_at"] = stamp(win.Start.Add(500 * time.Millisecond).Add(wait))
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{table: {{Key: rows[table].Key, Columns: map[string]any{
+				"operation": "added", "after": after,
 			}}}})
 		}
-		l := backedOff(lWin, 2, 2*time.Second)
-		if res := effects(l, backedOff(rWin, 2, 2*time.Second)); !res.Equal || !bound(res, "backoff", "") {
-			t.Fatalf("each side's own write time plus its second attempt's back-off must bind: %v", res.Differences)
+		for _, c := range []struct {
+			table   string
+			attempt int
+			wait    time.Duration
+		}{{"events", 2, 2 * time.Second}, {"comment_fallback_copies", 2, 2 * time.Second}, {"comment_fallback_copies", 10, 5 * time.Minute}} {
+			l := backedOff(c.table, lWin, c.attempt, c.wait)
+			if res := effects(l, backedOff(c.table, rWin, c.attempt, c.wait)); !res.Equal || !bound(res, "backoff", "") {
+				t.Fatalf("%s attempt %d: each side's own write time plus its attempt's back-off must bind: %v", c.table, c.attempt, res.Differences)
+			}
+			for name, r := range map[string]*identifierRequestEffectDelta{
+				"a-wait-past-its-attempt's-back-off": backedOff(c.table, rWin, c.attempt, c.wait+3*time.Second),
+				"the-first-attempt's-back-off":       backedOff(c.table, rWin, c.attempt, time.Second),
+				"a-write-time-in-the-left's-window":  backedOff(c.table, lWin, c.attempt, c.wait),
+			} {
+				r.Window = rWin
+				if effects(l, r).Equal {
+					t.Errorf("%s attempt %d %s: a next attempt outside its own write time plus its back-off must fail", c.table, c.attempt, name)
+				}
+			}
 		}
-		for name, r := range map[string]*identifierRequestEffectDelta{
-			"a-wait-past-its-attempt's-back-off": backedOff(rWin, 2, 5*time.Second),
-			"the-first-attempt's-back-off":       backedOff(rWin, 2, time.Second),
-			"a-write-time-in-the-left's-window":  backedOff(lWin, 2, 2*time.Second),
+		if effects(backedOff("unbacked_attempts", lWin, 2, 2*time.Second), backedOff("unbacked_attempts", rWin, 2, 2*time.Second)).Equal {
+			t.Error("a next attempt of a table whose writer backs off no attempt must stay held to its window")
+		}
+	})
+
+	t.Run("a-suggestion-of-items-ranked-level-binds-to-each-side's-own-least-id", func(t *testing.T) {
+		const (
+			lLow, lHigh = "0195d1a0-0000-7000-8000-00000000d001", "0195d1a0-0000-7000-8000-00000000d002"
+			rLow, rHigh = "0195d1a0-0000-7000-8000-00000000e001", "0195d1a0-0000-7000-8000-00000000e002"
+			row         = "id=0195d1a0-0000-7000-8000-00000000f001"
+		)
+		suggestion := func(win identifierTimeWindow, suggested string, before bool) *identifierRequestEffectDelta {
+			image := func() map[string]any {
+				return map[string]any{"id": strings.TrimPrefix(row, "id="), "suggested_kind": "comment", "suggested_id": suggested}
+			}
+			columns := map[string]any{"operation": "added", "after": image()}
+			if before {
+				columns = map[string]any{"operation": "changed", "before": image(), "after": image()}
+			}
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"write_suggestions": {{Key: row, Columns: columns}}})
+		}
+		// Each side's least id is at another place of its list, as the sides drew their ids.
+		level := identifierComparisonConfig{LevelSuggestions: [2][]string{{lHigh, lLow}, {rLow, rHigh}}}
+		if res := compare(answerOf(suggestion(lWin, lLow, false)), answerOf(suggestion(rWin, rLow, false)), level); !res.Equal || !bound(res, "level-suggestion", "") {
+			t.Fatalf("each side's offer of its own least id of the items ranked level must bind: %v", res.Differences)
+		}
+		for name, c := range map[string]struct {
+			cfg          identifierComparisonConfig
+			right        string
+			changedRight bool
+		}{
+			"the-right's-pick-of-an-item-that-is-not-its-least-id": {level, rHigh, false},
+			"the-right's-pick-of-the-left's-least-id":              {level, lLow, false},
+			"no-items-named-as-ranked-level":                       {identifierComparisonConfig{}, rLow, false},
+			"a-suggestion-the-window-did-not-add":                  {level, rLow, true},
 		} {
-			r.Window = rWin
-			if effects(l, r).Equal {
-				t.Errorf("%s: a next attempt outside its own write time plus its back-off must fail", name)
+			res := compare(answerOf(suggestion(lWin, lLow, c.changedRight)), answerOf(suggestion(rWin, c.right, c.changedRight)), c.cfg)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "table:write_suggestions["+row+"].after.suggested_id") }) {
+				t.Errorf("%s: must fail at the suggested_id: %v", name, res.Differences)
 			}
 		}
 	})
