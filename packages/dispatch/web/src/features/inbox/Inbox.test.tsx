@@ -4352,7 +4352,12 @@ test.each([
     const rows = [issueAsk()];
     const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
     const getAsk = mockAskReads(rows);
-    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    // The case's read is Done's dismissed threads alone. Every other replies read - the Inbox's
+    // threads and its count, both in its one read with the asks - answers as the shell does, so
+    // the asks the page opens on are drawn whatever the case does to Done's read.
+    const listReplies = api.listMyReplies.bind(api);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) => {
+      if (page.state !== "dismissed") return listReplies(page);
       if (dismissed === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
       if (dismissed === "out") return new Promise<never>(() => {});
       return {
@@ -4440,14 +4445,116 @@ test("a failed people read says so and leaves the assignee filter working from t
     await screen.findByText("Nothing matches this filter");
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
-    // What the address filters by is still there to see and to switch off.
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓carol@example.com0"]);
+    // What the address filters by is still there to see and to switch off. The list is carol's
+    // asks alone, so she is the one counted (`countsAssignee`).
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓carol@example.com0"]);
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(within(listbox).getByRole("option", { name: /carol/ }));
     expect(screen.getByTestId("location").textContent).toBe("/?assignee=everyone");
     await user.click(within(listbox).getByRole("option", { name: /Unassigned/ }));
     expect(screen.getByTestId("location").textContent).toBe("/?assignee=unassigned");
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// Each Assignee choice reads the asks of whom it names (`inboxWaitingOn`), so a pick sends a read
+// of its own. While that read is out the page stays as it was - the controls and the open panel,
+// with the last choice's rows narrowed by the new one - and says nothing that read can take back:
+// no field counts and no empty state, only the list's loading skeleton where no row is left.
+test("while an Assignee pick's read is out the page and its panel stay, with no count and no empty state, and its rows and counts once it answers", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const [mine, bobs] = rows;
+  if (mine === undefined || bobs === undefined) throw new Error("filterRows lost its first rows");
+  // What the server answers for whom the read names (this suite's one read ignores `waiting_on`,
+  // so the test sets it before each pick): the reader's own asks first.
+  let answer: InboxRow[] = [mine];
+  const held: (() => void)[] = [];
+  // The first read answers at once; each later one waits until the test lets it go.
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+    const answered = answer;
+    if (getInbox.mock.calls.length > 1) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.push(resolve);
+      await promise;
+    }
+    return answered;
+  });
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/");
+  try {
+    await screen.findByText("Which approach?");
+    await openAssignee(user);
+    // The control: the reader's own list answered, so the reader is counted, and nobody else,
+    // whose asks it does not hold.
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+
+    // Two people: every open ask is read, and that read is held.
+    answer = rows;
+    await user.click(within(listbox).getByRole("option", { name: /bob/ }));
+    expect(address()).toBe("/?assignee=alice&assignee=bob");
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(listbox.isConnected).toBe(true);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou", "✓bob"]);
+    expect(rowIds()).toEqual(["ask-mine"]);
+
+    // Bob alone: his asks are read, and that read is held too. The rows on screen are the
+    // reader's own, of which none is his, and no empty state says so.
+    answer = [bobs];
+    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    expect(address()).toBe("/?assignee=bob");
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(listbox.isConnected).toBe(true);
+    expect(rowIds()).toEqual([]);
+    expect(screen.queryByText("Nothing matches this filter")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+
+    for (const release of held) release();
+    await screen.findByText("Bob's question?");
+    expect(rowIds()).toEqual(["ask-bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou", "✓bob1"]);
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// A person's count is drawn only where the list's read holds that person's asks: the reader's own
+// list holds only theirs, one person's list only that person's, and Everyone every open ask.
+// Anyone else is offered with no count, never a zero the read cannot know.
+test("the Assignee panel counts a person only where the list's read holds their asks: the reader on their own list, every person under Everyone", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const [mine] = rows;
+  if (mine === undefined) throw new Error("filterRows lost its first row");
+  // What the server answers for whom the read names (this suite's one read ignores `waiting_on`,
+  // so the test sets it before each pick): the reader's own asks first.
+  let answer: InboxRow[] = [mine];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => answer);
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/");
+  try {
+    await screen.findByText("Which approach?");
+    await openAssignee(user);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+
+    // Everyone: every open ask is read, so every person is counted.
+    answer = rows;
+    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    expect(address()).toBe("/?assignee=everyone");
+    await screen.findByText("Bob's question?");
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -4466,10 +4573,11 @@ test("a selected person the people list does not hold is still a row of the assi
   try {
     await screen.findByText("Nothing matches this filter");
     await openAssignee(user);
+    // The list is carol's asks alone, so she is the one counted (`countsAssignee`).
     expect(await assigneeOptionTexts()).toEqual([
-      "Unassigned0",
-      "aliceyou · 1",
-      "bob1",
+      "Unassigned",
+      "aliceyou",
+      "bob",
       "✓carol@example.com0",
     ]);
   } finally {

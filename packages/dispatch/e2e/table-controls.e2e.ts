@@ -2823,18 +2823,24 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(listed).toHaveCount(alices.length);
   if (phone) await assertPageFits(page);
 
-  // The assignee control, with the count beside each person, cleared to everyone.
+  // The assignee control, cleared to everyone. The reader's own list holds her asks alone, so she
+  // is counted and bob, whose asks it does not hold, is offered with no count; everyone's list
+  // holds every open ask, and counts him.
   await openFilterPanel(page, peek);
   const assignee = assigneeFilter(page);
   await assignee.click();
   const people = assigneeOptions(page);
   await expect(
-    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
-    "the count beside a person"
+    people.getByRole("option", { exact: true, name: "bob" }),
+    "no count beside a person the reader's own list does not hold"
   ).toHaveCount(1);
   await people
     .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
     .click();
+  await expect(
+    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
+    "the count beside a person"
+  ).toHaveCount(1);
   await assignee.click();
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);

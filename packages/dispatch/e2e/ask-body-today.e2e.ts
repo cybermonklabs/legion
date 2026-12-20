@@ -1456,8 +1456,16 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     // Conversation, the Decisions tab - reads the block's question with its writer's marks from
     // the block's document (`useBlockQuestion`), and draws the picture that question holds.
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
-    // An owner's unread set, which the issue's own surfaces read.
-    if (sent.pathname === `${api}/me/replies`) return sent.searchParams.get("issue") === data.key;
+    // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
+    // threads the reader dismissed (`dismissedThreadsQuery`).
+    if (sent.pathname === `${api}/me/replies`) {
+      return (
+        sent.searchParams.get("issue") === data.key ||
+        (done &&
+          sent.searchParams.get("kind") === "reply,agent" &&
+          sent.searchParams.get("state") === "dismissed")
+      );
+    }
     if (inbox) {
       if (surface === "ThreadBody") return replyPaneReads.has(path);
       // The reading view draws the one row it opened, as the column beside the list does: the

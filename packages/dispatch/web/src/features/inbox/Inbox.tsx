@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type ReactNode,
@@ -1502,8 +1502,14 @@ function InboxBody({
   const waitingOn = inboxWaitingOn(filter.assignees, whoAmI.data?.login);
   // Read once the sign-in read has answered, as the threads are (`useInboxThreadRows`), so the two
   // halves start in one commit and send one request, and an Assignee choice naming the reader
-  // reads their own list from the first request.
-  const inbox = useQuery({ ...inboxQuery(waitingOn), enabled: whoAmI.data !== undefined });
+  // reads their own list from the first request. A new choice reads its asks afresh, and while
+  // that read is out the page stays as it was, with the last choice's rows narrowed by the new one
+  // (`keepPreviousData`): no field counts them (`allCounted`) and no empty state speaks for them.
+  const inbox = useQuery({
+    ...inboxQuery(waitingOn),
+    enabled: whoAmI.data !== undefined,
+    placeholderData: keepPreviousData,
+  });
   // What the Blocked on you control counts while the list is somebody else's asks: the one read's
   // count of the reader's own (its counts are the reader's whoever the list is of), and the
   // reader's own list as the cache last held it, for the age of the oldest. Neither is read here.
@@ -3828,7 +3834,18 @@ function InboxBody({
     // shows a partial count. Answered by counts only the answers read and can still count that.
     const threadsCounted = threads.answered && threads.dismissedError === undefined;
     const answersCounted = threads.answered && threads.answersError === undefined;
-    const allCounted = threadsCounted && answersCounted;
+    // No count either while a new Assignee choice's asks read is out: the rows on screen are the
+    // last choice's (`inbox.isPlaceholderData`).
+    const allCounted = threadsCounted && answersCounted && !inbox.isPlaceholderData;
+    // The list holds the asks of whom its read names (`inboxWaitingOn`): every open ask under
+    // Everyone, the reader's own alone on their own list, one person's alone on theirs. A person
+    // whose asks the read does not hold is offered with no count, never a zero it cannot know.
+    // Done lists the reader's own records whoever they wait on, so it counts every person.
+    const countsAssignee = (value: string): boolean =>
+      done ||
+      waitingOn === INBOX_WAITING_ON_ANYONE ||
+      value === waitingOn ||
+      (waitingOn === INBOX_WAITING_ON_ME && value === viewer);
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -3866,7 +3883,8 @@ function InboxBody({
             first. Unassigned lists what the server resolved no person for, and every project
             naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
             what the filter saying so is for. A person's count counts asks and threads, so it is
-            drawn only once the thread read has answered, as every field's above is. */}
+            drawn only once the thread read has answered, as every field's above is, and only
+            for a person whose asks the list's read holds (`countsAssignee`). */}
         <MultiSelect
           emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
           error={people.isError ? "Could not load the people list." : null}
@@ -3879,12 +3897,12 @@ function InboxBody({
           open={filterPanel("assignee").open}
           optionDetail={(value) => {
             const you = value === viewer;
-            if (!allCounted) return you ? "you" : undefined;
+            if (!allCounted || !countsAssignee(value)) return you ? "you" : undefined;
             return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
           }}
           optionDetailLabel={(value) => {
             // While the thread read is out, the detail as drawn names the row: "you" or none.
-            if (!allCounted) return undefined;
+            if (!allCounted || !countsAssignee(value)) return undefined;
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
@@ -4592,11 +4610,14 @@ function InboxBody({
     // starts only once the sign-in read has answered, so it can answer after the asks read, and
     // saying that nothing needs the reader before it does is a statement the next commit takes
     // back. A list that can hold none says it is empty at once, rather than waiting for a read
-    // that a refusing server can keep out through two retries.
+    // that a refusing server can keep out through two retries. A list whose new Assignee choice's
+    // asks read is out (`inbox.isPlaceholderData`) holds the skeleton too: the rows it narrowed to
+    // nothing are the last choice's, and that read can bring the new choice's.
     //
     // Where the thread read was refused after its retries (`threads.refused`), the list says so
     // in place of the skeleton and the empty state, whatever that would have said: "Nothing needs
     // you" would tell a reader whose threads could not be read that nothing waits on them.
+    const rowsPending = threadRowsPending || inbox.isPlaceholderData;
     presented.current = [];
     presentedBands.current = { headings: [], layout, query: listQuery };
     const empty = (
@@ -4609,7 +4630,7 @@ function InboxBody({
       >
         {threads.refused ? (
           <ThreadsRefused focus />
-        ) : threadRowsPending ? (
+        ) : rowsPending ? (
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
@@ -4627,7 +4648,7 @@ function InboxBody({
     // Only the supplementary section remains once every read has answered and no list content
     // or pane is drawn. A refusal replaces the empty state, but never a pending skeleton.
     const onlyCredentialSection =
-      !threadRowsPending &&
+      !rowsPending &&
       (threads.refused || emptyMessage === undefined) &&
       emptySubject === undefined &&
       credentials.status !== "loading";
