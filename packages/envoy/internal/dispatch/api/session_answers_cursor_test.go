@@ -48,8 +48,8 @@ func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) mode
 	return decodeBody[model.SessionAnswersChanges](t, response)
 }
 
-// requireRefusal fails unless response is status with code.
-func requireRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
+// requireAnswersRefusal fails unless response is status with code.
+func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if response.Code != status {
 		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
@@ -215,7 +215,7 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 	`, floor); err != nil {
 		t.Fatalf("reset the log below event %d: %v", floor, err)
 	}
-	requireRefusal(t, "a cursor above the reset log's newest event", f.answersRead(t, answersSession, "?after="+url.QueryEscape(full.Cursor)),
+	requireAnswersRefusal(t, "a cursor above the reset log's newest event", f.answersRead(t, answersSession, "?after="+url.QueryEscape(full.Cursor)),
 		http.StatusConflict, "ANSWERS_CURSOR_STALE")
 
 	for written := 0; ; written++ {
@@ -227,7 +227,7 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 		}
 		f.comment(t, map[string]any{"body": "Written after the reset."}, "alice")
 	}
-	requireRefusal(t, "a cursor whose id names an event written after the reset", f.answersRead(t, answersSession, "?after="+url.QueryEscape(full.Cursor)),
+	requireAnswersRefusal(t, "a cursor whose id names an event written after the reset", f.answersRead(t, answersSession, "?after="+url.QueryEscape(full.Cursor)),
 		http.StatusConflict, "ANSWERS_CURSOR_STALE")
 }
 
@@ -247,7 +247,7 @@ func TestAfterWithMaxCharsIs400(t *testing.T) {
 		"?after=",
 		"?" + after + "&" + after,
 	} {
-		requireRefusal(t, "a read with "+query, f.answersRead(t, answersSession, query), http.StatusBadRequest, "INVALID_QUERY")
+		requireAnswersRefusal(t, "a read with "+query, f.answersRead(t, answersSession, query), http.StatusBadRequest, "INVALID_QUERY")
 	}
 }
 
