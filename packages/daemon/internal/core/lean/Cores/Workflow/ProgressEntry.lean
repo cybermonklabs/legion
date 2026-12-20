@@ -1461,7 +1461,7 @@ theorem releaseVerifying_keeps {P : List (String × Int64)} {st : Stepping} (h :
     refine waitWrite_keeps hb hti _ (fun _ => ?_) (by split <;> decide) (fun _ hc => ?_)
     · rintro (⟨-, hw'⟩ | ⟨-, hw'⟩) <;> rw [hV] at hw' <;> exact absurd hw' (by decide)
     · rw [← hr]
-      exact Carried.released hc rfl
+      exact Carried.released hc hV rfl
 
 /-! ## `rejoinAttester` -/
 
@@ -1542,11 +1542,11 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     · exact hx
   · right
     intro _
-    refine ⟨Or.inl rfl, Or.inr ⟨rfl, Or.inr (Or.inl rfl)⟩, fun _ => Or.inl hok, fun h => ?_, fun h => ?_, fun h => ?_,
-      fun h => ?_, fun h => ?_, fun _ h => ?_⟩
-    · rcases h with h | h <;> exact absurd h (by dsimp only; decide)
+    refine ⟨Or.inl rfl, Or.inr (Or.inl ⟨rfl, Or.inr (Or.inl rfl)⟩), fun _ => Or.inl hok, fun h => ?_, fun h => ?_,
+      fun h => ?_, fun h => ?_, fun h => ?_, fun _ h => ?_⟩
+    · rcases h with h | h | h <;> exact absurd h (by dsimp only; decide)
     · exact absurd h (by dsimp only; decide)
-    · exact absurd h (by dsimp only; decide)
+    · rcases h with h | ⟨-, h⟩ <;> exact absurd h (by dsimp only; decide)
     · exact absurd h.2 (by dsimp only; decide)
     · exact absurd h.2 (by dsimp only; decide)
     · exact absurd h (by dsimp only; decide)
@@ -1640,11 +1640,12 @@ theorem carried_idle {s : State} {t : Task} (hrun : t.state = TaskRunning) (hw :
   refine ⟨Or.inl hrun, Or.inl hw, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_, fun _ => hcl,
     fun _ => hic,
     fun _ h => ?_⟩
-  · rcases h with h | h
+  · rcases h with h | h | h
     · rw [hrun] at h; exact absurd h (by decide)
     · rw [hw] at h; exact absurd h (by decide)
+    · rw [hw] at h; exact absurd h (by decide)
   · rw [hrun] at h; exact absurd h (by decide)
-  · rw [hw] at h; exact absurd h (by decide)
+  · rcases h with h | ⟨-, h⟩ <;> (rw [hw] at h; exact absurd h (by decide))
   · rw [hw] at h; exact absurd h (by decide)
 
 /-- A verifying or done task that waits for nothing carries what it must. -/
@@ -1654,10 +1655,11 @@ theorem carried_finished {s : State} {t : Task} (hst : t.state = TaskVerifying �
   have hp : t.state ≠ TaskPassed := by rcases hst with h | h <;> rw [h] <;> decide
   refine ⟨Or.inr (Or.inr hst), Or.inl hw, fun h => absurd h hr, fun h => ?_, fun h => absurd h hp, fun h => ?_,
     fun h => absurd h.1 hr, fun h => absurd h.1 hr, fun h => absurd h hr⟩
-  · rcases h with h | h
+  · rcases h with h | h | h
     · exact absurd h hp
     · rw [hw] at h; exact absurd h (by decide)
-  · rw [hw] at h; exact absurd h (by decide)
+    · rw [hw] at h; exact absurd h (by decide)
+  · rcases h with h | ⟨-, h⟩ <;> (rw [hw] at h; exact absurd h (by decide))
 
 theorem always_of_ne {t : Task} (h : t.state ≠ TaskPassed) : Always t := fun hp => absurd hp h
 
