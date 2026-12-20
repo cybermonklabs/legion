@@ -15,7 +15,9 @@
 // The derived capture ties to the head's pm_json with those same policies applied.
 //
 // A fixture whose reading the head corrects takes the head's live tree, which must tie to the
-// derived pm_json; the derived capture must not tie to it. A refused fixture keeps MAIN's refusal.
+// derived pm_json; the derived capture must not tie to it. A fixture MAIN's live editor refuses for
+// a block type the head creates (CREATED) takes the head's live tree, which must tie to the derived
+// pm_json, while MAIN's raw capture must still hold that refusal.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -99,12 +101,13 @@ const CORRECTED: ReadonlySet<string> = new Set([
   "task-emptied-browser",
 ]);
 
-/** The live editor's refusal of a typed block it cannot create yet. */
+/** MAIN's live editor's refusal of a plan_role block, a type it could not create. */
 const PLAN_ROLE = 'this editor cannot create typed block "plan_role" yet';
 
-/** The fixtures the live editor refuses, each with its refusal: a plan_role block in a task, and
- *  the control that holds one outside any task, which shows the refusal is the block type's. */
-const REFUSED: ReadonlyMap<string, string> = new Map([
+/** The fixtures MAIN's live editor refuses for a block type the head creates, each with MAIN's
+ *  refusal: a plan_role block in a task, and the control that holds one outside any task, which
+ *  shows the refusal is the block type's. */
+const CREATED: ReadonlyMap<string, string> = new Map([
   ["task-form-typed-plan_role", PLAN_ROLE],
   ["plan-role-outside-task", PLAN_ROLE],
 ]);
@@ -304,14 +307,13 @@ function assertLiveDerivation(name: string, raw: DocumentJSON, derived: Document
   compare(JSON.parse(JSON.stringify(raw)), JSON.parse(JSON.stringify(derived)), "root");
 }
 
-/** A fixture's live-policy tree, or the live editor's refusal of it, and whose editor read it:
- *  MAIN's, or the head's where the head corrects the reading. */
+/** A fixture's live-policy tree, and whose editor read it: MAIN's, or the head's where the head
+ *  corrects the reading or creates a block type MAIN's refused. */
 interface LiveFixture {
   readonly name: string;
   readonly set: TaskFormSet;
   readonly parser: "main" | "head";
-  readonly live_pm_json?: DocumentJSON;
-  readonly live_err?: string;
+  readonly live_pm_json: DocumentJSON;
 }
 
 /**
@@ -319,7 +321,7 @@ interface LiveFixture {
  * the head's live reader and gen.ts's schema-and-alignment derivation (deriveLiveTree).
  * Both derived trees must tie exactly, apart from the live soft-break reading; the derivation
  * itself may change only the fields assertLiveDerivation permits. CORRECTED names only deliberate
- * reading changes, and REFUSED names every live refusal.
+ * reading changes, and CREATED names every fixture MAIN's live editor refuses.
  */
 export function liveFixtures(
   inputs: readonly TaskFormInput[],
@@ -328,7 +330,7 @@ export function liveFixtures(
   readAtHead: (markdown: string) => LiveReading,
   deriveLiveTree: (tree: DocumentJSON) => DocumentJSON
 ): LiveFixture[] {
-  for (const name of [...CORRECTED, ...REFUSED.keys()]) {
+  for (const name of [...CORRECTED, ...CREATED.keys()]) {
     if (!inputs.some((input) => input.name === name)) {
       throw new Error(`${name}, named in gen/task-form-live.ts, is no fixture of the task form`);
     }
@@ -339,23 +341,32 @@ export function liveFixtures(
     if (pm === undefined) {
       throw new Error(`${name}: the headless engine reads no pm_json to tie a live tree to`);
     }
-    const refusal = REFUSED.get(name);
+    const expected = deriveLiveTree(pm);
+    assertLiveDerivation(name, pm, expected);
+    const readsAtHead = (): LiveFixture => {
+      const head = readAtHead(markdown);
+      if (!("tree" in head) || !tiesToPmJson(head.tree, expected)) {
+        throw new Error(
+          `${name}: the head's live tree does not tie to pm_json: ${JSON.stringify(head)}`
+        );
+      }
+      return { name, set, parser: "head", live_pm_json: head.tree };
+    };
+    const refusal = CREATED.get(name);
     if (refusal !== undefined) {
       if (reading.live_err?.includes(refusal) !== true) {
         throw new Error(`${name}: ${MAIN}'s live editor does not refuse it with "${refusal}"`);
       }
-      return { name, set, parser: "main", live_err: reading.live_err };
+      return readsAtHead();
     }
     const tree = reading.live_pm_json;
     if (tree === undefined) {
       throw new Error(
-        `${name}: ${MAIN}'s live editor refuses it (${reading.live_err}), and REFUSED does not name it`
+        `${name}: ${MAIN}'s live editor refuses it (${reading.live_err}), and CREATED does not name it`
       );
     }
     const derived = deriveLiveTree(tree);
     assertLiveDerivation(name, tree, derived);
-    const expected = deriveLiveTree(pm);
-    assertLiveDerivation(name, pm, expected);
     if (!CORRECTED.has(name)) {
       if (!tiesToPmJson(derived, expected)) {
         throw new Error(
@@ -367,12 +378,6 @@ export function liveFixtures(
     if (tiesToPmJson(derived, expected)) {
       throw new Error(`${name} is named in CORRECTED, but ${MAIN}'s live tree ties to pm_json`);
     }
-    const head = readAtHead(markdown);
-    if (!("tree" in head) || !tiesToPmJson(head.tree, expected)) {
-      throw new Error(
-        `${name}: the head's live tree does not tie to pm_json: ${JSON.stringify(head)}`
-      );
-    }
-    return { name, set, parser: "head", live_pm_json: head.tree };
+    return readsAtHead();
   });
 }

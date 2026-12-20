@@ -175,6 +175,9 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 		}
 	}
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
 	}
 	for _, sub := range []struct {
@@ -649,6 +652,9 @@ func TestMergeBotStagingRuntimeRecoveryOnTheNextPoll(t *testing.T) {
 		t.Skipf("control %s plants no fault in the cases this test runs (%v)", *mergeBotRuntimeControl, runtimeNextPollCases)
 	}
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process staging proof")
 	}
 	for _, name := range runtimeNextPollCases {

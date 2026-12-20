@@ -37,20 +37,20 @@ test("check-shadow fails naming a commit with the session prefix", async () => {
   expect(fromGit.code).toBe(1);
 });
 
-test("check-shadow fails naming a commit of the shadow runner's session", async () => {
-  const runner: CommitRow = {
+test("check-shadow fails naming a commit whose session line names no entry of the kind", async () => {
+  const unlisted: CommitRow = {
     sha: "5555555555555555555555555555555555555555",
     commit: {
-      message: "record put questions/a.md\n\nSession: owner-proxy.graph_items.shadow-runner\n",
+      message: "record put questions/a.md\n\nSession: owner-proxy.graph_items.no-entry\n",
       committer: { date: "2026-12-10T03:30:00Z" },
     },
   };
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
-    commits: [...COMMITS, runner],
+    commits: [...COMMITS, unlisted],
     records: SHADOW,
   });
   expect(r.output).toContain(
-    `FAIL: commit ${runner.sha} at 2026-12-10T03:30:00Z holds "Session: owner-proxy.graph_items."`
+    `FAIL: commit ${unlisted.sha} at 2026-12-10T03:30:00Z holds "Session: owner-proxy.graph_items."`
   );
   expect(r.code).toBe(1);
 });

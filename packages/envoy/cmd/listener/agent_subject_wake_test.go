@@ -49,8 +49,8 @@ const (
 	// asks. It is also the wait for the stream's acknowledgement of a stored publish that the rigs'
 	// binary is built with (publishAckWaitBuild, aloneListenerBinary). An hour is past every guard
 	// that runs these rows, today the 1800 s deadline of the race targets that run the package's
-	// untagged tests, //packages/envoy/cmd/listener:listener_test and its part listener_group1_test
-	// (BUILD.bazel); a guard raised to reach the value moves the value.
+	// untagged tests, //packages/envoy/cmd/listener:listener_test and its parts listener_group1_test
+	// to listener_group4_test (BUILD.bazel); a guard raised to reach the value moves the value.
 	aloneProcessWindow = time.Hour
 	// aloneProcessAckWait is the ack wait of the durable every listener process of these rigs
 	// creates (consumerAckWaitBuild, aloneListenerBinary): longer than the agent wait
@@ -64,8 +64,8 @@ const (
 	// listener binaries these rigs start (storeRequestWaitBuild, aloneListenerBinary and
 	// send_state_test.go's secondListenerBinary), so no store call a row needs answered ends at 10 s;
 	// it is also the alone rigs' route budget (sendRequestBudgetBuild, aloneListenerBinary). It is
-	// past every guard that runs these rows, today the 1800 s deadline of listener_test and
-	// listener_group1_test; a guard raised to reach the value moves it.
+	// past every guard that runs these rows, today the 1800 s deadline of listener_test and its
+	// parts; a guard raised to reach the value moves it.
 	processStoreRequestWait = 2 * time.Hour
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,

@@ -58,6 +58,9 @@ func TestWaitCaughtUpAnswersBehindWhileARecordTheReplacedWatcherDeliveredIsSwept
 		t.Fatalf("WaitCaughtUp = %+v while K is missing from the copy (in the copy: %v); want CaughtUp false until the current watcher delivers K",
 			progress, into.has("K"))
 	}
+	if observation, err := w.Observe(testwait.Context(t), 0); err != nil || observation.CaughtUp {
+		t.Fatalf("observation while a stored record is missing: %+v, %v", observation, err)
+	}
 
 	held.deliverLater()
 	// The barrier's own bound ends nothing here: testwait.Context ends the wait where every wait of
@@ -66,5 +69,22 @@ func TestWaitCaughtUpAnswersBehindWhileARecordTheReplacedWatcherDeliveredIsSwept
 	if err != nil || !progress.CaughtUp || !into.has("K") {
 		t.Fatalf("WaitCaughtUp = %+v, %v once K was delivered, K in the copy %v; want CaughtUp true with K in the copy",
 			progress, err, into.has("K"))
+	}
+	before, err := w.Observe(testwait.Context(t), math.MaxInt64)
+	if err != nil || !before.CaughtUp {
+		t.Fatalf("observation once the record arrived: %+v, %v", before, err)
+	}
+	w.Disconnected()
+	during, err := w.Observe(testwait.Context(t), 0)
+	if err != nil || during.CaughtUp {
+		t.Fatalf("a disconnected copy's observation: %+v, %v", during, err)
+	}
+	if err := kvwatch.WatchOn(w, kv); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the recovered read to follow", w.Following)
+	after, err := w.Observe(testwait.Context(t), math.MaxInt64)
+	if err != nil || !after.CaughtUp || after.Generation == before.Generation {
+		t.Fatalf("disconnect and recovery did not break continuity: before %+v, after %+v, %v", before, after, err)
 	}
 }
