@@ -1,0 +1,197 @@
+package sessionlog
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+)
+
+// Load reads a session's snapshot in one REPEATABLE READ transaction, so the head row, the
+// checkpoint and the tail are one moment of the log. Each read goes by the primary key or the call
+// index: the newest checkpoint by its seq, the tail by a seq range, the unfinished inputs and calls
+// by the seqs and call ids the head row lists.
+func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
+	var snap Snapshot
+	err := l.pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		snap = Snapshot{}
+		head, err := readHead(ctx, tx, sid)
+		if err != nil {
+			return err
+		}
+		snap.Head = head
+		var covers int64
+		if head.CheckpointSeq > 0 {
+			cps, n, err := queryEvents(ctx, tx, `seq = $2`, sid, head.CheckpointSeq)
+			if err != nil {
+				return err
+			}
+			if len(cps) != 1 {
+				return fmt.Errorf("checkpoint seq %d holds no event", head.CheckpointSeq)
+			}
+			snap.BytesRead += n
+			cp, err := event.Decode[event.Checkpoint](cps[0].Body)
+			if err != nil {
+				return err
+			}
+			covers = cp.CoversToSeq
+			snap.Checkpoint = &cps[0]
+		}
+		tail, n, err := queryEvents(ctx, tx, `seq > $2 and seq <> $3 order by seq`, sid, covers, head.CheckpointSeq)
+		if err != nil {
+			return err
+		}
+		snap.BytesRead += n
+		if snap.Checkpoint != nil {
+			at, _ := slices.BinarySearchFunc(tail, snap.Checkpoint.Seq, func(e event.Event, seq int64) int {
+				return cmp.Compare(e.Seq, seq)
+			})
+			tail = slices.Insert(tail, at, *snap.Checkpoint)
+		}
+		snap.Tail = tail
+		if covers == 0 {
+			return nil
+		}
+		if len(head.PendingInputs) > 0 {
+			snap.Inputs, n, err = queryEvents(ctx, tx, `seq = any($2) and seq <= $3 order by seq`, sid, head.PendingInputs, covers)
+			if err != nil {
+				return err
+			}
+			snap.BytesRead += n
+		}
+		if len(head.OpenCalls) > 0 {
+			snap.Calls, n, err = queryEvents(ctx, tx,
+				`call_id = any($2) and kind in ('tool_planned', 'tool_started') and seq <= $3 order by seq`,
+				sid, head.OpenCalls, covers)
+			if err != nil {
+				return err
+			}
+			snap.BytesRead += n
+		}
+		return nil
+	})
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("sessionlog: load %s: %w", sid, err)
+	}
+	return snap, nil
+}
+
+// Range reads session sid's events with from <= seq <= to.
+func (l *PG) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	var evs []event.Event
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		evs, _, err = queryEvents(ctx, tx, `seq >= $2 and seq <= $3 order by seq`, sid, from, to)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sessionlog: range %s [%d, %d]: %w", sid, from, to, err)
+	}
+	return evs, nil
+}
+
+// Chunks reads call's output chunks from <= n < to that the log holds, concatenated in order. A
+// chunk the executor has not appended yet is not there: a reader of a running call's output reads
+// what has arrived.
+func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error) {
+	var out []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		out = nil
+		rows, err := tx.Query(ctx, pg.Read(`select bytes from output_chunks
+			where session_id = $1 and call_id = $2 and n >= $3 and n < $4 order by n`, sid, callID, from, to))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var chunk []byte
+			if err := rows.Scan(&chunk); err != nil {
+				return err
+			}
+			out = append(out, chunk...)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sessionlog: chunks of %s call %s [%d, %d): %w", sid, callID, from, to, err)
+	}
+	return out, nil
+}
+
+// readHead reads session sid's row.
+func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
+	var (
+		h         Head
+		workspace []byte
+		env       []byte
+		owner     *string
+		expires   *time.Time
+		state     string
+	)
+	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, depth, detached, agent, agent_digest, workspace,
+			tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq, state, open_turn,
+			pending_inputs, open_calls, child_end_published, created_at
+		from sessions where id = $1`, sid)).Scan(
+		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent, &h.Spec.AgentDigest,
+		&workspace, &h.Spec.Tools, &env, &owner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq, &state,
+		&h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Head{}, ErrNoSession
+	}
+	if err != nil {
+		return Head{}, err
+	}
+	if workspace != nil {
+		h.Spec.Workspace = &WorkspaceRef{}
+		if err := json.Unmarshal(workspace, h.Spec.Workspace); err != nil {
+			return Head{}, fmt.Errorf("workspace: %w", err)
+		}
+	}
+	if err := json.Unmarshal(env, &h.Spec.Env); err != nil {
+		return Head{}, fmt.Errorf("env: %w", err)
+	}
+	if owner != nil {
+		h.LeaseOwner = *owner
+	}
+	if expires != nil {
+		h.ExpiresAt = *expires
+	}
+	h.State = State(state)
+	return h, nil
+}
+
+// queryEvents reads session sid's events that where selects ($1 is sid), and the size of the bodies
+// and raw bytes it read.
+func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, args ...any) ([]event.Event, int64, error) {
+	rows, err := tx.Query(ctx, pg.Read(`select seq, kind, at, author, epoch, body, raw from events
+		where session_id = $1 and `+where, append([]any{sid}, args...)...))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var (
+		evs   []event.Event
+		bytes int64
+	)
+	for rows.Next() {
+		ev := event.Event{Session: sid}
+		var kind, author string
+		var body []byte
+		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw); err != nil {
+			return nil, 0, err
+		}
+		ev.Kind, ev.Author, ev.Body = event.Kind(kind), event.Author(author), body
+		bytes += int64(len(body) + len(ev.Raw))
+		evs = append(evs, ev)
+	}
+	return evs, bytes, rows.Err()
+}

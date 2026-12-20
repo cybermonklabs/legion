@@ -43,13 +43,15 @@ type Log interface {
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
 	// Range reads the events with from <= seq <= to, in order.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
-	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
-	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 	// Wake yields each session whose log gained an event, as NOTIFY reports it, and each session
 	// with unfinished work and no live lease, until ctx ends. It redials the listening connection
 	// when it drops, and sweeps for unfinished work after each dial, since a notification sent while
-	// no connection listened is lost.
+	// no connection listened is lost. After each redial, not the first dial, it yields uuid.Nil
+	// once: notifications may have been lost, so a reader that streams sessions reads each again
+	// from the last seq it saw.
 	Wake(ctx context.Context) (<-chan uuid.UUID, error)
+	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
+	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
@@ -128,6 +130,8 @@ var (
 	ErrNotPlanned = errors.New("sessionlog: the call was never planned")
 	// ErrStarted is a second tool_started for one call.
 	ErrStarted = errors.New("sessionlog: the call was already started")
+	// ErrCancelled is a tool_started for a call whose turn already has a cancel_applied.
+	ErrCancelled = errors.New("sessionlog: the call's turn was cancelled")
 	// ErrWriter is an event its call does not take: a kind of another writer, or a malformed body.
 	ErrWriter = errors.New("sessionlog: the call does not take this event")
 )
