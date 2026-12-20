@@ -1993,7 +1993,7 @@ var workerAloneWork = []workerAloneRow{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
 		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
 	}},
-	// This rig creates no merge-state bucket, which only the listener creates.
+	// This rig seeds no merge-state record, so the row names the reader's unit test.
 	{job: jobMergeStateReads, unitTests: []string{"TestTheReaderReadsDueRecordsFiveToAQuery"}},
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",

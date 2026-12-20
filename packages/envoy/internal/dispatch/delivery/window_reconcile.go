@@ -332,7 +332,8 @@ const (
 // the one lease connection leases reserves for it, so the complete passes and the refreshes share
 // one connection, one lease and one GraphQL pace (query, githubapp.GraphQLWait), and never run at
 // once. A nonzero interval, which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL),
-// sets both the complete-pass period and the minimum attempt gap, but neither bound of a pass.
+// sets both the complete-pass period and the minimum attempt gap, but neither bound of a pass
+// (windowPassTimeout, and windowFileChooseTimeout and windowFileReadsLeast for its file reads).
 // Zero uses WindowReconcileInterval for the period and windowWakeGap for the gap. Its due times,
 // its retries and the loop's timer and gaps run on the reconcile's clock.
 //

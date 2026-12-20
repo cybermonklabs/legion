@@ -120,8 +120,7 @@ func (startup *startupState) startGitHubLoops() {
 	// GitHub sends no event when a push to the base makes a pull request's head conflict, so the
 	// webhook listener records which pull requests with a subscribed session owe a read of their
 	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
-	// confirms each conflict with a second read a minute later for the listener to publish. It takes
-	// no lease, since each record is claimed for its read.
+	// confirms each conflict with a second read a minute later for the listener to publish.
 	if runner.allows(jobMergeStateReads) {
 		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
 		if err != nil {
@@ -130,6 +129,7 @@ func (startup *startupState) startGitHubLoops() {
 		}
 		if mergeReads != nil {
 			slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
+			// Woken loop: RunWoken schedules a pass every mergestate.PassInterval.
 			runner.startJob(jobMergeStateReads, func() { duty.RunWoken(ctx, *mergeReads) })
 		} else {
 			slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
