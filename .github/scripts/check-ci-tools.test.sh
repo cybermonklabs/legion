@@ -14,8 +14,8 @@
 # image-publish.yaml's ci-images job and is the only judge of a copy's state.
 #
 # No case runs the gate over this repository's own tree: the Bazel test
-# //.github/scripts:check_ci_tools does, on every change, so a case here would only reach that
-# same verdict a second time in the same CI run.
+# //.github/scripts:check_ci_tools does, on every change to a file it reads, so a case here would
+# only reach that same verdict a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_tools_test.
