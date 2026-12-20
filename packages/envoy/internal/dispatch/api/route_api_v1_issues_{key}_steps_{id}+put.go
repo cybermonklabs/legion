@@ -18,6 +18,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepRecordInput{},
+		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepWriteInput{},
 	},
 })

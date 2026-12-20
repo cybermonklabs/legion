@@ -1381,9 +1381,11 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[stepRecordInput](r)
+	body := v2Body[stepWriteInput](r)
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return putChangesNothing(body, stepHeld(body, stored), noSetterRecorded, "")
+		held := body
+		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }
 
@@ -1392,9 +1394,10 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // sent, and so does its actor, which is no field of the record. answers sent, [] included, stands
 // as the record's answers, null where the record holds none, since [] states a run whose agent
 // made no call. A body that states either half of the pull request stands as the record's pair,
-// both null where the record holds none, since the two are one value (stepRecordInput.write).
-// end_commit stands as sent: the rule asks only of the daemon's write, which takes no end_commit
-// (putIssueStepFrom), and a person's write never takes the rule (writeIssueStep).
+// both null where the record holds none, since the two are one value (stepRecordInput.write). The
+// step write's end_commit is no member of the shared body: its no-op rule asks only of the daemon's
+// write, which takes no end_commit (putIssueStepFrom), so it stands as sent there, and a person's
+// write never takes the rule (writeIssueStep).
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)

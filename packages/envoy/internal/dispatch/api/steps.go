@@ -101,19 +101,17 @@ func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 	}
 }
 
-// stepRecordInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
-// writer and the run's identity (stepIdentityInput), and each other field of the run the write
-// states. A field the body leaves out, or sends null or "", states nothing, so the write leaves it
-// to the write that knows it. A first write of a run names its task, step, kind, role and
-// generation. returned_to 0 is place 0 and states it, and answers [] states a run whose agent made
-// no call (workflowstore.StepWrite). repo and pull_request are the pull request the run worked on,
-// stated together (workflowstore.StepPullRequest): a Dispatch of the release before ignores both,
-// as decodeJSON ignores a member a body's route does not declare, and a daemon of the release
-// before sends neither, which states none. end_commit is the head a person's acceptance accepts,
-// which it names in the write that makes it, so its acceptance id (workflowstore.AcceptanceStepID)
-// is judged against it there; the daemon's write takes none (putIssueStepFrom), since the commits
-// write sets a run's commits. The result's enum tag is the words of contracts' STEP_RESULTS, which a tag
-// cannot name; TestTheStepRouteNamesContractsWords holds it to those.
+// stepRecordInput is the body the step write, the rating write and the experiment write share
+// (stepWriteInput, stepRatingInput, stepExperimentInput): the writer and the run's identity
+// (stepIdentityInput), and each other field of the run the write states. A field the body leaves
+// out, or sends null or "", states nothing, so the write leaves it to the write that knows it. A
+// first write of a run names its task, step, kind, role and generation. returned_to 0 is place 0
+// and states it, and answers [] states a run whose agent made no call (workflowstore.StepWrite).
+// repo and pull_request are the pull request the run worked on, stated together
+// (workflowstore.StepPullRequest): a Dispatch of the release before ignores both, as decodeJSON
+// ignores a member a body's route does not declare, and a daemon of the release before sends
+// neither, which states none. The result's enum tag is the words of contracts' STEP_RESULTS, which a
+// tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
 	stepIdentityInput
 	Session     *string            `json:"session"`
@@ -128,7 +126,17 @@ type stepRecordInput struct {
 	Report      *string            `json:"report"`
 	Repo        *string            `json:"repo"`
 	PullRequest *int               `json:"pull_request"`
-	EndCommit   *string            `json:"end_commit"`
+}
+
+// stepWriteInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
+// shared body (stepRecordInput) and end_commit, the head a person's acceptance accepts, which it
+// names in the write that makes it, so its acceptance id (workflowstore.AcceptanceStepID) is judged
+// against it there. The daemon's write takes none (putIssueStepFrom): the commits write sets a
+// run's commits, and the rating and experiment writes, which the daemon alone makes, declare no
+// end_commit.
+type stepWriteInput struct {
+	stepRecordInput
+	EndCommit *string `json:"end_commit"`
 }
 
 // stepAnswerInput is one entry of a step write's answers: a model that answered the run's agent
@@ -149,7 +157,7 @@ func (input stepRecordInput) write() workflowstore.StepWrite {
 	write := input.identityWrite()
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
 	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
-	write.StartedAt, write.EndedAt, write.EndCommit = input.StartedAt, input.EndedAt, input.EndCommit
+	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
 	if input.Answers != nil {
 		answers := make([]workflowstore.StepAnswer, len(*input.Answers))
 		for index, answer := range *input.Answers {
@@ -203,7 +211,7 @@ type stepCommitsInput struct {
 // sent again changes nothing; no write is refused for its order. returned_to is set only with the
 // result, by the end that reports both (workflowstore.PutStep).
 func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
-	var input stepRecordInput
+	var input stepWriteInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -218,14 +226,14 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 // its no-op rule (putIssueStepV2). The body's end_commit is taken from a person's acceptance
 // alone, which names the head it accepts in the write that makes it; the daemon's write leaves it
 // to the commits route, which sets a run's commits, as it leaves start_commit and fix_check.
-func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepRecordInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
 	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	write := input.write()
-	if !assignee {
-		write.EndCommit = nil
+	if assignee {
+		write.EndCommit = input.EndCommit
 	}
 	s.writeIssueStep(w, r, write, actor, key, assignee, unmade, unchanged)
 }

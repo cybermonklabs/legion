@@ -32,7 +32,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/StepRecordInput"
+            "$ref": "#/components/schemas/StepWriteInput"
           }
         }
       },

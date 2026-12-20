@@ -31,7 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"identity to an id no record has 404 STEP_NOT_FOUND; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.putIssueStepV2,
 		Resource: "steps", Kind: kindItem, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: stepRecordInput{}},
+		Body:  requestBody{Kind: bodyJSON, Type: stepWriteInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		IDs:      &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
