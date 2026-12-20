@@ -727,6 +727,35 @@ theorem at_toInt_le_of_mem_groupOf {t : Task} {p : Int64} (h : p ∈ groupOf t) 
 theorem at_le_of_mem_groupOf {t : Task} {p : Int64} (h : p ∈ groupOf t) : t.«at» ≤ p :=
   Int64.le_iff_toInt_le.mpr (at_toInt_le_of_mem_groupOf h)
 
+/-- A chain's places strictly increase. -/
+theorem groupAfterLoop_pairwise {t : Task} : ∀ (n : Nat) (x : Int64),
+    (groupAfterLoop t n x).Pairwise (fun a b => a.toInt < b.toInt)
+  | 0, _ => by simp [groupAfterLoop]
+  | n + 1, x => by
+    unfold groupAfterLoop
+    split
+    · refine List.Pairwise.cons (fun y hy => ?_) (groupAfterLoop_pairwise n (x + 1))
+      have hx1 := next_toInt (head_of_mem_groupAfterLoop hy)
+      have := le_of_mem_groupAfterLoop hy
+      omega
+    · exact List.Pairwise.nil
+
+/-- A task's active group lists its places in strictly increasing order. -/
+theorem groupOf_pairwise (t : Task) : (groupOf t).Pairwise (fun a b => a.toInt < b.toInt) := by
+  unfold groupOf groupAfter
+  split
+  · exact List.pairwise_singleton _ _
+  · refine List.Pairwise.cons (fun y hy => ?_) (groupAfterLoop_pairwise _ _)
+    have hx1 := next_toInt (head_of_mem_groupAfterLoop hy)
+    have := le_of_mem_groupAfterLoop hy
+    omega
+
+/-- No place is twice in a task's active group, with no bound on the line. -/
+theorem groupOf_nodup (t : Task) : (groupOf t).Nodup :=
+  (groupOf_pairwise t).imp fun h e => by
+    rw [e] at h
+    exact Int.lt_irrefl _ h
+
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»

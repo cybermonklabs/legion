@@ -1,4 +1,4 @@
-import Cores.Workflow.Step
+import Cores.Workflow.ProofsBase
 
 /-!
 # HeldGroupReport: a late member report into a group held at the attestation gate
@@ -130,5 +130,29 @@ theorem returnUnchanged :
 
 /-- info: 'Workflow.Faults.HeldGroupReport.returnUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnUnchanged
+
+/-- The control of `lateNotSpent`: `a` stands at its group's first member, waiting for nothing, on a line that
+attests nothing (so the tester's pass needs no read), the tester's run of entry 2 open: the tester is a standing
+member. -/
+def standing : State :=
+  { held with
+    tasks := [{ heldTask with line := [implStep, lintStep, { testStep with attests := false }], «at» := 2, wait := "" }],
+    openRuns := [{ (default : OpenRun) with
+                   task := "a", place := 3, role := Tester, claim := "t", entry := 2, generation := 3 }] }
+
+def standingAfter : State × List Effect := step standing (NewReport 210 resent)
+
+/-- A late member's report spends no key: while the gate holds `a`, the tester's report sent again is counted nowhere
+(`lateMember`) and `applied` stays as it was. Rule 17 does not take it at the input either (`Taken` is false here), so
+it is no counterexample to the old `OpenOnce` applied clause; `TakenRead`'s late conjunct (`LateMember → LateRead`)
+keeps such a report out of the clause. The control: the same report while `a` stands at its group, on a line that
+attests nothing, is the member's own, and spends its key. -/
+theorem lateNotSpent :
+    ¬ Taken held resent ∧ passAfter.1.applied = held.applied ∧
+      standingAfter.1.applied.any (·.key == "test-2-again") = true := by
+  decide +kernel
+
+/-- info: 'Workflow.Faults.HeldGroupReport.lateNotSpent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms lateNotSpent
 
 end Workflow.Faults.HeldGroupReport

@@ -856,7 +856,7 @@ MODULES = {
         "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.HeldGroupReport": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
