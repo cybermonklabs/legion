@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -259,6 +260,72 @@ func runtimeLand(t *testing.T) {
 			runtimeLandOpenGatesOnly(t)
 		})
 	}
+	for _, name := range []string{"refused-squash", "failed-stack"} {
+		if runtimeSelect(t, "land", name) {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				runtimeLandRefusal(t, name)
+			})
+		}
+	}
+}
+
+func runtimeLandRefusal(t *testing.T, name string) {
+	role := os.Getenv("MERGE_BOT_RUNTIME_ROLE")
+	binary := os.Getenv("MERGE_BOT_RUNTIME_SERVER_BIN")
+	commit := os.Getenv("MERGE_BOT_RUNTIME_SERVER_COMMIT")
+	if role != "" && role != "B" && role != "H" {
+		t.Fatalf("MERGE_BOT_RUNTIME_ROLE=%q must be B or H", role)
+	}
+	if role == "B" && (binary == "" || len(commit) != 40) {
+		t.Fatal("a B runtime run needs MERGE_BOT_RUNTIME_SERVER_BIN and its 40-character MERGE_BOT_RUNTIME_SERVER_COMMIT")
+	}
+	if binary != "" && role != "B" {
+		t.Fatal("MERGE_BOT_RUNTIME_SERVER_BIN needs MERGE_BOT_RUNTIME_ROLE=B")
+	}
+	prefix := "Required status check\rfailed: "
+	message := prefix + strings.Repeat("a", 511-len(prefix)) + "\r\nend"
+	scenario := runtimeScenario{Name: name, Members: 1, Pulls: 1, Refuse: map[int]string{1: message}}
+	wantReason := "status 405: " + prefix + strings.Repeat("a", 511-len(prefix)) + "\r… (516 bytes)"
+	if name == "failed-stack" {
+		scenario.Members, scenario.Pulls, scenario.Stacked, scenario.Refuse = 2, 2, true, nil
+		scenario.StackFailure = "Required status check\rfailed.\r\nRead the stack run."
+		wantReason = "GitHub failed the stack merge of #2: " + scenario.StackFailure
+	}
+	h := startMergeBotRuntime(t, "land", scenario, true)
+	s := h.awaitStaging("the refused landing to be discarded", func(s mergebot.Staging) bool {
+		return !s.EndedAt.IsZero() && s.Verdict == mergebot.StagingNotReady
+	})
+	var reason, failure, discarded string
+	var stackRequest string
+	testwait.Until(t, "the failure journal and the window to settle", func() (withOutput[string], bool) {
+		var settled bool
+		err := h.database.Pool.QueryRow(t.Context(), `select
+			s.landing_failure,coalesce(s.discard_reason,''),m.refused_reason,m.stack_request,
+			s.discarded_at is not null and m.action='failure_posted' and m.refused_reason<>''
+			and not exists(select 1 from merge_window_events where decided_at is null)
+			and exists(select 1 from merge_window_passes where repo=s.repo and pending='')
+			and not exists(select 1 from merge_window_post_attempts where unresolved)
+			from merge_bot_stagings s join merge_bot_merges m on m.repo=s.repo and m.staging=s.id
+			where s.repo=$1 and s.id=$2`, h.repo(), s.ID).Scan(&failure, &discarded, &reason, &stackRequest, &settled)
+		return readWith(fmt.Sprintf("failure=%q discard=%q refusal=%q stack=%q settled=%t err=%v", failure, discarded, reason, stackRequest, settled, err), h.process.Output),
+			err == nil && settled && failure != "" && (name != "failed-stack" || stackRequest != "")
+	})
+	h.mu.Lock()
+	claim := h.heldStagingClaim
+	h.mu.Unlock()
+	h.assert("staging-claim-held-in-final-answer", "identifier-runtime", nil, !claim.IsZero() && !claim.After(s.EndedAt), map[string]any{"old_claimed_at": claim, "ended_at": s.EndedAt})
+	stagings := h.stagings()
+	h.assert("one-staging-for-the-case-heads", "identifier-runtime", nil, len(stagings) == 1, stagings)
+	if role != "B" {
+		wantReason = strings.ReplaceAll(strings.ReplaceAll(wantReason, "\rfailed", "\nfailed"), "\r…", "\n…")
+	}
+	h.assert("refusal-retains-only-the-approved-conversion", "identifier-runtime", nil, reason == wantReason, map[string]string{"reason": reason, "want": wantReason})
+	if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("stop the server: %v", err)
+	}
+	h.process.WaitExit(t, "SIGTERM")
+	h.captureRefusal(name, s)
 }
 
 // runtimeLandTestedHeads lands a passed three-member staging with no merge queue: one squash merge
