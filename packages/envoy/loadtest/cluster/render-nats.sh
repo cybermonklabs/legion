@@ -54,7 +54,7 @@ CHART=$here/nats-$CHART_VERSION.tgz
 # and that row (its version, digest and URLs) in one commit.
 HELM=helm.sh/helm/v3/cmd/helm@v3.20.2
 # Each image: the chart value that names it, and the ref render-nats.sh pins: on mirror.gcr.io by
-# tag, the chart's own defaults, except nats-server, which is the server the clustered hub runs,
+# tag, the chart's own defaults, except nats-server, which is the server the clustered hub is to run,
 # cluster.sh's NATS_SERVER_IMAGE by digest, in place of the chart's default 2.15.1-alpine.
 IMAGES=(
   "container.image $NATS_SERVER_IMAGE"

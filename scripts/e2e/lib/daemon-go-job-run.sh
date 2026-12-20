@@ -30,25 +30,46 @@ daemon_go_results() {
   ' "$log"
 }
 
-# daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
-# machine's architecture, with the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
-# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
-# set), fetches the release tarball from its primary under the row's max_time, falls back to its
-# second source, refuses a tarball of another digest, and takes the binary out of it.
-# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
-# beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
-# runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
-# source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
-# What it says goes to standard output where it succeeds and to standard error where it fails.
+# daemon_go_nats_server <dir>: builds at <dir>/nats-server the nats-server that
+# packages/envoy/go.mod of the checkout in the current directory names:
+# github.com/nats-io/nats-server/v2 at the version its require gives, or at the module and version
+# its replace gives where it has one. So the Job runs the server REF's own module pins: the
+# nats-server fork that the nats-hub image of .github/ci-images.yaml is built from, where REF's
+# go.mod replaces nats-server with it, and in a REF without that replace the release its require
+# names. The build reads a copy of go.mod and go.sum (-modfile) and may add sums to the copy
+# (GOFLAGS=-mod=mod), because the go.sum of a REF whose go.mod does not name nats-server as a tool
+# need not hold the sum of every module the server's command imports; the checkout's own files stay
+# as they are. GOWORK=off, which -modfile needs, also keeps go.work's other modules out of the
+# build. Where the build succeeds, it prints one line: the binary's --version and the module and
+# version `go version -m` reads in it. Where it fails, the build's output and a line saying so go
+# to standard error.
 daemon_go_nats_server() {
-  local dir=$1 said fetch
-  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
-  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
-    printf '%s\n' "$said" >&2
-    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+  local dir=$1 copy said='' status=0 version built
+  case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
+  copy=$(mktemp -d) || return 1
+  cp packages/envoy/go.mod "$copy/go.mod" &&
+    { [ ! -f packages/envoy/go.sum ] || cp packages/envoy/go.sum "$copy/go.sum"; } &&
+    said=$(GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
+      -o "$dir/nats-server" github.com/nats-io/nats-server/v2 2>&1) ||
+    status=$?
+  rm -rf "$copy"
+  if [ "$status" -ne 0 ]; then
+    [ -z "$said" ] || printf '%s\n' "$said" >&2
+    echo 'the nats-server packages/envoy/go.mod names could not be built (above)' >&2
+    return "$status"
+  fi
+  # The build information's mod line, the module the server's main package is in, and the
+  # replacement on the line after it where there is one.
+  if ! version=$("$dir/nats-server" --version) ||
+    ! built=$(go version -m "$dir/nats-server" | awk -v module=github.com/nats-io/nats-server/v2 '
+      held && $1 == "=>" { line = line " => " $2 " " $3 }
+      { held = 0 }
+      $1 == "mod" && $2 == module { line = $2 " " $3; held = 1 }
+      END { if (line == "") exit 1; print line }'); then
+    echo "the nats-server built at $dir/nats-server names no version or module" >&2
     return 1
   fi
-  printf '%s\n' "$said"
+  printf '%s, built from packages/envoy/go.mod: %s\n' "$version" "$built"
 }
 
 daemon_go_main() {

@@ -143,24 +143,8 @@ use_repo(
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
 # tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
 # its order, held to the row's digest (bazel/ci_tools.bzl's ci_tools_archive); {version} in a path
-# is the row's version. The real-hub topology test runs the nats-server rows' server too.
+# is the row's version.
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
-
-ci_tools_archive(
-    name = "nats_server_linux_amd64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server",
-    strip_prefix = "nats-server-v{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "nats_server_linux_arm64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-aarch64",
-    strip_prefix = "nats-server-v{version}-linux-arm64",
-)
 
 ci_tools_archive(
     name = "nats_server_2_10_29_linux_amd64",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: twelve cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -75,18 +75,39 @@ refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
-# A module whose go.mod replaces nats-server requires one version and links another, and the
-# hooked copy would take the replacement's place: the script refuses it rather than hook the
-# version the requirement names. The fixture replaces it with a local module, so no go command
-# needs the network; its directory is not named for the case, whose log is $out/<case name>. It
-# is a module with no workspace, so the case runs with GOWORK=off: a go.work in a directory above
-# $TMPDIR would otherwise take it in, and the script would refuse that workspace instead.
+# A module whose go.mod replaces nats-server with a directory: the hooks patch a released module,
+# so the script refuses it rather than hook the version the requirement names. The fixture
+# replaces it with a local module, so no go command needs the network; its directory is not named
+# for the case, whose log is $out/<case name>. It is a module with no workspace, so the case runs
+# with GOWORK=off: a go.work in a directory above $TMPDIR would otherwise take it in, and the
+# script would refuse that workspace instead.
 mkdir -p "$out/replacing-module/fork"
 printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$out/replacing-module/fork/go.mod"
 printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => ./fork\n' \
   >"$out/replacing-module/go.mod"
-GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./fork' \
+GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with the directory ./fork' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-module" .
+
+# A module whose go.mod replaces nats-server with a module version, as packages/envoy's does with
+# the nats-server fork's release: with no -server, the script copies that replacement, not
+# nats-server at the required version, and holds it to the required VERSION. The replacement here
+# declares VERSION 2.15.4 but carries none of the files the hooks patch, so the run stops where
+# the patch does not apply, naming the replacement. Its module comes from a module cache of the
+# case's own, laid out as go extracts a module, with every fetch and the checksum database off.
+cache="$out/version-cache"
+fork_at="$cache/example.com/fork@v1.0.0"
+mkdir -p "$fork_at/server" "$cache/cache/download/example.com/fork/@v" "$out/version-module"
+printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$fork_at/go.mod"
+printf 'package server\n\nconst VERSION = "2.15.4"\n' >"$fork_at/server/const.go"
+cp "$fork_at/go.mod" "$cache/cache/download/example.com/fork/@v/v1.0.0.mod"
+printf '{"Version":"v1.0.0","Time":"2026-12-20T00:00:00Z"}\n' >"$cache/cache/download/example.com/fork/@v/v1.0.0.info"
+printf 'h1:fixture\n' >"$cache/cache/download/example.com/fork/@v/v1.0.0.ziphash"
+printf 'module example.com/versionreplaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => example.com/fork v1.0.0\n' \
+  >"$out/version-module/go.mod"
+GOWORK=off GOMODCACHE="$cache" GOPROXY=off GOSUMDB=off GONOSUMDB='*' GOFLAGS=-mod=mod \
+  refused version-replaced "server.patch does not apply to example.com/fork@v1.0.0's own files" \
+  '^forced-order.sh: nats-server v[0-9]' -C "$out/version-module" .
+chmod -R u+w "$cache"
 
 # A workspace whose go.work replaces a module with a directory: the script's copy of go.work is in
 # another directory, where the relative path would name something else, so it refuses it. A

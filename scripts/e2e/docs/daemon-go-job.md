@@ -24,6 +24,7 @@ Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
 The directory is relative to the repository root.
+The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job's checkout (`lib/daemon-go-job-checkout.sh`) fetches the commit from GitHub at depth 1.
 A commit that `origin/main` does not hold arrives in a bundle, and the Job fetches the commits of main that the bundle starts from at depth 1.
 `origin/main` holds main's commits down to the checkout, without their files, so the checkout's merge base with it is the same as in a clone.
@@ -37,6 +38,11 @@ A test that asks about the history beneath the checkout fetches that history fir
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
+The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the version its `require` gives, or the module and version its `replace` gives where it has one.
+Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork that the `nats-hub` image of `.github/ci-images.yaml` is built from; a commit without it gets the release its `require` names.
+The runner builds the server before the first step with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `GOWORK=off` and `GOFLAGS=-mod=mod`, so the build may add sums the commit's `go.sum` lacks and the checkout's files do not change.
+The runner prints the server's version and the module it was built from.
+A server that does not build stops the Job before the first step.
 `--patch <file>` applies a patch to the selected commit before the tests.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.

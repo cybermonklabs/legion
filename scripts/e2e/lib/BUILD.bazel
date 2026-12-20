@@ -26,8 +26,7 @@ bun_test(
         exclude = ["**/*.test.ts"],
     ) + [
         "//:reads_scripts_e2e_lib",
-        # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
-        # fetch_nats_release that same row, and source-scan.ts the shfmt row.
+        # source-scan.ts fetches the shfmt row with it.
         "//.github/scripts:fetch_ci_tool",
         # daemon-go-job.test.ts reads the Postgres service's max_connections from its command.
         "//.github/scripts:postgres-service-settings.sh",
