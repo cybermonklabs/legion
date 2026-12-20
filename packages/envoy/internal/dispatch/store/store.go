@@ -364,15 +364,29 @@ func Migrations() fs.FS {
 	return migrationFiles
 }
 
-// embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, or LoadBuilt's
-// refusal of it and no migration, and makes that load once per process, at its first call: every
-// later call answers the same slice, or the same error. Every Migrate and MigrateThrough of the
-// process shares the slice, so nothing that applies it writes to the slice or to its elements'
-// fields: prepareVersionTable, applyMigration and the pgmigrate functions they hand it to only
-// read them.
+// embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, with the earlier
+// text each edited file records as applied (earlierTexts), or the refusal of it and no migration,
+// and makes that load once per process, at its first call: every later call answers the same
+// slice, or the same error. Every Migrate and MigrateThrough of the process shares the slice, so
+// nothing that applies it writes to the slice or to its elements' fields: prepareVersionTable,
+// applyMigration and the pgmigrate functions they hand it to only read them.
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+		return nil, err
+	}
+	return set, nil
 })
+
+// EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
+// a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum).
+func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
+	set, err := embeddedMigrations()
+	return slices.Clone(set), err
+}
 
 // MigrationText is the whole text of the embedded forward migration numbered version, comments
 // included, as the runner applies it. It refuses a version no embedded forward migration carries,
