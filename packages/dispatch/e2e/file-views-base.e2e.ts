@@ -2,7 +2,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { TEXT_FILE_BYTES } from "../web/src/features/artifacts/file-bounds";
-import { notUtf8, otherType, textTooLarge } from "../web/src/features/artifacts/file-words";
+import {
+  notUtf8,
+  otherType,
+  textTooLarge,
+  unreadablePicture,
+} from "../web/src/features/artifacts/file-words";
 import { createIssue, createProject } from "./api";
 import {
   filePage,
@@ -72,9 +77,10 @@ test("a text file over 5 MiB shows its size and the limit and reads nothing, and
   const over = await generatedText(testInfo, issue, "over.txt", TEXT_FILE_BYTES + 1);
   const under = await generatedText(testInfo, issue, "under.txt", TEXT_FILE_BYTES - 1);
   await withAlice(browser, async (page) => {
-    const reads: string[] = [];
+    const reads = new Map<string, number>();
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === versionPath(over)) reads.push(request.url());
+      const path = new URL(request.url()).pathname;
+      reads.set(path, (reads.get(path) ?? 0) + 1);
     });
     await page.goto(filePage(issue, over.slug));
     await expect(
@@ -83,7 +89,6 @@ test("a text file over 5 MiB shows its size and the limit and reads nothing, and
       })
     ).toBeVisible();
     await expect(fileView(page, over).locator("pre")).toHaveCount(0);
-    expect(reads).toEqual([]);
 
     // The control: a file one byte under the limit draws its text.
     await page.goto(filePage(issue, under.slug));
@@ -91,6 +96,11 @@ test("a text file over 5 MiB shows its size and the limit and reads nothing, and
     expect(await drawnText(page, under).evaluate((element) => element.textContent?.length)).toBe(
       TEXT_FILE_BYTES - 1
     );
+
+    // Checked once the second page has drawn, so a late read of the first file is counted. The
+    // second line is the control: the listener sees the read of a file the view draws.
+    expect(reads.get(versionPath(over)) ?? 0).toBe(0);
+    expect(reads.get(versionPath(under)) ?? 0).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -208,5 +218,18 @@ test("a file of another kind says why", async ({ browser }) => {
     await expect(
       fileView(page, patch).getByText(otherType("application/octet-stream"))
     ).toHaveCount(0);
+  });
+});
+
+// Its control: pixel.bmp and chart-untyped.svg draw from the same typed copy (rows above).
+test("a picture file whose bytes no browser can draw says so", async ({ browser }) => {
+  const issue = await newIssue("Undrawable pictures");
+  const broken = await uploadFixture(issue, "not-a-picture.png");
+  await withAlice(browser, async (page) => {
+    await page.goto(filePage(issue, broken.slug));
+    await expect(
+      fileView(page, broken).getByText(unreadablePicture, { exact: true })
+    ).toBeVisible();
+    await expect(fileView(page, broken).locator("img")).toHaveCount(0);
   });
 });

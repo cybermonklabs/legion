@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense } from "react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 
 import type { Artifact, Version } from "../../api/types";
 import { borderDefault } from "../../theme/shell-classes";
 import { FileLine } from "./FileLine";
 import { TEXT_FILE_BYTES } from "./file-bounds";
 import { fileKind, nameExtension, storedType } from "./file-kind";
-import { loading, otherType, textTooLarge } from "./file-words";
+import { loading, otherType, pictureTooLarge, unreadablePicture } from "./file-words";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { artifactVersionUrl } from "./version-address";
 
@@ -37,7 +37,8 @@ function dataAddress(blob: Blob, type: string): Promise<string> {
 }
 
 /** A picture file that Dispatch stores as a file, an SVG or a BMP for one: drawn from a `data:`
- *  copy of its bytes typed by its name. In an img, a browser runs no script of an SVG. */
+ *  copy of its bytes typed by its name. In an img, a browser runs no script of an SVG. A copy the
+ *  browser cannot draw shows a line, which a version with another copy draws again. */
 function TypedPicture({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
   const tooLarge = version.size !== undefined && version.size > TEXT_FILE_BYTES;
   const bytes = useFileBytes(artifact, version, { enabled: !tooLarge });
@@ -47,21 +48,28 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
     enabled: blob !== undefined,
     queryFn: () => (blob === undefined ? "" : dataAddress(blob, type)),
     queryKey: ["artifact", artifact.id, "version", version.number, "data", type],
+    staleTime: Number.POSITIVE_INFINITY,
   });
+  const [undrawn, setUndrawn] = useState<string>();
 
-  if (tooLarge) return <FileLine words={textTooLarge(version.size ?? 0, TEXT_FILE_BYTES)} />;
+  if (tooLarge) return <FileLine words={pictureTooLarge(version.size ?? 0, TEXT_FILE_BYTES)} />;
+  const src = address.data;
+  if (src !== undefined) {
+    if (undrawn === src) return <FileLine words={unreadablePicture} />;
+    return (
+      <img
+        alt={`${artifact.name} version ${version.number}`}
+        className={`h-auto max-w-full rounded-lg border ${borderDefault}`}
+        data-file-view-drawn=""
+        onError={() => setUndrawn(src)}
+        src={src}
+      />
+    );
+  }
   if (bytes.isError || address.isError) {
     return <FileLine failed words={readFailedLine(bytes.error ?? address.error)} />;
   }
-  if (address.data === undefined) return <FileLine words={loading(artifact.name)} />;
-  return (
-    <img
-      alt={`${artifact.name} version ${version.number}`}
-      className={`h-auto max-w-full rounded-lg border ${borderDefault}`}
-      data-file-view-drawn=""
-      src={address.data}
-    />
-  );
+  return <FileLine words={loading(artifact.name)} />;
 }
 
 /** The view of one version of a file, under the file page's header (INFRA-3895's spec, Design,

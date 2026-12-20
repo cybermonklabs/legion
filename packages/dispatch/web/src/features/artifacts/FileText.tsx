@@ -37,18 +37,14 @@ export function FileText({
     enabled: blob !== undefined,
     queryFn: () => (blob === undefined ? null : utf8Text(blob)),
     queryKey: ["artifact", artifact.id, "version", version.number, "utf-8"],
+    staleTime: Number.POSITIVE_INFINITY,
   });
 
+  // What has been drawn stays drawn: a failed refetch keeps a query's data and also sets its error.
   let shown: ReactNode;
   if (tooLarge) {
     shown = <FileLine words={textTooLarge(version.size ?? 0, TEXT_FILE_BYTES)} />;
-  } else if (bytes.isError || text.isError) {
-    shown = <FileLine failed words={readFailedLine(bytes.error ?? text.error)} />;
-  } else if (text.data === undefined) {
-    shown = <FileLine words={loading(artifact.name)} />;
-  } else if (text.data === null) {
-    shown = <FileLine words={notUtf8} />;
-  } else {
+  } else if (typeof text.data === "string") {
     shown = (
       <div className={`rounded-lg border ${borderDefault} p-3`}>
         <pre className="whitespace-pre-wrap break-words font-mono text-sm" data-file-view-drawn="">
@@ -56,6 +52,12 @@ export function FileText({
         </pre>
       </div>
     );
+  } else if (text.data === null) {
+    shown = <FileLine words={notUtf8} />;
+  } else if (bytes.isError || text.isError) {
+    shown = <FileLine failed words={readFailedLine(bytes.error ?? text.error)} />;
+  } else {
+    shown = <FileLine words={loading(artifact.name)} />;
   }
 
   return lead === undefined ? (
