@@ -493,6 +493,9 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	var sockets, unseenCallbacks []bubbleItem
 	for _, b := range bubbles {
 		read := r.bubble(b)
+		if explainWanted(test) {
+			r.explainBubblePath(test.decl.Name.Name, b, os.Getenv("ROLE_PROOF_EXPLAIN_HOLDER"))
+		}
 		ref := bubbleRef{name: holderName(b.holder) + ": " + b.callee, start: b.pos}
 		for _, h := range read.items {
 			if h.it.kind == kindClockUnresolved {

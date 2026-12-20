@@ -134,3 +134,59 @@ func (s *state) explainBubble(test string, site *callSite, n *funcNode) {
 	}
 	explainLog("EXPLAIN test=%s use=%s: no path found", test, describe(n))
 }
+
+// explainBubblePath prints, for a bubble, one path from its callback to each body whose holder
+// names target, by the successors the bubble read follows.
+func (r *reader) explainBubblePath(test string, b bubbleStart, target string) {
+	if target == "" {
+		return
+	}
+	s := r.s
+	describe := func(fn *funcNode) string {
+		at := s.p.fset.Position(explainPos(fn))
+		return fmt.Sprintf("%s (%s:%d)", fn.describe(s.p.fset), at.Filename, at.Line)
+	}
+	parent := map[*funcNode]*funcNode{}
+	var queue []*funcNode
+	push := func(from, fn *funcNode) {
+		if fn == nil {
+			return
+		}
+		if _, ok := parent[fn]; ok {
+			return
+		}
+		parent[fn] = from
+		queue = append(queue, fn)
+	}
+	for _, fn := range s.callbackCandidates(b.site) {
+		push(nil, fn)
+	}
+	for _, o := range s.sourceObjects(b.callback) {
+		switch o.kind {
+		case objLit:
+			push(nil, o.lit)
+		case objFunc:
+			push(nil, s.p.decls[o.fn])
+		}
+	}
+	printed := 0
+	for len(queue) > 0 && printed < 3 {
+		fn := queue[0]
+		queue = queue[1:]
+		if strings.Contains(holderName(fn), target) {
+			var lines []string
+			for at := fn; at != nil; at = parent[at] {
+				lines = append(lines, describe(at))
+			}
+			explainLog("BUBBLEPATH side=%q test=%s bubble=%s target=%s\n  %s", explainSide, test, s.p.fset.Position(b.pos), target, strings.Join(lines, "\n  <- "))
+			printed++
+			continue
+		}
+		for _, next := range s.successors(fn) {
+			push(fn, next)
+		}
+	}
+	if printed == 0 {
+		explainLog("BUBBLEPATH side=%q test=%s bubble=%s target=%s: none", explainSide, test, s.p.fset.Position(b.pos), target)
+	}
+}
