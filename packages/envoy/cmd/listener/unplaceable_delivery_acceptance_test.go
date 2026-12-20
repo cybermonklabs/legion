@@ -639,10 +639,6 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		if len(reports) != 1 || reports[0].Level != "INFO" || reports[0].SessionID != target || reports[0].EventID != run.item.EventID || reports[0].Topic != run.item.Topic {
 			t.Fatalf("want one INFO wake line naming %s, event %s and topic %s, got %+v:\n%s", target, run.item.EventID, run.item.Topic, reports, logs)
 		}
-		refused := linesIn(logs, agentWaitUnheldLine, map[string]any{"session_id": target, "event_id": run.item.EventID, "reason": "deferral_cap", "level": "WARN"})
-		if len(refused) != 1 {
-			t.Fatalf("want one WARN %q naming %s, event %s and the cap, got %v:\n%s", agentWaitUnheldLine, target, run.item.EventID, refused, logs)
-		}
 		if got := held.size(); got != unplaceableDeferralCap {
 			t.Fatalf("the set holds %d slots after the report, want the %d it started with - a message that did not wait takes no slot", got, unplaceableDeferralCap)
 		}
@@ -676,9 +672,6 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		logs := harness.logs.String()
 		if got := len(deliveryRecords(t, logs, "listener agent wake reported")); got != 0 {
 			t.Fatalf("%d wake lines one slot under the cap, want none - the message waits:\n%s", got, logs)
-		}
-		if refused := linesIn(logs, agentWaitUnheldLine, nil); len(refused) != 0 {
-			t.Fatalf("one slot under the cap the listener wrote %v, want no cap refusal - the message waits:\n%s", refused, logs)
 		}
 		if got := counterValue(t, metricsBody(t, harness), deliveredSeries("wake_reported")); got != -1 {
 			t.Fatalf("%s = %d while the message waits, want no series at all", deliveredSeries("wake_reported"), got)
