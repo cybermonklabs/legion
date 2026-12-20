@@ -14,10 +14,12 @@ var decidedGroupLine = []LineStep{
 }
 
 // decidedGroupState is LEG-7 on an attesting plan whose attester c stands at decidedGroupLine's
-// group, both members running on their first entries.
+// group, both members running on their first entries, its join current: joined at its own head c1
+// with the heads a and b passed at (bothInputs), so no member's report rejoins it.
 func decidedGroupState() State {
 	return with(attesting(), func(s *State) {
 		s.Tasks[2].Line = slices.Clone(decidedGroupLine)
+		s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", slices.Clone(bothInputs)
 		s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: trCritic, Claim: trClaim, Entry: 1, Given: true})
 		s.OpenRuns = []OpenRun{
 			{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Generation: 3},
