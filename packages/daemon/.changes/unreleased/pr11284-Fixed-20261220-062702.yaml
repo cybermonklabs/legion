@@ -18,7 +18,10 @@ body: |-
   issue's merge: before this, such an issue stood at merging after GitHub's merge with nothing to
   move it. Where two such tasks stand at their merges, or one there while another has work, the
   issue is held at merging and no merger starts; a merge of one of those pull requests on GitHub
-  anyway moves that task alone on, and the issue stays held until the architect's version. A caller
+  anyway moves that task alone on, and the issue stays held until the architect's version. A person's
+  todo on such a root is taken and keeps the hold: nothing of the root starts, and the status the
+  record keeps goes back over the todo with the words that name the version that ends it. The
+  architect's retry of a held task of such a plan is refused with the same words. A caller
   below the entry's contract is served the held issue with no `holdReason`.
 time: 2026-12-20T06:27:02Z
 custom:
