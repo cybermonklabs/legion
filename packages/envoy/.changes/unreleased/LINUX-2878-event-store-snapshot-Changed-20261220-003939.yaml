@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The boot snapshot of each project's visibility that Dispatch stores in the ClickHouse event store
+  reads each project's newest `project.created` or `project.access_changed` through a new index of
+  those events, `events_project_visibility`, which migration `20261220003939` builds concurrently,
+  so the read takes a few index pages a project however long the event log is. Its transaction
+  sets `transaction_timeout` 4.5 s, `statement_timeout` 3.5 s and `lock_timeout` 1 ms before the
+  read is parsed, so it ends within the 5 s every transaction of the server keeps, and a table a
+  migration holds refuses it rather than holding it. A read the bounds end stores no snapshot, and
+  the runner reads again after its 5-minute pause.
+time: 2026-12-20T00:39:39.000000000Z
+custom:
+    Issue: LINUX-2878

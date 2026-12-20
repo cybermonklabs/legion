@@ -60,6 +60,44 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	}
 }
 
+// While WithClickHouseMigrationKey's function runs, as the ClickHouse runner's statements over
+// HTTP do, the backend that holds the key has no transaction open and sits idle, and no backend of
+// the database waits for a lock: the key holds no transaction of the server, and none waits behind
+// it. Control: the function run inside a transaction of the key's connection, as an apply wrapped
+// in one would be, fails the first check.
+func TestTheClickHouseKeysConnectionHoldsNoTransactionWhileItsFunctionRuns(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	observer, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the session that watches the key's backend: %v", err)
+	}
+	t.Cleanup(func() { _ = observer.Close(context.WithoutCancel(ctx)) })
+	var pid int32
+	var open bool
+	var state string
+	var waiting int
+	if err := store.WithClickHouseMigrationKey(ctx, func(context.Context) error {
+		return observer.QueryRow(ctx, `
+			select l.pid, a.xact_start is not null, coalesce(a.state, ''),
+				(select count(*) from pg_locks w join pg_stat_activity b on b.pid = w.pid
+					where not w.granted and b.datname = current_database())
+			from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where l.locktype = 'advisory' and l.granted and l.objsubid = 1
+				and ((l.classid::bigint << 32) | l.objid::bigint) = $1
+		`, clickHouseMigrationLockKey).Scan(&pid, &open, &state, &waiting)
+	}); err != nil {
+		t.Fatalf("read the key's backend while the function ran: %v", err)
+	}
+	if open || state != "idle" {
+		t.Errorf("while the function ran, the key's backend %d had a transaction open: %t, in state %q; want none, idle", pid, open, state)
+	}
+	if waiting != 0 {
+		t.Errorf("while the function ran, %d lock requests of the database waited, want none", waiting)
+	}
+}
+
 // keyFree reports whether conn's session can take key at once, and gives it back if it did.
 func keyFree(t *testing.T, conn *pgx.Conn, key int64) bool {
 	t.Helper()

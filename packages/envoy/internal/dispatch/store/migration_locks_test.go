@@ -113,7 +113,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// of an issue waits on: the fillfactor change, the concurrent build of
 	// issues_in_flight_projects, and the concurrent drop of issues_in_flight. The four concurrent
 	// builds of the read of a project's repositories hold issues, pull_request_heads,
-	// delivery_pull_requests and issue_resolved to the same lock, each its own table.
+	// delivery_pull_requests and issue_resolved to the same lock, each its own table, and the
+	// concurrent build of the boot snapshot's index of visibility events holds events to it.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -199,6 +200,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261217091456_issue_resolved_repo": {
 			"issue_resolved": {"ShareUpdateExclusiveLock"},
+		},
+		"20261220003939_events_project_visibility": {
+			"events": {"ShareUpdateExclusiveLock"},
 		},
 	}
 

@@ -177,8 +177,8 @@ type inventoriedTransaction struct {
 // queue, the task progress beside it, the block index's scope read and window write, the steps
 // count, the Inbox's ask-thread reads, the read of stored display trees, the cache replay's ranges,
 // the read of a project's repositories, a room load's search for the rows that hold landed guarded
-// parts and two test hooks, keyed by the function that opens each, as transactionSources keys a
-// function.
+// parts, the event store's boot snapshot and the ClickHouse runner's key, and two test hooks, keyed
+// by the function that opens each, as transactionSources keys a function.
 // Each function must be in the server program, its way in transactionWays, and its bound held where
 // it names one.
 var transactions = map[string]inventoriedTransaction{
@@ -273,6 +273,11 @@ var transactions = map[string]inventoriedTransaction{
 		why: "the cache replay's one range, its whole implicit transaction: its first statement sets statement_timeout cacheReplayStatementBound (2 s), which ends pg_prewarm's read of at most cacheReplayRangeBlocks (1,024) blocks on the server, and lock_timeout 1 ms, so a relation a migration holds is given up rather than waited for"}},
 	"internal/dispatch/docs.(*PgVersioned).restatingRows": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
 		why: "a room load's search for the rows that hold guarded parts its kept state holds already (moveHeldGuardsLater): one listing of the markers that overlap those parts, by the document's key, then each stored row past the first they name in a statement of its own, its whole implicit transaction, one row by key; the move that follows checks each row again under the room's lock; no timer bounds one"}},
+	"cmd/dispatch.readProjectVisibilities": {way: "Pool.BeginTx", bound: transactionBound{
+		function: "cmd/dispatch.readProjectVisibilities", text: "projectVisibilitiesBegin",
+		why: "the boot snapshot of each project's visibility that the event store's runner stores (telemetry.Run), one repeatable-read, read-only transaction of one read: its begin query sets transaction_timeout projectVisibilitiesTransactionTimeout (4.5 s), 0 first, statement_timeout 3.5 s and lock_timeout 1 ms before the read is parsed, so a table a migration holds refuses it, and the client's deadline is 5 s. It reads each project's newest visibility event by an index-only scan of events_project_visibility (migration 20261220003939), a few index pages a project and none of the log's other events, and each project's issues through their indexes and heap, at most the heap of issues, 3,962 pages on the corpus of production's counts (2.72 s at 0.687 ms a page). A read they end stores no snapshot, and the runner reads again after its retry pause"}},
+	"internal/dispatch/store.(*Store).WithClickHouseMigrationKey": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "the ClickHouse runner's session key (clickHouseMigrationLockKey) on a connection of the shared pool: each try is one pg_try_advisory_lock with no transaction open between tries (pollSessionKey), and the key is freed by duty.FreeSessionLockThenReset. While the key is held the runner sends its statements to ClickHouse over HTTP (telemetry.Client), which opens no connection to Postgres, and none on this connection, so no transaction is open on it; every other taker of the key only tries it, so no transaction waits for it"}},
 }
 
 // transactionWatchCases is each case of the transaction log's tests: each test of

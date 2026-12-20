@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The boot snapshot reads each project at its own newest visibility event, so a change in flight
@@ -194,4 +197,238 @@ func newestEventID(t *testing.T, begin func(context.Context, pgx.TxOptions) (pgx
 		t.Fatal(err)
 	}
 	return newest
+}
+
+// visibilityEventsByOwner is each project's newest event of the two types that state its
+// visibility, found by the event's owner, the expression the outbox orders an owner's events by,
+// over every event of those types: the answer the snapshot's read by project_key must give.
+const visibilityEventsByOwner = `
+	select p.key, coalesce(stated.id, 0)
+	from projects p
+	left join (
+		select coalesce(e.issue_key, e.artifact_id::text, e.project_key) as owner, max(e.id) as id
+		from events e
+		where e.type in ('project.created', 'project.access_changed')
+		group by 1
+	) stated on stated.owner = p.key
+	order by p.key`
+
+// snapshotPlanNode is a node of EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)'s plan, as far as the
+// snapshot's tests read it.
+type snapshotPlanNode struct {
+	NodeType    string             `json:"Node Type"`
+	Relation    string             `json:"Relation Name"`
+	Index       string             `json:"Index Name"`
+	HeapFetches int64              `json:"Heap Fetches"`
+	SharedHit   int64              `json:"Shared Hit Blocks"`
+	SharedRead  int64              `json:"Shared Read Blocks"`
+	Plans       []snapshotPlanNode `json:"Plans"`
+}
+
+// The boot snapshot reads each project's newest visibility event from events_project_visibility
+// alone: each read of events in its statement's plan is an index-only scan of that index that
+// fetches no heap page, and the pages those reads touch do not grow with the log's other events.
+// PP has a project.access_changed and QQ a project.created; then each project holds events of
+// another type under its own key, beside events of no owner, 500 and 5,000 at first, then 5,000
+// and 50,000 more. At each size the snapshot's id of each project is the one the read by owner
+// over every event of the two types gives (visibilityEventsByOwner). Control: without the index
+// (migration 20261220003939), the read of events visits the heap, and its pages grow with the log.
+func TestTheBootSnapshotReadsEachProjectsNewestVisibilityEventFromItsIndexAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('olga@example.com', 'full');
+		insert into projects (key, name, default_assignee, owner) values
+			('PP', 'P', 'olga@example.com', 'olga@example.com'),
+			('QQ', 'Q', 'olga@example.com', 'olga@example.com');
+		insert into events (project_key, seq, type, actor, payload, notify, published_at)
+		values ('QQ', 1, 'project.created', '{"kind":"user","id":"olga@example.com"}', '{"key":"QQ"}', false, now());
+		update projects set last_seq = 1 where key = 'QQ';
+	`); err != nil {
+		t.Fatalf("seed two projects and QQ's project.created: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), "PP", model.ProjectPrivate, model.Actor{Kind: "user", ID: "olga@example.com"}); err != nil {
+		t.Fatalf("make PP private: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	fill := func(perProject, ownerless int) {
+		t.Helper()
+		for _, step := range []struct {
+			statement string
+			count     int
+		}{
+			{`insert into events (project_key, seq, type, actor, payload, notify, published_at)
+				select p.key, p.last_seq + g, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
+				from projects p, generate_series(1, $1::int) g`, perProject},
+			{`update projects set last_seq = last_seq + $1::int`, perProject},
+			{`insert into events (seq, type, actor, payload, notify, published_at)
+				select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
+				from generate_series(1, $1::int)`, ownerless},
+		} {
+			if _, err := database.Pool.Exec(ctx, step.statement, step.count); err != nil {
+				t.Fatalf("write %d events of another type: %v", step.count, err)
+			}
+		}
+		// An index-only scan skips the heap only for the pages the visibility map marks all-visible.
+		if _, err := database.Pool.Exec(ctx, `vacuum (analyze) events`); err != nil {
+			t.Fatalf("vacuum events: %v", err)
+		}
+	}
+	read := func(size string) int64 {
+		t.Helper()
+		var plan string
+		if err := database.Pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+projectVisibilitiesStatement).Scan(&plan); err != nil {
+			t.Fatalf("read the snapshot's plan at %s: %v", size, err)
+		}
+		var roots []struct {
+			Plan snapshotPlanNode `json:"Plan"`
+		}
+		if err := json.Unmarshal([]byte(plan), &roots); err != nil {
+			t.Fatalf("decode the snapshot's plan at %s: %v", size, err)
+		}
+		var pages int64
+		var reads []string
+		var walk func(snapshotPlanNode)
+		walk = func(node snapshotPlanNode) {
+			if node.Relation == "events" {
+				pages += node.SharedHit + node.SharedRead
+				reads = append(reads, fmt.Sprintf("%s using %q, %d heap fetches", node.NodeType, node.Index, node.HeapFetches))
+				if node.NodeType != "Index Only Scan" || node.Index != "events_project_visibility" || node.HeapFetches != 0 {
+					t.Errorf("at %s the snapshot reads events by %s using %q with %d heap fetches, want an index-only scan of events_project_visibility that fetches no heap page",
+						size, node.NodeType, node.Index, node.HeapFetches)
+				}
+			}
+			for _, child := range node.Plans {
+				walk(child)
+			}
+		}
+		for _, root := range roots {
+			walk(root.Plan)
+		}
+		if len(reads) == 0 {
+			t.Fatalf("at %s the snapshot's plan reads no events: %s", size, plan)
+		}
+
+		rows, err := database.Pool.Query(ctx, visibilityEventsByOwner)
+		if err != nil {
+			t.Fatalf("read each project's newest visibility event by owner at %s: %v", size, err)
+		}
+		want := map[string]uint64{}
+		var key string
+		var id int64
+		if _, err := pgx.ForEachRow(rows, []any{&key, &id}, func() error {
+			want[key] = uint64(id)
+			return nil
+		}); err != nil {
+			t.Fatalf("read each project's newest visibility event by owner at %s: %v", size, err)
+		}
+		snapshot, err := projectVisibilities(database.Pool)(ctx)
+		if err != nil {
+			t.Fatalf("read the boot snapshot at %s: %v", size, err)
+		}
+		got := map[string]uint64{}
+		for _, project := range snapshot {
+			got[project.Project] = project.EventID
+		}
+		if len(got) != len(want) || got["PP"] != want["PP"] || got["QQ"] != want["QQ"] || want["PP"] == 0 || want["QQ"] == 0 {
+			t.Errorf("at %s the snapshot reads each project's newest visibility event as %v, want %v, the read by owner, each above 0", size, got, want)
+		}
+		t.Logf("at %s the snapshot reads events by %v, %d pages, and answers %v", size, reads, pages, got)
+		return pages
+	}
+
+	fill(500, 5_000)
+	first := read("500 other events a project and 5,000 of no owner")
+	fill(5_000, 50_000)
+	second := read("5,500 other events a project and 55,000 of no owner")
+	if second > first {
+		t.Errorf("the snapshot's reads of events touched %d pages at the first size and %d at the second: they grow with the log's other events", first, second)
+	}
+}
+
+// snapshotSettingsStatement answers, in projectVisibilitiesStatement's columns, the isolation of
+// its transaction, then whether the transaction is read only and its transaction_timeout,
+// statement_timeout and lock_timeout in milliseconds.
+const snapshotSettingsStatement = `
+	select current_setting('transaction_isolation'),
+		concat_ws(' ', current_setting('transaction_read_only'),
+			(select setting from pg_settings where name = 'transaction_timeout'),
+			(select setting from pg_settings where name = 'statement_timeout'),
+			(select setting from pg_settings where name = 'lock_timeout')),
+		0::bigint, '{}'::text[]`
+
+// snapshotHeldSpan is how long the test holds events in access exclusive mode, as a migration's
+// statement does, before it lets go: past a refusal at a 1 ms lock_timeout by far, so a read that
+// waits for the table is still waiting when it ends.
+const snapshotHeldSpan = 2 * time.Second
+
+// snapshotRefusedWithin is the longest the snapshot may take to answer its refusal while events
+// is held: a begin and one refused parse, with room for a slow test database.
+const snapshotRefusedWithin = time.Second
+
+// The boot snapshot's transaction holds its bounds before its read is parsed. Read in it, its
+// settings are repeatable read, read only, transaction_timeout 4.5 s, statement_timeout 3.5 s and
+// lock_timeout 1 ms (projectVisibilitiesBegin). While another transaction holds events in access
+// exclusive mode, as a migration's statement does, the snapshot's parse of its read is refused at
+// 55P03 within snapshotRefusedWithin and waits for nothing. Control: the snapshot begun with
+// pgx's options alone (repeatable read, read only) reads none of those bounds, and waits for the
+// table inside its transaction until its holder lets go.
+func TestTheBootSnapshotsTransactionIsBoundBeforeItsReadIsParsed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+
+	t.Run("its settings", func(t *testing.T) {
+		read, err := readProjectVisibilities(ctx, database.Pool, snapshotSettingsStatement)
+		if err != nil {
+			t.Fatalf("read the snapshot transaction's settings: %v", err)
+		}
+		want := fmt.Sprintf("on %d %d 1", projectVisibilitiesTransactionTimeout.Milliseconds(), projectVisibilitiesStatementTimeout.Milliseconds())
+		if len(read) != 1 || read[0].Project != "repeatable read" || read[0].Visibility != want {
+			t.Errorf("the snapshot's transaction reads %+v, want repeatable read with read only, transaction_timeout, statement_timeout and lock_timeout %q", read, want)
+		}
+	})
+
+	t.Run("events held as a migration holds it", func(t *testing.T) {
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if _, err := holder.Exec(ctx, `lock table events in access exclusive mode`); err != nil {
+			t.Fatalf("hold events: %v", err)
+		}
+		type answer struct {
+			err  error
+			took time.Duration
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			began := time.Now()
+			_, err := projectVisibilities(database.Pool)(ctx)
+			answered <- answer{err: err, took: time.Since(began)}
+		}()
+		got, inTime := testwait.Within(answered, snapshotHeldSpan)
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !inTime {
+			got = testwait.Receive(t, "the snapshot once events was let go", answered)
+			t.Errorf("the snapshot gave no answer within %s while events was held, and answered %v after %s once it was let go: its read waited for the table inside its transaction",
+				snapshotHeldSpan, got.err, got.took)
+			return
+		}
+		if store.SQLState(got.err) != "55P03" || got.took > snapshotRefusedWithin {
+			t.Errorf("the snapshot answered %v after %s while events was held, want its read refused at 55P03 within %s", got.err, got.took, snapshotRefusedWithin)
+		}
+	})
 }

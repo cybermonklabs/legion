@@ -1,0 +1,11 @@
+-- 20261220003939_events_project_visibility.down.sql
+--
+-- The rollback an operator runs by hand, outside a transaction: DROP INDEX CONCURRENTLY refuses to
+-- run inside one, and no runner applies a rollback script. No constraint depends on the index, so
+-- it can be dropped with any release serving: the boot snapshot of each project's visibility then
+-- reads each project's events from the heap, which its 3.5 s bound ends on a large log, so no
+-- snapshot is stored until the index is built again. The drop takes SHARE UPDATE EXCLUSIVE on
+-- events, which no read or write of the table waits on, and waits for every transaction that holds
+-- a lock on the table. It leaves the migration's version row, so no boot builds the index again;
+-- 20261220003939_events_project_visibility.up.sql's statement, run by hand, does.
+drop index concurrently if exists events_project_visibility;
