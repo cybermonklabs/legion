@@ -158,6 +158,7 @@ psql "$DATABASE" -v ON_ERROR_STOP=1 -X -c "CREATE EXTENSION IF NOT EXISTS pg_sta
 # happen before any delivery.
 "$DATA/bin/sim" run -listener "$LISTENER_URL/webhook/github" -secret-file "$DATA/secret" -key "$DATA/app.pem" \
   -addr "$STANDIN_ADDR" -database "$DATABASE" -nats "$NATS_URL" -dispatch "$DISPATCH_URL" -out "$OUT" \
+  -fixtures "$ENVOY/scripts/fixtures/github/recorded" \
   -start-file "$DATA/start" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" -phases "$PHASES" \
   > "$OUT/sim.log" 2>&1 &
 RUNNER=$!
