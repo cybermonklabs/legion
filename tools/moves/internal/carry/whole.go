@@ -169,17 +169,25 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	return &wholeMerge{result: result, lo: lo, hi: hi, conflict: conflict}, "", nil
 }
 
-// writesInto reports whether later's writes hold a path under destinations or any of the
-// precomputed candidate paths. Each later map keeps its own manifest.Select call.
+// writesInto reports whether later's writes hold a path under a literal destination, a path a
+// glob destination selects, or any of the precomputed candidate paths. Each later map keeps its
+// own manifest.Select call, and takes one more where destinations hold a glob.
 func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
-	for _, w := range later.Writes {
-		for _, d := range destinations {
-			if manifest.Under(w, d) {
-				return true, nil
-			}
+	var globs []string
+	for _, d := range destinations {
+		if manifest.IsGlob(d) {
+			globs = append(globs, d)
+			continue
+		}
+		if slices.ContainsFunc(later.Writes, func(w string) bool { return manifest.Under(w, d) }) {
+			return true, nil
 		}
 	}
-	selected, err := manifest.Select(ctx, r, later.Writes, paths)
+	selected, err := manifest.Select(ctx, r, globs, later.Writes)
+	if err != nil || len(selected) > 0 {
+		return len(selected) > 0, err
+	}
+	selected, err = manifest.Select(ctx, r, later.Writes, paths)
 	return len(selected) > 0, err
 }
 
@@ -201,7 +209,7 @@ func boundaryRun(ctx context.Context, r *gitx.Repo, base, target, branch wholeFi
 		if err != nil {
 			return 0, 0, false, fmt.Errorf("git diff %s %s: %w", gitx.Short(base.OID), gitx.Short(s.OID), err)
 		}
-		sides[i] = alignedSide{alignment: a, starts: s.Starts, lines: sideLines}
+		sides[i] = alignedSide{alignment: a, starts: s.Starts}
 	}
 	lo, hi, decided = firstMovedRun(baseLines, base.Starts, sides)
 	return lo, hi, decided, nil
@@ -216,11 +224,10 @@ type alignment struct {
 	sideOf, baseOf, at, points []int
 }
 
-// alignedSide is a side aligned to the base, with where its entries start and its line count.
+// alignedSide is a side aligned to the base, with where its entries start.
 type alignedSide struct {
 	alignment
 	starts []transform.EntryStart
-	lines  int
 }
 
 var hunkHeader = regexp.MustCompile(`(?m)^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
@@ -288,9 +295,6 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 		}
 	}
 	keeps := func(i int, st transform.EntryStart) bool {
-		if st.Line > baseLines {
-			return false
-		}
 		line := sides[i].sideOf[st.Line]
 		return line > 0 && has[i][transform.EntryStart{Path: st.Path, Line: line}]
 	}
@@ -316,8 +320,6 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 		}
 		for _, st := range s.starts {
 			switch {
-			case st.Line > s.lines:
-				moved[run(baseLines)] = true
 			case s.baseOf[st.Line] == 0:
 				moved[run(s.at[st.Line])] = true
 			case !isBase[transform.EntryStart{Path: st.Path, Line: s.baseOf[st.Line]}]:
@@ -326,7 +328,7 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 		}
 		for _, st := range base {
 			if !keeps(i, st) {
-				moved[run(min(st.Line, baseLines))] = true
+				moved[run(st.Line)] = true
 			}
 		}
 	}
