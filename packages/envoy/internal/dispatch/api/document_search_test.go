@@ -343,9 +343,23 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
 // leaves out (excludingStatements), which is what every write runs. The filter wraps the arms
 // in a derived table, so it is the shape whose plan could stop reaching the index.
+//
+// Half the documents are read from their complete chunk states and half from their document_search
+// rows, as mid-fill, so each arm of the reading rule has rows for the plan to read.
 func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
+	buildOwedDocumentSearch(t, fixture.database)
+	for _, statement := range []string{
+		`update document_search_state set number = -number
+			where artifact_id in (select artifact_id from document_search_state order by artifact_id
+				limit (select count(*) / 2 from document_search_state))`,
+		`analyze document_search, document_search_state, document_search_chunks`,
+	} {
+		if _, err := fixture.database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
 	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
 	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
