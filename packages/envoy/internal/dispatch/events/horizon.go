@@ -168,6 +168,16 @@ const (
 	horizonPersistEvery = time.Second
 	// horizonPersistTimeout bounds one such write.
 	horizonPersistTimeout = 2 * time.Second
+	// horizonLagEvery bounds how often an observation logs the horizon's lag behind the head
+	// (LagMeasurement): at most once a second, so a process under a flood of event notifications
+	// records the lag that drives live-reader staleness without a line per observation. A stall
+	// over horizonStallAfter is its own warning (StallWarning); this line is the measurement that
+	// shows a lag climbing before it crosses that threshold, so a regression like a settler that
+	// holds the horizon shows up without a log grep.
+	horizonLagEvery = time.Second
+	// LagMeasurement is the message an observation logs with the horizon's lag. A dashboard reads
+	// its lag_ms field; rewording it is a contract change.
+	LagMeasurement = "dispatch: event horizon lag behind the head"
 )
 
 // horizonBackoff is Await's re-observation backoff, read by the wait it last used (Next):
@@ -304,6 +314,9 @@ type Horizon struct {
 	// observation was.
 	warnedAt     time.Time
 	failWarnedAt time.Time
+	// lagLoggedAt is when an observation last logged the horizon's lag (LagMeasurement), so the
+	// line comes at most once every horizonLagEvery.
+	lagLoggedAt time.Time
 	// diagnosing is whether a warnStall is in flight. Its pg_stat_activity scan runs on h.db,
 	// which for a server is the horizon pool (horizonPoolSize, store/pool.go): the two
 	// connections the horizon's own observations use. One diagnosis is bounded by
@@ -832,12 +845,19 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var safe, toPersist int64
 	var toPersistAt time.Time
 	var generation uint64
+	// lagMs and newestLag are set when this observation logs the lag (see below); -1 means it does
+	// not, so the log call runs outside the lock only when a line is due.
+	lagMs, lagIDs, lagNewest, lagSafe := int64(-1), int64(0), int64(0), int64(0)
 	if err == nil && current {
 		observation.number, observation.at = flight.number, h.clock.Now()
 		h.record(observation, oldest)
 		stalled, safe = h.stalled(observation.at), h.safe
 		if h.persist && !h.persisting && h.safe > h.persistedSafe && observation.at.Sub(h.persistedAt) >= horizonPersistEvery {
 			h.persisting, toPersist, toPersistAt, generation = true, h.safe, h.safeAt, h.generation
+		}
+		if !h.safeAt.IsZero() && (h.lagLoggedAt.IsZero() || observation.at.Sub(h.lagLoggedAt) >= horizonLagEvery) {
+			h.lagLoggedAt = observation.at
+			lagMs, lagIDs, lagNewest, lagSafe = observation.at.Sub(h.safeAt).Milliseconds(), h.newest-h.safe, h.newest, h.safe
 		}
 	}
 	warnFailure := false
@@ -855,6 +875,9 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	}
 	if stalled != nil {
 		go h.warnStall(*stalled, observation.at.Sub(stalled.at), safe)
+	}
+	if lagMs >= 0 {
+		h.log().Info(LagMeasurement, "lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe)
 	}
 	if toPersist > 0 {
 		h.writePersisted(toPersist, toPersistAt, generation)
