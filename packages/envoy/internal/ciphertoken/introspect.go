@@ -186,6 +186,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	caller := Caller{
 		Session:      answer.Session,
 		Person:       answer.Person,
+		PersonPod:    answer.PersonPod,
 		Service:      answer.Service,
 		Projects:     slices.Clone(answer.Projects),
 		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),

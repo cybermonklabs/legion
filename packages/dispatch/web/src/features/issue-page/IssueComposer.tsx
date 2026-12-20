@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import { anyPendingMutation } from "../../api/pending-writes";
 import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageComposer } from "../../theme/classes";
@@ -249,7 +250,7 @@ export function IssueComposer({
     const line = section.current;
     if (writer === undefined || line === null) return;
     if (writer.landing !== undefined && sentHere.held() !== undefined) return;
-    if (queryClient.isMutating({ mutationKey: writer.sendKey }) === 0) {
+    if (!anyPendingMutation(queryClient, { mutationKey: writer.sendKey })) {
       sentHere.start({ line }, (node) => line.contains(node));
     }
   };
