@@ -634,7 +634,9 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 		Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor,
 		Args: json.RawMessage("{\"nul\":\"\\u0000\",\"lone\":\"\\ud800\",\"byte\":\"\xff\",\"ok\":\"\\ud83d\\ude00\"}"),
 	})
-	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, Step: 1, Model: "m", RequestSeq: 41, Fault: &event.Fault{Detail: "cut", Status: 502},
+	})
 	reply.Raw = odd
 	if _, err := l.Write(ctx, sid, epoch, planned, reply); err != nil {
 		t.Fatal(err)
@@ -666,6 +668,9 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 	if !bytes.Equal(evs[1].Raw, odd) {
 		t.Fatalf("the reply's raw output read back %q, want %q", evs[1].Raw, odd)
+	}
+	if back, err := event.Decode[event.ModelReply](evs[1].Body); err != nil || back.RequestSeq != 41 || back.Fault == nil || back.Fault.Status != 502 {
+		t.Fatalf("the faulted reply read back %+v, %v; want request_seq 41 and its fault", back, err)
 	}
 	stored, err := event.Decode[event.Input](evs[2].Body)
 	if err != nil {
