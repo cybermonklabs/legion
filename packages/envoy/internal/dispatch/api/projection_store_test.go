@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,16 +19,45 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
+
+// projectedTables are the tables migration 20261109022248 made projections of the node and
+// tuple store: each row of them names the node it is the projection of, and that node is
+// written by the same transaction, before the row. They are the tables
+// censustest.ProjectedColumns lists, in order, so a table added there is one this test holds.
+var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+
+// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer of a projected table to the
+// one rule the projections rest on: a row of one of them is written only by a transaction that
+// writes the row's node in the store first, and the two commit together or not at all.
+//
+// The source half is the code-rule analyzer projectionwrites (internal/lint/projectionwrites): it
+// names every statement of the module's Go code that writes a projected table, so a new writer
+// cannot arrive unnoticed, and holds each one that makes or unmakes a row or sets a column the
+// store states to the store writer's call path. This test holds the migrations to the same rule,
+// read as the analyzer reads a string (projectionwrites.Clauses): no migration makes or unmakes a
+// row of a projected table or sets a column the store states (censustest.ProjectedColumns, which
+// holds every column of a projected table the census compares, as graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires).
+// TestAProjectionRowCommitsOnlyWithItsNode holds the Postgres halves, which are the proof.
+func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
+	t.Parallel()
+	t.Run("no migration writes a projected table", func(t *testing.T) {
+		requireNoMigrationWritesAProjection(t)
+	})
+}
 
 // TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
 // TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
@@ -66,6 +98,40 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
 		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
 	})
+}
+
+// requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
+// or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
+// no such column was ever written outside a writer. An update of another column, which restates
+// nothing the store holds, is listed.
+func requireNoMigrationWritesAProjection(t *testing.T) {
+	t.Helper()
+	entries, err := os.ReadDir("../store/migrations")
+	if err != nil {
+		t.Fatalf("read the migrations: %v", err)
+	}
+	read := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join("../store/migrations", entry.Name()))
+		if err != nil {
+			t.Fatalf("read migration %s: %v", entry.Name(), err)
+		}
+		read++
+		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(string(body))) {
+			if !clause.Held {
+				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.Text)
+				continue
+			}
+			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.Table, clause.Text)
+		}
+	}
+	if read == 0 {
+		t.Fatal("no migration was read, so nothing was checked")
+	}
+	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", read)
 }
 
 // --- the fixture the Postgres halves run on ---------------------------------------------
@@ -251,12 +317,12 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 			t.Fatalf("read a row of the catalogue: %v", err)
 		}
 		read++
-		for _, clause := range projectionClauses(pgmigrate.WithoutComments(body)) {
-			if !clause.held {
-				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.text)
+		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(body)) {
+			if !clause.Held {
+				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.Text)
 				continue
 			}
-			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.table, clause.text))
+			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.Table, clause.Text))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1143,4 +1209,29 @@ func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) 
 		answers = append(answers, answer)
 	}
 	return answers, rows.Err()
+}
+
+// repositoryRoot is the directory the repository's files start at. Under Bazel it is the root of
+// the test's runfiles tree (testcheckout.Runfile), which holds the files the target declares and
+// no other, so a test reads only its declared inputs and the read of an undeclared file fails;
+// under go test it is the checkout's root, found by climbing out of the package's directory to
+// the directory that holds .git or .jj.
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+	if runfiles := testcheckout.Runfile(""); runfiles != "" {
+		return runfiles
+	}
+	here := testcheckout.Dir(t)
+	for directory := here; ; {
+		for _, marker := range []string{".git", ".jj"} {
+			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
+				return directory
+			}
+		}
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			t.Fatalf("no repository root above %s", here)
+		}
+		directory = parent
+	}
 }

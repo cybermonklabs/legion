@@ -118,7 +118,7 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
+is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
 or `anthropic-federation`, or `none` for a stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
@@ -259,7 +259,8 @@ it, so a grant a person approved lasts to its own end and a request waits for it
 long the session waits between commands. It records its use, and a request it leaves waiting for a
 person, in the sign-in's renewal directory beside its record (a 0700 `<hash>.renewal` in the
 sign-in store), and starts `agent-secrets renew --sign-in` where no renewer holds that directory's
-`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there. It
+`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there and
+naming itself by its pid in `renewers` there while it runs. It
 renews at a third of the lease while a command used the sign-in less than one lease ago, a recorded
 request is still pending, or a grant of the enrollment that has an end is still live, and stops
 once none holds, once the record names no enrollment or is gone, once the broker refuses the
@@ -278,6 +279,18 @@ while none does; a helper that finds no record of its boxes keeps the sign-in on
 until that sign-in leaves the box.
 A command that cannot keep the sign-in renewed says so on stderr, for each enrollment it keeps,
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
+
+Every session of a sign-in signs with its one enrollment, and the broker keeps one pending
+request for each name of an enrollment, so while one session's request waits for its person the
+broker refuses another session's ask for the same name for another `--ttl` (`REQUEST_PENDING`).
+The note a command leaves in the renewal directory's `pending/` for each request names what it
+asked for, the enrollment it signed as and a hash of the broker address it asked, and the use form
+reads the notes of its own enrollment and broker address before it asks: a pending request that
+asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
+approval runs the command with that request's grant, and if it ends expired or cancelled the
+command asks once for its own; one that holds one of its names and asked for anything else, or
+that the broker names in a `REQUEST_PENDING` refusal with no such note, is waited out with no ask,
+and the command asks for its own once it is decided. Both waits count against the one `--wait`.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,

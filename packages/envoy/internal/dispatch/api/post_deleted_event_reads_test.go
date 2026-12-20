@@ -29,7 +29,7 @@ import (
 // no event of the post and keeps its payload as written (R3).
 //
 // Each row relies on attachPostMarks taking the body, body_truncated and suggestion out of
-// every event of the deleted post (postBodyEventKinds) and adding its mark.
+// every event of the deleted post (refs.EventPostKinds) and adding its mark.
 func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T) {
 	t.Parallel()
 	live := true

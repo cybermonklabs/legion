@@ -46,7 +46,8 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans and its role holders (api's
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
@@ -204,6 +205,11 @@ type Credential struct {
 	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
 	// other credential, the deployment's shared agent token included.
 	ServiceAccount bool
+	// ServiceAccountIssuer is the name DISPATCH_OIDC_ISSUER gives the issuer that signed a
+	// ServiceAccount credential's token, and empty for its one bare issuer URL and for every other
+	// credential. A subject (Actor.Service) is one service account only beside its issuer: two
+	// trusted clusters can each run a service account of one name.
+	ServiceAccountIssuer string
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -296,6 +302,12 @@ func (a Actor) Reader() Actor {
 	a.Credential = nil
 	return a
 }
+
+// DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
+// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// the one rule and a process of the release before, which ranked each project by its own setting,
+// answers no decision.
+var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
 
 // MemberKind is how a person belongs to the deployment: a full member signed in under the
 // sign-in domain, and a restricted member signed in because a project's access list names them.
@@ -549,20 +561,31 @@ type Project struct {
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
 	ProvenSessions bool `json:"proven_sessions"`
-	// RankOrder is the project's delivery-rank setting: priority_first uses an issue's
-	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
-	// A project with no stored value reads priority_first. A reader treats an absent
-	// rank_order from an older release as priority_first.
-	RankOrder string `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
-	// RankRevision is the project's delivery-rank revision, which a change of its rank setting or
-	// its visibility advances; a project whose setting and visibility never changed is at 0. The
-	// project reads answer it, and project.created and project.updated carry it as their row.
+	// RankRevision is the project's delivery-rank revision, which a change of its visibility, or
+	// of the rank setting that the delivery-rank cutover stores, advances; a project whose setting
+	// and visibility never changed is at 0. The project reads answer it, and project.created and
+	// project.updated carry it as their row.
 	RankRevision *int64    `json:"rank_revision,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
 // WithRankRevision records the project's delivery-rank revision at event insertion.
 func (p Project) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
+// ProjectCreatedPayload is `project.created`'s row: the project as the create wrote it, and its
+// visibility after the write, which Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). The project reads answer
+// Project, which carries no visibility.
+type ProjectCreatedPayload struct {
+	Project
+	Visibility string `json:"visibility" enum:"public,private"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
 	p.RankRevision = revision
 	return p
 }
@@ -686,11 +709,13 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project, which change it was
-// and the project's delivery-rank revision, and nothing else: every reader of the project's events
-// reads it - the event log, the live socket's events view and the bus, credentials without the
-// person scope included - so it carries no email, group name or channel id. Who the change named,
-// and the project's owner and visibility as it left them, are the server's own record of the event
+// visibility, access list or Slack channels committed. It names the project, which change it was,
+// the project's visibility as the write left it and its delivery-rank revision, and nothing else:
+// every reader of the project's events reads it - the event log, the live socket's events view and
+// the bus, credentials without the person scope included - so it carries no email, group name or
+// channel id. The visibility is what Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). Who the change named, and
+// the project's owner as it left it, are the server's own record of the event
 // (project_access_changes), which a later slice's live resume is to read to tell whether the
 // change moved what its caller sees. A reader that needs the list reads it under the read rule of
 // the route a later slice adds, and every reader that resolved a viewer resolves again. It is
@@ -698,6 +723,8 @@ const (
 type ProjectAccessEventPayload struct {
 	Project string `json:"project"`
 	Change  string `json:"change"`
+	// Visibility is ProjectPublic or ProjectPrivate, the project's visibility after the write.
+	Visibility string `json:"visibility" enum:"public,private"`
 	// RankRevision is the project's delivery-rank revision after the change, which a change of
 	// its visibility advances.
 	RankRevision *int64 `json:"rank_revision,omitempty"`
@@ -737,10 +764,9 @@ const (
 	AccessGroupDeleted = "deleted"
 )
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
-// verified GitHub event ended the authority of one or more repositories. This release appends
-// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
-// is GitHubRepositoryInvalidatedEventPayload.
+// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
+// appends when a verified GitHub event ends the authority of one or more repositories
+// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
 const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 
 // GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
@@ -2233,10 +2259,9 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
-// CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
-// `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
-// release appends none and stores each state alone, since its rollback target does not know the
-// type (api's check states settler, publish).
+// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
+// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
+// changes.
 const CheckStateChangedEventType = "check.state_changed"
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
@@ -2275,6 +2300,13 @@ type CheckStateChangedEventPayload struct {
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`
+	// Quiet marks an event that publishes a state a release that withheld check.state_changed
+	// stored before this process's settler started, unchanged since: the backlog the first start
+	// of a release that appends the event publishes (api's checkStatesBacklog). events.Quiet reads
+	// it, so the event wakes nobody and no follower of the issue is shown it as a card; the
+	// stream, the event log and the Legion daemon read it as every other. A change of state never
+	// sets it.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
@@ -2624,6 +2656,17 @@ func StateFileTokens(kind string, versions []Version) {
 // nor reads its markdown, out of TOAST or otherwise.
 const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 
+// KeptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
+// under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
+// keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
+// counted only where the artifact has no row there: one whose versions were all written before
+// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// version written since its creation. Postgres reads the count's subquery only for such an
+// artifact, so a kept count reads no version. At a cut the table answers no row (asof's
+// noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
+// newest version's number: an import that keeps the numbers its events name can skip one.
+const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id))`
+
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
 	ID         string  `json:"id"`
@@ -2956,6 +2999,23 @@ type IssueEventPayload struct {
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// Cause is present only on an issue.updated that another issue's write appended on this one: a
+	// board move between equal neighbours rewrites the rank of each issue of their run, in any
+	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
+	// move's writer and whose Cause is {kind: "rank", issue: the moved issue}. The rewrite keeps the
+	// issue's place, so such an event asks nobody anything (events.Quiet).
+	Cause *IssueEventCause `json:"cause,omitempty"`
+}
+
+// IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
+// equal neighbours appended on an issue of their run.
+const IssueEventCauseRank = "rank"
+
+// IssueEventCause is IssueEventPayload.Cause: the kind of write that changed the issue, and the
+// issue that write was of.
+type IssueEventCause struct {
+	Kind  string `json:"kind"`
+	Issue string `json:"issue"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -3050,13 +3110,16 @@ const RewriteByPerson = "person"
 // AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
 // whether the rewrite read the asking session's answer to Dispatch's side question, and
 // QuestionMessage the message that keeps that question and its answer, on the asking session's
-// own conversation, absent where no side question was sent.
+// own conversation, absent where no side question was sent. Original is set on a refine alone, the
+// edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
+// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
 type AskRewriteEdit struct {
-	By              string `json:"by"`
-	AskedBy         Actor  `json:"asked_by"`
-	Reason          string `json:"reason"`
-	AgentAnswer     bool   `json:"agent_answer"`
-	QuestionMessage string `json:"question_message,omitempty"`
+	By              string       `json:"by"`
+	AskedBy         Actor        `json:"asked_by"`
+	Reason          string       `json:"reason"`
+	AgentAnswer     bool         `json:"agent_answer"`
+	QuestionMessage string       `json:"question_message,omitempty"`
+	Original        *TextWording `json:"original,omitempty"`
 }
 
 // The states of a rewrite (TextRewrite.State).
@@ -3840,8 +3903,8 @@ const (
 // them and read the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
 // TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a guard reading a statement's SQL can read it (the keyed-write guard of
-// internal/dispatch/api).
+// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
+// keyedwrite, internal/lint/keyedwrite).
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -3893,7 +3956,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
 // internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call
-// (TestOnlyHolderReadsTheCopyRule).
+// (the code-rule analyzer copyrule, internal/lint/copyrule).
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all
@@ -4545,9 +4608,12 @@ type MessageWithdrawnEventPayload struct {
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
-// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
-// release appends no such event and stores none (api.recordHandoff), so every handoff it writes
-// omits it.
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
+// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
+// Legion daemon of the issue's own project names when it writes the handoff a step's completion
+// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`
@@ -4556,6 +4622,7 @@ type HandoffSummary struct {
 	Author            Actor     `json:"author"`
 	CreatedAt         time.Time `json:"created_at"`
 	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
+	StepSession       *string   `json:"step_session,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON

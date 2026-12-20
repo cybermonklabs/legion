@@ -5536,11 +5536,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       transcriptPictures(liveContext(context.sessionManager.getBranch?.() ?? []))
     );
   });
-  pi.on("auto_compaction_end", async (event, context) => {
-    cardWake.autoCompactionEnd(event);
+  pi.on("auto_compaction_end", async (_event, context) => {
     refreshAgentStreamContext(eventSessionID(context));
   });
-  pi.on("auto_retry_end", async (event) => cardWake.autoRetryEnd(event));
 
   // A turn runs on the model and level set when it starts, and a retry's fallback moves the session
   // onto another model: either can follow a change no event announced. A subagent's instance knows
