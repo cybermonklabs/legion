@@ -48,16 +48,6 @@ func writtenDaysAgo(t *testing.T, db *store.Store, id int64) {
 	seedExec(t, db, "an earlier write", `update merge_bot_merges set intended_at=intended_at - interval '2 days' where id=$1`, id)
 }
 
-// databaseClock is the database's clock now, the clock the journal's writes read.
-func databaseClock(t *testing.T, db *store.Store) time.Time {
-	t.Helper()
-	var now time.Time
-	if err := db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	return now.UTC()
-}
-
 // journalEntry is the journal route's entry of staging's row whose bottom layer is number, read on
 // each UTC day from that of before to that of after, the clock readings around the write the test
 // looks for: the row must be in that day's answer.
