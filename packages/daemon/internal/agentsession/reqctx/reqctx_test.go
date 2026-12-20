@@ -19,9 +19,11 @@ import (
 )
 
 // script builds a session's log event by event, as the gateway, driver and executor write it.
+// built is the highest seq the newest request held, which each reply records as its request_seq.
 type script struct {
 	t      *testing.T
 	events []event.Event
+	built  int64
 }
 
 func (s *script) add(kind event.Kind, author event.Author, body any) int64 {
@@ -48,12 +50,12 @@ func (s *script) reply(model, text string, calls ...event.Item) int64 {
 	}
 	items = append(items, calls...)
 	return s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{Provider: "anthropic", API: string(agentloop.AnthropicMessages),
-		Model: model, Items: items})
+		Model: model, Items: items, RequestSeq: s.built})
 }
 
 func (s *script) failedReply(model string) int64 {
 	return s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{Provider: "anthropic", API: string(agentloop.AnthropicMessages),
-		Model: model, Items: []event.Item{}, Fault: &event.Fault{Detail: "overloaded", Status: 529}})
+		Model: model, Items: []event.Item{}, Fault: &event.Fault{Detail: "overloaded", Status: 529}, RequestSeq: s.built})
 }
 
 func call(id, name string, args any) event.Item {
@@ -132,11 +134,15 @@ func TestPrefixStable(t *testing.T) {
 			t.Fatal(err)
 		}
 		requests = append(requests, req)
+		s.built = s.events[len(s.events)-1].Seq
 	}
 	whole := func() Window { return windowOf(t, open, s.events) }
 
 	s.input("List the files, then note what you found.")
 	build(whole())
+	// This input commits while the model call streams: its seq is below the reply's, and the reply
+	// never saw it.
+	s.input("Skip the hidden files.")
 	c1 := call("c1", "bash", map[string]string{"command": "ls"})
 	s.reply(model, "I will list them.", c1)
 	s.planned(c1)
