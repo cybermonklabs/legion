@@ -312,6 +312,12 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	// The fill counts in the background beside the reads it is filling for. A parallel plan of its
+	// count would hold parallel workers and CPU through the whole fill (about 11 minutes of every
+	// parallel worker on production after a deploy) and slow the live reads that run beside it.
+	if _, err := tx.Exec(ctx, `set local max_parallel_workers_per_gather = 0`); err != nil {
+		return 0, fmt.Errorf("keep a fill pass of backlink count definition %s serial: %w", w.Definition, err)
+	}
 	var slot int
 	switch err := tx.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&slot); {
 	case errors.Is(err, pgx.ErrNoRows):
