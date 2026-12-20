@@ -86,10 +86,11 @@
 #      holds no such line is refused too.
 #      The `promtool` row's `version` is the value of the last `PROMTOOL_VERSION=` line of
 #      packages/envoy/alerts/test-rules.sh, and its `digest` is the value of that file's last
-#      `PROMTOOL_SHA256=` line. .github/actions/install-promtool installs this row's promtool, and
-#      the script runs an installed promtool only where it answers the script's version, else
-#      fetches the release archive and holds it to the script's digest, so a row and a script
-#      that disagree install one release in CI and check another everywhere else. That file is
+#      `PROMTOOL_SHA256=` line. Bazel fetches this row's promtool for the alert rules' test
+#      (MODULE.bazel's promtool_linux_amd64), which the script refuses at another version than its
+#      own, and off Bazel the script runs an installed promtool only where it answers that version,
+#      else fetches the release archive and holds it to the script's digest, so a row and a script
+#      that disagree fail the test in CI and check another release everywhere else. That file is
 #      read only where a promtool row exists, and then a file that is missing, is not readable as
 #      text, or holds no such line for either is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
@@ -284,9 +285,9 @@ PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
 # where it answers the version this file's HELM= line names, so the row that installs helm
 # carries that version.
 RENDER_NATS = Path("packages/envoy/loadtest/cluster/render-nats.sh")
-# The file promtool's version and digest are pinned in: the alert rules' checks run an installed
-# promtool only where it answers the version its PROMTOOL_VERSION= line names, and otherwise fetch
-# the archive and hold it to its PROMTOOL_SHA256= line, so the row that installs promtool carries
+# The file promtool's version and digest are pinned in: the alert rules' checks refuse a promtool
+# that answers another version than its PROMTOOL_VERSION= line names, and off Bazel fetch the
+# archive and hold it to its PROMTOOL_SHA256= line, so the row Bazel fetches promtool from carries
 # both.
 TEST_RULES = Path("packages/envoy/alerts/test-rules.sh")
 GITHUB = Path(".github")
@@ -1058,11 +1059,10 @@ for row in readable:
     if name == "promtool" and promtool_version and version != promtool_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the promtool row's version is {version} and "
-            f"{TEST_RULES} pins PROMTOOL_VERSION={promtool_version}. The script runs an installed "
-            f"promtool only where it answers {promtool_version}, and "
-            f".github/actions/install-promtool installs this row's, so the script passes this "
-            f"row's promtool over and fetches its own: move this row to the script's version, or "
-            f"that line to the row's."
+            f"{TEST_RULES} pins PROMTOOL_VERSION={promtool_version}. The script refuses a promtool "
+            f"that does not answer {promtool_version}, and Bazel gives the alert rules' test this "
+            f"row's (MODULE.bazel's promtool_linux_amd64), so that test fails in CI: move this row "
+            f"to the script's version, or that line to the row's."
         )
     if name == "promtool" and promtool_sha256 and digest != promtool_sha256:
         problems.append(

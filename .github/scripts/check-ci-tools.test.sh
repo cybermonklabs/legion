@@ -694,8 +694,8 @@ check "and counts the promtool row with the rest" \
   "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
 
 echo "case: rule 2 — the promtool row and test-rules.sh's PROMTOOL_VERSION= line disagree"
-# The script runs an installed promtool only where it answers the version that line names, so a
-# row at another version installs a promtool the script passes over for the archive it fetches.
+# The script refuses a promtool that does not answer the version that line names, so a row at
+# another version gives the alert rules' test, through Bazel, a promtool the script refuses.
 root=$(fixture pin-promtool-version)
 promtool_row "$root" 3.3.3
 test_rules "$root" PROMTOOL_VERSION=3.4.0

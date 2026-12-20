@@ -985,7 +985,7 @@ func versionPart(version string, i int) (int, bool) {
 // (bus.SessionConsumerStart.Gap), as when it creates the consumer below the stream's first
 // sequence, and where the registration's resume point names the current stream and the next
 // sequence that point is owed, its seq plus 1, is below the stream's first sequence, read with
-// the stream's identity in one read (bus.SessionConsumers.StreamIDAndFirstSequence), unless told,
+// the stream's identity in one read, unless told,
 // the point the session's entry records as told already, is that point. Such an answer names the
 // point (sessionDeliveryOutcome.toldResume) for the entry to record, so a heartbeat that sends it
 // again is told no gap from it, while another point, or one on another stream, is compared again.

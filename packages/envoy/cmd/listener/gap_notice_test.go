@@ -38,7 +38,7 @@ func gapMarkOf(rig *outcomeRig, sessionID string) gapMark {
 }
 
 // streamFirst is the stream's identity and the first sequence it holds, as the registration
-// reads them (bus.SessionConsumers.StreamIDAndFirstSequence).
+// reads them.
 func streamFirst(t *testing.T, rig *outcomeRig) (string, uint64) {
 	t.Helper()
 	id, first, err := rig.consumers.StreamIDAndFirstSequence(testwait.Context(t))
