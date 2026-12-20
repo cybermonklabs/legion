@@ -114,11 +114,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// issues_in_flight_projects, and the concurrent drop of issues_in_flight. The four concurrent
 	// builds of the read of a project's repositories hold issues, pull_request_heads,
 	// delivery_pull_requests and issue_resolved to the same lock, each its own table, and the
-	// concurrent build of the boot snapshot's index of visibility events holds events to it.
-	// check_states and check_state_sets, which the widening of a head's check alters, came with this
-	// change (20261206090012_check_states), and the outage's migration and the merge window's
-	// reconcile attempts migration each make two new tables, so none of those three migrations locks
-	// a relation that existed before this change.
+	// concurrent build of the boot snapshot's index of visibility events holds events to it, as
+	// the concurrent build of graph_tuples_current_in holds graph_tuples. check_states and
+	// check_state_sets, which the widening of a head's check alters, came with this change
+	// (20261206090012_check_states), and the outage's migration and the merge window's reconcile
+	// attempts migration each make two new tables, so none of those three migrations locks a
+	// relation that existed before this change. The move of vector to 0.8.7 alters the extension
+	// alone, which locks no relation. Block schema 19's restatement updates the eight supertag nodes
+	// and inserts their version tuples, ROW EXCLUSIVE on graph_nodes and graph_tuples, as the lens
+	// catalogue's migrations do.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -208,8 +212,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261217175329_check_states_sha256_heads": {},
 		"20261217230838_core_outage_items":         {},
 		"20261219225547_window_reconcile_attempts": {},
+		"20261220000107_graph_tuples_current_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
 		"20261220003939_events_project_visibility": {
 			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20261220063613_vector_0_8_7": {},
+		"20261220103500_graph_supertags_version_19": {
+			"graph_nodes":  {"RowExclusiveLock"},
+			"graph_tuples": {"RowExclusiveLock"},
 		},
 	}
 
