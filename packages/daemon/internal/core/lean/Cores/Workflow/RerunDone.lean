@@ -56,12 +56,15 @@ theorem any_verifying_rej {a b : List Task} (h : RejoinLe a b)
   have hbi : b.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
   have hia : i < a.length := by rw [h.1]; exact hi
   refine List.any_eq_true.mpr ⟨a.getD i default, getD_mem hia, ?_⟩
-  rcases h.2 i with he | he
+  rcases h.2 i with he | he | he
   · rw [← he, hbi]; exact hv
   · rw [hbi] at he
     rw [he] at hv
     simp only [beq_iff_eq] at hv
     exact absurd hv (rejoined_verifying _)
+  · rw [hbi] at he
+    rw [he] at hv
+    exact hv
 
 /-- A rejoin that keeps every verifying task makes no task one the rerun takes: it makes no join ready and keeps every
 stale read. -/
@@ -298,7 +301,7 @@ theorem rerunDone_rej (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Re
     simp only [List.getElem?_eq_getElem hi, Option.map_some, Option.getD_some]
     rcases rerunOf_cases st.s st.s.tasks[i] with ⟨h, -⟩ | ⟨h, -⟩
     · exact Or.inl h
-    · exact Or.inr h
+    · exact Or.inr (Or.inl h)
   · left
     simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hi)]
 
@@ -443,7 +446,15 @@ theorem still_clear (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.
     unfold after
     split
     · exact rejoined_rerunsDone _ _
-    · cases hb : rerunsDone (settlePass x).s ((finishAttested x).s.tasks.getD j default)
+    · split
+      · rename_i hh
+        cases hb : rerunsDone (settlePass x).s (waitedTask ((finishAttested x).s.tasks.getD j default))
+        · rfl
+        · exfalso
+          have h8 := ((rerunsDone_iff _ _).mp hb).2.2.2.2.2.2
+          rw [hver, hh.2] at h8
+          exact Bool.noConfusion h8
+      cases hb : rerunsDone (settlePass x).s ((finishAttested x).s.tasks.getD j default)
       · rfl
       · exfalso
         obtain ⟨h1, h2, h4, h5, h6, h7, h8⟩ := (rerunsDone_iff _ _).mp hb
