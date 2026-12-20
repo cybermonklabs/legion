@@ -754,6 +754,18 @@ theorem releaseVerifying_states (C : Stepping) :
     show (releasedTask x).state = x.state
     rw [hw]
 
+/-- Where no task waits for a verifying, the release is the stepping it reads. -/
+theorem releaseVerifying_of_none (C : Stepping) (h : ∀ t ∈ C.s.tasks, t.wait ≠ WaitVerifying) :
+    releaseVerifying C = C := by
+  rw [releaseVerifying_eq]
+  split
+  · rfl
+  · have hm : C.s.tasks.map releasedTask = C.s.tasks := by
+      refine List.map_id_of_mem fun t ht => ?_
+      unfold releasedTask
+      rw [if_pos (by simpa using h t ht)]
+    rw [hm]
+
 /-- The release writes the tasks alone: every other field of the state, the effects and the time are as they were. -/
 theorem releaseVerifying_fields (C : Stepping) :
     releaseVerifying C = { C with s.tasks := (releaseVerifying C).s.tasks } := by

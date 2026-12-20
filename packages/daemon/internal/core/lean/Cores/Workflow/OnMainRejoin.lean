@@ -90,6 +90,26 @@ theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settleAttestations := by
   rw [(((hA j hj).2.1 (Or.inr hR) hok).1 hv).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+
+/-- The companion of `RejoinsOnMain` and `RejoinsWaitingOnMain` while a task verifies, over a settle of the
+attestations `pass` (LEGION's rule, INFRA-3570): from every stepping with distinct task ids, on a plan that attests and
+a tree that does not linger, each task on main that either rejoin takes, where a task of the stepping its own pass
+begins with verifies, stays where it stands with the verifying it waits for recorded (`verifyingHeld`), or is made done
+by that pass: nothing rejoins it. -/
+def HoldsOnMain (pass : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
+      (RejoinsIdle st.s (st.s.tasks.getD j default) ∨ RejoinsWaiting st.s (st.s.tasks.getD j default)) →
+      (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
+      aTaskVerifies (SettleAttest.settleAt st j).s.tasks = true →
+      SettleFrame.DoneOrSame (verifyingHeld (st.s.tasks.getD j default)) ((pass st).s.tasks.getD j default)
+
+/-- **The companion.** The copy's settle of the attestations holds each task on main that either rejoin takes while a
+task verifies, the verifying it waits for recorded: `settle_rule`'s rejoin, its verifying case. -/
+theorem holds_on_main : HoldsOnMain settleAttestations := by
+  intro st hN ha hl j hj _ hR hok hv
+  obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
+  exact ((hA j hj).2.1 hR hok).2 hv
 /-- info: 'Workflow.OnMainRejoin.rejoins_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejoins_on_main
 /--
