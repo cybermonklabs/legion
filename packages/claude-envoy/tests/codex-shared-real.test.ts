@@ -1159,11 +1159,11 @@ async function ended(home: Home, thread: Thread) {
   const record = sharedCodexRecordFile(home.pluginData, server.parent, thread.id)
   const generation = (await readCodexSessionRecord(record))?.generation
   if (generation === undefined) throw new Error(`no shared load record for ${thread.id}`)
-  const version = exeVersion(home.codex)
   const before = hookCalls().length
   const closing = {
     codexHome: home.codexHome,
-    codexVersion: version,
+    // Every caller's home is viaDaemon's, whose app server runs `codex`, the binary setup() read.
+    codexVersion,
     thread: thread.id,
     from: Date.now(),
   }

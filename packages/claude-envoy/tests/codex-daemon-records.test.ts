@@ -80,11 +80,24 @@ const ROW_174 = "logs row 174 at 2026-12-20T04:38:41.941587635Z"
 const INSIDE = "  rows inside run_session_end_hooks:"
 const ATTRIBUTION = "  this close's hook run:"
 const UNREADABLE = "is not a readable trace event, and it carries a SessionEnd indicator"
-const TRACE_OFF =
-  "the trace has no line of codex_core::hook_runtime or codex_hooks::engine::command_runner: that trace is off"
+const NO_TARGET_LINE =
+  "the trace has no line that names codex_core::hook_runtime or codex_hooks::engine::command_runner"
 // The version whose source the records' span and event catalogue is cut from.
 const CATALOGUED = "codex-cli 0.172.0"
 const NOT_CATALOGUED = "which the catalogue of codex-cli 0.172.0 does not hold"
+const NEWER = "codex-cli 0.174.0"
+const RENAMED = `  trace line not in the catalogue: trace:15: new line of span "run_session_end_hooks_v2" at level TRACE of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${NEWER}`
+
+function renamed(time?: string): string {
+  return JSON.stringify({
+    ...(time === undefined ? {} : { timestamp: `2026-12-20T04:38:${time}Z` }),
+    level: "TRACE",
+    fields: { message: "new" },
+    target: "codex_core::hook_runtime",
+    span: { name: "run_session_end_hooks_v2" },
+    spans: [],
+  })
+}
 
 const makeDirectory = temporaryDirectories("codex-daemon-records")
 
@@ -143,21 +156,27 @@ function jsonLine(level: string, target: string, message: string): string {
   return JSON.stringify({ timestamp, level, fields: { message }, target })
 }
 
+function timed(number: number, time: string, level = "TRACE"): string {
+  const line = JSON.parse(fixtureLine(number))
+  return JSON.stringify({ ...line, timestamp: `2026-12-20T04:38:${time}Z`, level })
+}
+
 describe("Codex's records of a thread's close", () => {
   test("give the unload, the span, the hook with its outcome, and which are the close's, each with its source", () => {
     const home = codexHome(rows, trace)
     const lines = records(home)
-    expect(lines[0]).toBe(`Codex's records of thread ${A}'s close, ${WINDOW}:`)
+    expect(lines[0]).toBe(`Codex's records of thread ${A}'s close window, ${WINDOW}:`)
     expect(lines).toContain(`  logs: ${join(home, "logs_2.sqlite")}`)
     expect(lines).toContain(UNLOADED)
-    expect(lines).toContain(`${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, 374.645 ms`)
     expect(lines).toContain(
-      `${HOOK}, trace:9 close at 2026-12-20T04:38:42.315648Z, 371.390 ms, outcome "completed", timeout 3 s`,
+      `${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, paired by the read lines, 374.645 ms`,
     )
     expect(lines).toContain(
-      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10, whose one SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
+      `${HOOK}, trace:9 close at 2026-12-20T04:38:42.315648Z, paired by the read lines, 371.390 ms, outcome "completed", timeout 3 s`,
     )
-    // Rows 171, 172 and 176 are A's but outside the span; 353 and 356 are of its second close.
+    expect(lines).toContain(
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10 by the read lines, whose one read SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
+    )
     const inside = lines.filter((line) => line.startsWith(INSIDE))
     expect(inside).toHaveLength(1)
     expect(inside[0]).toStartWith(
@@ -172,13 +191,13 @@ describe("Codex's records of a thread's close", () => {
     const lines = records(codexHome(rows, trace.slice(0, 8)))
     expect(lines).toContain(UNLOADED)
     expect(lines).toContain(
-      `${RUN}, no close line by 2026-12-20T04:38:52.037Z, 10095.812 ms after it`,
+      `${RUN}, no read close line in its group by 2026-12-20T04:38:52.037Z, 10095.812 ms after it`,
     )
     expect(lines).toContain(
-      `${HOOK}, no close line by 2026-12-20T04:38:52.037Z, 10092.742 ms after it, outcome not recorded, timeout 3 s`,
+      `${HOOK}, no read close line in its group by 2026-12-20T04:38:52.037Z, 10092.742 ms after it, outcome not read from a new line, timeout 3 s`,
     )
     expect(lines).toContain(
-      `${ATTRIBUTION} not attributed: ${ROW_174} lies in run_session_end_hooks trace:3, which has no close line by 2026-12-20T04:38:52.037Z`,
+      `${ATTRIBUTION} not attributed: ${ROW_174} is at or after run_session_end_hooks new line trace:3, whose group has no read close line by 2026-12-20T04:38:52.037Z`,
     )
   })
 
@@ -193,12 +212,14 @@ describe("Codex's records of a thread's close", () => {
     )
     const runClose = edited(fixtureLine(10), at("42.315833"), at("44.946290"))
     const lines = records(codexHome(rows, [...trace.slice(0, 8), hookClose, runClose]))
-    expect(lines).toContain(`${RUN}, trace:10 close at 2026-12-20T04:38:44.946290Z, 3005.102 ms`)
     expect(lines).toContain(
-      `${HOOK}, trace:9 close at 2026-12-20T04:38:44.946102Z, 3001.844 ms, outcome "timeout", timeout 3 s`,
+      `${RUN}, trace:10 close at 2026-12-20T04:38:44.946290Z, paired by the read lines, 3005.102 ms`,
     )
     expect(lines).toContain(
-      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10, whose one SessionEnd hook is trace:8-9: 3001.844 ms, outcome "timeout", timeout 3 s`,
+      `${HOOK}, trace:9 close at 2026-12-20T04:38:44.946102Z, paired by the read lines, 3001.844 ms, outcome "timeout", timeout 3 s`,
+    )
+    expect(lines).toContain(
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10 by the read lines, whose one read SessionEnd hook is trace:8-9: 3001.844 ms, outcome "timeout", timeout 3 s`,
     )
   })
 
@@ -208,8 +229,8 @@ describe("Codex's records of a thread's close", () => {
       `  logs: ${join(home, "logs_2.sqlite")}`,
       `  trace: ${tracePath(home)}, 0 bytes`,
       `  unloaded: not found: the logs have no row of codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down" in this window`,
-      `  run_session_end_hooks: not recorded: ${TRACE_OFF}`,
-      `  SessionEnd hook: not recorded: ${TRACE_OFF}`,
+      `  run_session_end_hooks: not recorded: ${NO_TARGET_LINE}`,
+      `  SessionEnd hook: not recorded: ${NO_TARGET_LINE}`,
       `${ATTRIBUTION} not attributed: the logs have no row of thread ${A} written inside run_session_end_hooks in this window`,
       `${INSIDE} not found: the logs have no row of thread ${A} written inside run_session_end_hooks in this window`,
     ])
@@ -219,10 +240,10 @@ describe("Codex's records of a thread's close", () => {
     const later = rows.filter((row) => row.id >= 353)
     const lines = records(codexHome(later, [...trace.slice(0, 2), ...trace.slice(10)]))
     expect(lines).toContain(
-      "  run_session_end_hooks: not found: the trace has no run_session_end_hooks line in this window",
+      "  run_session_end_hooks: not found: no group of the trace's read run_session_end_hooks lines meets this window",
     )
     expect(lines).toContain(
-      "  SessionEnd hook: not found: the trace has no SessionEnd hook line in this window",
+      "  SessionEnd hook: not found: no group of the trace's read SessionEnd hook lines meets this window",
     )
     expect(lines).toContain(
       `${INSIDE} not found: the logs have no row of thread ${A} written inside run_session_end_hooks in this window`,
@@ -240,7 +261,9 @@ describe("Codex's records of a thread's close", () => {
   test("say why a source that is absent or unreadable was not read", () => {
     const empty = codexHome()
     const absent = records(empty)
-    expect(absent[1]).toBe(`  logs: not read: 0 logs_<n>.sqlite files in ${empty}, not 1`)
+    expect(absent[1]).toBe(
+      `  logs: not read: 0 directory entries named logs_<n>.sqlite in ${empty}, not 1`,
+    )
     expect(absent[2]).toStartWith(`  trace: not read: ${tracePath(empty)}: `)
     expect(absent[2]).toContain("ENOENT")
     expect(absent.slice(3)).toEqual([
@@ -263,7 +286,9 @@ describe("Codex's records of a thread's close", () => {
     const two = codexHome(rows, trace)
     writeLogs(join(two, "logs_1.sqlite"), [])
     const both = records(two)
-    expect(both[1]).toStartWith(`  logs: not read: 2 logs_<n>.sqlite files in ${two}, not 1: `)
+    expect(both[1]).toStartWith(
+      `  logs: not read: 2 directory entries named logs_<n>.sqlite in ${two}, not 1: `,
+    )
     expect(both[1]).toContain("logs_1.sqlite")
     expect(both[1]).toContain("logs_2.sqlite")
     expect(both).toContain("  unloaded: not known: the logs database was not read")
@@ -274,10 +299,10 @@ describe("Codex's records of a thread's close", () => {
     const lines = records(codexHome(rows, cut))
     expect(lines).toContain(`  unreadable trace line: trace:3: ${UNREADABLE}`)
     expect(lines).toContain(
-      `${ATTRIBUTION} not attributed: trace lines 3 may be run_session_end_hooks or SessionEnd hook lines but cannot be placed in time, so no time join is unique`,
+      `${ATTRIBUTION} not attributed: trace line 3 carries a SessionEnd indicator but no readable time, so it may be a run_session_end_hooks or SessionEnd hook line that cannot be placed in time, and no time join is unique`,
     )
     expect(lines).toContain(
-      "  run_session_end_hooks: trace:10 close at 2026-12-20T04:38:42.315833Z, no new line before it in the trace",
+      "  run_session_end_hooks: trace:10 close at 2026-12-20T04:38:42.315833Z, its group has no read new line",
     )
 
     const home = codexHome(rows)
@@ -286,7 +311,9 @@ describe("Codex's records of a thread's close", () => {
     expect(unended).toContain(
       "  unreadable trace line: trace:10: run_session_end_hooks line ends with no newline",
     )
-    expect(unended.find((line) => line.startsWith(ATTRIBUTION))).toContain("not attributed")
+    expect(unended).toContain(
+      `${ATTRIBUTION} not attributed: trace line 10 carries a SessionEnd indicator and its own time lies in this window, but it is unreadable or not in the catalogue, so it may be a run_session_end_hooks or SessionEnd hook line`,
+    )
   })
 
   test("place a timed line the rules cannot read by its time, refusing only an attribution whose window holds it", () => {
@@ -301,17 +328,15 @@ describe("Codex's records of a thread's close", () => {
 
     const inside = records(codexHome(rows, [...trace, debug("42.000000")]))
     expect(inside).toContain(listed)
-    const attribution = inside.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("trace lines 15 in this window")
-    expect(attribution).toContain("unreadable or not in the catalogue")
-    expect(attribution).not.toContain("cannot be placed in time")
+    expect(inside).toContain(
+      `${ATTRIBUTION} not attributed: trace line 15 carries a SessionEnd indicator and its own time lies in this window, but it is unreadable or not in the catalogue, so it may be a run_session_end_hooks or SessionEnd hook line`,
+    )
 
     // Before the close's window: it cannot be this close's, so the attribution stands.
     const before = records(codexHome(rows, [...trace, debug("30.000000")]))
     expect(before).toContain(listed)
     expect(before).toContain(
-      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10, whose one SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10 by the read lines, whose one read SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
     )
   })
 
@@ -333,69 +358,43 @@ describe("Codex's records of a thread's close", () => {
       `  trace line not in the catalogue: trace:16: new line of span "codex.hooks.command" at level TRACE of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${CATALOGUED}`,
       `  trace line not in the catalogue: trace:18: event "SessionEnd hook took long" at level WARN of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${CATALOGUED}`,
     ])
-    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("trace lines 15, 16, 18 in this window")
-    expect(attribution).toContain("unreadable or not in the catalogue")
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: trace lines 15, 16, 18 carry a SessionEnd indicator and their own times lie in this window, but each is unreadable or not in the catalogue, so each may be a run_session_end_hooks or SessionEnd hook line`,
+    )
   })
 
   test("name a line of a catalogued target that the catalogue lacks, with both versions, and refuse only an attribution whose window holds it", () => {
-    const newer = "codex-cli 0.174.0"
-    const renamed = (time: string) =>
-      JSON.stringify({
-        timestamp: `2026-12-20T04:38:${time}Z`,
-        level: "TRACE",
-        fields: { message: "new" },
-        target: "codex_core::hook_runtime",
-        span: { name: "run_session_end_hooks_v2" },
-        spans: [],
-      })
-    const named = `  trace line not in the catalogue: trace:15: new line of span "run_session_end_hooks_v2" at level TRACE of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${newer}`
-
-    const inside = records(codexHome(rows, [...trace, renamed("42.000000")]), A, newer)
-    expect(inside).toContain(named)
-    expect(inside).toContain(`${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, 374.645 ms`)
-    const attribution = inside.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("trace lines 15 in this window")
-    expect(attribution).toContain("unreadable or not in the catalogue")
-    expect(attribution).not.toContain("cannot be placed in time")
+    const inside = records(codexHome(rows, [...trace, renamed("42.000000")]), A, NEWER)
+    expect(inside).toContain(RENAMED)
+    expect(inside).toContain(
+      `${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, paired by the read lines, 374.645 ms`,
+    )
+    expect(inside).toContain(
+      `${ATTRIBUTION} not attributed: trace line 15 carries a SessionEnd indicator and its own time lies in this window, but it is unreadable or not in the catalogue, so it may be a run_session_end_hooks or SessionEnd hook line`,
+    )
     expect(inside.join("\n")).not.toContain("unreadable trace line")
 
     // Before the close's window: it cannot be this close's, so the attribution stands.
-    const before = records(codexHome(rows, [...trace, renamed("30.000000")]), A, newer)
-    expect(before).toContain(named)
+    const before = records(codexHome(rows, [...trace, renamed("30.000000")]), A, NEWER)
+    expect(before).toContain(RENAMED)
     expect(before).toContain(
-      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10, whose one SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10 by the read lines, whose one read SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
     )
   })
 
   test("refuse an attribution when a line not in the catalogue cannot be placed in time, keeping its versions and the readable records", () => {
-    const newer = "codex-cli 0.174.0"
-    const untimed = JSON.stringify({
-      level: "TRACE",
-      fields: { message: "new" },
-      target: "codex_core::hook_runtime",
-      span: { name: "run_session_end_hooks_v2" },
-      spans: [],
-    })
-    const lines = records(codexHome(rows, [...trace, untimed]), A, newer)
-    const catalogue = lines.find((line) => line.startsWith("  trace line not in the catalogue:"))
-    expect(catalogue).toContain("trace:15:")
-    expect(catalogue).toContain('span "run_session_end_hooks_v2"')
-    expect(catalogue).toContain(NOT_CATALOGUED)
-    expect(catalogue).toContain(`the app server runs ${newer}`)
-    expect(lines).toContain(UNLOADED)
-    expect(lines).toContain(`${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, 374.645 ms`)
+    const lines = records(codexHome(rows, [...trace, renamed()]), A, NEWER)
+    expect(lines).toContain(RENAMED)
     expect(lines).toContain(
-      `${HOOK}, trace:9 close at 2026-12-20T04:38:42.315648Z, 371.390 ms, outcome "completed", timeout 3 s`,
+      `${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, paired by the read lines, 374.645 ms`,
+    )
+    expect(lines).toContain(
+      `${HOOK}, trace:9 close at 2026-12-20T04:38:42.315648Z, paired by the read lines, 371.390 ms, outcome "completed", timeout 3 s`,
     )
     expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
-    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("trace lines 15")
-    expect(attribution).toContain("cannot be placed in time")
-    expect(attribution).not.toContain("in this window")
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: trace line 15 carries a SessionEnd indicator but no readable time, so it may be a run_session_end_hooks or SessionEnd hook line that cannot be placed in time, and no time join is unique`,
+    )
     expect(lines.join("\n")).not.toContain("unreadable trace line")
   })
 
@@ -406,11 +405,8 @@ describe("Codex's records of a thread's close", () => {
     const missing = lines.find((line) => line.startsWith("  trace:"))
     expect(missing).toContain(`not read: ${tracePath(home)}:`)
     expect(missing).toContain("ENOENT")
-    expect(lines).toContain(UNLOADED)
     expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
-    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("the trace was not read")
+    expect(lines).toContain(`${ATTRIBUTION} not attributed: the trace was not read`)
   })
 
   test("refuse an attribution when a readable trace has no hook-runtime or command-runner line, keeping the thread's logs evidence", () => {
@@ -419,62 +415,360 @@ describe("Codex's records of a thread's close", () => {
     expect(lines.find((line) => line.startsWith("  trace:"))).toStartWith(
       `  trace: ${tracePath(home)},`,
     )
-    expect(lines).toContain(UNLOADED)
     expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
-    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("no line of codex_core::hook_runtime")
-    expect(attribution).toContain("codex_hooks::engine::command_runner")
-    expect(attribution).toContain("that trace is off")
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: ${NO_TARGET_LINE}, though ${ROW_174} was written inside run_session_end_hooks, so that trace is off`,
+    )
   })
 
   test("refuse to pair overlapping run spans for the thread's row, keeping the run and hook records", () => {
     const overlap = [...trace.slice(0, 3), fixtureLine(3), ...trace.slice(3, 10)]
     const lines = records(codexHome(rows, overlap))
-    expect(lines).toContain(UNLOADED)
-    expect(
-      lines.find((line) => line.startsWith("  run_session_end_hooks: trace:3 new at")),
-    ).toContain("2 spans overlap")
-    expect(lines.find((line) => line.startsWith("  SessionEnd hook: trace:9 new at"))).toContain(
-      'trace:10 close at 2026-12-20T04:38:42.315648Z, 371.390 ms, outcome "completed"',
+    expect(lines).toContain(
+      "  run_session_end_hooks: trace:3 new at 2026-12-20T04:38:41.941188Z; 2 spans in this file-order read-line group: which new and close lines pair is not known",
     )
-    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain(ROW_174)
-    expect(attribution).toContain("2 run_session_end_hooks spans")
-    expect(attribution).toContain("not in one span with a new and a close line")
+    expect(lines).toContain(
+      '  SessionEnd hook: trace:9 new at 2026-12-20T04:38:41.944258Z, trace:10 close at 2026-12-20T04:38:42.315648Z, paired by the read lines, 371.390 ms, outcome "completed", timeout 3 s',
+    )
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: ${ROW_174} lies in the time range of 1 read-line group of 2 run_session_end_hooks spans at trace:3-11, unbounded at its end; their read lines do not say which new and close lines pair`,
+    )
   })
 
   test("refuse an attribution when the run has no SessionEnd hook, keeping the run and thread row", () => {
     const lines = records(codexHome(rows, [...trace.slice(0, 7), fixtureLine(10)]))
-    expect(lines).toContain(UNLOADED)
-    expect(lines.find((line) => line.startsWith(RUN))).toContain(
-      "trace:8 close at 2026-12-20T04:38:42.315833Z, 374.645 ms",
+    expect(lines).toContain(
+      `${RUN}, trace:8 close at 2026-12-20T04:38:42.315833Z, paired by the read lines, 374.645 ms`,
     )
     expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
-    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("run_session_end_hooks trace:3-8")
-    expect(attribution).toContain("holds 0 SessionEnd hook spans")
-    expect(attribution).toContain("not one with a new and a close line inside it")
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:3-8: no group of the trace's read SessionEnd hook lines meets its time range`,
+    )
   })
 
   test("refuse an attribution when the hook's close line has no outcome, keeping the run, hook and missing-field evidence", () => {
     const noOutcome = edited(fixtureLine(9), '"hook.command_outcome":"completed",', "")
     const lines = records(codexHome(rows, [...trace.slice(0, 8), noOutcome, fixtureLine(10)]))
-    expect(lines).toContain(UNLOADED)
-    expect(lines.find((line) => line.startsWith(RUN))).toContain("trace:10 close at")
-    const hook = lines.find((line) => line.startsWith(HOOK))
-    expect(hook).toContain("trace:9 close at")
-    expect(hook).toContain("371.390 ms, outcome not recorded, timeout 3 s")
-    expect(lines.find((line) => line.startsWith("  unreadable trace line:"))).toContain(
-      "trace:9: SessionEnd hook close line has no readable hook.command_outcome",
+    expect(lines).toContain(
+      `${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, paired by the read lines, 374.645 ms`,
     )
-    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
-    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
-    expect(attribution).toContain("close line trace:9")
-    expect(attribution).toContain("no readable hook.command_outcome")
-    expect(attribution).not.toContain("cannot be placed in time")
+    expect(lines).toContain(
+      `${HOOK}, trace:9 close at 2026-12-20T04:38:42.315648Z, paired by the read lines, 371.390 ms, outcome not readable on this close line, timeout 3 s`,
+    )
+    expect(lines).toContain(
+      "  unreadable hook outcome: trace:9: SessionEnd hook close line has no readable hook.command_outcome",
+    )
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: the SessionEnd hook's close line trace:9 has no readable hook.command_outcome`,
+    )
+  })
+
+  test("count a staggered run group without claiming every span contains the row", () => {
+    const row = { ...fixtureRow(174), ts: 1_797_741_523, ts_nanos: 0 }
+    const staggered = [
+      timed(3, "40.000000"),
+      timed(3, "41.000000"),
+      timed(10, "42.000000"),
+      timed(10, "44.000000"),
+    ]
+    const lines = records(codexHome([row], staggered))
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: logs row 174 at 2026-12-20T04:38:43.000000000Z lies in the time range of 1 read-line group of 2 run_session_end_hooks spans at trace:1-4; their read lines do not say which new and close lines pair`,
+    )
+  })
+
+  test("say a hook crossing the run start meets its time range", () => {
+    const crossing = [
+      timed(8, "40.000000"),
+      timed(3, "41.000000"),
+      timed(9, "42.000000"),
+      timed(10, "43.000000"),
+    ]
+    const lines = records(codexHome([fixtureRow(174)], crossing))
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:2-4: its time range meets the time range of 1 read-line group of 1 SessionEnd hook span at trace:1-3; the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it`,
+    )
+  })
+
+  test("say a hook crossing the run end meets its time range", () => {
+    const crossing = [
+      timed(3, "40.000000"),
+      timed(8, "41.000000"),
+      timed(10, "42.000000"),
+      timed(9, "43.000000"),
+    ]
+    const lines = records(codexHome([fixtureRow(174)], crossing))
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:1-3: its time range meets the time range of 1 read-line group of 1 SessionEnd hook span at trace:2-4; the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it`,
+    )
+  })
+
+  test("describe a close-only hook after the run with an unbounded read-group start", () => {
+    const unopened = [timed(3, "40.000000"), timed(10, "42.000000"), timed(9, "43.000000")]
+    const lines = records(codexHome([fixtureRow(174)], unopened))
+    expect(lines).toContain(
+      '  SessionEnd hook: trace:3 close at 2026-12-20T04:38:43.000000Z, its group has no read new line, outcome "completed", timeout 3 s',
+    )
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:1-2: its time range meets the time range, unbounded at its start, of the read-line group of SessionEnd hook close line trace:3, which has no read new line`,
+    )
+  })
+
+  test("claim no covering read run group rather than no actual run span", () => {
+    const unread = [timed(3, "30.000000", "DEBUG"), timed(10, "55.000000", "DEBUG")]
+    const lines = records(codexHome([fixtureRow(174)], unread))
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: ${ROW_174}: no group of the trace's read run_session_end_hooks lines covers its time`,
+    )
+    expect(lines).toContain(
+      "  run_session_end_hooks: not found: no group of the trace's read run_session_end_hooks lines meets this window",
+    )
+  })
+
+  test("claim no read new line only of a close-only group", () => {
+    const unopened = [timed(3, "30.000000", "DEBUG"), timed(10, "42.000000")]
+    const lines = records(codexHome([fixtureRow(174)], unopened))
+    expect(lines).toContain(
+      "  run_session_end_hooks: trace:2 close at 2026-12-20T04:38:42.000000Z, its group has no read new line",
+    )
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: ${ROW_174} is at or before run_session_end_hooks close line trace:2, whose group has no read new line`,
+    )
+  })
+
+  test("scope a close-only diagnostic to its group after an already closed span", () => {
+    const extra = [timed(3, "39.000000"), timed(10, "40.000000"), timed(10, "42.000000")]
+    const lines = records(codexHome([fixtureRow(174)], extra))
+    expect(lines).toContain(
+      "  run_session_end_hooks: trace:3 close at 2026-12-20T04:38:42.000000Z, its group has no read new line",
+    )
+  })
+
+  test("describe a chained overlap as a file-order group rather than simultaneous spans", () => {
+    const chain = [
+      timed(3, "38.000000"),
+      timed(3, "39.000000"),
+      timed(10, "40.000000"),
+      timed(3, "41.000000"),
+      timed(10, "42.000000"),
+      timed(10, "43.000000"),
+    ]
+    const lines = records(codexHome([fixtureRow(174)], chain))
+    expect(lines).toContain(
+      "  run_session_end_hooks: trace:1 new at 2026-12-20T04:38:38.000000Z; 3 spans in this file-order read-line group: which new and close lines pair is not known",
+    )
+  })
+
+  test("keep known pairings when two read groups share the row time", () => {
+    const row = { ...fixtureRow(174), ts_nanos: 941_587_000 }
+    const shared = [
+      timed(3, "41.000000"),
+      timed(10, "41.941587"),
+      timed(3, "41.941587"),
+      timed(10, "42.500000"),
+    ]
+    const lines = records(codexHome([row], shared))
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: logs row 174 at 2026-12-20T04:38:41.941587000Z lies in the time range of 2 read-line groups of 2 run_session_end_hooks spans at trace:1-4; more than one read-line group covers its time`,
+    )
+  })
+
+  test("scope an open group's missing close to read lines", () => {
+    const unclosed = [timed(3, "30.000000"), timed(10, "31.000000", "DEBUG")]
+    const lines = records(codexHome([fixtureRow(174)], unclosed))
+    expect(lines).toContain(
+      "  run_session_end_hooks: trace:1 new at 2026-12-20T04:38:30.000000Z, no read close line in its group by 2026-12-20T04:38:52.037Z, 22037.000 ms after it",
+    )
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: ${ROW_174} is at or after run_session_end_hooks new line trace:1, whose group has no read close line by 2026-12-20T04:38:52.037Z`,
+    )
+  })
+
+  test("leave timed candidates out of an untimed refusal and retain both kinds in their diagnostic lists", () => {
+    const both = [...trace, renamed(), timed(3, "42.000000", "DEBUG")]
+    const lines = records(codexHome(rows, both), A, NEWER)
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: trace line 15 carries a SessionEnd indicator but no readable time, so it may be a run_session_end_hooks or SessionEnd hook line that cannot be placed in time, and no time join is unique`,
+    )
+    expect(lines).toContain(RENAMED)
+    expect(lines).toContain(
+      '  unreadable trace line: trace:16: new line of span "run_session_end_hooks" at level DEBUG, not TRACE',
+    )
+  })
+
+  test("include only in-window candidates of both kinds at the exact time boundaries", () => {
+    const edges = [
+      ...trace,
+      timed(3, "36.936999", "DEBUG"),
+      renamed("52.037001"),
+      timed(3, "36.937000", "DEBUG"),
+      renamed("52.037000"),
+    ]
+    const lines = records(codexHome(rows, edges), A, NEWER)
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: trace lines 17, 18 carry a SessionEnd indicator and their own times lie in this window, but each is unreadable or not in the catalogue, so each may be a run_session_end_hooks or SessionEnd hook line`,
+    )
+  })
+
+  test("state the thread-row bound in both absence sentences", () => {
+    const filler = Array.from({ length: 1000 }, (_, index) => ({
+      ...fixtureRow(171),
+      id: index + 1,
+    }))
+    const lines = records(codexHome([...filler, { ...fixtureRow(174), id: 1001 }], trace))
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: the read logs have no row of thread ${A} written inside run_session_end_hooks in this window among the first 1000 rows of this thread by id in the window's whole seconds`,
+    )
+    expect(lines).toContain(
+      `${INSIDE} not found: the read logs have no row of thread ${A} written inside run_session_end_hooks in this window among the first 1000 rows of this thread by id in the window's whole seconds`,
+    )
+    expect(lines).toContain(
+      `${INSIDE} read from the first 1000 rows of this thread by id in the window's whole seconds`,
+    )
+  })
+
+  test("state the unload-row bound when a fractional-window match was not read", () => {
+    const filler = Array.from({ length: 1000 }, (_, index) => ({
+      ...fixtureRow(170),
+      id: index + 1,
+      ts: 1_797_741_516,
+      ts_nanos: 1,
+    }))
+    const logRows = [...filler, { ...fixtureRow(170), id: 1001 }, { ...fixtureRow(174), id: 1002 }]
+    const lines = records(codexHome(logRows, trace))
+    expect(lines).toContain(
+      `  unloaded: not found: the read logs have no row of codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down" in this window among the first 1000 rows matching that target and message by id in the window's whole seconds`,
+    )
+  })
+
+  test("count further unloaded rows only in the bounded read", () => {
+    const many = Array.from({ length: 1001 }, (_, index) => ({
+      ...fixtureRow(170),
+      id: index + 1,
+    }))
+    const lines = records(codexHome(many, trace))
+    expect(lines).toContain(
+      `  unloaded: logs row 1 at 2026-12-20T04:38:41.940763024Z: INFO codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down" (and 999 more such read rows; read from the first 1000 rows matching that target and message by id in the window's whole seconds)`,
+    )
+  })
+
+  test("exclude a logs row nine hundred ninety-nine nanoseconds after the window", () => {
+    const late = { ...fixtureRow(174), ts: 1_797_741_532, ts_nanos: 37_000_999 }
+    const lines = records(codexHome([late], trace))
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: the logs have no row of thread ${A} written inside run_session_end_hooks in this window`,
+    )
+    expect(lines).toContain(
+      `${INSIDE} not found: the logs have no row of thread ${A} written inside run_session_end_hooks in this window`,
+    )
+  })
+
+  test("place a logs row against a run's close to the nanosecond", () => {
+    const atClose = { ...fixtureRow(174), ts: 1_797_741_522, ts_nanos: 315_833_000 }
+    expect(records(codexHome([atClose], trace))).toContain(
+      `${ATTRIBUTION} logs row 174 at 2026-12-20T04:38:42.315833000Z lies in run_session_end_hooks trace:3-10 by the read lines, whose one read SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
+    )
+    const afterClose = { ...atClose, ts_nanos: 315_833_999 }
+    expect(records(codexHome([afterClose], trace))).toContain(
+      `${ATTRIBUTION} not attributed: logs row 174 at 2026-12-20T04:38:42.315833999Z: no group of the trace's read run_session_end_hooks lines covers its time`,
+    )
+  })
+
+  test("describe unreadable hook fields without claiming they were not recorded", () => {
+    const close = JSON.parse(fixtureLine(9))
+    close.span["hook.command_outcome"] = 7
+    close.span["hook.timeout_sec"] = "3"
+    const hook = [fixtureLine(3), fixtureLine(8), JSON.stringify(close), fixtureLine(10)]
+    const lines = records(codexHome([fixtureRow(174)], hook))
+    expect(lines).toContain(
+      "  SessionEnd hook: trace:2 new at 2026-12-20T04:38:41.944258Z, trace:3 close at 2026-12-20T04:38:42.315648Z, paired by the read lines, 371.390 ms, outcome not readable on this close line, timeout not readable on this line",
+    )
+  })
+
+  test("limit the successful hook count to the read lines", () => {
+    const unread = [
+      timed(3, "30.000000"),
+      timed(8, "31.000000", "DEBUG"),
+      timed(9, "32.000000", "DEBUG"),
+      fixtureLine(8),
+      fixtureLine(9),
+      timed(10, "43.000000"),
+    ]
+    const lines = records(codexHome([fixtureRow(174)], unread))
+    expect(lines).toContain(
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:1-6 by the read lines, whose one read SessionEnd hook is trace:4-5: 371.390 ms, outcome "completed", timeout 3 s`,
+    )
+  })
+
+  test("report no outcome read from a new line even when the group has outcome-bearing closes", () => {
+    const hooks = [
+      timed(3, "40.000000"),
+      timed(8, "41.000000"),
+      timed(8, "41.500000"),
+      timed(9, "42.000000"),
+      timed(9, "42.500000"),
+      timed(10, "43.000000"),
+    ]
+    const lines = records(codexHome([fixtureRow(174)], hooks))
+    expect(lines).toContain(
+      "  SessionEnd hook: trace:2 new at 2026-12-20T04:38:41.000000Z; 2 spans in this file-order read-line group: which new and close lines pair is not known, outcome not read from a new line, timeout 3 s",
+    )
+  })
+
+  test("state catalogue knowledge rather than claiming what an unknown target logs or declares", () => {
+    const event = jsonLine("WARN", "some::target", "SessionEnd complete")
+    const span = JSON.parse(timed(3, "41.000000"))
+    span.target = "some::target"
+    const unknown = [event, JSON.stringify(span), fixtureLine(3)]
+    const lines = records(codexHome([fixtureRow(174)], unknown))
+    expect(lines).toContain(
+      '  unreadable trace line: trace:1: message "SessionEnd complete" at level WARN from target some::target is neither a new or close line nor an event in the catalogue',
+    )
+    expect(lines).toContain(
+      '  unreadable trace line: trace:2: new line of span "run_session_end_hooks" from target some::target, whose target is not in the catalogue',
+    )
+  })
+
+  test("count matching database directory entries without calling directories files", () => {
+    const home = codexHome()
+    mkdirSync(join(home, "logs_1.sqlite"))
+    mkdirSync(join(home, "logs_2.sqlite"))
+    const named = `  logs: not read: 2 directory entries named logs_<n>.sqlite in ${home}, not 1: `
+    const reason = records(home)[1] ?? ""
+    const both = [`${named}logs_1.sqlite, logs_2.sqlite`, `${named}logs_2.sqlite, logs_1.sqlite`]
+    expect(both).toContain(reason)
+  })
+
+  test("name the field a line with a SessionEnd indicator lacks", () => {
+    const base = JSON.parse(timed(3, "30.000000"))
+    const start = JSON.parse(fixtureLine(2))
+    const fields = [
+      JSON.stringify({ ...base, target: undefined }),
+      JSON.stringify({ ...base, level: 7 }),
+      JSON.stringify({ ...base, fields: {} }),
+      JSON.stringify({ ...base, span: {} }),
+      JSON.stringify({ ...base, spans: "x" }),
+      JSON.stringify({ ...start, spans: [{ name: "run_session_end_hooks" }] }),
+    ]
+    const lines = records(codexHome([fixtureRow(174)], fields))
+    expect(lines.filter((line) => line.startsWith("  unreadable trace line:"))).toEqual([
+      "  unreadable trace line: trace:1: has no readable target, and it carries a SessionEnd indicator",
+      "  unreadable trace line: trace:2: has no readable level, and it carries a SessionEnd indicator",
+      "  unreadable trace line: trace:3: has no readable message, and it carries a SessionEnd indicator",
+      "  unreadable trace line: trace:4: has no span with a readable name, and it carries a SessionEnd indicator",
+      "  unreadable trace line: trace:5: has no readable span list, and it carries a SessionEnd indicator",
+      '  unreadable trace line: trace:6: new line of a codex.hooks.command span with hook.event_name "SessionStart" inside run_session_end_hooks',
+    ])
+    const run = {
+      ...base,
+      span: { name: "run_session_end_hooks", "hook.event_name": "SessionEnd" },
+    }
+    const late = JSON.stringify({ ...base, timestamp: "late" })
+    const more = records(codexHome([fixtureRow(174)], [JSON.stringify(run), late]))
+    expect(more.filter((line) => line.startsWith("  unreadable trace line:"))).toEqual([
+      '  unreadable trace line: trace:1: new line of span "run_session_end_hooks" with hook.event_name SessionEnd',
+      "  unreadable trace line: trace:2: run_session_end_hooks line has no readable timestamp",
+    ])
   })
 
   test("list at most six of a kind and say how many more there are", () => {
