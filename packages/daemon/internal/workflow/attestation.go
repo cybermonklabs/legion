@@ -254,7 +254,17 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if len(failedOrder) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
-	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
+	// An attester whose own work is on main waits for no report that could end its wait, so it rejoins
+	// below. Its own merge alone is read: no record holds the core's other way (PassedHeadOnMain) yet.
+	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, task)
+	if err != nil {
+		return err
+	}
+	if merged {
+		if err := e.nameMoveEnd(ctx, s, trigger, stepSite{}, row); err != nil {
+			return err
+		}
+	} else if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
 		return err
 	}
 	var joinedText string
@@ -325,7 +335,92 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
+	if merged {
+		return e.rejoinAttester(ctx, tx, s.issue.Key, task.Task)
+	}
 	return nil
+}
+
+// rejoinAttester sends the attester task, which implements nothing and whose own work is on main,
+// back to its first attesting step to read its inputs' corrected work, as the core's
+// stepping.rejoinAttester does (core/workflow/attest.go): one pass counted, the round of the step it
+// enters cleared (clearRejoinedRound), and the step's start waits for the join of its needs at the
+// next attempt (requeueJoin). Its own pull request, its merge and its passed head are kept: the
+// rejoin sends none of its merged work back.
+func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, key, id string) error {
+	current, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, key, current.Generation)
+	if err != nil {
+		return err
+	}
+	back, _ := scopeOn(*current, stored, id)
+	first := 1
+	for p := 1; p <= len(stored.Steps[id]); p++ {
+		if len(stored.AttestedInputs(id, p)) > 0 {
+			first = p
+			break
+		}
+	}
+	from := back.workPhase()
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: first}
+	if back.walk.Place != place || back.walk.State != record.TaskRunning {
+		if err := e.store.MoveTask(ctx, tx, back.taskID, place, record.TaskRunning); err != nil {
+			return err
+		}
+		if stored, err = e.store.Plan(ctx, tx, key, current.Generation); err != nil {
+			return err
+		}
+		back, _ = scopeOn(*current, stored, id)
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, back)
+	if err != nil {
+		return err
+	}
+	if err := e.recordPass(ctx, tx, back, from, back.workPhase(), pr, false); err != nil {
+		return err
+	}
+	if err := e.clearRejoinedRound(ctx, tx, back); err != nil {
+		return err
+	}
+	task, _ := stored.TaskOf(id)
+	return e.requeueJoin(ctx, tx, *current, stored, task)
+}
+
+// clearRejoinedRound clears the round of the step back's task stands at after its rejoin,
+// as the core's rejoin clears the round it enters (core/workflow clearRejoinedRound): the
+// row of the step's role there keeps its claim, its completion's time and verdict and its
+// review history, and holds no report and no decision but a person's approval on a
+// reviewer's row that holds only a kept completion (core/workflow rejoinedRow and
+// unreported); at a reviewer's step no linked pull request holds a decision, as at a
+// reviewer's start (clearLinkedDecisions). So a decision recorded before the rejoin decides
+// no round of the new join.
+func (e *Engine) clearRejoinedRound(ctx context.Context, tx pgx.Tx, back TaskScope) error {
+	role := record.PlaceRoleAt(back.walk.Steps, back.walk.Place)
+	if role == "" {
+		return nil
+	}
+	if role == claim.RoleReviewer {
+		if err := e.clearLinkedDecisions(ctx, tx, back.issue.Key); err != nil {
+			return err
+		}
+	}
+	row, err := e.phaseRowOn(ctx, tx, back.issue, back.walk, role)
+	if err != nil {
+		return err
+	}
+	kept := phaseHandoff{verdict: row.Verdict, completedAt: row.CompletedAt}
+	unreported := role == claim.RoleReviewer && !row.CompletedAt.IsZero() && row.HandoffCommit == "" && row.HandoffRecord == "" &&
+		!(row.Decision != nil && row.Decision.State == "approved" && !row.Decision.Person)
+	if unreported && row.Decision != nil && row.Decision.State == "approved" {
+		kept.decision = row.Decision
+	}
+	if handoffOf(row) == kept {
+		return nil
+	}
+	return e.store.PutPhase(ctx, tx, kept.onto(row))
 }
 
 func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
