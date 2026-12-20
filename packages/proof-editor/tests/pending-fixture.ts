@@ -8,13 +8,13 @@
 
 import * as Y from "yjs";
 
+import { openPendingEdits } from "../src/pending-edits";
 import {
   newFormKey,
-  openPendingEdits,
   type PendingEdits,
   type PendingKey,
   type RowWriter,
-} from "../src/pending-edits";
+} from "../src/pending-rows";
 import { type PendingState, type PendingSync, startPendingSync } from "../src/pending-sync";
 import { putOldFormRow, storedRowsOf } from "./pending-raw";
 

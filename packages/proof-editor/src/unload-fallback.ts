@@ -17,16 +17,9 @@
  */
 
 import { startEverySessionSave } from "./editing-session";
-import {
-  keepUnloadRowInMemory,
-  keyTaken,
-  openPendingEdits,
-  type PendingEdits,
-  type RowDocument,
-  readKeptRows,
-  sameBytes,
-  setPageHiding,
-} from "./pending-edits";
+import { openPendingEdits, readKeptRows, setPageHiding } from "./pending-edits";
+import { keepUnloadRowInMemory } from "./pending-memory";
+import { keyTaken, type PendingEdits, type RowDocument, sameBytes } from "./pending-rows";
 
 declare global {
   interface Window {

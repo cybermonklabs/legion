@@ -20,7 +20,7 @@ import type * as Y from "yjs";
 
 import { diffDocuments, type RenderedDocument, renderDocument } from "./document-diff";
 import { addsParking, scratchOf } from "./parking";
-import type { KeptRow, PendingKey } from "./pending-edits";
+import type { KeptRow, PendingKey } from "./pending-rows";
 import { summarizeUpdates, type UpdateSummary } from "./update-summary";
 
 /** What an entry changes, as the view of kept rows says it. */

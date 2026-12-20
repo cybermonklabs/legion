@@ -6,7 +6,7 @@
  * with these, so what they hold of that build never comes from the code under test.
  */
 
-import { newFormKey } from "../src/pending-edits";
+import { newFormKey } from "../src/pending-rows";
 
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";

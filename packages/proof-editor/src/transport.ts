@@ -23,7 +23,8 @@ import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
-import { openPendingEdits, type RowWriter } from "./pending-edits";
+import { openPendingEdits } from "./pending-edits";
+import type { RowWriter } from "./pending-rows";
 import {
   NOTHING_DROPPED,
   type PendingState,
@@ -50,13 +51,13 @@ export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string 
 }
 
 export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
+export { openPendingEdits } from "./pending-edits";
 export {
-  openPendingEdits,
   type PendingEdits,
   type PendingKey,
   type RestoredEdit,
   type RowWriter,
-} from "./pending-edits";
+} from "./pending-rows";
 export {
   type PendingState,
   type PendingSync,

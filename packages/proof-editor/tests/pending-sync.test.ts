@@ -13,15 +13,13 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { discardPendingEdits, listKeptDocuments, readKeptRows } from "../src/pending-edits";
 import {
-  discardPendingEdits,
-  listKeptDocuments,
   newFormKey,
   type PendingEdits,
   type PendingKey,
   type RowWriter,
-  readKeptRows,
-} from "../src/pending-edits";
+} from "../src/pending-rows";
 import {
   type PendingState,
   type PendingSync,

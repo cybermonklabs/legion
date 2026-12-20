@@ -12,7 +12,7 @@ import { expect, jest, test } from "bun:test";
 import * as Y from "yjs";
 
 import { DOCUMENT_SETTLE_MS, keptEntries, watchDocument } from "../src/kept-text";
-import { type KeptRow, newFormKey } from "../src/pending-edits";
+import { type KeptRow, newFormKey } from "../src/pending-rows";
 import { paragraphText, serverWith, typeInto } from "./pending-fixture";
 
 const ARTIFACT = "kept-text-document";

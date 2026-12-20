@@ -10,13 +10,12 @@
 
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
+import type { PendingKey, RowWriter } from "@legion/proof-editor/pending-rows";
 import * as pendingStore from "@legion/proof-editor/pending-store";
 import {
   discardPendingEdits,
   listKeptDocuments,
   openPendingEdits,
-  type PendingKey,
-  type RowWriter,
 } from "@legion/proof-editor/pending-store";
 import {
   Awareness,

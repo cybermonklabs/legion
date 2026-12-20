@@ -18,7 +18,7 @@ import {
   type RowDocument,
   rowBelowDeleteCount,
   rowParks,
-} from "@legion/proof-editor/pending-store";
+} from "@legion/proof-editor/pending-rows";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";

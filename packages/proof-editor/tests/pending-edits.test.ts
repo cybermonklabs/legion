@@ -5,16 +5,17 @@ import * as Y from "yjs";
 import {
   applyKeptRows,
   discardPendingEdits,
-  keepInMemory,
   listKeptDocuments,
-  memoryPendingEdits,
-  newFormKey,
   openPendingEdits,
+  readKeptRows,
+} from "../src/pending-edits";
+import { keepInMemory, memoryPendingEdits } from "../src/pending-memory";
+import {
+  newFormKey,
   type PendingEdits,
   type PendingKey,
   type RowWriter,
-  readKeptRows,
-} from "../src/pending-edits";
+} from "../src/pending-rows";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { holdWrite } from "./held-write";
 import { deleteAsV36, putNewFormRow, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";

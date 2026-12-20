@@ -4,12 +4,9 @@
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 
-import {
-  applyKeptRows,
-  listKeptDocuments,
-  memoryPendingEdits,
-  type RowWriter,
-} from "../src/pending-edits";
+import { applyKeptRows, listKeptDocuments } from "../src/pending-edits";
+import { memoryPendingEdits } from "../src/pending-memory";
+import type { RowWriter } from "../src/pending-rows";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { artifactId, serverWith, typeInto } from "./pending-fixture";
 

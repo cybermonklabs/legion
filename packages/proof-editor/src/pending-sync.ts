@@ -8,19 +8,21 @@ import * as Y from "yjs";
 import { keptEntries } from "./kept-text";
 import { addsParking, scratchOf } from "./parking";
 import {
-  type KeptRow,
   keepInMemory,
   keepRecoveryInMemory,
   memoryPendingEdits,
+  parkedInMemory,
+  takeRecoveriesInMemory,
+} from "./pending-memory";
+import {
+  type KeptRow,
   newFormKey,
   type PendingEdits,
   type PendingKey,
-  parkedInMemory,
   type RestoredEdit,
   type RowWriter,
   sameBytes,
-  takeRecoveriesInMemory,
-} from "./pending-edits";
+} from "./pending-rows";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
 declare global {

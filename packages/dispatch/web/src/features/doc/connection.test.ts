@@ -8,7 +8,7 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
-import { newFormKey } from "@legion/proof-editor/pending-store";
+import { newFormKey } from "@legion/proof-editor/pending-rows";
 import {
   appendParagraph,
   artifactId,

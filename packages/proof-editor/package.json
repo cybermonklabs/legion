@@ -73,6 +73,11 @@
       "bun": "./src/pending-edits.ts",
       "default": "./src/pending-edits.ts"
     },
+    "./pending-rows": {
+      "types": "./src/pending-rows.ts",
+      "bun": "./src/pending-rows.ts",
+      "default": "./src/pending-rows.ts"
+    },
     "./indexed-db": {
       "types": "./src/indexed-db.ts",
       "bun": "./src/indexed-db.ts",

@@ -18,7 +18,8 @@ import {
   unsavedInputOf,
 } from "../src/editing-session";
 import { saveInputBeforeTeardown } from "../src/flush-input";
-import { type PendingEdits, readKeptRows, setPageHiding } from "../src/pending-edits";
+import { readKeptRows, setPageHiding } from "../src/pending-edits";
+import type { PendingEdits } from "../src/pending-rows";
 import { type PendingSync, type SaveOutcome, startPendingSync } from "../src/pending-sync";
 import { moveUnloadFallback, saveOnPagehide, UNLOAD_FALLBACK_PREFIX } from "../src/unload-fallback";
 import { withFakeIndexedDB } from "./fake-indexeddb";
