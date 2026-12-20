@@ -136,9 +136,13 @@ type WindowReconcile struct {
 	// waiting is told each time Run's woken loop is about to wait (duty.WokenLoop.Waiting): the
 	// moment its one timer is armed for. Nil in production; a test reads through it where the
 	// loop's timer stands.
-	waiting    func(at time.Time, ok bool)
-	rulesMu    sync.Mutex
-	rulesCache map[string]windowRulesRead // One entry per configured repository.
+	waiting func(at time.Time, ok bool)
+	// filesChosen runs after a complete pass has chosen the pull requests whose changed files it
+	// reads (readPassFiles), before the first read. Nil in production; a test moves its clock there,
+	// as choosing takes time on the real one.
+	filesChosen func()
+	rulesMu     sync.Mutex
+	rulesCache  map[string]windowRulesRead // One entry per configured repository.
 	// approvalCheck is the deployment's approval check (WithApprovalCheck), Name "" for none, and
 	// selection what the list and the direct read ask of each pull request: windowPullSelection,
 	// and GitHub's runs of that check where one is configured (windowApprovalCheckSelection).

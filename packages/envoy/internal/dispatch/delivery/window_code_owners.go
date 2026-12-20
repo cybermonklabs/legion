@@ -123,6 +123,9 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 		}
 		batches = append(batches, chosen{repo, heads})
 	}
+	if r.filesChosen != nil {
+		r.filesChosen()
+	}
 	for i, b := range batches {
 		if ctx.Err() != nil {
 			for _, rest := range batches[i:] {
