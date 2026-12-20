@@ -382,41 +382,57 @@ const assignedSideHead = "7777777777777777777777777777777777777777"
 
 // A review assignment of the issue (an architect's assign_review) records a side pull request for its
 // reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
-// review on that pull request at the assigned head, its repository matched without case. A pull
-// request the assignment does not record, nor the task's own nor a link of the issue, is refused
-// REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted. Its control is assignedReview answering
-// no assignment, under which the assigned pull request is refused too.
+// review on that pull request at the assigned head, its repository matched without case, and
+// records the submission at that head, a SHA-1 repository's of 40 digits or a SHA-256
+// repository's of 64. A pull request the assignment does not record, nor the task's own nor a link
+// of the issue, is refused REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted. Its control is
+// assignedReview answering no assignment, under which the assigned pull request is refused too.
 func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		var generation, treeGeneration int64
-		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
-			Scan(&generation, &treeGeneration); err != nil {
-			return err
-		}
-		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: "LEGION-208", Generation: uint64(generation),
-			TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
-			AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
-	})
+	for _, head := range []string{assignedSideHead, strings.Repeat("7", 64)} {
+		t.Run(fmt.Sprintf("%d digits", len(head)), func(t *testing.T) {
+			h, _, github := newReviewHarness(t)
+			reviewer := inReview(t, h)
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				var generation, treeGeneration int64
+				if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
+					Scan(&generation, &treeGeneration); err != nil {
+					return err
+				}
+				return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: "LEGION-208", Generation: uint64(generation),
+					TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: "acme/widgets", Number: 77, Head: head,
+					AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
+			})
 
-	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "The side change reads well.",
-		"pullRequest": map[string]any{"repo": "ACME/widgets", "number": 77}}))
-	if answer.Head != assignedSideHead || answer.ReviewID == 0 {
-		t.Fatalf("the submission answered %+v, want a review id and the assigned head %s", answer, assignedSideHead)
-	}
-	creates := github.creates()
-	if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != assignedSideHead {
-		t.Fatalf("GitHub was asked to create %+v, want one review of #77 at %s", creates, assignedSideHead)
-	}
+			answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "The side change reads well.",
+				"pullRequest": map[string]any{"repo": "ACME/widgets", "number": 77}}))
+			if answer.Head != head || answer.ReviewID == 0 {
+				t.Fatalf("the submission answered %+v, want a review id and the assigned head %s", answer, head)
+			}
+			creates := github.creates()
+			if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != head {
+				t.Fatalf("GitHub was asked to create %+v, want one review of #77 at %s", creates, head)
+			}
+			var recorded map[string][]record.SubmittedReview
+			if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				recorded, err = record.NewStore().SubmittedReviewsOf(ctx, tx, []string{"LEGION-208"})
+				return err
+			}); err != nil {
+				t.Fatalf("read the submitted reviews: %v", err)
+			}
+			if got := recorded["LEGION-208"]; len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Number != 77 || got[0].Head != head {
+				t.Fatalf("the daemon recorded %+v, want review %d of #77 at %s", got, answer.ReviewID, head)
+			}
 
-	refused := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "Another side change.",
-		"pullRequest": map[string]any{"repo": "acme/widgets", "number": 78}})
-	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
-		t.Fatalf("the review of #78 = %d %s, want 409 REVIEW_PULL_REQUEST_NOT_ASSIGNED", refused.Code, refused.Body)
-	}
-	if creates := github.creates(); len(creates) != 1 {
-		t.Fatalf("GitHub was asked for %d reviews, want the one of #77: a refused review posts nothing", len(creates))
+			refused := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "Another side change.",
+				"pullRequest": map[string]any{"repo": "acme/widgets", "number": 78}})
+			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
+				t.Fatalf("the review of #78 = %d %s, want 409 REVIEW_PULL_REQUEST_NOT_ASSIGNED", refused.Code, refused.Body)
+			}
+			if creates := github.creates(); len(creates) != 1 {
+				t.Fatalf("GitHub was asked for %d reviews, want the one of #77: a refused review posts nothing", len(creates))
+			}
+		})
 	}
 }
 
