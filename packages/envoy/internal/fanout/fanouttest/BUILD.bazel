@@ -11,6 +11,7 @@ go_library(
         "loss.go",
         "mailbox.go",
         "move.go",
+        "notice.go",
         "predecessor.go",
         "readers.go",
         "restore.go",
@@ -22,6 +23,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
