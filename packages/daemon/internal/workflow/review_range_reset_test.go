@@ -246,12 +246,16 @@ func TestAReviewWithNoSubmissionTimeMovesTheCommitWhenItNamesItsEntry(t *testing
 
 // A carried hand-over keeps its rows (admit's readmit returns before the clear), and its
 // promotion raises the reviewer's entry in the middle of the round that stands. A review
-// submitted at the entry before the promotion moves no commit, whatever time GitHub gives it: the
-// commit stays where the round before left it, and the next round reads more, which is the safe
-// side. A review submitted at the promotion's entry records its head, though GitHub times it
-// before the daemon raised that entry. Two promotions in a row write the same task text, and a
-// review of the first, applied after the second, moves nothing: only the recorded entry tells the
-// two entries apart. Round 2 here stands at headTwo, and the commit round 1 read is headOne.
+// submitted at the entry before the promotion is a review of an earlier run, whatever time GitHub
+// gives it: since INFRA-3570 S3 it decides nothing and moves no commit (R27, "A review of an
+// earlier run ... For Legion's own review, the run is the entry that its submission names";
+// CHECK's reading of 2026-12-19, copy Step.lean reviewOn), where main's engine let it decide the
+// round. The commit stays where the round before left it, and the next round reads more, which is
+// the safe side. A review submitted at the promotion's entry decides the round and records its head,
+// though GitHub times it before the daemon raised that entry. Two promotions in a row write the same
+// task text, and a review of the first, applied after the second, is of an earlier run too: only the
+// recorded entry tells the two entries apart. Round 2 here stands at headTwo, and the commit round 1
+// read is headOne.
 func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -260,10 +264,12 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 		// one, or the "first" of two promotions.
 		names     string
 		submitted time.Duration
-		want      string
+		// decides is whether the review decides round 2.
+		decides bool
+		want    string
 	}{
 		{name: "a review of the entry before the promotion, timed after it", names: "before", submitted: 4 * time.Hour, want: headOne},
-		{name: "a review of the promotion's entry, timed before it", names: "promoted", submitted: 2 * time.Hour, want: headTwo},
+		{name: "a review of the promotion's entry, timed before it", names: "promoted", submitted: 2 * time.Hour, decides: true, want: headTwo},
 		{name: "a review of the first of two promotions whose task text is the same", names: "first", submitted: 5 * time.Hour, want: headOne},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,8 +306,13 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			review := reviewAt(t, pool, 2, "changes_requested", headTwo, entered.Add(tc.submitted))
 			review.Submitted = submittedAt(reviewClaim, headTwo, entry)
 			apply("request-changes-2", review)
-			if got := issuePhase(t, pool); got != phase.Implementing {
-				t.Fatalf("after the carried reviewer's request for changes the issue is in %s, want implementing: the review decides the round", got)
+			want := phase.Reviewing
+			if tc.decides {
+				want = phase.Implementing
+			}
+			if got := issuePhase(t, pool); got != want {
+				t.Fatalf("after the carried reviewer's request for changes of entry %d the issue is in %s, want %s: only a review of the entry that stands decides the round",
+					entry, got, want)
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("after the review of entry %d the reviewer's row reads the reviewed commit %q, want %q", entry, got, tc.want)
@@ -337,14 +348,12 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 		// decides is whether the review decides round 2.
 		decides bool
 		want    string
-		logged  func(first, standing int64) string
 	}{
 		{name: "an approval of the entry that stands", state: "approved", entry: "standing", decides: true, want: headTwo},
 		{name: "a request for changes of the entry that stands", state: "changes_requested", entry: "standing", decides: true, want: headTwo},
 		{name: "a record that names no entry", state: "changes_requested", entry: "none", decides: true, want: headOne},
 		{name: "an older entry of the same generation", state: "changes_requested", entry: "first", want: headOne},
-		{name: "a row that holds no entry's task", state: "changes_requested", entry: "standing", taskless: true, decides: true, want: headOne,
-			logged: func(int64, int64) string { return why + "the reviewer's run holds no entry's task" }},
+		{name: "a row that holds no entry's task", state: "changes_requested", entry: "standing", taskless: true, decides: true, want: headOne},
 		{name: "another claim's review of the entry that stands", state: "changes_requested", other: true, entry: "standing", want: headOne},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,15 +407,8 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)
 			}
-			lines := strings.Count(logs.String(), why)
-			if tc.logged == nil {
-				if lines != 0 {
-					t.Fatalf("logs = %s, want no line that the review moves no reviewed commit", logs.String())
-				}
-				return
-			}
-			if want := tc.logged(first, standingEntry.Entry.Entry); lines != 1 || !strings.Contains(logs.String(), want) {
-				t.Fatalf("logs = %s, want the one line %q", logs.String(), want)
+			if lines := strings.Count(logs.String(), why); lines != 0 {
+				t.Fatalf("logs = %s, want no line that the review moves no reviewed commit", logs.String())
 			}
 		})
 	}
