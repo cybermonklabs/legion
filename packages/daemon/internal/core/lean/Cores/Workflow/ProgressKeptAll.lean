@@ -36,7 +36,7 @@ proofs' act contracts, and the shape of the lines the fact leaves:
 - `shapes`: each task of the fact's result has the line's shape (`Heads.Shape`): fewer than `2 ^ 62` steps, the step
   places first, implementation and attestation only at a step place, a step place at all, each step of its role's
   phase. A loader contract: the plan's line is its steps, then the retro, then the merge (`plan.Line`,
-  `packages/daemon/internal/plan/plan.go:657-675`; `record.Line`, `record/plan.go:731-741`;
+  `packages/daemon/internal/plan/plan.go:657-675`; `record.Line`, `record/plan.go:731-741` at 1f57adef;
   `corerun/workflowcore/line.go:34-43, 174-176`), each step of its role's phase (`plan.RunsAs`, `plan.go:554-561`).
 - `pulls`, `closePulls` and `postPulls`: `ActsPullOf` for the acts and for the close's acts before and after its
   `AgentAvailable` (`ProgressPullKept.lean`): each report's

@@ -90,7 +90,7 @@ def JoinedSorted (s : State) : Prop := ∀ t ∈ s.tasks, InputsSorted t.joinedI
 /-- **Loader contract (the step places come first), kept by the Go.** On a task's line, no step place
 (`isStepPlace`: a step that is no retro and no merge) comes after a place that is none: the loader's line is the
 phase each plan step runs as, then the retro and the merge where the task merges
-(`corerun/workflowcore/line.go:10-16, 30-46`, `record.Line` `record/plan.go:731-741`, `plan.Line`
+(`corerun/workflowcore/line.go:10-16, 30-46`, `record.Line` `record/plan.go:731-741` at 1f57adef, `plan.Line`
 `plan/plan.go:657-675`: "the retro and the merge end every line that holds them", `plan/plan.go:687-688`). -/
 def StepsFirst (t : Task) : Prop :=
   ∀ j k : Nat, j < k → k < t.line.length → isStepPlace t (Int64.ofNat (k + 1)) = true →

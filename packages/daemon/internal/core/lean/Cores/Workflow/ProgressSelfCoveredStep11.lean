@@ -24,7 +24,7 @@ text: `record.Attestations` reads `order by task, attester, position`, `record/a
 inputs in key order (`JoinedSorted`: the loader reads them from the task's map of joined heads,
 `corerun/workflowcore/load.go:239`, `inputsOf` `corerun/workflowcore/report.go:35-43`); the step places of each line
 first (`StepsFirst`: the retro and the merge end a line, `corerun/workflowcore/line.go:10-16, 30-46`,
-`record.Line` `record/plan.go:731-741`, `plan.Line` `plan/plan.go:657-675, 687-688`). -/
+`record.Line` `record/plan.go:731-741` at 1f57adef, `plan.Line` `plan/plan.go:657-675, 687-688`). -/
 def LoaderFrame (s : State) : Prop :=
   (∀ t ∈ s.tasks, ∀ step ∈ t.line, step.attests = true → step.implements = false ∧
     (step.phase = Testing ∧ step.role = Tester ∨ step.phase = Reviewing ∧ step.role = Reviewer ∨
