@@ -201,10 +201,11 @@ func (d decoded) jobOf(repo, id, action string) decoded {
 // commit is a status of commit sha of repo: it moves the commit, keyed by its SHA in lower case,
 // as GitHub writes one and a route's canonical SHA reads it.
 func (d decoded) commit(repo, sha string) decoded {
-	if len(sha) != 40 || strings.Trim(strings.ToLower(sha), "0123456789abcdef") != "" {
+	lower := strings.ToLower(sha)
+	if len(sha) != 40 || strings.Trim(lower, "0123456789abcdef") != "" {
 		return d.undecodable("a commit that is no 40-character SHA")
 	}
-	d.object = &Object{Repo: repo, Kind: KindCommit, ID: strings.ToLower(sha)}
+	d.object = &Object{Repo: repo, Kind: KindCommit, ID: lower}
 	return d
 }
 
