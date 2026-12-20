@@ -40,9 +40,10 @@ import { shorterInterval } from "./shorter-interval"
  *  (`./mod-session.ts`, `SHOW_TIMEOUT_MS`). */
 const MOD_REQUEST_TIMEOUT_MS = 30_000
 
-/** How long the bind's probe waits for a server that may hold the path. Long enough for a live
- *  server to answer a request it serves out of memory, short enough not to stall the MCP server's
- *  start on a socket file nothing is behind. */
+/** How long the bind's probe of a server that may hold the path waits, all told: from the request
+ *  to the end of its answer, however that answer is paced. Long enough for a live server to answer
+ *  a request it serves out of memory, short enough not to stall the MCP server's start on a socket
+ *  file nothing is behind. */
 const MOD_PROBE_TIMEOUT_MS = 1_000
 
 /** The most events held for an owner that is not reading them. One session's events are small and
@@ -147,7 +148,6 @@ function probeHealth(socketPath: string, timeoutMs: number): Promise<boolean> {
       path: MOD_ROUTE_HEALTH,
       method: "GET",
       headers: { host: MOD_HOST },
-      timeout: timeoutMs,
     },
     (response: IncomingMessage) => {
       let body = ""
@@ -176,12 +176,14 @@ function probeHealth(socketPath: string, timeoutMs: number): Promise<boolean> {
     },
   )
   probe.on("error", () => resolve(false))
-  probe.on("timeout", () => {
+  // On the whole probe, not on each pause in its answer: a holder that sends a byte every so often
+  // would hold an idle timeout off for ever, and the link would never take the path.
+  const limit = setTimeout(() => {
     probe.destroy()
     resolve(false)
-  })
+  }, timeoutMs)
   probe.end()
-  return promise
+  return promise.finally(() => clearTimeout(limit))
 }
 
 /** The events of a `POST /events` body, or undefined when the body is not one. The mod is this

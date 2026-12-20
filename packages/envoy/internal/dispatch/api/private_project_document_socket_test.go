@@ -58,9 +58,6 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	// Each socket arms the heartbeat after the two only once its check of the second has answered
-	// (driveHeartbeats), so no check is under way when the access changes below: the first check to
-	// meet the change is the heartbeat's at next.
 	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
@@ -86,11 +83,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		{"the socket of the person taken off the private project's list", listed},
 		{"the unlisted person's socket of the project made private", public},
 	} {
-		select {
-		case <-closing.peer.Ended:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s stayed open past the heartbeat after its person stopped reading the project", closing.what)
-		}
+		testwait.Receive(t, closing.what+" to close at the heartbeat after its person stopped reading the project", closing.peer.Ended)
 		dropped, err := closing.peer.DroppedWithoutCloseFrame()
 		if code := closing.peer.CloseFrame(); code != 0 || !dropped {
 			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)
