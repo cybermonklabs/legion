@@ -189,7 +189,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		if start.Runs, err = store.OpenRuns(ctx, tx, []string{root.Key}); err != nil {
 			return ArchitectStart{}, err
 		}
-		finishedBy, err := phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
+		finishedBy, err := phaseFinishedBy(ctx, store, renames, tx, root.Key, root.Phase)
 		if err != nil {
 			return ArchitectStart{}, err
 		}

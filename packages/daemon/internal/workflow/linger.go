@@ -231,7 +231,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			return err
 		}
 	}
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
@@ -939,7 +939,7 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, merged.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
 		return judgedMerge{}, err
 	}
@@ -1180,11 +1180,10 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 }
 
 // mergeToLand says whether member, which awaits its merge, is left with a merge the close of its
-// tree would end: the pull request of its task that merges, the one that task's run names, ended
-// or not, and before any run the one the record ranks (record.Store.MergeRunPullRequestRow), is
-// open, or merged while a link of its set holds the close.
+// tree would end: the own pull request of its task that merges (record.Store.MergePullRequestRow)
+// is open, or merged while a link of its set holds the close.
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
 	if err != nil || pr == nil {
 		return false, err
 	}

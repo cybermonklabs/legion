@@ -250,7 +250,11 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // waits for, whether a running task's join wait has no task_branch row of the issue's generation and
 // the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
 // of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge). The
+// own pull request of a task of the plan is the row the record ranks for it
+// (record.Store.PullRequestRowOfTask); that of the task of a run with no plan rows is the issue's
+// merge pull request (record.Store.MergePullRequestRow), the one the report of that run reads
+// (pullRequestRow).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -260,6 +264,11 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
 		Pass: int64(counts.Pass)}
 	if !l.planned {
+		pr, err := c.store.MergePullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return workflow.Task{}, err
+		}
+		withPull(&t, pr)
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
@@ -278,14 +287,20 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	if pr != nil {
-		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
-		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
-	}
+	withPull(&t, pr)
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
 	}
 	return t, nil
+}
+
+// withPull sets t's own pull request fields from pr, t's own pull request; nil leaves them empty.
+func withPull(t *workflow.Task, pr *record.PullRequest) {
+	if pr == nil {
+		return
+	}
+	t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
+	t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 }
 
 // retroHeldCodes are the holds of a retro (the engine's acceptance holds), whose telling the

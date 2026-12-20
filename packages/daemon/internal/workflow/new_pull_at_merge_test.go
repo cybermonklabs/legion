@@ -16,6 +16,7 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -295,15 +296,16 @@ func (e seenPullRequestEvent) carriesLoadedPull() bool {
 		e.loaded.PullState == string(e.pr.State) && e.loaded.PullMergedIntoIssueBase == e.pr.MergedIntoIssueBase
 }
 
-// At M's merge the core's pull_request event of M's own pull request carries the pull request the
+// At M's merge each pull_request event the engine raises as M's own carries the pull request the
 // core's loader reads as M's own (workflowcore's task reads record.Store.PullRequestRowOfTask, as
-// the engine's ownAtMerge does): at the run end, #45 merging into LEGION-209's branch while M
-// stands at its merge, the event is own, its pull request is #45 merged into another issue's
-// branch, and the M the core loads for it, and loads next, has PullState merged and
-// PullMergedIntoIssueBase true, #45's. The control is #60 opening onto another base after it, no
-// pull request of M's own (#45 still ranks first): its event is raised not own, and its pull request
-// is not the loaded M's, which the comparison tells apart, so the comparison is no check that agrees
-// with any event.
+// the engine's ownAtMerge does): the M the core loads for that event has the event's pull request,
+// its PullState the event's state and its PullMergedIntoIssueBase the event's MergedIntoIssueBase.
+// At the run end, #45 merging into LEGION-209's branch while M stands at its merge, the event is own
+// and #45 merged into another issue's branch, and the M loaded for it, and loaded next, has
+// PullState merged and PullMergedIntoIssueBase true. The control is #60 opening onto another base
+// after it, no pull request of M's own (#45 still ranks first): its event is raised not own, and its
+// pull request is not the loaded M's, which the comparison tells apart. The fault it catches is the
+// engine raising as M's own a pull request that is not M's row, such as #60 here.
 func TestAPullRequestEventAtAMergeCarriesTheTasksOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	f := mergeTaskAtItsMerge(t)
@@ -333,10 +335,17 @@ func TestAPullRequestEventAtAMergeCarriesTheTasksOwnPullRequest(t *testing.T) {
 	if len(seen) != 2 {
 		t.Fatalf("the merge of #45 and the open of #60 at M's merge raised %d pull_request events; want two", len(seen))
 	}
+	for i, event := range seen {
+		if event.own && !event.carriesLoadedPull() {
+			t.Errorf("event %d is raised as M's own with %s#%d %s, into another issue's branch %t, and the M the core loads for it has "+
+				"%s#%d %s, into another issue's branch %t; want an own event to carry M's own pull request",
+				i, event.pr.Repo, event.pr.Number, event.pr.State, event.pr.MergedIntoIssueBase, event.loaded.PullRepo, event.loaded.PullNumber,
+				event.loaded.PullState, event.loaded.PullMergedIntoIssueBase)
+		}
+	}
 	end, control := seen[0], seen[1]
-	if !end.own || end.pr.Number != own.Number || end.pr.State != record.PullRequestMerged || !end.pr.MergedIntoIssueBase || !end.carriesLoadedPull() {
-		t.Errorf("the run end's event = %+v own %t, M loaded for it %+v; want #%d own, merged into another issue's branch, and the loaded M's",
-			end.pr, end.own, end.loaded, own.Number)
+	if !end.own || end.pr.Number != own.Number || end.pr.State != record.PullRequestMerged || !end.pr.MergedIntoIssueBase {
+		t.Errorf("the run end's event = %+v own %t; want #%d own, merged into another issue's branch", end.pr, end.own, own.Number)
 	}
 	if m.PullNumber != int64(own.Number) || m.PullState != string(record.PullRequestMerged) || !m.PullMergedIntoIssueBase {
 		t.Errorf("M loaded after the run end names %s#%d %s, into another issue's branch %t; want #%d merged into another issue's branch",
@@ -407,11 +416,15 @@ func TestAnOpenMergerRunGivenANewPullRequestKeepsTheReportItStartedOn(t *testing
 // (record.Store.PullRequestRowOfTask). In "retargeted", #60 opened onto another base, where #45
 // stays M's own and no merger starts, and a synchronize moved it onto main at a new head: it takes
 // #45's place with no open, so no merger run names it, and the latest run of M's merge, ended, names
-// #45. In "opened onto main", #60 opens onto main, which starts the merger on it (merger run 2,
-// open, naming #60). Either way the merge of #60 is M's own merge, which closeMerged takes: the
-// issue leaves merging, and #60 is recorded merged as M's own. The fault it catches is the merge
-// handler reading M's own pull request off the ended run (#45), as the pull request event at a merge
-// does not (ownAtMerge), so a merge of M's own pull request is taken as no merge of M.
+// #45. In "opened onto main", the control, #60 opens onto main, which starts the merger on it (merger
+// run 2, open, naming #60), so every reading of M's pull request names #60. Either way the merge of
+// #60 is M's own merge, which closeMerged takes: the issue leaves merging, and #60 is recorded merged
+// as M's own; the merge of the pull request of the task that merges queues the close of X's open pull
+// request (closeOtherTaskPullRequests), and X's close, when GitHub reports it, is the close after
+// that merge (closingMerge, closedAfterMerge), which tells nobody and reads no branch. The fault it
+// catches is the merge handler reading M's own pull request off the ended run (#45), as the pull
+// request event at a merge does not (ownAtMerge), so a merge of M's own pull request is taken as no
+// merge of M, and X's pull request stays open.
 func TestAMergeOfATasksOwnPullRequestAfterItsMergerRunEndedIsItsMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -462,9 +475,29 @@ func TestAMergeOfATasksOwnPullRequestAfterItsMergerRunEndedIsItsMerge(t *testing
 			if ownNow == nil || ownNow.Number != 60 {
 				t.Fatalf("M's own pull request before #60's merge = %+v; want #60", ownNow)
 			}
+			x := pullRequestsOf(t, f.pool, key)[f.pulls["x"].Number]
+			if x.State != record.PullRequestOpen {
+				t.Fatalf("X's pull request before #60's merge = %+v; want it open", x)
+			}
 			startsBefore, runsBefore := startsOfTask(t, f.pool, key, claim.RoleMerger, "m"), newPullMergerRunsWhole(t, f.pool, key)
+			since := newPullOutboxTop(t, f.pool, key)
 			mustTake(t, "#60 merged into main", apply("merged-60", intake.PullRequestMerged{Repo: own.Repo, Number: 60, HeadSHA: head,
 				MergeSHA: "merge-60", Base: "main", MergedAt: stepClock.Add(4 * time.Hour)}))
+			var closes []int
+			for _, row := range newPullOutboxSince(t, f.pool, key, since) {
+				if row.kind != string(record.TaskPullRequestsClose{}.OutboxKind()) {
+					continue
+				}
+				var queued record.TaskPullRequestsClose
+				if err := json.Unmarshal([]byte(row.payload), &queued); err != nil {
+					t.Fatalf("decode the close of the tasks' pull requests %s: %v", row.payload, err)
+				}
+				closes = append(closes, queued.Numbers...)
+			}
+			t.Logf("the merge of #60 queued the close of %v", closes)
+			if !slices.Equal(closes, []int{x.Number}) {
+				t.Errorf("the merge of #60, M's own, queued the close of %v; want X's open pull request #%d alone", closes, x.Number)
+			}
 			merged, issue := pullRequestsOf(t, f.pool, key)[60], storedIssue(t, f.pool, key)
 			runsAfter := newPullMergerRunsWhole(t, f.pool, key)
 			t.Logf("before #60's merge: merger starts queued %d, merger runs open %d; after it: issue in %s (status %s), #60 %s merged as M's own %t, "+
@@ -478,6 +511,188 @@ func TestAMergeOfATasksOwnPullRequestAfterItsMergerRunEndedIsItsMerge(t *testing
 				t.Fatalf("after #60, M's own pull request, merged into main the issue stands in %s and #60 is merged as M's own %t; "+
 					"want the issue out of merging and #60 M's own merge", at, merged.MergedAsOwn)
 			}
+			reads, unmerged := len(branchReadsOf(t, f.pool, key)), len(noticesOf(t, f.pool, key, "pr-closed-unmerged"))
+			mustTake(t, "X's pull request closed", apply("closed-x", intake.PullRequestClosed{Repo: x.Repo, Number: x.Number, HeadSHA: x.HeadSHA,
+				UpdatedAt: stepClock.Add(5 * time.Hour), ClosedAt: stepClock.Add(5 * time.Hour)}))
+			if got, told := len(branchReadsOf(t, f.pool, key)), len(noticesOf(t, f.pool, key, "pr-closed-unmerged")); got != reads || told != unmerged {
+				t.Errorf("X's close after M's merge queued %d branch reads and %d pr-closed-unmerged notices; want none: it is the close that merge queued",
+					got-reads, told-unmerged)
+			}
+		})
+	}
+}
+
+// retargetedAtMerge is M at its merge after rule 2's run end with a new own pull request and no run
+// of its merger: #45, M's own, merged into LEGION-209's branch, which ended the merger's run; #60 of
+// M's branch opened onto release, which is not M's own, and a synchronize moved it onto main at
+// head-m3, so #60 is M's own (record.Store.PullRequestRowOfTask) and open, while the latest run of
+// M's merge, ended, names #45. It answers the fixture and its apply.
+func retargetedAtMerge(t *testing.T) (*attestationFixture, func(string, intake.Fact) intake.Result) {
+	t.Helper()
+	f := mergeTaskAtItsMerge(t)
+	deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleMerger)
+	own, key := f.pulls["m"], f.issue.Key
+	parent := key
+	seedIssue(t, f.pool, record.Issue{Key: "LEGION-209", Repo: own.Repo, DefaultBranch: "main", GitHubRepo: own.Repo, Tree: f.issue.Tree,
+		Project: "LEGION", Title: "another issue", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V",
+		LastDispatchSeq: 1})
+	seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: own.Repo, Number: 50,
+		Branch: claim.IssueBranch("LEGION-209"), Base: "main", HeadSHA: "head-209", Failing: []string{}})
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "#45 merged into LEGION-209's branch", apply("merged-into-209", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
+		HeadSHA: own.HeadSHA, MergeSHA: "merge-m", Base: claim.IssueBranch("LEGION-209"), MergedAt: stepClock.Add(time.Hour)}))
+	mustTake(t, "#60 of M's branch opened onto release", apply("opened-60", intake.PullRequestOpened{Repo: own.Repo, Number: 60, Branch: own.Branch,
+		Base: "release", HeadSHA: "head-m2", UpdatedAt: stepClock.Add(2 * time.Hour)}))
+	mustTake(t, "#60 moved onto main", apply("retargeted-60", intake.PullRequestSynchronized{Repo: own.Repo, Number: 60, Branch: own.Branch,
+		Base: "main", Before: "head-m2", HeadSHA: "head-m3", UpdatedAt: stepClock.Add(3 * time.Hour)}))
+	var ownNow *record.PullRequest
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		stored, err := f.engine.store.Plan(t.Context(), tx, key, 1)
+		if err != nil {
+			return err
+		}
+		row, _ := stored.TaskOf("m")
+		ownNow, err = f.engine.store.PullRequestRowOfTask(t.Context(), tx, row.ID)
+		return err
+	})
+	runs, starts := newPullMergerRuns(t, f.pool, key), startsOfTask(t, f.pool, key, claim.RoleMerger, "m")
+	if ownNow == nil || ownNow.Number != 60 || ownNow.State != record.PullRequestOpen || len(runs) != 0 || len(starts) != 0 ||
+		issueAt(t, f.pool, key) != phase.Merging {
+		t.Fatalf("premise: M's own pull request %+v, merger runs open %v, merger starts %d, issue in %s; want #60 open, no merger run or start, "+
+			"and the issue at its merge", ownNow, runs, len(starts), issueAt(t, f.pool, key))
+	}
+	return f, apply
+}
+
+// After a merge of M's own pull request into another issue's branch ended its merger's run, and a
+// new own pull request #60 started no merger (retargetedAtMerge), each reader of the merging task's
+// pull request reads #60, M's own, and not #45, the pull request the ended run of M's merge names
+// and that merged into another issue's branch: the merge is still to land (mergeToLand), the phase
+// is not finished while #60 is open and is finished by #60's merge (PhaseFinished), no idle claim
+// reads the issue as merged in merging (record.FillIdleClaimsAt), the boot's sweep takes #60's merge
+// once the record holds it merged (sweepMerged) and completes the merge snapshot from #60's row
+// (sweepMerged), the take of a merge that waited on its set takes #60's (closeAwaitingMerge), a next
+// change that follows #45's merge has opened #60 (changeOpenedNoPullRequest), and the owning
+// architect's done of a held merge stands it in verifying on #60's merge (stoppedMergeVerifies). The
+// fault it catches is a reader that reads the pull request of the ended run
+// (record.Store.MergeRunPullRequestRow) where the task's own is #60.
+func TestTheReadersOfAMergeReadTheMergingTasksOwnPullRequestAfterItsMergerRunEnded(t *testing.T) {
+	t.Parallel()
+	merged60 := func(t *testing.T, f *attestationFixture) {
+		t.Helper()
+		execSQL(t, f.pool, `update pull_requests set state = 'merged', merge_sha = 'merge-60', merged_at = $2, base = 'main'
+			where issue = $1 and number = 60`, f.issue.Key, stepClock.Add(4*time.Hour))
+	}
+	in := func(t *testing.T, f *attestationFixture, do func(ctx context.Context, tx pgx.Tx) error) {
+		t.Helper()
+		if err := tryInTx(t, f.pool, f.engine, do); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		reader string
+		check  func(t *testing.T, f *attestationFixture, apply func(string, intake.Fact) intake.Result)
+	}{
+		{reader: "mergeToLand", check: func(t *testing.T, f *attestationFixture, _ func(string, intake.Fact) intake.Result) {
+			issue := storedIssue(t, f.pool, f.issue.Key)
+			var toLand bool
+			in(t, f, func(ctx context.Context, tx pgx.Tx) (err error) {
+				toLand, err = f.engine.mergeToLand(ctx, tx, issue)
+				return err
+			})
+			if !toLand {
+				t.Errorf("mergeToLand of M with #60 open = false; want true: #60, M's own, is still to land")
+			}
+		}},
+		{reader: "PhaseFinished", check: func(t *testing.T, f *attestationFixture, _ func(string, intake.Fact) intake.Result) {
+			finished := func() bool {
+				issue := storedIssue(t, f.pool, f.issue.Key)
+				var done bool
+				in(t, f, func(ctx context.Context, tx pgx.Tx) (err error) {
+					done, err = PhaseFinished(ctx, f.engine.store, f.engine.cfg.RepositoryRenames, tx, issue)
+					return err
+				})
+				return done
+			}
+			if finished() {
+				t.Errorf("PhaseFinished of M with #60 open = true; want false: #60, M's own, has not merged")
+			}
+			merged60(t, f)
+			if !finished() {
+				t.Errorf("PhaseFinished of M with #60 merged = false; want true: #60's merge finishes M's merge")
+			}
+		}},
+		{reader: "FillIdleClaimsAt", check: func(t *testing.T, f *attestationFixture, _ func(string, intake.Fact) intake.Result) {
+			issue := storedIssue(t, f.pool, f.issue.Key)
+			claims := []pods.IdleClaim{{Token: claim.Token(treeRoleToken(t, issue.Key, claim.RoleMerger)), Role: claim.RoleMerger}}
+			in(t, f, func(ctx context.Context, tx pgx.Tx) error {
+				return record.FillIdleClaimsAt(ctx, f.engine.store, tx, issue, phase.Merging, claims)
+			})
+			if claims[0].MergedInMerging {
+				t.Errorf("the merger's idle claim reads M as merged in merging with #60 open; want not merged")
+			}
+		}},
+		{reader: "sweepMerged takes the merge", check: func(t *testing.T, f *attestationFixture, _ func(string, intake.Fact) intake.Result) {
+			merged60(t, f)
+			in(t, f, f.engine.sweepMerged)
+			if at := issueAt(t, f.pool, f.issue.Key); at == phase.Merging {
+				t.Errorf("after the boot's sweep with #60 merged M's issue stands in %s; want #60's merge taken", at)
+			}
+		}},
+		{reader: "sweepMerged completes the snapshot", check: func(t *testing.T, f *attestationFixture, apply func(string, intake.Fact) intake.Result) {
+			mustTake(t, "#60 merged into main", apply("merged-60", intake.PullRequestMerged{Repo: f.pulls["m"].Repo, Number: 60, HeadSHA: "head-m3",
+				MergeSHA: "merge-60", Base: "main", MergedAt: stepClock.Add(4 * time.Hour)}))
+			if issue := storedIssue(t, f.pool, f.issue.Key); issue.Phase != phase.Verifying || issue.Merge.Number != 60 {
+				t.Fatalf("premise: after #60's merge M's issue = %s, snapshot %+v; want verifying on #60", issue.Phase, issue.Merge)
+			}
+			execSQL(t, f.pool, `update issues set merge_head = null where key = $1`, f.issue.Key)
+			in(t, f, f.engine.sweepMerged)
+			if merge := storedIssue(t, f.pool, f.issue.Key).Merge; merge.Number != 60 || merge.Head != "head-m3" {
+				t.Errorf("after the boot's sweep the merge snapshot = %+v; want #60 completed at head-m3 from #60's row", merge)
+			}
+		}},
+		{reader: "closeAwaitingMerge", check: func(t *testing.T, f *attestationFixture, _ func(string, intake.Fact) intake.Result) {
+			merged60(t, f)
+			issue := storedIssue(t, f.pool, f.issue.Key)
+			var judged judgedMerge
+			in(t, f, func(ctx context.Context, tx pgx.Tx) (err error) {
+				judged, err = f.engine.closeAwaitingMerge(ctx, tx, issue, nil, "the test's judgment")
+				return err
+			})
+			if at := issueAt(t, f.pool, f.issue.Key); !judged.moved || at == phase.Merging {
+				t.Errorf("closeAwaitingMerge with #60 merged = %+v, issue in %s; want #60's merge taken and the issue moved on", judged, at)
+			}
+		}},
+		{reader: "changeOpenedNoPullRequest", check: func(t *testing.T, f *attestationFixture, _ func(string, intake.Fact) intake.Result) {
+			issue := storedIssue(t, f.pool, f.issue.Key)
+			issue.NextChangeFollows, issue.NextChangeFollowsRepo = f.pulls["m"].Number, f.pulls["m"].Repo
+			var none bool
+			in(t, f, func(ctx context.Context, tx pgx.Tx) (err error) {
+				none, err = f.engine.changeOpenedNoPullRequest(ctx, tx, issue)
+				return err
+			})
+			if none {
+				t.Errorf("changeOpenedNoPullRequest of a change that follows #45's merge, with #60 M's own = true; want false: the change opened #60")
+			}
+		}},
+		{reader: "stoppedMergeVerifies", check: func(t *testing.T, f *attestationFixture, _ func(string, intake.Fact) intake.Result) {
+			merged60(t, f)
+			issue := storedIssue(t, f.pool, f.issue.Key)
+			issue.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
+			var why string
+			in(t, f, func(ctx context.Context, tx pgx.Tx) (err error) {
+				_, why, err = f.engine.stoppedMergeVerifies(ctx, tx, issue)
+				return err
+			})
+			if strings.Contains(why, "no merged pull request") {
+				t.Errorf("stoppedMergeVerifies with #60 merged answers %q; want #60's merge read as the merge of the task that merges", why)
+			}
+		}},
+	} {
+		t.Run(tc.reader, func(t *testing.T) {
+			t.Parallel()
+			f, apply := retargetedAtMerge(t)
+			tc.check(t, f, apply)
 		})
 	}
 }

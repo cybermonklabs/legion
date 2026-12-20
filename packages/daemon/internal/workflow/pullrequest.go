@@ -1058,12 +1058,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
-		return intake.Result{}, err
-	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 	if err != nil {
 		return intake.Result{}, err
@@ -1071,6 +1065,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	issue = &s.issue
 	own, err := e.ownOf(ctx, tx, s, *pr)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue, own && s.walk.Merges); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
 	// A task's own pull request that the issue also links is the task's own (dispatch://INFRA-5910
@@ -1191,17 +1191,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 }
 
 // closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
-// that a task of its plan holds. Only the pull request of the task that merges closes the others:
-// the one that task's run names where its place has one, ended or not, and before it the one the
-// record ranks (record.Store.MergeRunPullRequestRow); pull requests that no current task holds are
-// left as they are. The close GitHub reports for each is no close without a merge, and tells
-// nobody (closed, closedAfterMerge).
-func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Issue)
-	if err != nil {
-		return fmt.Errorf("read the merge pull request of %s: %w", merged.Issue, err)
-	}
-	if own == nil || own.Number != merged.Number || !e.sameRepository(own.Repo, merged.Repo) {
+// that a task of its plan holds, where merges says merged is the own pull request of the task that
+// merges as its merge's handler reads it (merged: its own, ownOf, of a task whose walk merges). Only
+// that pull request's merge closes the others, and pull requests that no current task holds are left
+// as they are. The close GitHub reports for each is no close without a merge, and tells nobody
+// (closed, closedAfterMerge).
+func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue, merges bool) error {
+	if !merges {
 		return nil
 	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, merged.Issue)
@@ -1740,7 +1736,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil {
 		return intake.Result{}, err
 	}
-	merging, err := e.closingMerge(ctx, tx, *pr)
+	merging, err := e.closingMerge(ctx, tx, s, *pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1753,16 +1749,23 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
-// closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
-// merge queued the close of closed, the pull request of another task of the plan
-// (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
-// closed is no task's, belongs to the merging task itself, or that pull request has not merged.
-func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
-	if closed.Task == "" {
+// closingMerge is the own pull request of the task that merges of s's plan, merged, whose merge
+// queued the close of closed, the pull request of another task of the plan: the task's own pull
+// request as the record ranks it (record.Store.PullRequestRowOfTask), the one its merge's handler
+// read as that task's own where it queued the close (closeOtherTaskPullRequests). Nil where closed
+// is no task's, the plan names no task that merges, closed belongs to that task, or its own pull
+// request has not merged.
+func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, s TaskScope, closed record.PullRequest) (*record.PullRequest, error) {
+	if closed.Task == "" || s.plan == nil {
 		return nil, nil
 	}
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
-	if err != nil || own == nil || own.State != record.PullRequestMerged || own.Task == closed.Task || e.samePullRequest(*own, closed) {
+	task, ok := s.plan.MergingTask()
+	if !ok || task == closed.Task {
+		return nil, nil
+	}
+	row, _ := s.plan.TaskOf(task)
+	own, err := e.store.PullRequestRowOfTask(ctx, tx, row.ID)
+	if err != nil || own == nil || own.State != record.PullRequestMerged || e.samePullRequest(*own, closed) {
 		return nil, err
 	}
 	return own, nil

@@ -547,9 +547,8 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 }
 
 // sweepMerged takes every merge of the project's issues that GitHub already reported while the
-// issue awaited it (booted): the merge of the pull request of its task that merges, the one its
-// merger's run names, ended or not, and before any run the one the record ranks
-// (record.Store.MergeRunPullRequestRow), which that task takes (pullRequestScope), so a merged pull
+// issue awaited it (booted): the merge of the own pull request of its task that merges
+// (record.Store.MergePullRequestRow), which that task takes (pullRequestScope), so a merged pull
 // request of another task of its plan takes nothing. A release before left such an issue in
 // merging, waiting for the issues beneath it, and so does a merge this process applied before its
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
@@ -574,7 +573,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
+		pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
 		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 			if err != nil {
 				return err
@@ -617,7 +616,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 			continue
 		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
