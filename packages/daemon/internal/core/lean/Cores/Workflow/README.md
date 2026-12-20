@@ -233,6 +233,20 @@ which the loader reads as place 0, `corerun/workflowcore/line.go:76-100`) it rai
 any other wait at place 0; main writes neither, and a count before the deploy confirms it. So the loader gives no
 such row (`Migrated`, [LegacyWaits.lean](LegacyWaits.lean)).
 
+A loaded plan of an issue whose merge is still ahead has one sink (`OneSink`, [Progress.lean](Progress.lean)): of a
+state in which a task runs at a place of its line that is no merge (`MergeAhead`), exactly one task is needed by no
+task (`sinks`). Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), but a plan stored
+before intake recorded needs gives every task none, and `CarryPlan` copies such a plan into the next generation. The
+daemon holds such an issue while its merge is still ahead (`record.HoldPlanSinks`, `record.MergeAhead`): the load
+refuses it (`record.SinksHold`, `corerun/workflowcore/load.go`), and so do the boot, the first step and a
+re-admission's carry (`workflow/plan_sinks.go`), until its architect registers a version, which intake holds to one
+such task. [`TestTheLoaderRefusesAPlanOfTwoSinks`](../../../../corerun/workflowcore/merge_contract_test.go) backs the
+contract. An issue at its merge, in verifying or at done loads with such a plan (LEGION, 2026-12-20: in verifying the
+change has merged), so the contract asks one sink only where the merge is still ahead; the case "two merging tasks at
+the merge" of `TestTheLoaderKeepsTheMergeContract` loads one. Its controls (`ProgressStated.lean`):
+`oneSink_refutes_two_sinks` (it fails of two sinks before the merge), `oneSink_one_sink` and
+`oneSink_two_sinks_at_merge`.
+
 The running agents are a whole snapshot (`RunningSnapshot`, [StartAgentExclusive.lean](StartAgentExclusive.lean)).
 The loader gives one `AgentOccupant` for each running step the record holds (`corerun/workflowcore/load.go:99-107`,
 from `record.Postgres.RunningSteps`, `record/store.go:1212`, which reads the plan rows: `pods.RunningColumn`).

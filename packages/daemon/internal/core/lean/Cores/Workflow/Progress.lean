@@ -290,6 +290,35 @@ def OneMerge (s : State) : Prop :=
   (∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges t = true → merges u = true → t.id = u.id) ∧
     ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges u = true → u.id ∉ t.needs
 
+/-- The tasks of the plan that no task of it needs, in the plan's order: its sinks (`plan.Sinks`,
+`packages/daemon/internal/plan/plan.go`; the loader's `record.StoredPlan.Sinks`). -/
+def sinks (s : State) : List Task :=
+  s.tasks.filter fun u => s.tasks.all fun t => !t.needs.contains u.id
+
+/-- The issue's merge is still ahead: a task of it runs at a place of its line that is no merge. The record then puts the
+issue at that place's phase or an earlier one, since merging is the last phase of today's order and the issue stands at
+the first phase a task runs at (`issuePhaseOfTasks`, `packages/daemon/internal/workflow/line.go`; a task the record
+holds waiting loads running at place 0, `corerun/workflowcore/line.go`, and is left out), never at merging, verifying or
+done, so `record.MergeAhead` (`packages/daemon/internal/record/record_holds.go`) holds of it. -/
+def MergeAhead (s : State) : Prop := ∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging
+
+instance (s : State) : Decidable (MergeAhead s) :=
+  inferInstanceAs (Decidable (∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging))
+
+/-- The loader's contract on the plan's sinks (README, "The input's contracts"): a loaded plan of an issue whose merge
+is still ahead has one sink. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`); a plan
+stored before intake recorded needs, or carried from such a generation (`record.Store.CarryPlan`), holds its issue while
+its merge is still ahead, and the load refuses to give it (`record.SinksHold`, `corerun/workflowcore/load.go`; the boot,
+the first step and a re-admission's carry hold it too, `workflow/plan_sinks.go`). Its Go test is
+`TestTheLoaderRefusesAPlanOfTwoSinks` (`corerun/workflowcore/merge_contract_test.go`). An issue at its merge, in
+verifying or at done loads with such a plan (LEGION, 2026-12-20), so the contract asks one sink only where the merge is
+ahead. Its controls are `oneSink_refutes_two_sinks`, `oneSink_one_sink` and `oneSink_two_sinks_at_merge`
+(`ProgressStated.lean`). -/
+def OneSink (s : State) : Prop := MergeAhead s → (sinks s).length = 1
+
+instance (s : State) : Decidable (OneSink s) :=
+  inferInstanceAs (Decidable (MergeAhead s → (sinks s).length = 1))
+
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
