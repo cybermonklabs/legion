@@ -279,23 +279,47 @@ func resetBy(e ownEvent) (why string, testing bool, ok bool) {
 
 // resetApproval resets the approval of the task at ti to no, why (INFRA-3570 spec v117, R13: "An
 // event that resets the approval sets it to no when the event happens"). The steps of stale join the
-// task's reruns; where the task stands at its merge and none ran, the first runs again in place (A6,
-// LEGION's Q2, Q3, Q9 and points 1-3 of 23:31Z), and the merger is told to hold (A8). A reset moves
-// no work back (R13: "That step runs again at the new head while the task stays at its merge"). An
-// approval that reads no is left as it is.
+// task's reruns. The reset supersedes the reruns that ran at the old commit (supersedeReruns), then,
+// where the task stands at its merge, runs the first of the joined reruns again in place, whether or
+// not that first place moved (A6, LEGION's Q2, Q3, Q9 and points 1-3 of 23:31Z; Main's ruling of
+// 2026-12-20 06:16Z on the stall CHECK's S3OnMain found: a reset that owed nothing while a rerun ran
+// left no step that could move the task), and the merger is told to hold (A8). A reset moves no work
+// back (R13: "That step runs again at the new head while the task stays at its merge"). An approval
+// that reads no is left as it is.
 func (st *stepping) resetApproval(ti int, why string, stale []int64) {
 	if !st.s.PullRequest.Approval.Yes {
 		return
 	}
 	st.s.PullRequest.Approval.Yes, st.s.PullRequest.ResetWhy = false, why
 	t := st.s.Tasks[ti]
-	idle := len(t.Reruns) == 0
+	st.supersedeReruns(t)
 	t.Reruns = joinReruns(t, stale)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	if idle {
-		st.oweRerun(ti, why)
-	}
+	st.oweRerun(ti, why)
 	st.tellMerger(ti)
+}
+
+// supersedeReruns withdraws, as superseded by a reset (core.EntrySuperseded), the starts of t's
+// reruns at the old commit: each start owed at a rerun place and not yet delivered, and each start
+// held for its agent at a rerun place (rerunWaits). A run already delivered at the first place of the
+// joined reruns is superseded by the start oweRerun then owes there: its report is refused, its key
+// unspent (HANDOFF_RUN_SUPERSEDED, supersedingEntry). A run delivered at a later place is superseded
+// when that place's start is owed again.
+func (st *stepping) supersedeReruns(t Task) {
+	for _, place := range t.Reruns {
+		step, ok := stepAt(t, place)
+		if !ok {
+			continue
+		}
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == place && o.Role == step.Role }, core.EntrySuperseded)
+	}
+	for i := 0; i < len(st.s.AgentWaiters); {
+		if w := st.s.AgentWaiters[i]; w.Task == t.ID && slices.Contains(t.Reruns, w.Place) && w.Place != t.At {
+			st.mootAgentWait(i, core.EntrySuperseded)
+			continue
+		}
+		i++
+	}
 }
 
 // resetOn resets the approval of the task at ti where e, an event of its own pull request, is a
