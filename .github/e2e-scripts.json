@@ -1011,7 +1011,7 @@
     },
     {
       "script": "dispatch-witness-classes.sh",
-      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits"
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits, and with a harness that waits for the counted schema-admission re-check the source and build B must serve that count (GET /api/v1/artifacts/_test/schema-rechecks, from #10276 on), which an older build answers 404"
     },
     {
       "script": "daemon-go-job.sh",

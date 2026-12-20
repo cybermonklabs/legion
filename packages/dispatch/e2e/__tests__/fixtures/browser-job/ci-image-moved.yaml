@@ -1,0 +1,13 @@
+name: CI
+# ci.yaml with the browser image moved to another digest: what the Job runs must move with it.
+jobs:
+  test-browser:
+    runs-on: ubuntu-24.04
+    container:
+      image: &browser-image ghcr.io:443/cybermonklabs/legion/ci@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      options: &browser-options --user 1001 --ipc=host --init
+    env:
+      BROWSER_IMAGE: *browser-image
+      BROWSER_CONTAINER_OPTIONS: *browser-options
+    steps:
+      - run: echo test

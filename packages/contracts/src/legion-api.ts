@@ -2507,10 +2507,10 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * that run when no later turn's report has reached the daemon before it
  * (`claim.TurnOutcomeRequest`). `code` is the class the producer gave a refused turn with the
  * host's own classifier (Oh My Pi's `isCyberPolicyRefusal`, the reading that sets a prompt
- * result's `code`): `cyber_policy` alone, OpenAI's refusal of the session's content, which fails
- * nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309 failed an
- * `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before contract entry
- * 20261125174608 (cyber-policy) refuses a body that carries it. */
+ * result's `code`): `cyber_policy` alone, OpenAI's refusal of the content of the one request it
+ * answers, which fails nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309
+ * failed an `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before
+ * contract entry 20261125174608 (cyber-policy) refuses a body that carries it. */
 const turnOutcomeFields = {
   generation: z.number().int().positive(),
   sequence: z.number().int().positive(),
