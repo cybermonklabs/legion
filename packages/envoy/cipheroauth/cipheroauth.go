@@ -1,8 +1,8 @@
 // Package cipheroauth publishes the broker's OAuth facts that code outside Cipher reads: the
 // session name a Legion daemon writes under (LegionDaemonSessionPrefix, of
-// internal/cipher/oauthwire) and the rules a token endpoint's answer is read by (Refuses and
-// Outage, of internal/oauthrefusal). Each name is the internal package's own constant or forwards
-// to its function, so each rule keeps its one definition there.
+// internal/cipher/oauthwire) and the rule a token endpoint's refusal is read by (Refuses, of
+// internal/oauthrefusal). Each name is the internal package's own constant or forwards to its
+// function, so each rule keeps its one definition there.
 //
 // It sits outside internal/ so that Dispatch's load tools (loadtest), which read the daemon's
 // prefix and the refusal rule, and its seed's test (cmd/dispatch-seed), which reads the prefix,
@@ -19,9 +19,5 @@ import (
 const LegionDaemonSessionPrefix = oauthwire.LegionDaemonSessionPrefix
 
 // Refuses forwards to internal/oauthrefusal.Refuses: whether status is one a token endpoint
-// refuses a request with, any 4xx that is no Outage.
+// refuses a request with, any 4xx that is no outage (internal/oauthrefusal.Outage).
 func Refuses(status int) bool { return oauthrefusal.Refuses(status) }
-
-// Outage forwards to internal/oauthrefusal.Outage: whether status is a server that could not
-// answer the request now, any 5xx, a 408 or a 429.
-func Outage(status int) bool { return oauthrefusal.Outage(status) }
