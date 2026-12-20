@@ -314,22 +314,30 @@ const readableShape = `($.type() == "object" || $.type() == "null") && (!exists(
 
 // readableRows is the predicate of readable rows: a row stored on no lane or on one this build runs
 // (readableLanes), that meets readableShape and is of a kind this build runs, whose readablePath it
-// matches; a row of any other kind is not readable. Each kind's arm is one jsonpath constant, so a
-// plan of a statement that carries the predicate holds one node per kind, where the same
-// conditions written as SQL expressions made each such plan megabytes.
+// matches; a row of any other kind is not readable.
+//
+// Every kind's conditions are one jsonpath constant, which reads the row's kind as the variable
+// $row_kind and takes the branch of that kind; a row of a kind no branch names answers false. A
+// statement's plan holds the text of each constant it carries several times over, so one constant
+// of this text costs about half of what the same text split over one constant per kind cost.
+// jsonb_path_match reads the variable, which the @@ operator cannot take, and silent passes over
+// the errors @@ passes over; coalesce keeps the answer true or false. The variable is not named
+// kind, so a condition that drops the dot of $."kind" raises an error rather than reads it.
 func readableRows() builtSQL {
-	var arms []string
+	var branches []string
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
-			arms = append(arms, "when "+sqlText(string(kind))+" then outbox.payload @@ "+sqlText(readablePath(kind))+"::jsonpath")
+			branches = append(branches, "($row_kind == "+jsonPathString(string(kind))+" && ("+readablePath(kind)+"))")
 		}
 	}
-	return builtSQL("(" + readableLanes() + " and outbox.payload @@ " + sqlText(readableShape) + "::jsonpath and case outbox.kind " + strings.Join(arms, " ") + " else false end)")
+	path := "(" + readableShape + ") && (" + strings.Join(branches, " || ") + ")"
+	return builtSQL("(" + readableLanes() + " and coalesce(jsonb_path_match(outbox.payload, " + sqlText(path) +
+		"::jsonpath, jsonb_build_object('row_kind', outbox.kind), true), false))")
 }
 
 // readableLanes is the condition that a row's stored lane, where its writer stored one, is a lane
 // this build runs (OutboxLanes): a row a newer build stored on a lane this one does not run is in
-// an order only that build knows. It is one array constant, as each kind's arm is one jsonpath.
+// an order only that build knows. It is one array constant.
 func readableLanes() string {
 	lanes := stringValues(OutboxLanes())
 	for _, lane := range lanes {
