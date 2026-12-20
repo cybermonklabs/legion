@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The teardown of an idle release (outbox.releaseIssue): the answer it acts on, and a teardown
@@ -574,7 +575,7 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	rig.w.handlers = []intake.Handler{workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Pods: tables}, quietLogger())}
+		Pods: tables}, quietLogger(), workflowtest.Core)}
 	rig.w.fireDueBackstops(ctx, markedAt.Add(workflow.WakeHeldForRelease+rig.runner.backstop))
 	var fired int
 	if err := rig.pool.QueryRow(ctx, `select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer' and fired`,
@@ -662,7 +663,7 @@ func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *
 	if err != nil {
 		t.Fatalf("read the pod tables: %v", err)
 	}
-	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables}, quietLogger())
+	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables}, quietLogger(), workflowtest.Core)
 	const report = "report-architect-after-give-up"
 	result, err := intake.ApplyFact(ctx, rig.pool, "wake", report, intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(architect), At: time.Now().UTC(), Report: report}, engine)
@@ -830,7 +831,8 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	return &outbox{
 		pool: r.pool, records: r.issues, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: r.st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Minute) },
+		now:           func() time.Time { return time.Now().Add(time.Minute) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 }
 
