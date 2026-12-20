@@ -46,9 +46,11 @@ const MaxSenderMessagesPerMinute = 60000
 // or write of the selection bucket and no fresh name's create, natsgrant.Host is retiring (plan
 // E's t-e-59 deletes it), and the cutover's window has the precondition that no host listener runs
 // at or after it. So it reads no cutover marker and refuses the fresh mode (cmd/listener,
-// guardFixedNaming). It lives here because the listener's parse (internal/config) and
-// envoy-infra's rendering (github.com/sjawhar/envoy/infra/core), which may not compile a listener
-// package, name the same variable.
+// guardFixedNaming). The host user holds no stream's create or update either, so such a listener
+// owns no stream: its start reads the notification stream (cmd/listener's connectListenerBus). It
+// lives here because the listener's parse (internal/config) and envoy-infra's rendering
+// (github.com/sjawhar/envoy/infra/core), which may not compile a listener package, name the same
+// variable.
 const (
 	ListenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
 	ListenerRoleHost   = "host"

@@ -28,7 +28,7 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	if err := bustest.Provision(conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	}
 
 	closed := bustest.Connect(t, uri)
-	closedJS, err := closed.JetStream()
+	closedJS, err := closed.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

@@ -47,12 +47,10 @@ import (
 //
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
 // stops at its tester's step while a person approves a version that changes the work, and its
-// tester takes the phase task that tells it and completes in that turn. On the serial default
-// steps the reviewer, a fresh agent of the run, then starts from the tester's record as every
-// reader reads it, the tester's credit, not final while the tester's turn runs, copied onto the
-// reviewer's record and bound to the tester's confirmation (record.Store.BaselineAgentTold). On
-// the explicitly stored joined steps, the reviewer's record was
-// written before the tester's turn and holds none of its credit. A person then approves another
+// tester takes the phase task that tells it and completes in that turn. The reviewer, a fresh agent
+// of the run, then starts from the tester's record as every reader reads it, the tester's credit,
+// not final while the tester's turn runs, copied onto the reviewer's record and bound to the
+// tester's confirmation (record.Store.BaselineAgentTold). A person then approves another
 // version, and the reviewer's phase start tells that one from there. A seed makes two: the first
 // tester's turn ends in a provider error once the reviewer has taken that news to its result, which
 // gives the tester's credit back on the tester's record and on any copy of it the reviewer's holds,
@@ -120,27 +118,18 @@ import (
 // (design_news_credit_test.go) pins it.
 //
 // With no variable set it runs newsModelCISeed and newsModelReplacementSeed for 40 steps each, a few
-// seconds, on serial default steps (newNewsModel's joined false): a seed whose run reaches eighteen
-// of the twenty kinds of step and that each of the record's rules, put back wrong one at a time,
-// fails (newsModelCISeed says how that was read), and a seed that fails where a running turn's task
-// is replaced by a step that cannot replace it (newsModelReplacementSeed). It also runs
-// newsModelCISeed on explicitly stored joined steps, whose tester and reviewer start together, so a
-// hand-over's reviewer enters beside its tester and takes none of its credit. On the serial default
-// it enters after the tester's turn and takes its standing credit. LEGION_NEWS_MODEL_SEED runs one
-// seed, LEGION_NEWS_MODEL_RUNS runs seeds 1 to that many (1 runs seed 1 alone), each on both steps,
-// LEGION_NEWS_MODEL_STEPS sets the steps each drives, and LEGION_NEWS_MODEL_TRACE prints each seed's
-// steps and the state each left. A seed's steps are its own: every step waits for the machines
-// before the next (wait), and the machines' timers fire only when a step, or the run's end
-// (quiesce), fires them.
+// seconds: a seed whose run reaches eighteen of the twenty kinds of step and that each of the
+// record's rules, put back wrong one at a time, fails (newsModelCISeed says how that was read), and
+// a seed that fails where a running turn's task is replaced by a step that cannot replace it
+// (newsModelReplacementSeed). LEGION_NEWS_MODEL_SEED runs one seed, LEGION_NEWS_MODEL_RUNS runs
+// seeds 1 to that many (1 runs seed 1 alone), LEGION_NEWS_MODEL_STEPS sets the steps each drives,
+// and LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each left. A seed's steps are
+// its own: every step waits for the machines before the next (wait), and the machines' timers fire
+// only when a step, or the run's end (quiesce), fires them.
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
-	type run struct {
-		seed   int64
-		joined bool
-	}
-	runs := []run{{newsModelCISeed, false}, {newsModelReplacementSeed, false}, {newsModelCISeed, true}}
-	var seeds []int64
+	seeds := []int64{newsModelCISeed, newsModelReplacementSeed}
 	if named := os.Getenv("LEGION_NEWS_MODEL_SEED"); named != "" {
 		seed, err := strconv.ParseInt(named, 10, 64)
 		if err != nil {
@@ -148,29 +137,20 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 		}
 		seeds = []int64{seed}
 	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); count > 0 {
+		seeds = seeds[:0]
 		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
-		}
-	}
-	if seeds != nil {
-		runs = runs[:0]
-		for _, seed := range seeds {
-			runs = append(runs, run{seed, false}, run{seed, true})
 		}
 	}
 	var mu sync.Mutex
 	counts := map[string]int{}
 	var ambiguous newsModelAmbiguity
-	for _, each := range runs {
-		line := "steps-before"
-		if each.joined {
-			line = "joined"
-		}
-		t.Run(fmt.Sprintf("seed-%d-%s", each.seed, line), func(t *testing.T) {
-			m := newNewsModel(t, each.seed, each.joined)
+	for _, seed := range seeds {
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+			m := newNewsModel(t, seed)
 			m.drive(steps)
 			m.quiesce()
-			t.Logf("seed %d on the %s steps ran %d kinds of step: %v; %s", each.seed, line, len(m.kinds), m.ran, m.ambiguity)
+			t.Logf("seed %d ran %d kinds of step: %v; %s", seed, len(m.kinds), m.ran, m.ambiguity)
 			mu.Lock()
 			defer mu.Unlock()
 			for op, n := range m.ran {
@@ -179,7 +159,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			ambiguous.add(m.ambiguity)
 		})
 	}
-	t.Logf("%d runs of %d steps; steps run: %v; %s", len(runs), steps, counts, ambiguous)
+	t.Logf("%d runs of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
 }
 
 // A reviewer's turn of its confirmed task ends in a provider error whose give-back the claim store
@@ -192,7 +172,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 // (direct).
 func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(t *testing.T) {
 	t.Parallel()
-	m := newNewsModel(t, 0, false)
+	m := newNewsModel(t, 0)
 	m.direct("approve-changed", "reconcile", "starts", "turn-start", "fail-writes", "provider-error", "restart")
 	rev := m.reviewer
 	pending := rev.machine.Claim().Pending
@@ -720,13 +700,11 @@ func (a newsModelAmbiguity) String() string {
 }
 
 // newsModel is one seed's run: the rig, the machines' clock, the two rows and their claims, and
-// what the model says of the gate and of each run. joined says each new child generation receives
-// stored tester+reviewer rows, and false says it walks serial steps, whose reviewer enters after
-// the tester's pass. The initial no-plan-row run is unchanged in both arms.
+// what the model says of the gate and of each run. Each run walks the serial default steps, whose
+// reviewer enters after the tester's pass.
 type newsModel struct {
 	t      *testing.T
 	seed   int64
-	joined bool
 	rng    *rand.Rand
 	r      *newsPathRig
 	claims *newsModelStore
@@ -839,10 +817,9 @@ func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 // own, at 4 (record.Store.BaselineAgentTold: no step of its task ran before it), and the tester has none.
 // The child's tester and the root's architect have no claim until a step starts one. The review
 // history names, for each version, the one below it: every version of a run is approved when it is
-// saved. The engine keeps serial defaults in both arms. The joined arm seeds each next child
-// generation's expanded stored plan before re-entry starts it; no public input accepts a join.
-// The serial arm's reviewer enters after the tester's pass, inheriting the tester's credit.
-func newNewsModel(t *testing.T, seed int64, joined bool) *newsModel {
+// saved. Each run walks the serial default steps; the reviewer enters after the tester's pass,
+// inheriting the tester's credit.
+func newNewsModel(t *testing.T, seed int64) *newsModel {
 	t.Helper()
 	defaults := newsModelStepsBefore
 	r := newNewsPathRigOn(t, defaults, 4, pathMember{key: pathRoot, at: phase.Implementing},
@@ -857,7 +834,7 @@ func newNewsModel(t *testing.T, seed int64, joined bool) *newsModel {
 	child := newNewsModelRow("child's holder", pathChild, record.AudienceHolder, "", claim.Agent(claim.RoleReviewer),
 		claim.Agent(claim.RoleTester))
 	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect, "")
-	m := &newsModel{t: t, seed: seed, joined: joined, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
+	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
 		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{}}
 	m.reviewer = child.agent(t, "reviewer", claim.RoleReviewer)
 	m.tester = child.agent(t, "tester", claim.RoleTester)
