@@ -293,7 +293,7 @@ packages/envoy/cmd/listener/recipients_followable_test.go 2 pending
 packages/envoy/cmd/listener/relay_socket_live_test.go 1 pending
 packages/envoy/cmd/listener/role_claim_race_test.go 2 pending
 packages/envoy/cmd/listener/role_claim_sweep_route_test.go 2 pending
-packages/envoy/cmd/listener/server_change_test.go 5 pending
+packages/envoy/cmd/listener/server_change_test.go 4 pending
 packages/envoy/cmd/listener/session_delivery_test.go 1 pending
 packages/envoy/cmd/listener/session_relay_resume_test.go 1 pending
 packages/envoy/cmd/listener/starting_health_test.go 2 pending
