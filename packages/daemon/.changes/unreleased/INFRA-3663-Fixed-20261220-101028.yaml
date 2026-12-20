@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    After a restart the daemon hears GitHub's events from every repository an open pull request of
+    its project names. When the record moves an issue to the repository Dispatch now resolves it
+    to, the issue's open pull requests in the repository it left stay in the record. A running
+    daemon kept hearing that repository, since the set it hears only grows, but a restart heard only
+    the repositories the records and their links name, so it heard no close or merge of those pull
+    requests once no record named their repository.
+time: 2026-12-20T10:10:28Z
+custom:
+    Issue: INFRA-3663
