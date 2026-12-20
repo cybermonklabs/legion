@@ -364,11 +364,11 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The ways back of F3's two migrations, the handoff report's, the plan roles' and the plan's
-	// migrations drop columns this release's reads of a phases row and a plan name, so they run once
-	// the reads above are done; the earlier release's writes name neither those columns nor the
-	// plan's tables, so the store is the same as had they run first. F3's run first, as the newest,
-	// then the handoff report's; then plan roles': plan_roles has a foreign key to issue_plans, which
+	// The ways back of F3's mark, the handoff report's, the plan roles' and the plan's migrations
+	// drop columns this release's read of a phases row names, so they run once the reads above are
+	// done; the earlier release's writes name neither those columns nor the plan's tables, so the
+	// store is the same as had they run first. F3's mark's runs first, as the newest, then the
+	// handoff report's; then plan roles': plan_roles has a foreign key to issue_plans, which
 	// rollBackOwnersPlans drops.
 	r.rollBackCurrentReadColumns()
 	r.rollBackHandoffReport()
@@ -511,11 +511,12 @@ func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.exec(headerWayBack(r.t, handoffReportMigration))
 }
 
-// currentReadColumnMigrations are 20261219232358_main_failure_defect and
-// 20261219223239_passed_head_on_base, newest first: they add phases and plan_tasks columns this
-// release's reads of a phases row and of a plan name, so their ways back are deferred, as
-// handoffReportMigration's is.
-var currentReadColumnMigrations = []int{20261219232358, 20261219223239}
+// currentReadColumnMigrations is 20261219232358_main_failure_defect: it adds the phases columns
+// of a failure's mark, which this release's read of a phases row names, so its way back is
+// deferred, as handoffReportMigration's is. 20261219223239_passed_head_on_base's runs in the walk:
+// its way back also takes its outbox kind away, which the older ways back of the outbox kinds need
+// gone, and no read below names its column.
+var currentReadColumnMigrations = []int{20261219232358}
 
 // rollBackCurrentReadColumns runs the ways back of currentReadColumnMigrations after the
 // current-record reads finish, before rollBackHandoffReport, newest first.
