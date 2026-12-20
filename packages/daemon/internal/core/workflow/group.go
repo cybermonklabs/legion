@@ -77,11 +77,14 @@ func groupMember(t Task, role string) int64 {
 }
 
 // memberStanding says whether place is an active member of the group of joined steps t stands at,
-// whose run stands beside the other members' while the group runs: t runs or is held, at a group of
-// more than one step. A member waits for its own agent at its own place, so a wait of one member
-// ends no other member's run.
+// whose run stands beside the other members' while the group runs: t runs or is held, waits for
+// nothing (stepStanding's rule: a task that waits stands at no step), at a group of more than one
+// step. A member waits for its own agent at its own place, so a wait of one member ends no other
+// member's run; a group whose decision holds its task at the attestation gate stands at no step,
+// and the settle ends every member's run, as it ends a single held step's (CHECK's ruling of
+// 2026-12-20 03:21Z).
 func memberStanding(t Task, place int64) bool {
-	return (t.State == TaskRunning || t.State == TaskHeld) && grouped(t) && slices.Contains(groupOf(t), place)
+	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && grouped(t) && slices.Contains(groupOf(t), place)
 }
 
 // settleReport is the settle of attestations a report's handling ends with (settleAttestations). A
@@ -112,17 +115,16 @@ type groupTake struct {
 
 // reportMember is the place of the member of a group a report is of, 0 for none: the report's role
 // works an active member of the running task the report scopes to (scopeTask), whose group holds
-// more than one step and has not decided. A task its group's pass or return holds for attestation
-// (Wait attestation) has decided: a report of a member then is no report of a group, and is answered
-// as a report of the step the task stands at, so the group takes no report while its task waits at
-// the gate.
+// more than one step. A report of a member of a group whose decision holds its task at the gate
+// serves no run (memberStanding: the settle after the decision ended every member's run), so the
+// core refuses it unspent before it reads it (servesNoRun).
 func reportMember(s State, r Report) (int, int64) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
 		return 0, 0
 	}
 	t := s.Tasks[ti]
-	if t.State != TaskRunning || t.Wait == WaitAttestation || !grouped(t) {
+	if t.State != TaskRunning || !grouped(t) {
 		return ti, 0
 	}
 	return ti, groupMember(t, r.Role)
