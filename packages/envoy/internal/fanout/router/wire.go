@@ -30,6 +30,13 @@ type Route struct {
 	// none: no source between it and Seq concerns the partition, so an owner that has taken it
 	// takes Seq next, and one that has not is behind.
 	After uint64 `json:"after,omitempty"`
+	// Floor is the sequence before ENVOY_NOTIFICATIONS' first, as the router read it at its term's
+	// activation, where its checkpoint lay below that, and 0 otherwise: every source at or below it
+	// left the stream by age before any router routed it. An owner whose last source is below Floor
+	// takes the sources after that one through Floor as gone, behind a retention marker in each
+	// registered mailbox of its partition, before it weighs the route's After, which names no gone
+	// source.
+	Floor uint64 `json:"floor,omitempty"`
 }
 
 // Status is an owner's answer to a route.

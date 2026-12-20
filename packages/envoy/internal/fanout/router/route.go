@@ -90,6 +90,10 @@ type Router struct {
 	// committed one.
 	committed uint64
 	once      bool
+	// floor is the sequence before ENVOY_NOTIFICATIONS' first where the router's checkpoint lay
+	// below it at the term's activation, and 0 otherwise; each route of the term names it
+	// (Route.Floor).
+	floor uint64
 
 	stored, routes atomic.Uint64
 }
@@ -266,8 +270,11 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 		if n := len(r.incoming); n > 0 {
 			r.seen = r.incoming[n-1].Seq
 		}
-		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return mapPosition(w.seq) != w.seq })
+		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return w.seq <= r.floor || mapPosition(w.seq) != w.seq })
 		r.viewChanges = slices.DeleteFunc(r.viewChanges, func(change routingChange) bool { return mapPosition(change.seq) != change.seq })
+		// The floor is a sequence of the replaced identity; each owner recovers from the restore
+		// itself, a retention gap after its checkpoint included.
+		r.floor = 0
 		for p, seq := range r.last {
 			r.last[p] = mapPosition(seq)
 		}
@@ -329,7 +336,14 @@ func (r *Router) rewind(ctx context.Context) error {
 	return nil
 }
 
-// recoverRouter recovers only the router's private checkpointed view.
+// recoverRouter recovers only the router's private checkpointed view, and its floor: where its
+// checkpoint lies below the sequence before ENVOY_NOTIFICATIONS' first, read at the stream's
+// leader, every source between them left the stream by age before any router routed it, and the
+// router routes on from that sequence, which each route of its term names (Route.Floor), so each
+// owner whose last source lies below it stores a retention marker for the gap. The window holds
+// the floor as a source of every partition, so the router's checkpoint passes it only once each
+// owner's has (CommitStep): a router that stops before then leaves its checkpoint below the
+// stream's first, and the next takes the floor again.
 func (r *Router) recoverRouter(ctx context.Context) error {
 	checkpoint, _, err := r.owner.TakeoverCheckpoint()
 	if err != nil {
@@ -341,7 +355,21 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 			"checkpoint_identity", checkpoint.SourceStreamID, "identity", r.identity)
 		r.committed = 0
 	}
-	r.seen, r.copied = r.committed, r.committed
+	r.seen, r.copied, r.floor, r.window = r.committed, r.committed, 0, nil
+	status, err := r.cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
+	if err != nil {
+		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
+	}
+	if first := status.FirstSequence; first > 0 && r.committed < first-1 {
+		r.log.Warn("the router's checkpoint lies below its stream's first source; it routes on from that source, and each owner takes the sources before it as gone, behind a retention marker",
+			"checkpoint", r.committed, "first", first)
+		r.floor, r.seen, r.copied = first-1, first-1, first-1
+		all := make([]uint32, r.cfg.Partitions)
+		for p := range all {
+			all[p] = uint32(p)
+		}
+		r.window = []routedSource{{seq: r.floor, partitions: all}}
+	}
 	states, err := r.owner.RecoveredState()
 	if err != nil {
 		return err
