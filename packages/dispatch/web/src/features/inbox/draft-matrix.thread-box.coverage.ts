@@ -511,6 +511,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('AppShell | InboxPage | route | <Route path="/credentials/*">', {
     reason: REASONS[12],
   }),
+  ...answers('ShellRoutes | InboxPage | route | <Route path="/">', { reason: REASONS[12] }),
+  ...answers('ShellRoutes | InboxPage | route | <Route path="/credentials/*">', {
+    reason: REASONS[12],
+  }),
   ...answers("AppShell | InboxDrawer | address prop | open={inboxDrawerOpen}", {
     reason: REASONS[12],
   }),
