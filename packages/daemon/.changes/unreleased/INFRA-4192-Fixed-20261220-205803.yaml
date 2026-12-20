@@ -1,16 +1,19 @@
 kind: Fixed
 body: |-
-  Under Kubernetes, a role's launch addressing names the owners its own GitHub App reaches that
-  its container holds a gh directory for: in a pod the launch keeps, the owners its slot has
-  projected since the pod was made, and in a new pod every owner its App reaches. Before, it named
-  only the owners both of the pod's Apps reach, so a role was not told of an owner its container
-  held when the pod's other App was not installed there.
+  A launch's prompt states the owners its role's GitHub App reaches in a paragraph of its own
+  after the addressing, and under Kubernetes it names only the owners the role's slot holds a gh
+  directory for in the pod the role starts in, decided after the launch keeps or replaces the
+  issue's pod: in a kept pod, the owners the slot has projected since the pod was made, and in a
+  new pod every owner its App reaches. Before, it named only the owners both of the pod's Apps
+  reach, so a role was not told of an owner its container held when the pod's other App was not
+  installed there.
   The drift read compares each slot of every issue pod with the owners of its current role's App.
   An owner the slot's own App was installed on since the pod was made drains, as before, and is
   now reported even where the pod's other App is not installed there. A slot whose role moved to
   the other App, and whose new App reaches an owner the slot never projected, opens an update
   round, which asks the roles to push and replaces the pod. Each slot's role Secret records the
-  App its projection was built with (`legion.dev/github-built-app`).
+  App its projection was built with (`legion.dev/github-built-app`). A pod made before this
+  release has no such record, so its slots drain after a role moves, as before.
 time: 2026-12-20T20:58:03Z
 custom:
   Issue: INFRA-4192

@@ -792,11 +792,14 @@ const builtAppAnnotation = "legion.dev/github-built-app"
 // on the slot's Secret against the stored claims of the pod's issue (slotAppRole over holders),
 // and that role's App on the issue the Secret records, whose plan can define the role
 // (appauth.RoleApps.Of). Those reads are made only where the volume lacks an owner one of the
-// Apps reaches, so a pod that holds every owner both Apps reach costs no read. A slot whose role
-// names no App (appauth.ErrRoleNotDefined), whose Secret is gone or another Sandbox's, or whose
-// volume holds a layout from before contract 152 (movedGhDirsOfKind's two breaking kinds) has no
-// such reason. A read that fails is the error, since nothing then shows the projection is
-// complete. The comparison runs one way, as movedGhDirsOfKind's does.
+// Apps reaches, so a pod that holds every owner both Apps reach costs no read. Where the two Apps
+// reach different owners, each slot of the App that reaches fewer lacks the other's, so every
+// drift read of such a pod reads that slot's Secret, the stored claims and, for a plan's role, the
+// plan, to find nothing; a failed read of them leaves that pod's drift unread until the next.
+// A slot whose role names no App (appauth.ErrRoleNotDefined), whose Secret is gone or another
+// Sandbox's, or whose volume holds a layout from before contract 152 (movedGhDirsOfKind's two
+// breaking kinds) has no such reason. A read that fails is the error, since nothing then shows the
+// projection is complete. The comparison runs one way, as movedGhDirsOfKind's does.
 func (r *Runtime) slotGhOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role, narrowed bool,
 	holders func() (map[slotKey]slotHolder, error)) (movedAddress, runtime.DriftKind, bool, error) {
 	projected, found := ghProjectionOf(pod, role)

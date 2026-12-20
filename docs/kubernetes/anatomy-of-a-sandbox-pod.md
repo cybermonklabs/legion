@@ -260,13 +260,18 @@ the copy holds a `.legion-config-home-complete` file once whole, and one without
 A git `core.fsmonitor` or a jj alias one role writes in its own `~/.config` so never runs in a sibling's git or jj;
 a jj setting it plants in the issue clone's `.jj/repo/config.toml`, or a git setting in the clone's `.git/config` other than the two the git pins below hold, does.
 A pod projects the directories its role bundles held at creation.
+Each slot's gh volume projects the bundle of the App the slot ran as when the pod was made, and the slot's role Secret records that App in its `legion.dev/github-built-app` annotation.
 A later installation can put a new directory in a role's Secret, but the existing pod cannot project it.
-The drift check compares the pod against the directories shared by the role Apps; an added directory is available once a replacement pod projects it.
+The drift check compares each slot of an issue pod with the owners of the App the slot's role acts as now (`slotGhOwners`, `internal/runtime/sandbox/addresses.go`), and reads the slot's Secret and the issue's stored claims only where the slot lacks an owner one of the two Apps reaches.
+An owner the slot's own App was installed on after the pod was made is `gh_owner` drift, which drains: an added directory is available once a replacement pod projects it.
+An owner the slot was never handed breaks as `gh_narrowed_owner`, so one update round asks the roles to push and replaces the pod: the slot's role moved to the other App than the one its annotation records, or the pod was made under the `narrowed-github-credentials` contract, whose bundles held only the task's owners.
+A slot of a pod made before the annotation existed carries no record, so its lack drains.
 An owner whose every lease GitHub refuses is in no bundle, so no pod could project it, and the next pod would lack it too.
 The daemon keeps one record per project of what its mints found refused, so the drift check never asks a pod for such a directory, and the next mint that answers for such an owner clears the record.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
 An install gives the roles of that App its token for the account, and the controller gets the review App's read-only token.
-The account joins the owners later launches are told in their addressing.
+A launch's prompt states the owners its role's App reaches in a paragraph after its addressing, and names only those the launching slot holds a directory for in the pod the role starts in (`holdReach`), decided after the launch keeps or replaces the pod.
+A launch into a pod that lacks the new account is not told the account; a launch into a new pod is.
 An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
 The one exception is the account that holds the role's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
