@@ -475,8 +475,9 @@ func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string,
 	return strings.TrimSpace(string(out)), err
 }
 
-// scratchIdentity is the author and committer of the parentless commits MergeTree wraps a tree
-// in. The date is fixed, so one tree is always wrapped in one commit.
+// scratchIdentity is the author and committer of the scratch commits no ref names: the parentless
+// commits MergeTree wraps a tree in, and the merges the registry check judges a pull request by.
+// The date is fixed, so one tree on one set of parents always makes one commit.
 var scratchIdentity = []string{
 	"GIT_AUTHOR_NAME=legion-carry", "GIT_AUTHOR_EMAIL=legion-carry@localhost.invalid", "GIT_AUTHOR_DATE=1700000000 +0000",
 	"GIT_COMMITTER_NAME=legion-carry", "GIT_COMMITTER_EMAIL=legion-carry@localhost.invalid", "GIT_COMMITTER_DATE=1700000000 +0000",
@@ -493,6 +494,12 @@ func (r *Repo) CommitTree(ctx context.Context, env []string, tree string, parent
 	return strings.TrimSpace(string(out)), err
 }
 
+// ScratchCommit makes a commit of tree with parents and message under scratchIdentity, so it needs
+// no configured identity, and returns its id. No ref names it.
+func (r *Repo) ScratchCommit(ctx context.Context, tree string, parents []string, message string) (string, error) {
+	return r.CommitTree(ctx, scratchIdentity, tree, parents, message)
+}
+
 // asCommit is a commit merge-tree can take for rev: rev's commit, or, where rev names a tree, a
 // parentless commit of that tree. git 2.43's merge-tree refuses a tree for any of its arguments.
 func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
@@ -503,7 +510,7 @@ func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
 	if kind != "tree" {
 		return r.Commit(ctx, rev)
 	}
-	return r.CommitTree(ctx, scratchIdentity, rev, nil, "legion-carry: a tree for merge-tree\n")
+	return r.ScratchCommit(ctx, rev, nil, "legion-carry: a tree for merge-tree\n")
 }
 
 // Stage is one unmerged entry merge-tree reports: its mode, object, path and stage number. The

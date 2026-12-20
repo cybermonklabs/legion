@@ -67,6 +67,121 @@ func TestMergedRangeChecksEachMoveAtItsOwnCommit(t *testing.T) {
 	}
 }
 
+// readmeMap renames README.md: a move beside asksMap that shares none of its paths.
+func readmeMap() manifest.Manifest {
+	return manifest.Manifest{
+		ID: "20261201130000-readme", Kind: manifest.FileRename,
+		Sources: []string{"README.md"}, Destinations: []string{"READ.md"},
+		Writes: []string{"README.md", "READ.md"},
+	}
+}
+
+// mergeTree is the tree git merges a and b to, under the git options config, and fails the test
+// where they do not merge clean.
+func mergeTree(t *testing.T, x repo, a, b string, config ...string) string {
+	t.Helper()
+	return testrepo.Git(t, x.dir, append(config, "merge-tree", "--write-tree", a, b)...)
+}
+
+// A merge that integrates several pull requests at once (`jj new main A B`) holds each to its own
+// moves, as its own run does. Checked against the merge's first parent, pull request B's edit
+// would be charged to pull request A's move, and two moves in one merge would have no order. A fix
+// commit above the merge is checked as ever. A pull request stacked on another of the merge's
+// parents is checked over that parent, not as the two together. A merge of one pull request at a
+// time (the merge train's chain) is checked against its first parent as before.
+func TestMergedRangeChecksEachPullRequestOfAnIntegrationMerge(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	x := newRepo(t)
+	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
+	other := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{"README.md": "another pull request\n"}), x.main)
+	integration := commitOn(t, x, mergeTree(t, x, move, other), x.main, move, other)
+	fix := commitOn(t, x, edit(t, x, integration+"^{tree}", map[string]string{"FIX.md": "a fix above the merge\n"}), integration)
+	readme := testrepo.MoveCommit(t, x.r, x.main, readmeMap())
+	twoMoves := commitOn(t, x, mergeTree(t, x, move, readme), x.main, move, readme)
+	stacked := commitOn(t, x, edit(t, x, move+"^{tree}", map[string]string{"README.md": "stacked on the move\n"}), move)
+	stack := commitOn(t, x, stacked+"^{tree}", x.main, move, stacked)
+	first := commitOn(t, x, other+"^{tree}", x.main, other)
+	chain := commitOn(t, x, mergeTree(t, x, first, move), first, move)
+
+	for _, tc := range []struct {
+		name, head string
+		moves      []string
+	}{
+		{"pull request A's move and pull request B's edit", integration, []string{moveID}},
+		{"the same with a fix commit above the merge", fix, []string{moveID}},
+		{"two pull requests' moves", twoMoves, []string{moveID, readmeMap().ID}},
+		{"a move and a pull request stacked on it", stack, []string{moveID}},
+		{"the merge train's chain of pull request B's merge, then pull request A's", chain, []string{moveID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := check.MergedRange(ctx, x.r, tc.head, x.main)
+			if err != nil || report.Head != tc.head || report.Base != x.main || !slices.Equal(report.Moves, tc.moves) || len(report.Problems) != 0 {
+				t.Fatalf("MergedRange = %+v, %v; want head %s, base %s, moves %v and no problem", report, err, tc.head, x.main, tc.moves)
+			}
+		})
+	}
+}
+
+// A pull request the check refuses on its own is refused inside a merge that integrates it with
+// another, and for its own change alone: a move with an unrelated edit, and a move made before main
+// added a file under its source, which merges onto main with the file in conflict.
+func TestMergedRangeRefusesAPullRequestInsideAnIntegrationMerge(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	x := newRepo(t)
+	other := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{"OTHER.md": "another pull request\n"}), x.main)
+	mixed := commitOn(t, x, edit(t, x, testrepo.MoveTree(t, x.r, x.main+"^{tree}", asksMap()), map[string]string{"README.md": "edited with the move\n"}), x.main)
+	stale := testrepo.MoveCommit(t, x.r, x.main, asksMap())
+	newer := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{oldDir + "/new.go": "package asks\n\nfunc New() int { return 2 }\n"}), x.main)
+	// An ordinary merge leaves main's new file under the move's source.
+	staleMerged := mergeTree(t, x, newer, stale, "-c", "merge.directoryRenames=false")
+
+	for _, tc := range []struct {
+		name, base, head string
+		says             string
+	}{
+		{"the move with an unrelated edit alone", x.main, commitOn(t, x, mixed+"^{tree}", x.main, mixed), "README.md"},
+		{"the move with an unrelated edit beside another pull request", x.main, commitOn(t, x, mergeTree(t, x, mixed, other), x.main, mixed, other), "README.md"},
+		{"the move made before main's new file alone", newer, commitOn(t, x, staleMerged, newer, stale), "new.go"},
+		{"the move made before main's new file beside another pull request", newer,
+			commitOn(t, x, edit(t, x, staleMerged, map[string]string{"OTHER.md": "another pull request\n"}), newer, stale, other), "new.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := check.MergedRange(ctx, x.r, tc.head, tc.base)
+			if err != nil || !slices.Equal(report.Moves, []string{moveID}) || len(report.Problems) == 0 {
+				t.Fatalf("MergedRange = %+v, %v; want move %s refused", report, err, moveID)
+			}
+			for _, problem := range report.Problems {
+				if !strings.Contains(problem.Error(), tc.says) || strings.Contains(problem.Error(), "OTHER.md") {
+					t.Errorf("problem %q does not name %s alone: the other pull request's edit is charged to the move", problem, tc.says)
+				}
+			}
+		})
+	}
+}
+
+// A merge whose other parents are all in the range base's history, a merge of main into the line,
+// integrates no pull request: it is held to its first parent as before, so a move it makes passes
+// and an edit it makes beside that move is refused.
+func TestMergedRangeHoldsAMergeOfMainToItsFirstParent(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	x := newRepo(t)
+	older := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{"OLDER.md": "older\n"}), x.main)
+	base := commitOn(t, x, edit(t, x, older+"^{tree}", map[string]string{"BASE.md": "base\n"}), older)
+	moved := testrepo.MoveTree(t, x.r, base+"^{tree}", asksMap())
+
+	clean, err := check.MergedRange(ctx, x.r, commitOn(t, x, moved, base, x.main, older), base)
+	if err != nil || !slices.Equal(clean.Moves, []string{moveID}) || len(clean.Problems) != 0 {
+		t.Fatalf("MergedRange over a merge of main that makes the move = %+v, %v; want move %s and no problem", clean, err, moveID)
+	}
+	mixed, err := check.MergedRange(ctx, x.r, commitOn(t, x, edit(t, x, moved, map[string]string{"README.md": "edited in the merge\n"}), base, x.main, older), base)
+	if err != nil || !slices.Equal(mixed.Moves, []string{moveID}) || len(mixed.Problems) != 1 || !strings.Contains(mixed.Problems[0].Error(), "README.md") {
+		t.Fatalf("MergedRange over a merge of main that edits beside the move = %+v, %v; want move %s and one problem naming README.md", mixed, err, moveID)
+	}
+}
+
 // MergedRange accepts a reference only on the tested head's first-parent line: an ordinary merge
 // makes a side commit an ancestor too, but it is not a valid start for the committed registry
 // sequence even where that line holds a nonempty registry.
