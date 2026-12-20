@@ -676,6 +676,80 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
   expect(await measureCls("new")).toBeLessThanOrEqual(0.1);
 });
 
+test.describe("diag today page shift on any server", () => {
+  test.use({ corpusCountState: "any" });
+
+  test("diag today page shift on any server @corpus @phone", async ({ browser, page }, testInfo) => {
+    const width = await assertProjectViewport(page, testInfo);
+    const ctx = await browser.newContext({
+      viewport: { height: width === 390 ? 844 : 900, width },
+    });
+    try {
+      const signInRes = await ctx.request.get("/auth/_dev/signin?login=alice", { maxRedirects: 0 });
+      expect(signInRes.status()).toBe(302);
+      await ctx.addInitScript(() => {
+        const w = window as LayoutShiftWindow & { __dispatchClsEntries?: unknown[] };
+        w.__dispatchCls = 0;
+        w.__dispatchClsEntries = [];
+        const describe = (node: Node | null | undefined): string => {
+          if (!node) return "null";
+          const text = (node.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+          if (!(node instanceof Element)) return `${node.nodeName} "${text}"`;
+          const classes = [...node.classList].slice(0, 3).join(".");
+          const label = node.getAttribute("aria-label") ?? node.getAttribute("data-testid") ?? "";
+          return `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ""}${classes ? `.${classes}` : ""}${label ? `[${label}]` : ""} "${text}"`;
+        };
+        const rect = (r: DOMRectReadOnly | undefined) =>
+          r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null;
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            const shift = entry as PerformanceEntry & {
+              hadRecentInput?: boolean;
+              value?: number;
+              sources?: readonly {
+                node?: Node | null;
+                previousRect?: DOMRectReadOnly;
+                currentRect?: DOMRectReadOnly;
+              }[];
+            };
+            if (!shift.hadRecentInput && typeof shift.value === "number") {
+              w.__dispatchCls = (w.__dispatchCls ?? 0) + shift.value;
+              w.__dispatchClsEntries?.push({
+                at: Math.round(shift.startTime),
+                sources: (shift.sources ?? []).map((source) => ({
+                  current: rect(source.currentRect),
+                  node: describe(source.node),
+                  previous: rect(source.previousRect),
+                })),
+                value: Number(shift.value.toFixed(5)),
+              });
+            }
+          }
+        });
+        observer.observe({ buffered: true, type: "layout-shift" });
+      });
+      const tab = await ctx.newPage();
+      await assertProjectViewport(tab, testInfo);
+      const reads = watchApiRequests(tab);
+      await openIssueOnPage(tab, PRIMARY_ISSUE, "today");
+      await expectLoadSettled(reads);
+      const cls = await tab.evaluate(() => (window as LayoutShiftWindow).__dispatchCls ?? 0);
+      const entries = await tab.evaluate(
+        () => (window as Window & { __dispatchClsEntries?: unknown[] }).__dispatchClsEntries ?? []
+      );
+      const server = process.env.DISPATCH_E2E_CORPUS_MAIN === "1" ? "main" : "head";
+      console.log(
+        JSON.stringify({ check: "c-page:cls", cls, issue: PRIMARY_ISSUE, page: "today", server, width })
+      );
+      console.log(
+        JSON.stringify({ check: "c-page:cls-entries", entries, page: "today", server, width })
+      );
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 11. Against main's server, each page reads the issue once more after the refusal
 // ---------------------------------------------------------------------------
