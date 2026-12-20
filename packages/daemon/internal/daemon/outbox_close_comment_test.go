@@ -53,8 +53,8 @@ type closeRun struct {
 // pull request's comments for the marker before it sends again. The pull request #1 is open and
 // the row closes it with `Merged in #2.`. A comment GitHub refused (422) is no unknown outcome, and
 // a comment the private-name rules refuse is checked before the key is admitted, so it reads and
-// sends nothing and keeps no row. A pull request a person closed meanwhile gets no comment and no
-// close.
+// sends nothing and keeps no row. A pull request a person closed after a send whose answer was
+// lost gets no further comment, no read and no close.
 func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	settled := closeCommentSettle + time.Second
@@ -201,6 +201,9 @@ func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 			if posts != tc.posts || closing.listed() != tc.lists || patches != tc.patches {
 				t.Errorf("GitHub received %d comments, %d reads of the comments and %d closes by the row, want %d, %d and %d: %q",
 					posts, closing.listed(), patches, tc.posts, tc.lists, tc.patches, closing.calls())
+			}
+			if refused := closing.refusedSinces(); len(refused) != 0 {
+				t.Errorf("the reads of the comments named the since %q, which is no RFC 3339 time", refused)
 			}
 			if state := rig.pullRequestStates()[1]; tc.rules != (state == "open") {
 				t.Errorf("#1 on GitHub stands %s, want it closed unless the rules refused its comment", state)

@@ -75,10 +75,11 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 				"comment_id", commentID, "attempted_at", attempted)
 			return nil
 		}
+		earlier := attempted
 		var moved bool
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			attempted, moved, err = r.records.ReattemptCloseComment(ctx, tx, key, attempted, now)
+			attempted, moved, err = r.records.ReattemptCloseComment(ctx, tx, key, earlier, now)
 			return err
 		}); err != nil {
 			return err
@@ -87,7 +88,7 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 			return fmt.Errorf("send the comment on %s#%d again: another run sent it since", repo, number)
 		}
 		r.log.Info("outbox close comment sent again: no comment holds its key", "row", row.ID, "issue", issue, "pullRequest", number,
-			"attempted_at", attempted)
+			"attempted_at", attempted, "earlier_attempted_at", earlier)
 	}
 	commentID, err := ghbranch.PostComment(ctx, github, repo, number, body, id, r.privateNameRules)
 	if err == nil {

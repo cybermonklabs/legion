@@ -421,15 +421,17 @@ type TaskBranch struct {
 	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
 	// Heads is the full commit id each need's branch stood at when the row first read it, by
 	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
-	// each merge of a need sends that commit as its head. Under the join branch's name it holds
+	// each merge of a need sends that commit as its head. Under task attestations each need's head
+	// is the commit the plan records and is not kept here. Under the join branch's name it holds
 	// the commit the join branch stood at once the needs were merged into it, kept before the join
-	// branch's merge into the task's branch, which sends that commit. GitHub's merge API takes no
-	// idempotency key, so a retry after an answer that was lost merges what the first attempt
-	// merged, never a commit pushed to a need or the join branch since. Nil until the row's first
-	// run reads them, and again once a newer row of the task is queued (supersedeTaskBranchHeads),
-	// so the row then joins the needs as they stand. A release before this field refuses a row
-	// that carries it (DisallowUnknownFields), so a rollback past this field first takes it off
-	// every row: update outbox set payload = payload - 'heads' where kind = 'task_branch'.
+	// branch's merge into the task's branch, which sends that commit: under task attestations that
+	// is its one entry. GitHub's merge API takes no idempotency key, so a retry after an answer
+	// that was lost merges what the first attempt merged, never a commit pushed to a need or the
+	// join branch since. Nil until the row's first run reads them, and again once a newer row of
+	// the task is queued (supersedeTaskBranchHeads), so the row then joins the needs as they stand.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields), so a
+	// rollback past this field first takes it off every row:
+	// update outbox set payload = payload - 'heads' where kind = 'task_branch'.
 	Heads map[string]string `json:"heads,omitempty"`
 }
 

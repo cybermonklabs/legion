@@ -158,7 +158,7 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 	}
 }
 
-// A close comment's key is the operation's (design 5.5: target, method, body digest), which a
+// A close comment's key is the operation's (its target, its method and its body's digest), which a
 // later release reads rows by, so its form never changes: the literal is the key this release
 // wrote, and a repository's case changes nothing.
 func TestCloseCommentKeyIsStable(t *testing.T) {

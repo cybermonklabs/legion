@@ -27,7 +27,7 @@ import (
 // held it. A queue that waits on this lock instead takes these heads off once this transaction
 // commits.
 func CheckpointTaskBranch(ctx context.Context, tx pgx.Tx, id int64, lease string, heads map[string]string) (held, kept bool, err error) {
-	describe := fmt.Sprintf("keep the needs' heads on task branch row %d", id)
+	describe := fmt.Sprintf("keep the heads on task branch row %d", id)
 	encoded, err := json.Marshal(heads)
 	if err != nil {
 		return false, false, fmt.Errorf("%s: %w", describe, err)

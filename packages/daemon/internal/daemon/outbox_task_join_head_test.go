@@ -174,8 +174,8 @@ func TestASupersededRowKeepsNoJoinHead(t *testing.T) {
 		t.Fatal("R1, whose merge into d's branch lost its answer = nil, want its failure")
 	}
 	joinHead := rig.github.Head(t, d+".join")
-	if kept := rig.rawPayload(t, r1); !strings.Contains(kept, `"heads"`) {
-		t.Fatalf("R1 after its failed run = %s, want it to keep its heads before R2 is queued", kept)
+	if kept := rig.rawPayload(t, r1); !strings.Contains(kept, `"`+d+`.join": "`+joinHead+`"`) {
+		t.Fatalf("R1 after its failed run = %s, want it to keep the join branch's head %s under %s.join before R2 is queued", kept, joinHead, d)
 	}
 
 	if _, err := rig.queue("d"); err != nil {
@@ -236,63 +236,75 @@ func TestAJoinBranchGoneBeforeItsHeadIsReadIsMadeAgain(t *testing.T) {
 // A join branch's head GitHub answers that is no full commit id fails the run before the row keeps
 // it and before d's branch is made at it or merged with it, as a need's head does: the outbox
 // decodes a kept head strictly, so a row that kept one could never run again. The fake answers the
-// join branch's head once in upper case; the row's next run joins.
+// join branch's head once in upper case, or once cut to 7 digits; the row's next run joins.
 func TestAJoinHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, twoNeeds...)
-	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
-	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
-	d := rig.branch(t, "d")
-	join := d + ".join"
-	readJoin := "/repos/acme/widgets/git/ref/heads/" + join
-	var mu sync.Mutex
-	upper := true
-	var writesAfterRead []string
-	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if !upper && r.Method != http.MethodGet {
-			writesAfterRead = append(writesAfterRead, r.Method+" "+r.URL.Path)
-		}
-		if !upper || r.Method != http.MethodGet || r.URL.Path != readJoin {
-			return false
-		}
-		head, err := rig.github.TryHead(join)
-		if err != nil {
-			t.Errorf("read %s: %v", join, err)
-		}
-		upper = false
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ref":"refs/heads/` + join + `","object":{"type":"commit","sha":"` + strings.ToUpper(head) + `"}}`))
-		return true
-	})
-	row, err := rig.queue("d")
-	if err != nil {
-		t.Fatalf("queue task d's row: %v", err)
-	}
+	for _, tc := range []struct {
+		name   string
+		answer func(head string) string
+	}{
+		{name: "upper case", answer: strings.ToUpper},
+		{name: "short", answer: func(head string) string { return head[:7] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, twoNeeds...)
+			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			d := rig.branch(t, "d")
+			join := d + ".join"
+			readJoin := "/repos/acme/widgets/git/ref/heads/" + join
+			var mu sync.Mutex
+			faulty := true
+			var writesAfterRead []string
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if !faulty && r.Method != http.MethodGet {
+					writesAfterRead = append(writesAfterRead, r.Method+" "+r.URL.Path)
+				}
+				if !faulty || r.Method != http.MethodGet || r.URL.Path != readJoin {
+					return false
+				}
+				head, err := rig.github.TryHead(join)
+				if err != nil || len(head) < 7 {
+					t.Errorf("read %s: %q, %v", join, head, err)
+					return false
+				}
+				faulty = false
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ref":"refs/heads/` + join + `","object":{"type":"commit","sha":"` + tc.answer(head) + `"}}`))
+				return true
+			})
+			row, err := rig.queue("d")
+			if err != nil {
+				t.Fatalf("queue task d's row: %v", err)
+			}
 
-	err = rig.execute(row)
+			err = rig.execute(row)
 
-	if err == nil {
-		t.Fatal("the run that read the join branch's head in upper case = nil, want its failure")
-	}
-	mu.Lock()
-	sent := slices.Clone(writesAfterRead)
-	mu.Unlock()
-	if len(sent) != 0 {
-		t.Errorf("the run sent %v to GitHub after it read the join branch's head in upper case, want nothing", sent)
-	}
-	if head, err := rig.github.TryHead(d); err != nil || head != "" {
-		t.Errorf("d's branch after the refused join head = %q (%v), want none made", head, err)
-	}
-	payloads := queuedPayloadsOf[record.TaskBranch](t, rig, record.OutboxKindTaskBranch)
-	if len(payloads) != 1 || payloads[0].Heads[join] != "" {
-		t.Errorf("task d's rows after the refused join head = %+v, want one that keeps no head of %s", payloads, join)
-	}
-	if err := rig.execute(row); err != nil {
-		t.Fatalf("the row's next run: %v", err)
-	}
-	if head := rig.github.Head(t, d); !slices.Equal(rig.parents(t, head), []string{a, c}) {
-		t.Errorf("d's branch after the row's next run has parents %v, want task a's head %s and task c's head %s", rig.parents(t, head), a, c)
+			if err == nil {
+				t.Fatalf("the run that read the join branch's head %s = nil, want its failure", tc.name)
+			}
+			mu.Lock()
+			sent := slices.Clone(writesAfterRead)
+			mu.Unlock()
+			if len(sent) != 0 {
+				t.Errorf("the run sent %v to GitHub after it read the join branch's head %s, want nothing", sent, tc.name)
+			}
+			if head, err := rig.github.TryHead(d); err != nil || head != "" {
+				t.Errorf("d's branch after the refused join head = %q (%v), want none made", head, err)
+			}
+			payloads := queuedPayloadsOf[record.TaskBranch](t, rig, record.OutboxKindTaskBranch)
+			if len(payloads) != 1 || payloads[0].Heads[join] != "" {
+				t.Errorf("task d's rows after the refused join head = %+v, want one that keeps no head of %s", payloads, join)
+			}
+			if err := rig.execute(row); err != nil {
+				t.Fatalf("the row's next run: %v", err)
+			}
+			if head := rig.github.Head(t, d); !slices.Equal(rig.parents(t, head), []string{a, c}) {
+				t.Errorf("d's branch after the row's next run has parents %v, want task a's head %s and task c's head %s", rig.parents(t, head), a, c)
+			}
+		})
 	}
 }

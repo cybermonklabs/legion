@@ -40,6 +40,8 @@ type closingGitHub struct {
 	comments map[string][]closingComment
 	ids      int64
 	lists    int
+	// badSince is each since a read named that is no RFC 3339 time, which the fake refused.
+	badSince []string
 	seen     []string
 	// commentFault and closeFault answer the next comment and the next close, once.
 	commentFault, closeFault *closingFault
@@ -139,14 +141,20 @@ func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request, number s
 }
 
 // list answers the comments of pull request number the fake shows at its time, each updated at or
-// after the since r names, on one page.
+// after the since r names, on one page. A since that is no RFC 3339 time is refused, as GitHub
+// refuses it, and kept (refusedSinces), so a read that drops or garbles its since fails rather than
+// reading every comment.
 func (g *closingGitHub) list(w http.ResponseWriter, r *http.Request, number string) bool {
-	since, err := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
-	if err != nil {
-		since = time.Time{}
-	}
+	raw := r.URL.Query().Get("since")
+	since, err := time.Parse(time.RFC3339, raw)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err != nil {
+		g.badSince = append(g.badSince, raw)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"Validation Failed: since"}`))
+		return true
+	}
 	g.lists++
 	now := g.clock()
 	shown := []map[string]any{}
@@ -176,6 +184,13 @@ func (g *closingGitHub) listed() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.lists
+}
+
+// refusedSinces is each since the fake refused, in order.
+func (g *closingGitHub) refusedSinces() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.badSince)
 }
 
 // closed keeps the close of a pull request that r is, before the fake answers it, and the method and
