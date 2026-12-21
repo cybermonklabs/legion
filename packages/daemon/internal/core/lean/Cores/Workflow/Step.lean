@@ -2274,16 +2274,15 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
 
 private theorem tellExpiredTechnicalRound_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) (r : Round) :
     (tellExpiredTechnicalRound st t row r).s.pullRequest = st.s.pullRequest := by
-  have kept : (if r.cause == .stuckMergeState then markStuckMergeState st row r
-                else markStuckRound st row r false).1.s.pullRequest = st.s.pullRequest := by
-    split
-    · exact congrArg (fun x : Stepping => x.s.pullRequest) (markStuckMergeState_frame st row r)
-    · exact congrArg (fun x : Stepping => x.s.pullRequest) (markStuckRound_frame st row r false)
+  have keptMerge := congrArg (fun x : Stepping => x.s.pullRequest) (markStuckMergeState_frame st row r)
+  have keptRound := congrArg (fun x : Stepping => x.s.pullRequest) (markStuckRound_frame st row r false)
   unfold tellExpiredTechnicalRound
   dsimp only
   split
   · rfl
-  · split <;> exact kept
+  · split
+    · split <;> exact keptMerge
+    · split <;> exact keptRound
 
 private theorem tellExpiredTechnicalRead_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) :
     (tellExpiredTechnicalRead st t row).s.pullRequest = st.s.pullRequest :=
