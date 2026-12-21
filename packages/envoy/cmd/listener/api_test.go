@@ -2777,6 +2777,44 @@ func TestSessionsHandlerReportsHostWithFallbackToMachineID(t *testing.T) {
 	}
 }
 
+// GET /v1/sessions answers the machine label a session's registration named, beside its host and
+// the listener that routes it, and leaves the key out for a session that named none, so a reader
+// takes an absent label for "list it under its host".
+func TestSessionsHandlerReportsTheMachineLabelWhereARegistrationNamedOne(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	if err := sessions.Put("ses_pod", session.SessionEntry{SelfSubscribed: true, MachineID: "example-listener", Host: "example-pod-a", MachineLabel: "example-devpods"}); err != nil {
+		t.Fatalf("put labelled session: %v", err)
+	}
+	if err := sessions.Put("ses_box", session.SessionEntry{SelfSubscribed: true, MachineID: "example-hub", Host: "example-box"}); err != nil {
+		t.Fatalf("put unlabelled session: %v", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	sessionsHandler(registry, sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
+	}
+	var response []map[string]any
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode sessions response: %v", err)
+	}
+	byID := make(map[string]map[string]any, len(response))
+	for _, row := range response {
+		byID[row["session_id"].(string)] = row
+	}
+	if pod := byID["ses_pod"]; pod["machine_label"] != "example-devpods" || pod["host"] != "example-pod-a" || pod["machine_id"] != "example-listener" {
+		t.Fatalf("labelled row = %v, want machine_label example-devpods beside host example-pod-a and machine_id example-listener", pod)
+	}
+	box, listed := byID["ses_box"]
+	if !listed {
+		t.Fatalf("rows = %v, want the unlabelled session ses_box listed", response)
+	}
+	if label, named := box["machine_label"]; named {
+		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
+	}
+}
+
 // exampleTmuxPlace is the place the listener's tmux tests register, all ten members named so
 // that a member dropped on the way to an answer shows up as a changed value.
 func exampleTmuxPlace() *session.TmuxPlace {
