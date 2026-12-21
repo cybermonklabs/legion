@@ -166,14 +166,8 @@ theorem pqOut_report (s : State) (t : Core.Time) (r : Report) (hK : PullKept s) 
     (hO : ReportOwnRun s r) : PQOut s (report s t r) := by
   have hk : KeepsPQ { s, effects := [], «at» := t } { s, effects := [], «at» := t } [] :=
     KeepsPQ.refl _ hN hK.roles hK.sorted hK.merger []
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
-    exact pqOut_refuse hk rfl
-  · rw [report_appliedSame h]
-    exact pqOut_same hK hN rfl
-  · rw [report_changedRetry h]
-    exact pqOut_refuse hk rfl
-  · rw [report_writeFailed h]
     exact pqOut_refuse hk rfl
   · rw [report_noRun h]
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -190,6 +184,13 @@ theorem pqOut_report (s : State) (t : Core.Time) (r : Report) (hK : PullKept s) 
     exact pqOut_refuseSpent hk rfl
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
+    exact pqOut_refuse hk rfl
+  · obtain ⟨hW, hsup⟩ := h
+    have f0 := (Fresh.bools hW.1.1.1).1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hW.1
+    have fwk := OfTheWorker.bool hW
+    simp only [Case.worker] at fwk
+    navigate [↓ite_serves hW.1.1, f0, g1, g2, g3, fwk, hsup]
     exact pqOut_refuse hk rfl
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
@@ -243,7 +244,7 @@ theorem pqOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hK : PullKep
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact pqOut_same hK hN rfl
-  · exact pqOut_of (X := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t }) (hKE ti) rfl []
+  · exact pqOut_same hK hN rfl
   · refine pqOut_of (a := { s, effects := [], «at» := t }) ?_ rfl _
     exact KeepsPQ.enterReady (hKE ti) (EnterPN.congr (hE ti hT.1) rfl rfl)
   · refine pqOut_of (a := { s, effects := [], «at» := t }) ?_ rfl _
