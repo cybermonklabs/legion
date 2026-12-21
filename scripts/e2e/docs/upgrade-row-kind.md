@@ -81,7 +81,7 @@ A round whose workspace read finds work that origin does not hold keeps the pod 
 
 ## The world
 
-The driver is `TestUpgradeRowCaseKLive` in `packages/daemon/internal/daemon/upgrade_row_kind_live_test.go` (`-tags e2e`), with its stand-in, its Dispatch front, the Sends and the table in `upgrade_row_kind_world_live_test.go`, and each boot's `legion.yaml` in `upgrade_row_kind_config_test.go`, whose `TestTheUpgradeRowKindFilesLoad` loads both boots' files through the real loader with no cluster.
+The driver is `TestUpgradeRowCaseKLive` in `packages/daemon/internal/daemon/upgrade_row_kind_live_test.go` (`-tags e2e`), with its stand-in, its Dispatch front, the Sends and the table in `upgrade_row_kind_world_live_test.go`, and each boot's `legion.yaml` in `upgrade_row_kind_config_test.go`, under the same tag, whose `TestTheUpgradeRowKindFilesLoad` loads both boots' files through the real loader with no cluster.
 It boots the daemon through `overrides.runtime` with `burstableLiveRuntime`, as [`claude-plugin-layout-kind.sh`](./claude-plugin-layout-kind.md) does: the image's own Claude Code, bridge and claude-envoy run, and no image probe runs, since the deployed image's plugins speak an older contract than this daemon and only the probe refuses that.
 The daemon is on `dispatch_token_broker`: it trades its own Dispatch token at the driver's broker, and its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, where it registers each role's session for its pod.
 Each role, on either image, trades its pod's exchange identity there for a Dispatch token of its own session; no launch carries a Dispatch token.
