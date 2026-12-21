@@ -12,11 +12,11 @@ import (
 // CopyLease is the claim's hold on working copies of its issue against another claim's adoption
 // of one (ClaimView.HeldIn, Deps.IssueInTurn): the one rule of that hold.
 //
-// From the moment the daemon decides to send into a copy (the last adoption check of a phase
-// task, Deps.ReserveCopy, or the start of any send, startSend), or sees a turn it did not send
-// begin (leaseTurnStarted), the claim holds a lease. The lease covers every copy the agent may be
-// in: the copy each phase task's send adopts, and the agent's placement (Machine.placement) at
-// each turn and at each send that adopts nothing. The set only grows. Only a fact that the agent
+// The last adoption check reserves the copy before a phase task can start its send (Deps.ReserveCopy).
+// A claim starts or grows its lease when a send starts (startSend) or the daemon sees a turn it did
+// not send begin (leaseTurnStarted). The lease covers every copy the agent may be in: the copy each
+// phase task's send adopts or starts, and the agent's placement (Machine.placement) at each turn
+// and at each send that adopts nothing. The set only grows. Only a fact that the agent
 // can start no work there ends it, and every such fact ends it through endLease:
 //
 //  1. a turn ends, or the agent answers that it is in no prompt, with no send of the lease still

@@ -13,6 +13,7 @@ import type { Server, Subprocess } from "bun"
 import { OPEN_ASKS_TIMEOUT_MS } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { markUpdateAnswered } from "../src/update-answered-marker"
+import { hostKillsWaitingHook } from "./device-login-hooks"
 import type { Census } from "./hook-timed-waits"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -393,6 +394,24 @@ test("a hanging broker credential trade with no device-login lock is cut on exit
   expect(trade).toBeDefined()
   expect(trade?.outcome).toBe("armed")
   expect(census.exitedAt).toBeLessThan(20_000)
+})
+
+// A read whose credential is a trade of this machine's device login is the detached reader's
+// (`hooks/detached-reader.ts`): the hook's own process sends the broker nothing, and the reader has
+// left the hook's process tree before the hook waits on it, so Claude Code's kill of the tree while
+// the hook waits leaves the login whole (`hostKillsWaitingHook`).
+test("a hook whose read uses the device login sends the broker nothing, and a kill of its process tree while it waits on the reader leaves the login whole", async () => {
+  const scratch = makeScratch("held-refresh")
+  const dispatch = serveDispatch(snapshotOf("ses-held", "2026-12-01T12:00:00.000Z", []))
+  await hostKillsWaitingHook({
+    name: "the stop-open-asks hook",
+    args: [hookEntry, "stop-open-asks"],
+    input: { session_id: "ses-held", stop_hook_active: false, cwd: scratch },
+    scratch,
+    dispatchUrl: dispatch.base,
+    session: "ses-held",
+    kill: "tree",
+  })
 })
 
 test("exits 0 with empty stdout when Dispatch is off, or when stdin or session_id is invalid", async () => {

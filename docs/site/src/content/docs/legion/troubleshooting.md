@@ -1764,7 +1764,8 @@ Notices, hooks, merge-forward messages and phase reminders reach the agent throu
 **A phase task waits for other claims that hold adoption in its working copy, for background work there, and for its own agent's turn.**
 A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
 Each claim holds at most one copy lease on the working copies of its issue, and the daemon does not send a phase task while another claim's lease covers the copy that task adopts.
-The lease starts at the phase task's last check before its send, which reserves the copy, at the start of any send, and when the agent is seen or says it is in a turn the daemon did not send.
+The last check before a task tries to adopt or start its working copy reserves that copy until the daemon publishes the claim's lease or puts the send back on hold.
+The lease starts or grows when the daemon sends a prompt or learns the agent is in a turn.
 It covers every copy the agent may be in, and it only grows until it ends:
 
 - the copy each phase task's send adopts;
@@ -1784,8 +1785,8 @@ Only three facts end a lease:
 An acknowledgement, a send whose frame was written and went unanswered, a refused claim write, a relaunch's let-go and a busy answer end nothing.
 An architect's turn holds no copy, so the architect can stay active while a phase worker runs: its lease covers its sends and the prompts sent under them, and ends when its prompt's turn starts.
 The lease is stored in `claims.copy_lease`, written before a send starts, so it survives a daemon restart and the rebuild after a refused claim write.
-So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
-Only a send that adopts its copy waits for another claim's lease: a prompt with no phase can still reach an agent while another claim's lease covers the copy that agent works in.
+Tasks of one plan can run at the same time in different copies, even though their adoptions take turns.
+A send that does not adopt or start a copy does not wait for another claim's lease: a prompt with no phase can still reach an agent while another claim's lease covers its copy.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1849,6 +1850,14 @@ A search that finds no line for a time before the first line does not show that 
   `inTurn` names the claim whose turn or send holds it, and `branch` the branch of the working copy the task waits to adopt.
   `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
+
+- `supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it` is a task that waits for another claim's adoption of a working copy of the same clone.
+  `adopting` names that claim, and `branch` the branch of the working copy the task waits to adopt.
+  jj holds one lock of a clone while each command walks the tree, so the daemon runs one adoption, or one start at the branch, per clone at a time.
+  On a pod runtime the clone is the issue's own; on the tmux runtime every issue of a repository works one clone, so the claim named by `adopting` can be another issue's.
+  `adopting` can also name the waiting claim itself: a let-go or a rebuild cleared its earlier send while that send's adoption still ran, and its next send waits for that adoption to end.
+  A send that waits for the clone does not add the copy to its lease and is charged nothing.
+  When the slot is released or the next sweep runs, the daemon checks the waiting task's holds again.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, `branch` the branch of the working copy the task waits to adopt, and `kinds` the work the session reported, if any.
@@ -2474,6 +2483,18 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+- **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
+  task stands in, but not of the task's own current run at the step the task stands at: the run
+  it reports is of another step of the task in the same phase (a late report of a step the task
+  has left, or of a step ahead of it that it ran before a return), its role has no step on the
+  task's line, or the task waits for its agent at its step, so no run of it is current there,
+  whatever another task runs at that role. No task moves, no completion fact is recorded, no pass
+  is counted and the completion's key stays unspent. The refusal names the role, the task, the issue and the
+  step the task stands at, and tells the worker to end the turn without completing, in the same
+  words the `legion` tool's description gives for the code
+  (`packages/contracts/fixtures/daemon-api/not-current-step.json` holds the two equal); the daemon
+  sends any next task itself. The owed answer tells the claim of a plan's task it owes nothing, so
+  no reminder asks for the completion again.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -82,6 +83,37 @@ func TestARestoredLeaseOverAProcessTheRowNoLongerRecordsEndsWhenTheRuntimeFindsI
 	h.observe(runtime.Alive)
 	if view := h.m.View(); view.holds(leaseOwnCopy) {
 		t.Fatalf("the sweep found the lease's process gone, yet the claim holds %s", leaseOwnCopy)
+	}
+}
+
+func TestACloneSlotWaitDoesNotExtendAnEarlierCopyLease(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	const nextCopy = "legion/LEGION-209.next"
+	previous := h.locator()
+	previous.Incarnation += "-before"
+	row := h.store.load(h.token)
+	row.CopyLease = CopyLease{Since: h.clock.Now(), Process: previous, Copies: []string{leaseOwnCopy}}
+	if err := h.store.PutClaim(h.ctx, row); err != nil {
+		t.Fatalf("write the earlier process's lease: %v", err)
+	}
+	implementerIdentity(h)
+	var takes atomic.Int32
+	h.deps.TakeAdoption = func(AdoptionCopy) (claim.Token, bool) {
+		takes.Add(1)
+		return testerToken, false
+	}
+	h.restart()
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the next task", Phase: phase.Implementing, Generation: 5, Branch: nextCopy})
+	h.m.Wait()
+	view := h.m.View()
+	if takes.Load() != 1 || view.Pending == nil || view.Pending.Prompted || !view.holds(leaseOwnCopy) {
+		t.Fatalf("control: %d clone slot attempts, pending=%+v and lease=%+v; want one refused take, no prompt and the earlier copy held",
+			takes.Load(), view.Pending, view.CopyLease)
+	}
+	if view.holds(nextCopy) {
+		t.Fatalf("the clone's slot refused the send, yet its lease now holds %s", nextCopy)
 	}
 }
 

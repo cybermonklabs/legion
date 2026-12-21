@@ -70,6 +70,12 @@ type AdoptionCopy struct {
 	Issue  string
 	Branch string
 	Claim  claim.Token
+	// Repository is the repository the adopting claim's process works, as its launch recorded it
+	// (Claim.WorkingRepository), "" where it recorded none. A send reads it once, under the
+	// machine's lock, and hands the same value to its take and its release (Deps.TakeAdoption,
+	// Deps.ReleaseAdoption), so a let-go during the adoption, which clears the record, cannot
+	// make the release name another clone than the take did.
+	Repository string
 }
 
 // phaseCopy is the working copy a prompt of d puts the agent to work in, by its branch
@@ -160,10 +166,9 @@ func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, InCopy) {
 // adoptionHeld protects the working copy delivery adopts from other claims' sends and turns in
 // it, from background jobs that may run in it, and from the receiving agent's turn. Check other
 // claims before the slower reads and again after them, so they do not widen the gap between the
-// check and the send. The last check is the start of the claim's lease on the copy (CopyLease):
-// where nothing holds the copy, the daemon reserves it for this claim in the same step
-// (Deps.ReserveCopy), and the claim's lease covers it from here, so no other claim's last check
-// reads it free before this claim's decision has published the lease (unlock, Deps.ReleaseCopy).
+// check and the send. The last check reserves the copy (Deps.ReserveCopy) so it remains
+// protected until the decision publishes the lease taken at send time or leaves the task waiting
+// (unlock, Deps.ReleaseCopy).
 //
 // An agent that answers it is in no prompt has started no prompt of the lease's that it may still
 // run (inNoPrompt); one that says it is streaming is in a turn this daemon has not seen begin.
@@ -194,11 +199,7 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 			m.inNoPrompt()
 		}
 	}
-	held, err := m.adoptionHeldByTurn(ctx, delivery, adoption, true)
-	if err == nil && !held {
-		m.leaseOn(adoption.Branch)
-	}
-	return held, err
+	return m.adoptionHeldByTurn(ctx, delivery, adoption, true)
 }
 
 // adoptionHeldByTurn names the other claim whose turn or send in the adopted working copy

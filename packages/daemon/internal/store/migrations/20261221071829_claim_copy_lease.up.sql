@@ -1,0 +1,25 @@
+-- 20261221071829_claim_copy_lease.up.sql — the claim's lease on the working copies of its issue.
+--
+-- A claim holds a lease on every working copy its agent may be in, from the moment its daemon
+-- decides to send into one, or sees a turn it did not send begin, until a fact ends it: its process
+-- confirmed stopped, a turn's end or the agent's answer that it is in no prompt with nothing of the
+-- lease open, or a send that wrote no frame (supervise's CopyLease). copy_lease holds it, written in
+-- the claim write that comes before the send's goroutine starts, so a daemon start and a rebuild
+-- after a refused claim write read it back. '{}' is no lease, and every row an earlier release
+-- wrote reads back so: a daemon of this release starts the lease of such a claim that is in a turn
+-- or holds a prompt its process acknowledged (supervise's buildOver), as that release held them.
+--
+-- An older daemon does not read the column, and its upsert names its own columns, so it leaves
+-- this one as it stands. A lease left standing holds its copies against the claims of a daemon of
+-- this release only until that daemon ends it: the runtime's report that the lease's process is
+-- gone, which the daemon asks at the probe interval in every claim state while the claim records
+-- another process or none, or, for the process the claim records, the end of its turn or the
+-- agent's answer that it is in no prompt. To roll back, stop every daemon on the database and run
+-- this way back before starting older ones. A repeated way back is safe.
+--
+-- begin;
+-- alter table claims drop column if exists copy_lease;
+-- delete from schema_version where version=20261221071829;
+-- commit;
+alter table claims
+	add column copy_lease jsonb not null default '{}'::jsonb;

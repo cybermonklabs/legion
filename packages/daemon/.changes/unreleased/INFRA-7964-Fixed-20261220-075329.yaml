@@ -1,10 +1,10 @@
 kind: Fixed
 body: >-
-    A phase task whose send adopts a working copy no longer starts while another agent of the issue
-    may be working in that copy; a send that adopts no copy still does not wait. Each claim holds one
-    lease on the copies its agent may be in, from the last check before a send, which reserves the
-    copy, or from a turn the daemon did not send, and a daemon start makes the lease of a claim in a
-    turn on a row an earlier release wrote. The lease only grows, and only three facts end it: a
+    A phase task that adopts or starts a working copy no longer starts while another agent of the
+    issue may be working in that copy. The last check reserves the copy, and the claim's lease
+    covers it once the send starts. A task waiting for the clone's adoption slot does not grow
+    the lease. Turns the daemon did not send also start a lease, including on restart for a claim
+    in a turn on a row an earlier release wrote. The lease only grows, and only three facts end it: a
     turn's end or the agent's word that it is in no prompt with nothing of the lease open, the
     confirmed stop of its process, or a send whose agent runs no frame of it. The issue's other roles
     are woken at the end of a lease they could see, and a role whose own send just failed is left to

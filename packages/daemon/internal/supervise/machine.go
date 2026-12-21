@@ -1671,12 +1671,10 @@ type Deps struct {
 	// ReserveCopy is the last asking of IssueInTurn before a phase task's send starts
 	// (adoptionHeld): it names another claim of the adoption's issue that holds the adopted copy, as
 	// IssueInTurn does, or whose own reservation of that copy stands, and where none does it
-	// reserves the copy for the adopting claim, in the one step that reads the answer. That step is
-	// the start of the adopting claim's lease on the copy (growLease), and the reservation stands
-	// until ReleaseCopy, which the machine calls once its decision has published the claim with that
-	// lease (unlock). So no other claim's last asking reads the copy free in between, when both
-	// would adopt it. nil reserves nothing, and IssueInTurn answers the last asking as it answers the
-	// others.
+	// reserves the copy for the adopting claim, in the one step that reads the answer. The
+	// reservation stands until ReleaseCopy, which the machine calls after publishing the send's
+	// lease or leaving the task waiting (unlock). No other claim can read the copy free in between.
+	// nil reserves nothing, and IssueInTurn answers the last asking as it answers the others.
 	ReserveCopy func(adoption AdoptionCopy) (claim.Token, bool)
 	// ReleaseCopy ends the reservation of the claim token (ReserveCopy). nil releases nothing.
 	ReleaseCopy func(token claim.Token)
@@ -1688,6 +1686,23 @@ type Deps struct {
 	// it for every machine it builds, to the wake it gives the issue's other claims. nil tells no
 	// one.
 	HoldReleased func(token claim.Token)
+	// TakeAdoption takes the one running adoption of the clone the adoption's working copy belongs
+	// to for adoption.Claim and answers true, or names the claim whose send holds it and answers
+	// false: another claim, or adoption.Claim itself where a let-go or a rebuild cleared its send
+	// while that send's adoption still runs. A send that adopts a working copy or starts one at the
+	// issue's branch takes it before it starts (startSend) and gives it back if the claim write is
+	// refused or once that work is done, before its prompt (ReleaseAdoption). The shim's jj commands
+	// of every working copy of one clone wait on one lock, so concurrent sends would spend their
+	// budgets waiting on each other. If the slot is held, the task stays pending, charged nothing,
+	// for the release's wake, the next sweep or the next hello. The daemon answers it under one lock
+	// (its takeAdoption), and names the clone by the issue in a pod runtime and by the repository on
+	// the tmux runtime (its adoptionClone). nil takes every adoption.
+	TakeAdoption func(adoption AdoptionCopy) (claim.Token, bool)
+	// ReleaseAdoption gives back the adoption TakeAdoption took for adoption.Claim and wakes the
+	// claims whose sends TakeAdoption refused while it was held (IssueTurnEnded), so such a send
+	// goes now. It wakes no claim whose own send failed: that one waits for the next sweep, hello,
+	// turn end or ready, as every failed send does (refused). nil releases nothing.
+	ReleaseAdoption func(adoption AdoptionCopy)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
 	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsIn) and
 	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the

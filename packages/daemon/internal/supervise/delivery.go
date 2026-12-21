@@ -1531,15 +1531,17 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// working copy waits while another claim of the issue is in a turn there, other than an
 	// architect's, or sending there, while another claim of the issue whose jobs may run there
 	// reports background work running, or while this claim's own agent says it is in a turn
-	// (adoptionHeld). This claim's own background work holds nothing of its own task.
+	// (adoptionHeld). This claim's own background work holds nothing of its own task. Beside these,
+	// one send at a time adopts or starts a working copy of one clone (startSend,
+	// Deps.TakeAdoption), whose lock jj holds through each walk of a tree.
 	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
 	//
-	// The last of those checks starts the claim's lease on the copy (adoptionHeld, CopyLease). Where
-	// no send follows it — the task waits again below, or its send fails to start — nothing was
-	// sent under the lease, which ends where nothing else under it is open (endLeaseIfDone).
+	// The last check reserves the copy until this decision publishes the lease or leaves the
+	// task waiting. The lease grows only after startSend takes the clone's slot: a denied try
+	// must not add this copy to an earlier lease that still covers other work.
 	if m.adopts(*p, commits) || p.StartAt.owed() {
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
@@ -1547,7 +1549,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		}
 		defer func() {
 			if m.send == nil {
-				m.endLeaseIfDone("the phase task waits again, and nothing was sent under the lease")
+				m.endLeaseIfDone("the phase task did not send, and no work remains under the lease")
 			}
 		}()
 	}
@@ -2570,6 +2572,28 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	d := *m.claim.Pending
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting, starting := m.adopts(d, commits), d.StartAt.owed()
+	// One send at a time adopts a working copy of one clone or starts one at the branch
+	// (Deps.TakeAdoption): each walks a tree under one lock of that clone, which is the issue's on a
+	// pod runtime and the repository's on the tmux runtime. A send another claim's adoption holds is
+	// not started; the task waits, unsent and charged nothing, for that adoption's end, which wakes
+	// it (Deps.ReleaseAdoption), or for the next sweep.
+	at, phase := d.phaseCopy(m.claim.Issue)
+	took := adopting || starting
+	var adoption AdoptionCopy
+	if took {
+		adoption = AdoptionCopy{Issue: m.claim.Issue, Branch: at, Claim: token}
+		if !phase {
+			adoption.Branch = d.BranchOf(m.claim.Issue)
+		}
+		if repo := m.claim.WorkingRepository; repo != nil {
+			adoption.Repository = repo.StringOrEmpty()
+		}
+		if holder, taken := m.takeAdoption(adoption); !taken {
+			m.log.Info("supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it",
+				"delivery", d.ID, "issue", adoption.Issue, "branch", adoption.Branch, "adopting", holder)
+			return nil
+		}
+	}
 	// The claim the hooks of the issue's mark are asked with (Deps.BranchStarted), taken here under
 	// the lock as the rest is; only a task that starts the working copy asks them.
 	var holder Claim
@@ -2587,8 +2611,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	// (leaseOn). A prompt the send does not adopt for — one of no phase, or of a role that commits
 	// nothing in the phase — runs where the agent works, so its lease covers the agent's placement
 	// too (growLease). Either holds until a fact ends the lease (CopyLease).
-	at, phase := d.phaseCopy(m.claim.Issue)
-	if phase {
+	if took {
+		m.leaseOn(adoption.Branch)
+	} else if phase {
 		m.leaseOn(at)
 	}
 	if !phase || !adopting {
@@ -2599,6 +2624,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	// nothing: the decision ends by building the machine again over the row (settleRefusal). One
 	// the store owes goes on, and the write it owes carries the lease.
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
+		if took {
+			m.releaseAdoption(adoption)
+		}
 		return err
 	}
 	if at != "" && at != m.agentCopy {
@@ -2638,6 +2666,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
+		}
+		if took {
+			m.releaseAdoption(adoption)
 		}
 		if err == nil && m.answeredBeforePrompt(send) {
 			err = errSendAnswered
@@ -2802,9 +2833,8 @@ func (m *Machine) adopts(d Delivery, commits bool) bool {
 // the working copy adoption is of, if any (ClaimView.HeldIn). Deps.IssueInTurn reads the holds off
 // the machines' published claims, rather than a second record of who is in a turn. The last check
 // before the send (last) asks Deps.ReserveCopy, which also names a claim whose own reservation of
-// the copy stands, and reserves the copy for this claim where nothing holds it, so the lease this
-// decision starts on it (leaseOn) is the only hold until the decision publishes it and lets the
-// reservation go (unlock, releaseCopy).
+// the copy stands. Where nothing holds the copy, this claim's reservation covers it until the
+// decision publishes the lease or leaves the task waiting (unlock, releaseCopy).
 func (m *Machine) issueInTurn(adoption AdoptionCopy, last bool) (claim.Token, bool) {
 	if adoption.Issue == "" {
 		return "", false
@@ -2831,6 +2861,24 @@ func (m *Machine) releaseCopy() {
 	if m.deps.ReleaseCopy != nil {
 		m.deps.ReleaseCopy(m.claim.Token)
 	}
+}
+
+// takeAdoption tries the clone's one adoption slot without waiting for its holder. With no hook
+// or no issue, every adoption is taken.
+func (m *Machine) takeAdoption(adoption AdoptionCopy) (claim.Token, bool) {
+	if m.deps.TakeAdoption == nil || adoption.Issue == "" {
+		return "", true
+	}
+	return m.deps.TakeAdoption(adoption)
+}
+
+// releaseAdoption gives back what takeAdoption took (Deps.ReleaseAdoption), either when the claim
+// write is refused or after the send's start and adoption have returned, before its prompt.
+func (m *Machine) releaseAdoption(adoption AdoptionCopy) {
+	if m.deps.ReleaseAdoption == nil || adoption.Issue == "" {
+		return
+	}
+	m.deps.ReleaseAdoption(adoption)
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,

@@ -382,11 +382,9 @@ func TestALeaseEndsWhenAHeldPromptsAgentAnswersItIsInNoPrompt(t *testing.T) {
 	}
 }
 
-// A phase task's last hold check reserves its copy at the daemon
-// (Deps.ReserveCopy) and starts the claim's lease on it, and the reservation goes only once the
-// decision has published that lease: another claim's last check after the release, from any
-// trigger, reads the copy held. A task that waits instead lets the reservation go with no lease to
-// show, which is the control that the reading can come out false.
+// The last hold check reserves the copy at the daemon (Deps.ReserveCopy). When the task sends,
+// the reservation goes only after the decision publishes the lease. When the task waits instead,
+// the reservation goes without a lease.
 func TestAReservedCopyIsReleasedOnlyOnceTheLeaseThatCoversItIsPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -425,12 +423,9 @@ func TestAReservedCopyIsReleasedOnlyOnceTheLeaseThatCoversItIsPublished(t *testi
 	}
 }
 
-// A phase task whose last hold check reserves its copy and starts the claim's lease, and which
-// then waits instead of sending (Deps.WaitHolds), published no lease, so no other claim read it:
-// its end wakes no one. Two such claims of one issue would otherwise wake each other with no pause.
-// The control that a lease's end does wake the issue is
-// TestALeaseEndsAtItsTurnsEndAndWakesTheIssueOnce.
-func TestALeaseNoPublishShowedWakesNoClaimAtItsEnd(t *testing.T) {
+// A phase task that reserves its copy and then waits instead of sending (Deps.WaitHolds) adds no
+// lease and wakes no one.
+func TestAReservedCopyThatWaitsDoesNotWakeOtherClaims(t *testing.T) {
 	t.Parallel()
 	var released atomic.Int32
 	h, _ := refusingHarness(t, queuedClaim(), func(hh *harness) {
@@ -459,6 +454,34 @@ func TestALeaseNoPublishShowedWakesNoClaimAtItsEnd(t *testing.T) {
 	if n := released.Load(); n != 0 {
 		t.Fatalf("the claim sent nothing and published no lease, yet it woke the issue's other claims %d times (%d at the delivery, %d for the 3 wakes it was given)",
 			n, atDelivery, n-atDelivery)
+	}
+}
+
+func TestALeaseNoPublishShowedWakesNoClaimAtItsEnd(t *testing.T) {
+	t.Parallel()
+	var released atomic.Int32
+	h, s := leaseHarness(t, &released, implementerIdentity)
+	var refusedUnpublishedLease atomic.Bool
+	s.refuseWhere(func(method string, c Claim) bool {
+		if method != "PutClaim" || !(ClaimView{Claim: c}).holds(leaseOwnCopy) {
+			return false
+		}
+		refusedUnpublishedLease.Store(!h.m.View().CopyLease.Held())
+		return true
+	})
+
+	err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement task a", Phase: phase.Implementing, Generation: 5})
+	h.m.Wait()
+	if !errors.Is(err, s.err) || !refusedUnpublishedLease.Load() {
+		t.Fatalf("control: deliver returned %v, refused unpublished lease = %v; want the store's refusal of the first lease write",
+			err, refusedUnpublishedLease.Load())
+	}
+	if v := h.m.View(); v.CopyLease.Held() || sendInFlight(h.m) || len(h.calls("AdoptWorkingCopy")) != 0 {
+		t.Fatalf("control: after the refusal, lease = %+v, send in flight = %v, adoptions = %d; want no lease or send",
+			v.CopyLease, sendInFlight(h.m), len(h.calls("AdoptWorkingCopy")))
+	}
+	if n := released.Load(); n != 0 {
+		t.Fatalf("the lease ended before publication but woke the issue's other claims %d times", n)
 	}
 }
 

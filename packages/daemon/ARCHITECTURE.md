@@ -146,14 +146,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
 - Each claim holds at most one copy lease on the working copies of its issue (`supervise.CopyLease`, stored in `claims.copy_lease`), and a phase task's send that adopts a copy waits while another claim's lease covers it.
-  The lease covers every copy the claim's agent may be in, starts at the last check before an adopting send or at a turn the daemon did not send, and only grows.
+  The last check reserves the copy until the claim's lease is published or the send is put back on hold. The lease covers every copy the claim's agent may be in, starts or grows when a send starts or a turn is recorded, and never shrinks.
   Only `endLease` ends it: at a turn's end or the agent's answer that it is in no prompt with nothing of the lease open, at the confirmed stop of its process, or at a send whose agent runs no frame of it; the issue's other claims are woken there.
-  A send that adopts no copy does not wait for another claim's lease.
+  A send that neither adopts nor starts a copy does not wait for another claim's lease.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   Each adoption provisions the task's working copy again, so a checkout an interruption cut short finishes before the step runs.
-  A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not wait for another's.
+  A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
+  jj holds one lock of the clone through each walk of a tree, so the daemon runs one adoption, or one start at the branch, per clone at a time: the issue's clone on a pod runtime, the repository's clone on the tmux runtime. A task that waits for the slot is charged nothing and does not add that copy to the claim's lease.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
