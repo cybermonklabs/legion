@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -78,6 +79,7 @@ type Pool struct {
 	horizon               *pgxpool.Pool
 	githubGraphQLBulk     *pgxpool.Pool
 	githubGraphQLTargeted *pgxpool.Pool
+	githubGraphQLSlots    map[graphQLSlotKey]chan struct{}
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
@@ -120,9 +122,9 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // ConnectionsPerProcess with it.
 const sharedPoolSize = 64 - 2*githubGraphQLLanePoolSize
 
-// Each GitHub GraphQL lane gets two connections from the existing shared connection budget.
-// A process can hold a slot and have a second caller queue in Postgres without making the
-// other lane wait for one of its connections.
+// The two production window repositories can use different GitHub App installations.
+// Each lane reserves two connections from the existing shared budget, one per active
+// installation. Requests waiting locally for the same installation use no connection.
 const githubGraphQLLanePoolSize = 2
 
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
@@ -927,13 +929,72 @@ func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 	return p.separate(&p.horizon, p.sizes.Horizon, "event horizon", "", nil)
 }
 
-// GitHubGraphQLPool supplies sessions for one GraphQL lane. A waiting census request cannot
-// occupy a connection that a targeted read needs. Cooldown queries still use the shared pool.
-func (p *Pool) GitHubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
+// githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.
+func (p *Pool) githubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
 	if bulk {
 		return p.separate(&p.githubGraphQLBulk, p.sizes.GitHubGraphQLBulk, "GitHub bulk GraphQL", "dispatch-github-graphql-bulk", nil)
 	}
 	return p.separate(&p.githubGraphQLTargeted, p.sizes.GitHubGraphQLTargeted, "GitHub targeted GraphQL", "dispatch-github-graphql-targeted", nil)
+}
+
+type graphQLSlotKey struct {
+	installation int64
+	bulk         bool
+}
+
+// graphQLLocalSlot returns a process-local gate. All clients on the same store pool use it,
+// even if they have separate rate-limit stores. Only a known GitHub installation gets a gate.
+func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slot := p.githubGraphQLSlots[key]
+	if slot == nil {
+		if p.githubGraphQLSlots == nil {
+			p.githubGraphQLSlots = make(map[graphQLSlotKey]chan struct{})
+		}
+		slot = make(chan struct{}, 1)
+		p.githubGraphQLSlots[key] = slot
+	}
+	return slot
+}
+
+const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+
+// TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
+// advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
+// The caller defers release until it has processed its GitHub response.
+func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (release func(), err error) {
+	local := p.graphQLLocalSlot(graphQLSlotKey{installation, bulk})
+	select {
+	case local <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() {
+		if release == nil {
+			<-local
+		}
+	}()
+	pool, err := p.githubGraphQLPool(bulk)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+		// Cancellation can race the server granting the lock. Do not reuse that session.
+		cleanup, cancel := duty.LeaseCall()
+		defer cancel()
+		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
+	}
+	return func() {
+		defer func() { <-local }()
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch: release the GitHub GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
+		}
+	}, nil
 }
 
 // separate opens the pool held at field on demand (openSeparateLocked) and closes it with the

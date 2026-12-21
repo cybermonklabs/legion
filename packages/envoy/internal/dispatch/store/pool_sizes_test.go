@@ -134,11 +134,11 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bulk, err := pool.GitHubGraphQLPool(true)
+	bulk, err := pool.githubGraphQLPool(true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	targeted, err := pool.GitHubGraphQLPool(false)
+	targeted, err := pool.githubGraphQLPool(false)
 	if err != nil {
 		t.Fatal(err)
 	}

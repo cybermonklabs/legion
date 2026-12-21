@@ -15,13 +15,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,31 +31,9 @@ type Store struct {
 // New returns the store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }
 
-const graphQLSlotKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-
-// TakeGraphQLSlot waits for one installation's slot in the selected lane. A session holds
-// the lock through the HTTP response and cooldown recording, without a database transaction.
-// The returned function must run once, including on cancellation or panic.
+// TakeGraphQLSlot acquires the installation's lane on the same pool all local clients share.
 func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
-	pool, err := s.pool.GitHubGraphQLPool(bulk)
-	if err != nil {
-		return nil, err
-	}
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotKey+`)`, installation, bulk); err != nil {
-		// A canceled wait can race the server granting the slot. Never reuse that session.
-		cleanup, cancel := duty.LeaseCall()
-		defer cancel()
-		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
-	}
-	return func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
-			slog.Warn("dispatch githubapp: release the GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
-		}
-	}, nil
+	return s.pool.TakeGraphQLSlot(ctx, installation, bulk)
 }
 
 // Limit is one scope's row as it was read or written.
