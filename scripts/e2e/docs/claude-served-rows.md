@@ -231,7 +231,7 @@ Six rows also keep a screenshot of a state a person sees, `<state>.png` beside `
 
 | state | row | what the live view shows |
 | :--- | :--- | :--- |
-| `send-once-after-resume` | `held-unlisted`, its suspended part | after the resume, F's row, the only row holding F's words, reads "Delivered to the session's conversation." |
+| `send-once-after-resume` | `held-unlisted`, its suspended part | once Dispatch holds F's write receipt after the resume, F's own row, the only row holding F's words, with no line under it: a written Send drawn from its turn's own row says nothing more (`STREAMED_ROW_OUTCOMES` in `AgentRuntimeThread.tsx`) |
 | `session-gone` | `gone-never-handed` | past the gone horizon, G's row reads "Not delivered: the session ended without confirming a transcript write or storing a reply. …" |
 | `cannot-tell` | `undecided-live` | F's row shows the cannot-be-told reply under the undecided input's held line |
 | `take-record-not-saved` | `taken-incomplete`, its ended part | F's row reads "Taken by the session; its transcript record was not saved. …" |
@@ -241,6 +241,7 @@ Six rows also keep a screenshot of a state a person sees, `<state>.png` beside `
 Each picture is the live view's panel alone (`agent-conversation`), with the footer's machine and directory masked, since they name the host the session runs on and its path there.
 A capture waits up to 60 s for the state's words, then for the line that holds them to stand whole in the panel, and takes the picture again, up to three times, while the thread moves that line or changes the panel's words.
 It refuses a page whose words, the masked ones left out, hold the run's Dispatch agent token or listener token, the session store's password, the machine's host name or the run's work directory, and names which one without printing it.
+It looks only for a value of 8 characters or more, the least length of a password: a shorter one is no secret, and ordinary words hold it, as "specific" holds `ci`, the password of the CI's test databases.
 A capture that fails keeps why in the row's facts (`screenshots`) and fails nothing then.
 Once the row has run, a row that passed with no screenshot of its state fails as a step of the rig (`no screenshot of <state> (<why>)`), while a row that failed its own assertion keeps that verdict.
 

@@ -42,9 +42,6 @@ const NOT_RUN = "Not run";
 /** The opening words of the text table's gone-session text (delivery.ts, nativeWriteNotice). */
 const NOT_DELIVERED = "Not delivered";
 
-/** The line of a Send whose transcript write Dispatch holds (delivery.ts, nativeWrittenText). */
-const WRITTEN = "Delivered to the session's conversation.";
-
 /** The error the current plugin posts for a Send whose line the bridge answers withdrawn by a Stop
  *  that never named it (bridgeWithdrewReply, packages/claude-envoy): a withdrawal made late. */
 const LATE_WITHDRAWAL =
@@ -696,12 +693,19 @@ async function leaveLiveList(ctx: RowContext, leave: Leave): Promise<void> {
       { written }
     );
     // One picture of the state, from the suspension: it is how the daemon stops a claim that it
-    // resumes later. The page was last loaded while the session was gone.
+    // resumes later. The page was last loaded while the session was gone. A written Send drawn from
+    // its own turn's row carries no delivery line, so F's own words, once on the page, show it.
     if (leave === "suspended") {
+      await waitFor(
+        "Dispatch to hold F's write receipt written, for the screenshot of send-once-after-resume",
+        async () => (await ctx.dispatch.latest(f.id))?.write_receipt === "written",
+        60_000,
+        500
+      );
       await view.reload();
       await ctx.capture(view, "send-once-after-resume", {
         send: f.id,
-        words: WRITTEN,
+        words: f.token,
         once: f.token,
       });
     }

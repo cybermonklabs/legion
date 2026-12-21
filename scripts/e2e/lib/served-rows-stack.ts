@@ -149,10 +149,17 @@ export function missingScreenshots(
     .join("; ")}`;
 }
 
-/** The names of the values of `hidden` that `text` holds. An empty value is left out, since every
- *  text holds it. */
+/** The fewest characters a hidden value has for a page to be refused over it: the least length of
+ *  a password (NIST SP 800-63B). A shorter value is no secret, and ordinary words hold it, as
+ *  "specific" holds `ci`, the password of the CI's test databases. */
+const SECRET_LENGTH = 8;
+
+/** The names of the values of `hidden`, each of `SECRET_LENGTH` characters or more, that `text`
+ *  holds. */
 export function privateIn(text: string, hidden: readonly Hidden[]): string[] {
-  return hidden.filter(({ value }) => value !== "" && text.includes(value)).map(({ name }) => name);
+  return hidden
+    .filter(({ value }) => value.length >= SECRET_LENGTH && text.includes(value))
+    .map(({ name }) => name);
 }
 
 /**
