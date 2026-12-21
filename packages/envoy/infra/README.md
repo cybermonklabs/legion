@@ -7008,10 +7008,11 @@ Its grant uses the inbox prefix `_INBOX_envoy._consumer_drill` and allows the jo
 update, inspect and delete `clickhouse-drill` on `ENVOY_NOTIFICATIONS`, inspect that stream and
 retrieve its stored messages. It does not allow a direct notification publish, pull, acknowledgement
 or requests to manage another durable. NATS checks request subjects, not bodies: a stored-message
-request can read message bodies from any project on that stream, and a create request can set the
-consumer's delivery subject. List at most one `proof-frontier` entry for the dedicated Kubernetes
-workload below. ClickHouse's NATS reader is no entry: it presents the CONNECT user `clickhouse`
-and, as its password, a NATS user JWT
+request can read message bodies from any project on that stream, and a create request can make
+the drill consumer push copies to a subject of its choosing. Use a separate account only for
+the drill and remove its entry afterwards. List at most one `proof-frontier` entry for the
+dedicated Kubernetes workload below. ClickHouse's NATS reader is no entry: it presents the
+CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
 answered with `natsgrant.ClickHouse`. A client asks for a
 `stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
