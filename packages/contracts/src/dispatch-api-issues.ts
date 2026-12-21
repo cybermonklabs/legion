@@ -236,7 +236,7 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
-  /** Dispatch authorized a child status change or a controller's protected root backlog move. */
+  /** A protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog. */
   status_rights: z.literal(true).optional(),
   /** A real status transition was written using the project's proven status-controller binding. */
   status_role: z.literal("controller").optional(),

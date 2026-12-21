@@ -60,8 +60,12 @@ func legionLabelRefusal(key string) error {
 	return errorf(apicode.LegionLabelNotPermitted, "%s keeps its legion label: only a person or its project controller can remove it.", key)
 }
 
+// statusAuthorization is what authorizeChildStatus decided for one status move. marked is a
+// protected move Dispatch authorized. controller names the writer as the project's status
+// controller (status_role) and grants nothing alone; controllerGranted is a move that only the
+// controller's binding allowed, which the write refuses when that binding moves before it commits.
 type statusAuthorization struct {
-	marked, controller bool
+	marked, controller, controllerGranted bool
 }
 
 var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
@@ -119,14 +123,15 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 		}
 	}
 	child := (step.parentBefore != nil && before.managed) || (parent != nil && after.managed)
-	if !child && !(status == "backlog" && (before.managed || after.managed)) {
+	protected := child || (status == "backlog" && (before.managed || after.managed))
+	if !protected {
 		// A controller's unprotected transition still names the owner of the requested work.
 		if attribute {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.project)
 		}
 		return authorization, err
 	}
-	authorization.marked = child
+	authorization.marked = true
 	if personOrStatusRepair(writer) {
 		return authorization, nil
 	}
@@ -146,8 +151,7 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 		return authorization, err
 	}
 	if authorization.controller {
-		// The daemon still owns other root guards; this mark covers only a protected Backlog move.
-		authorization.marked = true
+		authorization.controllerGranted = true
 		return authorization, nil
 	}
 	if status != "todo" {
