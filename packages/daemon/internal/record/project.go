@@ -144,7 +144,16 @@ const StatusNotTakenYet = "A status that you wrote and that the daemon has not t
 // (pods.InWorkflowNotLingering) and this reads without it: one statement, so a terminal phase
 // added to it moves admission, the linger, the production check and the release gate together.
 func InWorkflow(issue Issue) bool {
-	return issue.Standing().InWorkflow(OutOfWorkflow)
+	return !issue.WantsBacklogStop() && issue.Standing().InWorkflow(OutOfWorkflow)
+}
+
+func (issue Issue) WantsBacklogStop() bool {
+	return issue.DispatchStatus == "backlog" || issue.AncestorInBacklog
+}
+
+func (issue Issue) ReturnsFromBacklog() bool {
+	return issue.BacklogAt != nil && issue.BacklogStopped && !issue.WantsBacklogStop() &&
+		!OutOfWorkflow(issue.DispatchStatus) && (!claim.IsTreeRoot(issue.Key, issue.Tree) || issue.HandedOver)
 }
 
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
@@ -1825,6 +1834,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// at admitted as often as not, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
+		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+			if issue.ReturnsFromBacklog() {
+				_, holds := slotted[issue.Key]
+				returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning,
+					Holds: holds, Waits: facts.Waits[issue.Key]}, at: *issue.BacklogAt})
+				releasedForWait[issue.Key] = struct{}{}
+			}
+			continue
+		}
 		if issue.Answered() {
 			// An answered root belongs to this part whether or not its tree lifecycle still
 			// stands open, and whether or not it holds a slot row: its wait kept that row
@@ -1900,6 +1918,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 
 	var starting []LineEntry
 	for _, issue := range queued {
+		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+			continue
+		}
 		if issue.Answered() {
 			hold(issue)
 			continue
@@ -1938,6 +1959,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
+		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+			continue
+		}
 		// An issue the first loop has already put in the line, waiting on another issue, stands
 		// there once: its promotion grants it the row back and nothing else, and the pass that
 		// reads the line after it offers the first phase this branch would. It is passed over

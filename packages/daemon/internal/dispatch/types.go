@@ -358,6 +358,7 @@ type IssueSummary struct {
 	Key        string
 	Title      string
 	Status     string
+	AncestorInBacklog *bool
 	Parent     *string
 	Rank       string
 	HandedOver bool

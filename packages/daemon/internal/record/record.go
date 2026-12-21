@@ -49,6 +49,11 @@ type Issue struct {
 	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
 	// a root, or an orphan admitted as one, to Legion. A child running under its tree needs none.
 	HandedOver bool
+	// AncestorInBacklog mirrors the Dispatch parent chain, which can cross daemon projects.
+	AncestorInBacklog bool
+	// BacklogAt identifies the episode whose process stops must finish before admission returns it.
+	BacklogAt *time.Time
+	BacklogStopped bool
 	// TakenBack is whether the issue's run has stood in a phase of its own — one that carries a run
 	// (CarriesRun's rule: neither phase.Admitted nor phase.Done) — as part of the tree it now roots or
 	// belongs to. It is a fact about the run, not about the issue's history. Promotion reads it

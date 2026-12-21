@@ -206,6 +206,7 @@ type IssueSuspend struct {
 	TreeGeneration uint64     `json:"treeGeneration"`
 	TurnStart      *time.Time `json:"turnStart,omitempty"`
 	PodUID         string     `json:"podUid,omitempty"`
+	BacklogAt      *time.Time `json:"backlogAt,omitempty"`
 }
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }

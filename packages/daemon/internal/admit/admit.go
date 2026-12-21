@@ -717,6 +717,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
+	if observation.AncestorInBacklog != nil && *observation.AncestorInBacklog {
+		a.refreshHeldSummary(observation)
+		return a.issuePass(ctx, tx, reparents)
+	}
 	handed := observation.HandedOver
 	// A root in triage handed to Legion is queued by the daemon when a person set the label
 	// (observation.LabelSetter, read from the issue's event log when the fact was prepared): a
@@ -1783,6 +1787,9 @@ const (
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
 	handed := summary.HandedOver
 	if stored == nil {
+		if summary.AncestorInBacklog != nil && *summary.AncestorInBacklog {
+			return nil
+		}
 		// An unrecorded root the listing shows in triage with the label is queued as its event
 		// would be (applyFact) when a person set the label, which the listing's preparation read
 		// from the issue's event log: the person's label fell while the daemon was down, or on a
@@ -1843,6 +1850,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// (intake.DispatchIssue.PreparedAgainst), so a summary whose record a correction moved since, a
 	// held one's among them, writes nothing and owes the issue a follow.
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
+		return err
+	}
+	if handled, err := a.engine.ObserveBacklog(ctx, tx, *stored, summary); err != nil || handled {
 		return err
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
@@ -2702,6 +2712,9 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	inUse := len(own)
 	var released []string
 	for _, issue := range own {
+		if issue.BacklogAt != nil && !issue.BacklogStopped {
+			continue
+		}
 		// A slotted issue whose root the live records do not hold belongs to a tree that has
 		// finished: LiveRoots does not name it either, so the predicate releases it.
 		_, running := live[issue.Tree]
@@ -3609,6 +3622,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			switch candidate.Kind {
 			case record.LineReturning:
+				if issue.ReturnsFromBacklog() {
+					if err := a.engine.ReturnFromBacklog(ctx, tx, issue); err != nil {
+						return admitted, released, err
+					}
+					resumed = true
+				}
 				// The transition that sent this issue's work back wrote its worker's task in its
 				// own transaction and left it unclaimable until a slot row of this issue existed
 				// (record.SuperviseRequest.NeedsSlot). The slot above is the whole promotion:

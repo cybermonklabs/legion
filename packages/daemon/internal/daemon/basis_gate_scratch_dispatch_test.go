@@ -2079,12 +2079,6 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		for _, call := range append(rootProject.rt.Calls()[rootCalls:], childProject.rt.Calls()[childCalls:]...) {
-			switch call.Method {
-			case "WorkspaceWork", "PodWorkspaceWork", "SaveWorkspaceWork":
-				t.Errorf("stopping the tree must not scan or save a workspace: %s for %s", call.Method, call.Issue)
-			}
-		}
 		for _, m := range tree {
 			testwait.Eventually(t, m.key+" to give its admission slot back", func() bool {
 				return !slotHeld(t, m.rig.pool, m.key)
@@ -2093,6 +2087,12 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 			if got.Phase != m.before.Phase || got.Generation != m.before.Generation || got.Tree != m.before.Tree {
 				t.Errorf("%s lost its place when stopped: got %s at generation %d in tree %s; want %s at generation %d in tree %s",
 					m.key, got.Phase, got.Generation, got.Tree, m.before.Phase, m.before.Generation, m.before.Tree)
+			}
+		}
+		for _, call := range append(rootProject.rt.Calls()[rootCalls:], childProject.rt.Calls()[childCalls:]...) {
+			switch call.Method {
+			case "WorkspaceWork", "PodWorkspaceWork", "SaveWorkspaceWork":
+				t.Errorf("stopping the tree must not scan or save a workspace: %s for %s", call.Method, call.Issue)
 			}
 		}
 		if stopped(member{rig: childProject, key: unrelated}) || !slotHeld(t, childProject.pool, unrelated) {
@@ -2119,7 +2119,7 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		architect := m.rig.architects[m.key]
 		testwait.Eventually(t, m.key+" to resume the same session through admission", func() bool {
 			for _, call := range launchesSince(m.rig.rt, architect.launch.Claim, called[i]) {
-				if call.Method == "Resume" && call.Spec.Generation == m.before.Generation &&
+				if call.Method == "Resume" && call.Spec.Tree == m.before.Tree &&
 					(call.Spec.ResumeSessionID == architect.session || call.Spec.ResumeSession == architect.session) && slotHeld(t, m.rig.pool, m.key) {
 					return true
 				}

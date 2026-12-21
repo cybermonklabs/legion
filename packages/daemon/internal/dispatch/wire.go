@@ -20,6 +20,7 @@ type issueSummaryResponse struct {
 	ResolvedPriority json.RawMessage `json:"resolved_priority"`
 	PriorityFrom     *string         `json:"priority_from"`
 	Labels           []string        `json:"labels"`
+	AncestorInBacklog *bool `json:"ancestor_in_backlog"`
 	LastSeq          int64           `json:"last_seq"`
 	RankRevision     *int64          `json:"rank_revision"`
 	ResolvedRepo     *string         `json:"resolved_repo"`
@@ -35,6 +36,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		Key:               r.Key,
 		Title:             r.Title,
 		Status:            r.Status,
+		AncestorInBacklog: r.AncestorInBacklog,
 		Parent:            r.Parent,
 		Rank:              r.Rank,
 		Priority:          r.Priority,

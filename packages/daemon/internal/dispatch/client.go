@@ -136,6 +136,7 @@ func firstRequest(r *http.Request) *http.Request {
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
+	query.Set("ancestor_in_backlog", "true")
 	return c.listIssues(ctx, query, statuses)
 }
 
@@ -144,6 +145,7 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 func (c *HTTPClient) ListChildren(ctx context.Context, parent string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("parent", parent)
+	query.Set("ancestor_in_backlog", "true")
 	return c.listIssues(ctx, query, nil)
 }
 

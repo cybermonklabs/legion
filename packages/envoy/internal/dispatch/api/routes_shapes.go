@@ -308,6 +308,8 @@ type issueListQuery struct {
 	// Moved, `true`, adds moved_at and moved_by to each row standing in backlog or icebox: when
 	// the issue was moved there and who moved it. A listing without it reads neither.
 	Moved bool `query:"moved"`
+	// AncestorInBacklog adds whether the current Dispatch parent chain has an issue in backlog.
+	AncestorInBacklog bool `query:"ancestor_in_backlog"`
 	// RouteStatus lists open issues whose route is live, no_holder or unknown.
 	RouteStatus string `query:"route_status"`
 	// Open, `true`, lists open issues alone.

@@ -74,6 +74,38 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
+// AncestorsInBacklog returns the requested issues with at least one ancestor in Dispatch backlog.
+// An unlabelled ancestor alone is not a stop, and parent links can cross projects.
+func AncestorsInBacklog(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
+	backlogged := make(map[string]bool)
+	if len(keys) == 0 {
+		return backlogged, nil
+	}
+	rows, err := q.Query(ctx, `
+		with recursive ancestry(issue, parent, status, depth) as (
+			select i.key, p.parent_key, p.status, 1
+			from issues i join issues p on p.key = i.parent_key where i.key = any($1)
+			union all
+			select a.issue, p.parent_key, p.status, a.depth + 1
+			from ancestry a join issues p on p.key = a.parent
+			where a.depth < $2 and a.status <> 'backlog'
+		)
+		select issue from ancestry where status = 'backlog'
+	`, keys, IssueDepthCap)
+	if err != nil {
+		return nil, fmt.Errorf("read backlog ancestry: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
+			return nil, fmt.Errorf("read backlog ancestry: %w", err)
+		}
+		backlogged[issue] = true
+	}
+	return backlogged, rows.Err()
+}
+
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
 // q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk
 // above, so the query terminates even if a raced reparent ever commits a cycle. The key itself is

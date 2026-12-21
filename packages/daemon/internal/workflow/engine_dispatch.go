@@ -46,6 +46,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if fact.OutdatedBy != 0 {
 			return intake.Result{}, nil
 		}
+		if fact.AncestorInBacklog != nil && *fact.AncestorInBacklog {
+			return intake.Result{}, nil
+		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
 	// The record's repository is Dispatch's fact, so an event resolving the issue to another moves
@@ -107,6 +110,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// status.
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
+	}
+	if handled, err := e.ObserveBacklog(ctx, tx, *issue, fact); err != nil || handled {
+		return intake.Result{}, err
 	}
 	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
 	// points that write that mark, and the rule every one of them follows is written here.

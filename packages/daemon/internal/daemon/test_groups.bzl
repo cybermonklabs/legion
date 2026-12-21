@@ -2279,6 +2279,8 @@ GROUPS = [
         "TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer",
         "TestDeploymentReadsTheConfigurationAlone",
         "TestDesignNewsReachesTheRoleOfARunningDeploymentStep",
+        "TestDispatchBacklogStopsTheLinkedTree",
+        "TestDispatchLabelRemovalStopsTheLinkedTreeDuringATurn",
         "TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes",
         "TestEachLaneKeepsItsOrderUnderTheBound",
         "TestEachReadByBranchTakesEveryOpenPullRequestOnIt",
