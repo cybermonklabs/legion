@@ -222,7 +222,7 @@ func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOpt
 	previous.End(ctx)
 	held := &holdingCache{Cache: knownCache{known}}
 	replacement := kvwatch.New("known session store", previous.KV(), held,
-		append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
+		append([]kvwatch.Option{kvwatch.WithLogger(known.log), kvwatch.WithRequestWait(previous.RequestWait())}, known.watchOptions...)...)
 	known.openMu.Lock()
 	known.watcher = replacement
 	known.openMu.Unlock()
@@ -468,7 +468,7 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
 	if !known.Opened() {
@@ -519,7 +519,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
-	if err := known.Rewatch(context.Background(), conn); err == nil {
+	if err := known.Rewatch(testwait.Context(t), conn); err == nil {
 		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
 	}
 	if watchHandle(known) != before {
@@ -547,7 +547,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	awaitKnown(t, "the repaired store to report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{repaired}) {
@@ -567,7 +567,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
-	if err := known.Rewatch(context.Background(), conn); err == nil {
+	if err := known.Rewatch(testwait.Context(t), conn); err == nil {
 		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
 	}
 	if !repairRunning(known) {
@@ -577,7 +577,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	grant.Grant(t, knownBucketGrant()...)
-	if err := known.Rewatch(context.Background(), conn); err != nil {
+	if err := known.Rewatch(testwait.Context(t), conn); err != nil {
 		t.Fatalf("the move of the next connection event, once the cluster took this listener back: %v", err)
 	}
 	moved := watchHandle(known)
@@ -606,7 +606,7 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, WithKnownSessionTimers(fake))
 
-	if err := known.Rewatch(context.Background(), conn); err != nil {
+	if err := known.Rewatch(testwait.Context(t), conn); err != nil {
 		t.Fatalf("the move of an ordinary connection event: %v", err)
 	}
 	if strings.Contains(logged(), knownBackLine) {
@@ -614,7 +614,7 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	}
 
 	grant.Grant(t, "nothing.this.store.uses")
-	if err := known.Rewatch(context.Background(), conn); err == nil {
+	if err := known.Rewatch(testwait.Context(t), conn); err == nil {
 		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a repair")
 	}
 	if strings.Contains(logged(), knownBackLine) {
@@ -623,7 +623,7 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	grant.Grant(t, knownBucketGrant()...)
-	if err := known.Rewatch(context.Background(), conn); err != nil {
+	if err := known.Rewatch(testwait.Context(t), conn); err != nil {
 		t.Fatalf("the move of the next connection event, once the cluster took this listener back: %v", err)
 	}
 	moved := watchHandle(known)
@@ -734,12 +734,12 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The records the late open is to answer once the store is repaired.
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
+	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionServeWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
 	for _, id := range held {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -795,7 +795,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The reconnect after the disconnect moves the watcher, and the move fails: the cluster
 	// refuses this listener again.
 	grant.Grant(t, "nothing.this.store.uses")
-	if err := known.Rewatch(context.Background(), conn); err == nil {
+	if err := known.Rewatch(testwait.Context(t), conn); err == nil {
 		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
 	}
 
@@ -811,7 +811,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	const written = "ses_after_the_late_repair"
 	const writtenTopic = "notifications.team.late-open-written"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{writtenTopic}}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: written, Topics: []string{writtenTopic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {
@@ -877,7 +877,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, "the store to repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
 	const topic = "notifications.team.ended-watch"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {

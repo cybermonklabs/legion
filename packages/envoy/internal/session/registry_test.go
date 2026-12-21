@@ -791,10 +791,10 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 
 func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 	// No TTL: nothing expires, so the record written after the rewatch is read however long the
 	// machine takes to deliver it.
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), requestWaitUntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -807,19 +807,19 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatal("stopped watcher should make the registry unhealthy")
 	}
 
-	replacement, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect replacement: %v", err)
-	}
-	defer replacement.Close()
-	if err := registry.Rewatch(context.Background(), replacement); err != nil {
+	// The replacement is a bus client's, so the Rewatch's handle open and stream read and the Ping's
+	// stream read wait its bucket read bound, and the new watcher's consumer create its request
+	// wait, each until the test's give-up: on a connection no bus client owns, the bus bounds the
+	// first three by bus.RequestTimeout's 10 s.
+	replacement := bustest.Client(t, url, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	if err := registry.Rewatch(testwait.Context(t), replacement.Conn); err != nil {
 		t.Fatalf("rewatch registry: %v", err)
 	}
 	if err := registry.Ping(); err != nil {
 		t.Fatalf("ping after rewatch: %v", err)
 	}
 
-	js, err := replacement.JetStream()
+	js, err := jetStreamUntilGiveUp(t, replacement.Conn)
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
 	}
@@ -975,7 +975,7 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	r.mu.RUnlock()
 	base := previous.KV()
 	previous.End(ctx)
-	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
+	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r}, kvwatch.WithRequestWait(previous.RequestWait()))
 	r.mu.Lock()
 	r.watcher = rebuilt
 	r.mu.Unlock()
@@ -1108,7 +1108,8 @@ func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamCont
 }
 
 // requestWaitUntilGiveUp is the request wait of each registry whose legacy handle a row reads or
-// writes through itself (recordCreated, deliverFiller): until the test's give-up (untilGiveUp)
+// writes through itself (recordCreated, deliverFiller), or whose watcher a row moves (Rewatch),
+// whose lookup and the legacy handle it opens wait it: until the test's give-up (untilGiveUp)
 // rather than the registry's own 10 s (WithSessionRequestWait), which a loaded runner can pass.
 func requestWaitUntilGiveUp(t testing.TB) SessionRegistryOption {
 	t.Helper()

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -22,12 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openWatchedRegistry opens a session registry on conn whose KV watcher has finished its initial
-// scan. conn is a fixture's (bustest.Fixture), so the registry creates the session bucket it finds
-// missing.
-func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
+// openWatchedRegistry opens a session registry on conn, with options, whose KV watcher has finished
+// its initial scan. conn is a fixture's (bustest.Fixture), so the registry creates the session
+// bucket it finds missing.
+func openWatchedRegistry(t *testing.T, conn *natsgo.Conn, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
-	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
+	registry, err := OpenSessionRegistry(t.Context(), conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -131,8 +130,8 @@ func (w *consumeNotingWatcher) Updates() <-chan jetstream.KeyValueEntry {
 func TestStopWatchIsFinal(t *testing.T) {
 	// Not parallel: logtest.SetDefault captures errors from every source, including internal/bus.
 	_, uri := testnats.Start(t)
-	conn := bustest.Connect(t, uri)
-	registry := openWatchedRegistry(t, conn)
+	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn), requestWaitUntilGiveUp(t))
 
 	timers := clocktest.New(time.Now())
 	after := func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }
@@ -142,10 +141,11 @@ func TestStopWatchIsFinal(t *testing.T) {
 	registry.mu.RUnlock()
 	base := previous.KV()
 	previous.End(testwait.Context(t))
-	// The rebuilt watcher's handles wait until the test's give-up, not nats.go's own five seconds:
-	// the jetstream handle's requests with no deadline of their own, the bucket open below among
-	// them (jetstream.WithDefaultTimeout), and each watch's consumer create (createWithin).
-	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(untilGiveUp(t)))
+	// The rebuilt watcher's handles wait until the test's give-up: its legacy handle, the registry's
+	// (requestWaitUntilGiveUp), and a Rewatch's, through the wait it keeps; the jetstream handle's
+	// requests with no deadline of their own, the bucket open below among them, through
+	// jetstream.WithDefaultTimeout; and each watcher's consumer create, through bus.WithRequestWait.
+	streams, err := jetstream.New(client.Conn, jetstream.WithDefaultTimeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
 	}
@@ -153,8 +153,8 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's bucket handle: %v", err)
 	}
-	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: createWithin{KeyValue: watch, wait: untilGiveUp(t)}, ids: consumes}, streams),
-		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after))
+	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: watch, ids: consumes}, streams),
+		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after), kvwatch.WithRequestWait(previous.RequestWait()))
 	registry.mu.Lock()
 	registry.watcher = rebuilt
 	registry.mu.Unlock()
@@ -170,7 +170,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 		t.Fatalf("StopWatch left %d waits armed: %v", len(armed), armed)
 	}
 	arms := timers.Arms()
-	if err := registry.Rewatch(context.Background(), conn); err != nil {
+	if err := registry.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch after StopWatch: %v", err)
 	}
 	requireNoWatch := func(when string) {
@@ -183,13 +183,9 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if !goroutinetest.Live(consume) {
 		t.Fatal("the stopped watcher's consume returned before the drain, so its end after the drain is not observed")
 	}
-	if err := conn.Drain(); err != nil {
+	if err := client.Drain(untilGiveUp(t)); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	testwait.Until(t, "the NATS connection to close after drain", func() (bool, bool) {
-		closed := conn.IsClosed()
-		return closed, closed
-	})
 	testwait.Until(t, "the stopped watcher's consume to return once the drain closed its updates", func() (bool, bool) {
 		live := goroutinetest.Live(consume)
 		return live, !live
@@ -205,36 +201,3 @@ func TestStopWatchIsFinal(t *testing.T) {
 }
 
 type lockedWriter = logtest.Buffer
-
-// createWithin is a bucket's jetstream handle whose watches' consumer creates wait until wait, not
-// nats.go's own five seconds. jetstream's Watch sends the create through a push context that no
-// jetstream option reaches (jetstream/kv.go:891-903), which bounds a create whose context shows no
-// deadline by its own five seconds (jsm.go:1844-1846), and it ends the watch's subscription when
-// that context ends (js.go:2072-2077). So, as bus's watchWithin does for a handle opened with a
-// wait of its own, the create's context shows a deadline (clock.WithShownDeadline), so nats.go adds
-// no wait of its own, and ends at wait only while the create is in flight: once the create has
-// answered, the watch lives until ctx ends.
-type createWithin struct {
-	jetstream.KeyValue
-	wait time.Duration
-}
-
-func (kv createWithin) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	life, end := context.WithCancel(ctx)
-	guard := time.AfterFunc(kv.wait, end)
-	shown, _ := clock.WithShownDeadline(life) // the view arms nothing, so its function releases nothing
-	watcher, err := kv.KeyValue.Watch(shown, keys, opts...)
-	answered := guard.Stop()
-	if answered && err == nil {
-		return watcher, nil
-	}
-	end()
-	if answered {
-		return nil, err
-	}
-	if err == nil {
-		// The wait ended as the create answered, and the watch's context with it.
-		_ = watcher.Stop()
-	}
-	return nil, context.DeadlineExceeded
-}

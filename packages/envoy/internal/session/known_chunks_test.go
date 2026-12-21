@@ -659,7 +659,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	}
 	cache := &holdingCache{Cache: knownCache{known}}
 	gate := cache.holdApply(t, id)
-	known.watcher = kvwatch.New("known session store", kv, cache, kvwatch.WithLogger(log))
+	known.watcher = kvwatch.New("known session store", kv, cache, kvwatch.WithLogger(log), kvwatch.WithRequestWait(kv.DefaultWait()))
 	// The row's subject: the copy never takes the manifest the gate holds back, so the collection's
 	// barrier (WaitCaughtUp) can only end at this wait, and the collection must then skip and warn.
 	// The span sets how soon that skip comes, not whether it comes.

@@ -100,9 +100,9 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // many attempts it makes. That the attempt waits knownBucketOpenWait, and not nats.go's own five
 // seconds, is read from a pull request that a store opened with no open wait of its own sends
 // through its start's attempt's JetStream context (withKnownSessionOpenings), on a server of its
-// own where the user is granted: nats.go expires that request at nine tenths of the time left to
-// the context's wait (fetchExpiry), so an expiry past nine tenths of knownBucketOpenWait is an
-// attempt that waits longer.
+// own where the user is granted: nats.go expires that request at the time left to the context's
+// wait less a tenth of it, or less 5 s once a tenth is more (fetchExpiry), so an expiry past nine
+// tenths of knownBucketOpenWait's 2 s is an attempt that waits longer.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -180,7 +180,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 	t.Cleanup(fixture.Close)
 	if expires, most := fetchExpiry(t, opening, fixture), knownBucketOpenWait*9/10; expires > most {
-		t.Fatalf("a pull request through the open's JetStream context expires in %s, want at most %s, nine tenths of knownBucketOpenWait's %s: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
+		t.Fatalf("a pull request through the open's JetStream context expires in %s, want at most %s, the expiry nats.go gives a wait of knownBucketOpenWait's %s, less a tenth of it: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
 			expires, most, knownBucketOpenWait)
 	}
 
@@ -242,7 +242,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
 	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
 	record, ok := known.Get(denied)
@@ -322,13 +322,13 @@ func (r *refusals) after(t testing.TB, conn *nats.Conn) int {
 }
 
 // fetchExpiry is the expiry nats.go gave a pull request it sent through js, read from the request
-// itself: a Fetch that names no wait of its own expires its request at nine tenths of the time left
-// to the end of js's own wait (nats.MaxWait; nats.go's Subscription.Fetch), so the expiry is at
-// most nine tenths of that wait. The request asks a durable pull consumer of a stream made through
-// fixture, a connection of its own to js's server, which reads the request on a core subscription
-// to its subject. A Fetch can carry no expiry: one that a stall held past its wait's end sends
-// nothing, and one sent with no time left omits it. Each Fetch measures the same wait again, so
-// this waits for a request that carries an expiry, until the test's give-up.
+// itself: a Fetch that names no wait of its own expires its request at the time left to the end of
+// js's own wait (nats.MaxWait; nats.go's Subscription.Fetch) less a tenth of it, or less 5 s once a
+// tenth is more, so at most nine tenths of a wait of up to 50 s. The request asks a durable pull
+// consumer of a stream made through fixture, a connection of its own to js's server, which reads the
+// request on a core subscription to its subject. A Fetch can carry no expiry: one that a stall held
+// past its wait's end sends nothing, and one sent with no time left omits it. Each Fetch measures
+// the same wait again, so this waits for a request that carries an expiry, until the test's give-up.
 func fetchExpiry(t *testing.T, js nats.JetStreamContext, fixture *nats.Conn) time.Duration {
 	t.Helper()
 	const stream, consumer, subject = "KNOWN_OPEN_WAIT", "open-wait", "session.test.open-wait"
