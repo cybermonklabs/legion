@@ -45,9 +45,10 @@ type landingGitHub struct {
 	pending int
 	// refuse answers a merge of the pull request with GitHub's refusal; fail and lose answer it
 	// with an error of unknown outcome, fail before GitHub applies it and lose after.
-	refuse      map[int]string
-	fail, lose  map[int]bool
-	failPostFor map[string]bool
+	refuse          map[int]string
+	reviewDecisions map[int]string
+	fail, lose      map[int]bool
+	failPostFor     map[string]bool
 	// failPostAt answers a success post on the head with an error of unknown outcome.
 	failPostAt map[string]bool
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
@@ -404,7 +405,11 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 // the group's members of those numbers, bottom first, in a repository whose stack route is proven.
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	r := newStagingRig(t)
+	return startLandingRig(t, newStagingRig(t), layers...)
+}
+
+func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
 	var stacks [][]int
 	if len(layers) > 1 {
 		for i := range r.group.Members {
@@ -529,7 +534,7 @@ func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
 // A staging whose landing stopped supplies no tested tree: the bot merges nothing more of it.
 func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 	r, g := newLandingRig(t)
-	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped"); err != nil {
+	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped", nil); err != nil {
 		t.Fatal(err)
 	}
 	holdNewStagings(r)
@@ -587,6 +592,13 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "pr-title") {
 		t.Fatalf("the group was not stopped: staging=%+v discarded=%t failure=%q", r.first(t), discarded, landingFailure(t, r))
 	}
+}
+
+func (g *landingGitHub) ReviewDecision(_ context.Context, _ string, number int, head string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("review decision #%d %s", number, head)
+	return g.reviewDecisions[number], nil
 }
 
 // A merge already done counts as the bot's own when the pull request merged at the head its

@@ -74,3 +74,36 @@ func TestInfrastructureCooldownIsKeyedAndResetsAfterOtherEndings(t *testing.T) {
 		t.Fatalf("a success did not clear cooldown authority: %+v %v", reset, err)
 	}
 }
+
+func TestLandingCooldownUsesTheWholeGroupAndKeepsOlderInfrastructureCooldowns(t *testing.T) {
+	t.Parallel()
+	s := New(storetest.Open(t).Pool)
+	for _, row := range []struct {
+		repo, verdict string
+		count         int
+		whole, unit   bool
+	}{
+		{"acme/old-stalled", "stalled", 0, true, true},
+		{"acme/old-cancelled", "cancelled_three_times", 0, true, true},
+		{"acme/no-selection", "not_ready", 1, true, false},
+		{"acme/not-ready", "not_ready", 0, false, false},
+	} {
+		id := uuid.Must(uuid.NewV7())
+		var ended time.Time
+		err := s.pool.QueryRow(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,cooldown_count,ended_at)
+			values($1,$2,$2,'base','[{"number":1,"head":"one"}]','[]',$3,$4,now()) returning ended_at`,
+			row.repo, id, row.verdict, row.count).Scan(&ended)
+		if err != nil {
+			t.Fatal(err)
+		}
+		members := []mergebot.Member{{Number: 1, Head: "one"}}
+		whole, err := s.StagingCooldown(t.Context(), row.repo, members)
+		if err != nil || whole.Active != row.whole || row.whole && whole.Until.Sub(ended) != 30*time.Minute {
+			t.Errorf("%s whole cooldown = %+v (%v), want active=%t at 30 minutes", row.repo, whole, err, row.whole)
+		}
+		unit, err := s.StagingUnitCooldown(t.Context(), row.repo, members)
+		if err != nil || unit.Active != row.unit {
+			t.Errorf("%s unit cooldown = %+v (%v), want active=%t", row.repo, unit, err, row.unit)
+		}
+	}
+}
