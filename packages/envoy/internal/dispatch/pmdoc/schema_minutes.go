@@ -84,6 +84,7 @@ func minutesDigits(value any) string {
 	if !ok {
 		return ""
 	}
+	n -= math.Mod(n, 60)
 	return strconv.FormatUint(uint64(n), 10)
 }
 
