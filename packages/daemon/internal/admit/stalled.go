@@ -491,9 +491,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // one walk of the record package (record.Waiting) and a second derivation is the fault
 // dispatch://INFRA-2560 was filed for.
 //
-// A tree does not count as stalled when every quiet issue waits on a person, a Dispatch
-// blocker, an open child, or the checks and other work required to close it. A place in
-// the line without a slot also counts as a wait; it needs no held reason.
+// A place in the line without a slot also counts as a wait; it needs no held reason.
 //
 // A started issue that gave its row back to wait on another issue (blockers.waitsOf, admit's
 // releaseSlotsForWaits) is that membership too, and so is no word of the ladder's either: it
@@ -543,6 +541,7 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldLabelOff:            false,
 	record.HeldAncestry:            false,
 	record.HeldRootAwaitingPerson:  true,
+	record.HeldDesignReport:        true,
 	record.HeldDispatchBlocker:     true,
 	record.HeldChildrenFirst:       true,
 	record.HeldAwaitingChildren:    true,
@@ -828,8 +827,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) nor on its worker's declared wait
-//     (record.LineEntry.WaitingOn), and the promotion starts it under the cap
+//     the rule the promotion itself reads per kind), a design report or its worker's declared
+//     wait, and the promotion starts it under the cap
 //     and the P0 bound (capLets, the cap's half the promotion reads too, under the pass's own
 //     rule — facts — over the holders counted as the promotion counts them,
 //     record.SlotHolders): it takes a row the holders the cap counts (record.SlotRule.CapCounted)
@@ -881,7 +880,8 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 			// An entry no decision ranks waits for the fresh read (record.RankLine).
 			continue
 		}
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
+		if !entry.WaitsForDesignReport() && len(blockers.LineWaitsOn(rows, entry)) == 0 &&
+			entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
 		}

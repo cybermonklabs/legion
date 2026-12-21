@@ -41,7 +41,7 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 
 	for i := range issues {
 		if issues[i].Key == "LEGION-15" {
-			issues[i].WorkStart = &WorkStart{Generation: 1}
+			issues[i].WorkStart = &WorkStartMark{Generation: 1}
 		}
 	}
 	got := StartedParents(issues, owed)

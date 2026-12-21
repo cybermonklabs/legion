@@ -52,8 +52,8 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // stands in held and in one of the other two. The fixture carries one issue for each word of the
 // ladder (record.HeldReasons, which the test walks) — a member of a closed tree, a member of a
 // parked tree, a root whose label is off, a root whose Dispatch chain reaches another live root,
-// a member of a tree whose root waits on a person, a parent that holds a phase start while a child
-// of it is open (awaiting_children), a member under a shut design gate, a child an unfinished
+// a member of a tree whose root waits on a person, a parent that waits on a child
+// (awaiting_children), an admitted root without a design report, a child an unfinished
 // Dispatch link holds, a parent whose own children are still open, an issue beneath an accepted
 // ancestor, a parent held before its retro for the issue beneath it, a task stopped in its merge,
 // an issue in accepting, retro or merging that nothing holds, which reads at_work
@@ -65,8 +65,8 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // the requirement names: a slot holder, and a root a person answered, which stands in active and
 // in waiting at once, the one overlap the contract states. Three more are the running tree's
 // ordinary shapes, and they are what the disjointness of the lists turns on, each in the state
-// the admission pass leaves it in: a root whose design gate is shut holds its slot and stands in
-// active, and a root whose children go first and one an unfinished link holds have each given
+// the admission pass leaves it in: a root whose architect is still designing holds its slot and
+// stands in active, and a root whose children go first and one an unfinished link holds have each given
 // their slot back for that wait (admit.releaseSlotsForWaits) and stand in waiting, with no word
 // against any of them. A held list built from the ladder alone, rather than from the issues the
 // slots and the line leave behind, would give all three a word and claim the daemon runs nothing
@@ -77,7 +77,7 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // their slot back for a wait keep theirs there while they stand in waiting.
 func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
-	completed := &record.WorkStart{At: opened, Generation: 1}
+	completed := &record.WorkStartMark{At: opened, Generation: 1}
 	answeredAt := projectedAt.Add(-30 * time.Minute)
 	releasedAt := projectedAt.Add(-45 * time.Minute)
 
@@ -142,11 +142,12 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	waitingRoot.WorkStart = completed
 	waitingParent := treeMember("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: releasedAt}
+	reportRoot := treeRoot("LEGION-188", "in_progress", phase.Admitted)
 
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
 			askingRoot, askingMember, draftRoot, draftMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
-			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent},
+			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent, reportRoot},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: projectedAt},
@@ -154,13 +155,14 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 			{Issue: "LEGION-190", Index: 5, AdmittedAt: projectedAt},
 			{Issue: "LEGION-196", Index: 6, AdmittedAt: projectedAt},
 		},
-		lifecycles: []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197"},
+		lifecycles: []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-188", "LEGION-190", "LEGION-195", "LEGION-197"},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
 			"LEGION-150": openGate("LEGION-150", opened),
 			"LEGION-160": shutGate("LEGION-160"),
 			"LEGION-170": openGate("LEGION-170", opened),
 			"LEGION-180": openGate("LEGION-180", opened),
 			"LEGION-185": openGate("LEGION-185", opened),
+			"LEGION-188": openGate("LEGION-188", opened),
 			"LEGION-195": openGate("LEGION-195", opened),
 			"LEGION-197": openGate("LEGION-197", opened),
 		},
@@ -181,7 +183,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		},
 	}
 
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -199,6 +201,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-176", Reason: record.HeldCloseWaits},
 		{Issue: "LEGION-181", Reason: record.HeldChildrenFirst, HeldBy: []string{"LEGION-182"}},
 		{Issue: "LEGION-186", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-187"}},
+		{Issue: "LEGION-188", Reason: record.HeldDesignReport, HeldBy: []string{"LEGION-188"}},
 		{Issue: "LEGION-195", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-196"}},
 		{Issue: "LEGION-197", Reason: record.HeldTaskStopped},
 	}
@@ -294,7 +297,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 // runs and the issues that hold it (heldRow).
 func wordFor(t *testing.T, store projectionStore, key string) api.HeldIssue {
 	t.Helper()
-	state, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	state, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}

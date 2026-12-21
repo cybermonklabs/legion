@@ -916,7 +916,7 @@ func lineIssue(key, tree, status string, stands phase.Phase, rank string) record
 func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	completedAt := projectedAt.Add(-2 * time.Hour)
 	root := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M")
-	root.WorkStart = &record.WorkStart{At: completedAt, Generation: root.Generation}
+	root.WorkStart = &record.WorkStartMark{At: completedAt, Generation: root.Generation}
 	store := projectionStore{
 		issues: []record.Issue{
 			root,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,6 +65,31 @@ func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 		free = admission.slotFree(judged)
 	})
 	return free
+}
+
+func TestAnAdmittedRootWaitingForItsDesignReportHasAHeldReason(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmissionWithGate(t, 1, config.DesignGateOff, nil)
+	putIssue(t, pool, lineIssue(cfRoot, cfRoot, "in_progress", phase.Admitted, "A"))
+	seedLifecycle(t, pool, cfRoot)
+	assertSlots(t, pool, nil)
+	assertHeld(t, pool, admission, "design_report", cfRoot)
+}
+
+func TestAChildWaitingForItsDesignReportDoesNotFillAFreeSlot(t *testing.T) {
+	t.Parallel()
+	admission := &Admission{cap: 1}
+	child := record.Issue{Key: "LEGION-11", Tree: "LEGION-10", Phase: phase.Admitted, Status: "todo"}
+	judged := &passJudgement{line: []record.LineEntry{{Issue: child, Kind: record.LineFirstPhase}}}
+	if !admission.slotFree(judged) {
+		t.Error("the only candidate still needs its design report, so the controller should see the free slot")
+	}
+	root := record.Issue{Key: "LEGION-12", Tree: "LEGION-12", Phase: phase.Admitted, Status: "todo"}
+	judged.line = append(judged.line, record.LineEntry{Issue: root, Kind: record.LineQueuedRoot})
+	if admission.slotFree(judged) {
+		t.Error("the queued root can use the slot to start its architect, so the slot is spoken for")
+	}
 }
 
 // assertWaitsOnce reads that key stands in the project's waiting line exactly once: an issue

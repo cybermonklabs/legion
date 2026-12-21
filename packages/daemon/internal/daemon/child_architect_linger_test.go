@@ -5,34 +5,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An upgraded daemon can still find an unsent architect start for a mid-phase
-// child. Reopening the tree restores the planner but must not lose that start.
+// A legacy start for a mid-phase child cannot be replaced by a resumed claim: it has not
+// created the claim yet.
 func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	rig.seedLegacyArchitectStart()
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the child's first phase start queued %d architect starts, want one", starts)
-	}
+	parkTheRoot(rig)
+	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+	called := len(rig.rt.Calls())
 
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-		Title: "root", Rank: "U"})
-	rig.drain()
-	if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
-		t.Fatal("the lingering tree's child got an architect claim; want its first start held with no claim created while the tree lingers")
-	}
-
-	// The person sets the root back to todo inside its linger: the tree is reopened with its
-	// children, and each mid-phase member's roles that ran come back (startMidPhaseMembers).
-	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
-		Title: "root", Rank: "U"})
-	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
-		t.Fatalf("the child after the root's reopen = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
+	reopenTheRootAt(rig, phase.Planning)
+	if rig.architectStarts(doorChild) == 0 {
+		t.Fatal("reopening the tree lost the child's architect start before it created a claim")
 	}
 	var plannerStarts int
 	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
@@ -40,11 +29,9 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 		t.Fatalf("count the planner starts of %s: %v", doorChild, err)
 	}
 	if plannerStarts == 0 {
-		t.Fatal("the reopened tree queued no start of the child's planner; the scenario did not reach the reopen's restart of its mid-phase members")
+		t.Fatal("reopening the tree queued no restart of the child's planner")
 	}
-	if starts := rig.architectStarts(doorChild); starts == 0 {
-		t.Fatalf("the reopened tree queued %d start of the child's planner and left no start of the child's own architect queued: its first phase start owed it one, and the lingering tree's outbox created no claim for it", plannerStarts)
-	}
+	wantTheWaitingStartToAct(rig, token, called)
 }
 
 func (r *childArchitectRig) seedLegacyArchitectStart() {

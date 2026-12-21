@@ -110,8 +110,8 @@ type claimTarget struct {
 // claimTargets is every claim of issue a request for all of them reaches (everyClaim, and the
 // linger's tree close, closeTreeRows), but except: each stored claim of issue
 // (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
-// not its agent ever reported a handoff — its architect among them, which admission starts with a
-// root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can
+// not its agent ever reported a handoff — its architect among them, even before the issue has
+// any worker run. Two claims can
 // hold one role (a second agent of the role runs its step on its own numbered claim), so a list of
 // roles names no claim the issue holds twice and none of them once. except is the claims left out,
 // none for none: the claims whose work goes on after a close, the claim of the worker on a merged

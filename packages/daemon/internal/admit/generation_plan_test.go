@@ -324,8 +324,7 @@ func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
 	seedLegacyWorkStart(t, pool, pathsRoot)
 }
 
-// readmitAndOpen re-admits the root and records design completion before starting its first step.
-// The person first confirms the prior run never merged.
+// readmitAndOpen confirms the prior run never merged, so the next run needs its own report.
 func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	confirmNeverMerged(t, pool, pathsRoot)
@@ -413,11 +412,11 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 // Each path that opens a generation of an issue says what happens to its plan, and each
 // subtest asserts the first step that starts. A rerun of a child (rerun_child), a person's move
 // of a done child to todo and the re-admission of a root that carries no run open a run whose
-// first step takes the newest plan its owner gave, of any generation, from its start: generation
-// 2 starts at implementing, the first step of `implementer reviewer`, with every count 0, and no
-// planner starts (the workflow's planFirstStep, at StartFirstPhase and gateOpened). Each one's
-// control is the same path for an issue whose last run took the default steps, because its owner
-// gave no plan: generation 2 starts planning on the default steps. A carried orphan, handed over
+// plan selection takes the newest plan its owner gave, of any generation, from its start:
+// generation 2 starts at implementing, the first step of `implementer reviewer`, with every
+// count 0, and no planner starts. Each one's control is the same path for an issue whose last
+// run took the default steps, because its owner gave no plan: generation 2 starts planning on
+// the default steps. A carried orphan, handed over
 // with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
 // at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
 // that starts; its control is a carried orphan held for its stopped task, which stays held with
@@ -441,6 +440,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
 
 			path.open(t, pool, admission)
+			completeDesign(t, pool, admission, pathsChild)
 
 			assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
 			assertPlanUnchanged(t, pool, pathsChild, 1, old)
@@ -452,6 +452,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 			seedDefaultPlan(t, pool, pathsChild, 1)
 
 			path.open(t, pool, admission)
+			completeDesign(t, pool, admission, pathsChild)
 
 			assertTakesDefaultSteps(t, pool, pathsChild, 2)
 			assertChildStarted(t, pool, phase.Planning)
@@ -604,6 +605,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				admission := liveTreeWithDoneChild(t, pool)
 
 				path.open(t, pool, admission)
+				completeDesign(t, pool, admission, pathsChild)
 
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)
 				assertChildStarted(t, pool, phase.Planning)

@@ -21,7 +21,7 @@ func TestARootWhoseWorkStartedEntersNoWaitOnAPerson(t *testing.T) {
 	if got := decideAwait(view); got.Act != actEnter {
 		t.Fatalf("before the work starts: %+v, want a question wait", got)
 	}
-	view.Root.WorkStart = &record.WorkStart{Generation: view.Root.Generation}
+	view.Root.WorkStart = &record.WorkStartMark{Generation: view.Root.Generation}
 	if got := decideAwait(view); got.Act != actStay {
 		t.Fatalf("after the work starts: %+v, want no question wait for a root whose children can start", got)
 	}
@@ -43,7 +43,7 @@ func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 	released := time.Date(2026, 9, 22, 22, 0, 0, 0, time.UTC)
 	view.Root.Phase, view.Root.ReleasedForWaitAt = phase.Admitted, &released
 	view.Slotted = false
-	view.Root.WorkStart = &record.WorkStart{Generation: view.Root.Generation}
+	view.Root.WorkStart = &record.WorkStartMark{Generation: view.Root.Generation}
 	decision := decideAwait(view)
 	const opened = "it is not an admitted root of a tree in the workflow whose spec its architect is still writing"
 	if decision.Act != actStay || decision.Why != opened {

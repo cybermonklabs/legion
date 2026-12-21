@@ -775,8 +775,8 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 
 // A generation owns its facts. Generation 1 left an approved pull request that closed unmerged, an
 // implementer two review rounds in and a pending merge packet. The re-admission leaves these
-// facts with the old generation. Work start permits planning, but the next implementation
-// waits for its own pull request instead of starting the tester on the last run's.
+// facts with the old generation. A new design report permits planning, but the next
+// implementation waits for its own pull request instead of starting the tester on the last run's.
 func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -786,7 +786,6 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	const key, artifact = "LEGION-4001", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"
 	until, approved := fixedNow.Add(time.Hour), 1
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
-	seedWorkStart(t, pool, key, 1, fixedNow)
 	const child = "LEGION-2"
 	parent := key
 	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Tree: key, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1})
@@ -810,13 +809,16 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 			t.Fatalf("seed the child's merger: %v", err)
 		}
 	})
-	seedLegacyWorkStart(t, pool, key)
+	seedLegacyWorkStart(t, pool, key, child)
 	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
 	readmitted := issue(t, pool, key)
-	if readmitted.Generation != 2 || readmitted.Phase != phase.Planning || readmitted.WorkStart == nil || readmitted.WorkStart.Generation != 1 {
-		t.Fatalf("readmitted = %#v, want generation 2 planning with the original receipt", readmitted)
+	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted || readmitted.WorkStart != nil {
+		t.Fatalf("readmitted = %#v, want generation 2, admitted without a receipt", readmitted)
+	}
+	if got := issue(t, pool, child).WorkStart; got != nil {
+		t.Fatalf("the returning tree's child retained its old receipt %+v", got)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -836,6 +838,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 			}
 		}
 	})
+	completeDesign(t, pool, admission, key)
 
 	for _, step := range []struct {
 		id   string
@@ -862,16 +865,16 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 
 // A signed-off child reopened to todo belongs to its tree while the tree is live: it runs in that
 // tree (decision 11; the shipped admitOnTodo) and needs no label of its own. The workflow
-// re-enters it, and the waiting line starts the child's next generation under the open gate once
-// a slot of its own is free, and with it the child's own architect, which every child's first
-// phase start starts (workflow.Engine.StartFirstPhase); its tree stays the tree's. Under a
-// lingering tree the child is an orphan, and admission admits it as a root of its own, as the
-// shipped daemon does — handed to Legion by its label, as every root is.
+// re-enters it in the same tree and clears its old receipt. Its own architect can start before
+// a slot is free, and the waiting line starts the first worker only after the new design report
+// and a slot. Under a lingering tree the child is an orphan, and admission admits it as a root
+// of its own, as the shipped daemon does — handed to Legion by its label, as every root is.
 //
 // The tree's architect hears twice about the live-tree re-entry, and the two sentences are
 // different: the re-entry says the child is todo and runs again (workflow.ChildReenteredNotice),
 // and the start says it has begun its first phase (workflow.ChildStartedNotice). They are two
-// events now that a child starts at its slot rather than at its re-entry, and each is told once.
+// events because a child starts its first worker at its slot rather than at re-entry, and each
+// is told once.
 func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -921,6 +924,16 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 			confirmNeverMerged(t, pool, child)
 
 			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: tc.handedOver}, engine)
+			if !tc.lingering {
+				reentered := issue(t, pool, child)
+				if reentered.Tree != root || reentered.Generation != 2 || reentered.Phase != phase.Admitted || reentered.WorkStart != nil {
+					t.Fatalf("reopened child = %+v, want admitted without a receipt at generation 2 in %s", reentered, root)
+				}
+				if starts := startsOf(t, pool, child); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+					t.Fatalf("starts before the reopened child's design report = %+v, want just its own architect", starts)
+				}
+				completeDesign(t, pool, admission, child)
+			}
 			reopened := issue(t, pool, child)
 			var architectStarts, told int
 			for _, got := range effects(t, pool) {
@@ -933,7 +946,7 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 			}
 			if !tc.lingering {
 				if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 2 {
-					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning again in tree %s as the child's generation 2, its own architect started with its first phase, and the tree's architect told of the re-entry and of the start", reopened, architectStarts, told, root)
+					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning after its new design report in tree %s at generation 2, its architect started once and the tree's architect told of the re-entry and worker start", reopened, architectStarts, told, root)
 				}
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
 				return

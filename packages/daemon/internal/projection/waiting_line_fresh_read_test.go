@@ -19,10 +19,12 @@ import (
 func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testing.T) {
 	t.Parallel()
 	completedAt := projectedAt.Add(-3 * time.Hour)
-	startedRoot := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M")
-	startedRoot.WorkStart = &record.WorkStart{At: completedAt, Generation: startedRoot.Generation}
 	p0Root := lineIssue("LEGION-20", "LEGION-20", "todo", phase.Admitted, "A")
 	p0Root.Priority = record.P0
+	readyRoot := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M")
+	readyRoot.WorkStart = &record.WorkStartMark{At: completedAt, Generation: readyRoot.Generation}
+	readyChild := lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N")
+	readyChild.WorkStart = &record.WorkStartMark{At: completedAt, Generation: readyChild.Generation}
 	decision := func() *record.RankDecision {
 		return &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
@@ -36,11 +38,7 @@ func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testin
 	}
 	store := func(rank record.RankState) projectionStore {
 		return projectionStore{
-			issues: []record.Issue{
-				startedRoot,
-				lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
-				p0Root,
-			},
+			issues:     []record.Issue{readyRoot, readyChild, p0Root},
 			lifecycles: []string{"LEGION-10"},
 			slots:      []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: completedAt}},
 			rank:       rank,

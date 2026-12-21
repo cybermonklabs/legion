@@ -94,15 +94,15 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
-// planFirstStep settles the plan the first step of issue's run walks, in the transaction that
-// starts it (gateOpened) and before the start reads it, so each run that starts its work in this
-// release has plan rows. A plan an earlier owner gave is passed over first
+// planFirstStep settles the plan the first step of issue's run walks, at design completion or
+// at first-phase promotion (gateOpened) if the plan still needs to be settled, so each run that
+// starts its work has plan rows. A plan an earlier owner gave is passed over first
 // (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
 // rows, the owner's own or a hand-over's carried plan, keeps them. Except on a next change
 // (ownersPlanForFirstStep), one whose generation holds none takes the newest plan its owner gave,
 // of any generation, including generation 0 for a plan given before the daemon recorded the issue
 // (record.OwnersNewestPlan), carried from
-// its start (CarryPlan without carried): each task waits at no act, and the gate's opening starts
+// its start (CarryPlan without carried): each task waits at no act, and first-phase promotion starts
 // each task whose needs are done at the first step of its line (startReady). Where the owner gave
 // none, the run takes the project's default steps (defaultRows). Nothing is passed over in silence,
 // and the plan the run takes is the one the telling names (tellPassedOver). Each task takes its

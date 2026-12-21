@@ -1080,8 +1080,8 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	held := record.HoldersOf(issues, own)
 	taking := 0
 	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
-			rule.StartsOutsideCap(candidate.Issue) {
+		if candidate.WaitsForDesignReport() || len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 ||
+			candidate.WaitingOn != "" || !slotFor(candidate, facts) || rule.StartsOutsideCap(candidate.Issue) {
 			continue
 		}
 		taking++
@@ -2471,7 +2471,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	// The members this generation leaves mid-phase, and those reopened at done, come back the
 	// first time its tree runs: at the promotion that opens it, or at the pass that finds it
-	// running first, its design gate opened before the root's promotion from the waiting line
+	// running first, its architect having reported before the root's promotion from the waiting line
 	// (returnMembersOfRunningTrees). The mark is what makes either of them bring the members back
 	// once in the generation (record.Issue.MembersOwed, dispatch://INFRA-5471).
 	if err := a.store.OweMembers(ctx, tx, stored.Key); err != nil {
@@ -3490,11 +3490,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedDeclaredWait)
 				continue
 			}
-			if candidate.Kind == record.LineFirstPhase && issue.WorkStart == nil {
+			if candidate.WaitsForDesignReport() {
 				// The architect must be able to finish the design before a worker slot is free.
 				if err := a.engine.PrepareChildDesign(ctx, tx, issue); err != nil {
 					return admitted, released, err
 				}
+				moves.pass(candidate, place, record.SlotPassedReason(record.HeldDesignReport))
 				continue
 			}
 			// A candidate that already holds a row, or that stands in a phase keeping none,
@@ -5291,9 +5292,8 @@ func (a *Admission) architectReached(ctx context.Context, tx pgx.Tx, root record
 // (workflow.ArchitectHearsSlotted, the slotted form of the daemon's one reading of that
 // question, workflow.ArchitectHears: a root that lingers, one Dispatch has taken out of the
 // workflow, and an issue that is not its tree's root, which is what leaves a child's own
-// sub-architect claim outside the rule, since its start, which the child's first phase start
-// queues (workflow's gateOpened), carries no task and raises no entry). The slotted form
-// reads nothing, because root is one readSlotHolders holds: it holds one of the slots this pass
+// sub-architect claim outside the rule, since its design start raises no root architect entry.
+// The slotted form reads nothing, because root is one readSlotHolders holds: it holds one of the slots this pass
 // read, or stands in accepting, retro or merging in a tree that runs, or was released for a wait in a tree that
 // runs (record.TreeRuns, which no queued root does), and so waits for none. And the root must be
 // inside the reach (workflow.ArchitectAtWork): a root standing at admitted, whatever its design

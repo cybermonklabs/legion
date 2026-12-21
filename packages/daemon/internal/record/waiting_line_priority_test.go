@@ -18,7 +18,7 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 	// open child (the children-first wait), so the root itself stands in no line; and its
 	// released P0 child, waiting for its first phase.
 	treeRoot := withPriority(linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"), P1)
-	treeRoot.WorkStart = &WorkStart{At: opened, Generation: 1}
+	treeRoot.WorkStart = &WorkStartMark{At: opened, Generation: 1}
 	child := withPriority(linePartIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"), P0)
 	parent := treeRoot.Key
 	child.Parent = &parent
@@ -80,7 +80,7 @@ func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	// A running P0 tree ranked in the middle of the board, its root waiting on its open child,
 	// and that child, released with no priority of its own.
 	treeRoot := withPriority(linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.Admitted, "M"), P0)
-	treeRoot.WorkStart = &WorkStart{At: opened, Generation: 1}
+	treeRoot.WorkStart = &WorkStartMark{At: opened, Generation: 1}
 	child := linePartIssue("LEGION-41", "LEGION-40", "todo", phase.Admitted, "N")
 	parent := treeRoot.Key
 	child.Parent = &parent

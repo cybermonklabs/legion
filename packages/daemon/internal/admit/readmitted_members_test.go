@@ -270,7 +270,8 @@ func TestReadmittedMembersComeBackWhenCurrentWorkStartPrecedesPromotion(t *testi
 	}
 }
 
-// Promotion can also return the members before the owner records work start.
+// Promotion can return the members and start the reopened child's architect before
+// the root reports its own design. The report must not start them a second time.
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -281,6 +282,9 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 
 	before := membersStarted(t, pool)
+	if got, want := before[rmReopened], []memberStart{{role: claim.RoleArchitect, withTask: true}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the reopened member's starts before the root's report = %+v, want %+v", got, want)
+	}
 	completeReadmittedRootDesign(t, pool, admission)
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
@@ -460,8 +464,7 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 // marked: its promotion brings the members back and never names the mark, so the mark outlives it,
 // while the root holds the slot that promotion granted, or has given it back for a wait, or has
 // moved on into accepting without a live binding. In that case it holds neither a slot nor a
-// wait mark. Once the root's gate has opened, the first pass of this release clears the
-// promotion mark and brings nothing back a second time.
+// wait mark. Once the root reports, this release clears the stale mark without repeating mid-phase starts.
 func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -499,10 +502,14 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)
 			}
 
+			if starts := memberStarts(t, pool, rmReopened); len(starts) != 0 {
+				t.Fatalf("the reopened member's starts while the stale mark remains = %+v, want none", starts)
+			}
+			before[rmReopened] = []memberStart{{role: claim.RoleArchitect, withTask: true}}
 			seedReadmittedRootWorkStart(t, pool)
 			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the members after work start = %#v, want %#v: the earlier promotion already returned them", got, before)
+				t.Fatalf("the members after work start = %#v, want %#v: only the reopened member's architect starts", got, before)
 			}
 			if got := issue(t, pool, rmRoot); got.MembersOwed {
 				t.Fatalf("the root the earlier release promoted = %#v, want its stale mark cleared", got)

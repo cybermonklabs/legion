@@ -1439,6 +1439,20 @@ test("an architect's handoff_complete without design completion or a rating is r
   expect(root.routes).toEqual([]);
 });
 
+test("a child architect's bare handoff_complete is refused without a daemon request", async () => {
+  const { ops, routes } = runtime({
+    ...implementer,
+    issue: "LEGION-209",
+    role: "architect",
+    claimToken: "legion-legion-legion-209-architect",
+    generation: 1,
+  });
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Children released." })
+  ).rejects.toThrow("design_complete: true");
+  expect(routes).toEqual([]);
+});
+
 test("design completion rejects a non-architect, a false marker or a missing report before a daemon request", async () => {
   const worker = runtime();
   const architect = runtime({ ...implementer, role: "architect" });

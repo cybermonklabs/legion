@@ -742,8 +742,8 @@ const (
 	// handed back to Legion after it finished, and one handed over from another tree. Its
 	// promotion opens the tree lifecycle and hands the architect its tree.
 	LineQueuedRoot
-	// LineFirstPhase is the first phase of an admitted issue in a live tree. The root's
-	// owner must have completed the design, and a child takes its own slot when it starts.
+	// A child can reach LineFirstPhase before reporting its design, so promotion can
+	// start its architect without taking a worker slot.
 	LineFirstPhase
 	// LineWaitingOnIssue is an issue the daemon has started that waits on another issue — a
 	// Dispatch blocker of it that is not done, or an open child its own first phase waits for —
@@ -839,6 +839,12 @@ type LineEntry struct {
 	// its row back (StartedWait.WaitingOn), and "" for every other entry. It is kept apart from
 	// Waits, which names issues alone.
 	WaitingOn string
+}
+
+// WaitsForDesignReport distinguishes an admitted child from a queued root,
+// which needs an admission slot to open its tree and start its architect.
+func (e LineEntry) WaitsForDesignReport() bool {
+	return e.Kind == LineFirstPhase && e.Issue.WorkStart == nil
 }
 
 // LineFacts holds records shared by the admission rules. Reading them once per pass
@@ -1326,8 +1332,7 @@ func later(a, b time.Time) time.Time {
 	return a
 }
 
-// AtWork reports whether the issue's current phase has a worker. An admitted root's
-// architect works until the owner completes the design. Slot retention is separate.
+// AtWork does not count an admitted child's design: its architect works without a slot.
 func AtWork(issue Issue) bool {
 	switch issue.Phase {
 	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro, phase.Merging:
@@ -1430,8 +1435,6 @@ func CanWaitOnPerson(root Issue, slotted bool) bool {
 		!root.Lingers() && InWorkflow(root) && root.WorkStart == nil
 }
 
-// CatchesUp includes roots with a recorded wait or whose next admission pass may
-// start work or wait on a question.
 func CatchesUp(issue Issue, slotted bool) bool {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
 		return false
@@ -1763,10 +1766,7 @@ func rootFirstPhaseSince(issue Issue, admittedAt time.Time) time.Time {
 	return admittedAt
 }
 
-// firstPhaseStartsNow says whether issue's first phase may start now, by the facts of the pass
-// that builds the waiting line (line, as Waiting builds them over its issues): every hold of the
-// line's starting part, read in Waiting's order. Queued roots need promotion; members of
-// roots still awaiting promotion wait until it opens their trees.
+// firstPhaseStartsNow says whether an issue can enter the first-phase line.
 //
 // The issue must stand where its first phase can start — at admitted, waiting on no person and
 // in the workflow by its status — and its tree must run: its root recorded among the pass's
@@ -1778,6 +1778,10 @@ func rootFirstPhaseSince(issue Issue, admittedAt time.Time) time.Time {
 // A root whose label is off and whose members are owed their return waits too: no one can
 // bring those members back before its own first phase.
 //
+// A root without a work-start receipt stays out of this line; its architect already has the
+// design task. A child without a receipt can enter so promotion can queue its architect
+// without granting a worker slot.
+//
 // A child an unfinished Dispatch issue holds where it stands (LineFacts.Held) waits for that
 // issue, not for a slot: offered one it would take it from an issue that can work, and its own
 // first phase would start on work its blocker has still to land. The architect above it is told
@@ -1786,11 +1790,9 @@ func rootFirstPhaseSince(issue Issue, admittedAt time.Time) time.Time {
 // A parent whose own Dispatch children are still open does its work after theirs
 // (LineFacts.ChildWaits): offered a slot it would build beside the children whose merges its own
 // head is meant to carry. The architect that owns it is told once per issue and run of its tree
-// when the wait begins (admit's tellChildrenFirst): the root's own architect for a root, and for
-// a child the architect above it, since the child's own starts only with that first phase. A
-// person's todo on a child that ran or was held starts and stops nothing (workflow's
-// ReenterChild), so its own architect, if it held its role, still holds it and is told. The state
-// names it under admission.blocked meanwhile.
+// when the wait begins (admit's tellChildrenFirst): its own architect if it holds its role, or
+// the architect above it for a child that does not have a holding architect. The state names
+// it under admission.blocked meanwhile.
 //
 // An issue beneath an ancestor the daemon has already accepted waits while that ancestor stands
 // in retro or merging (HeldUnderAccepted): starting it would let the ancestor merge work its own
@@ -1802,7 +1804,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
 		return false
 	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) && issue.WorkStart == nil {
+	if rootAwaitsDesignReport(issue) {
 		return false
 	}
 	root, recorded := line.ByKey[issue.Tree]
@@ -1822,6 +1824,10 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 		return false
 	}
 	return !HeldUnderAccepted(issue, line.Chain)
+}
+
+func rootAwaitsDesignReport(issue Issue) bool {
+	return issue.Phase == phase.Admitted && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.WorkStart == nil
 }
 
 // WaitingIssues is the issues of a waiting line, in its order, for a reader that wants the
@@ -1870,7 +1876,6 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
 	return !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
-// ran distinguishes a todo that created a new run from one on a root already at work.
 // A hand-over's phase belongs to the old tree until promotion. A historical receipt
 // completes the design but cannot start a generation whose members still await return.
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
@@ -1890,8 +1895,7 @@ func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, holds bool) 
 	return QueuedRoot(root, lifecycle) && !(holds && root.HandedOverFrom == "")
 }
 
-// MembersReturnOwed reports whether a root whose design is complete can bring back
-// its members without a promotion. A root no longer handed to Legion keeps the mark.
+// A root no longer handed to Legion keeps its mark until its members can return.
 func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle) bool {
 	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && root.WorkStart != nil &&
 		TreeRuns(root, lifecycle)

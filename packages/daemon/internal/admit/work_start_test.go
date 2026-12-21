@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func designCompletion(t *testing.T, projectName, key string, generation uint64) intake.DesignCompleted {
@@ -119,14 +120,23 @@ func TestAdmissionStartsWorkOnlyAfterTheIssuesOwnerCompletesDesign(t *testing.T)
 
 	applyOwnersCall(t, pool, a, "complete-child", completion)
 	got := issue(t, pool, child)
-	if got.Phase != phase.Planning || got.WorkStart == nil || *got.WorkStart != completion.Start {
-		t.Fatalf("child after design completion = %s with receipt %+v; want planning with %+v", got.Phase, got.WorkStart, completion.Start)
+	mark := record.WorkStartMark{At: completion.Start.At, Claim: completion.Start.Claim, Generation: completion.Start.Generation}
+	if got.Phase != phase.Planning || got.WorkStart == nil || *got.WorkStart != mark {
+		t.Fatalf("child after design completion = %s with mark %+v; want planning with %+v", got.Phase, got.WorkStart, mark)
 	}
 	if got := startsOf(t, pool, child); len(got) != 2 || got[0].role != claim.RoleArchitect || got[1].role != claim.RolePlanner ||
 		!strings.Contains(got[1].task, completion.Start.Report) {
 		t.Fatalf("child starts after completion = %+v; want its original architect and exactly one planner with the report", got)
 	}
-	applyOwnersCall(t, pool, a, "retry-child", completion)
+	retry := completion
+	retry.Start.Session = "replacement-architect"
+	applyOwnersCall(t, pool, a, "retry-child", retry)
+	inTx(t, pool, func(tx pgx.Tx) {
+		receipt, err := record.NewStore().WorkStartOf(t.Context(), tx, child)
+		if err != nil || receipt == nil || *receipt != completion.Start {
+			t.Fatalf("receipt after the retry = %+v (%v), want the whole original report %+v", receipt, err, completion.Start)
+		}
+	})
 	tick(t, pool, a, "tick-after-child-start")
 	if starts := startsOf(t, pool, child); len(starts) != 2 || starts[0].role != claim.RoleArchitect || starts[1].role != claim.RolePlanner {
 		t.Fatalf("child starts after retry and tick = %+v; want the same architect and planner", starts)
@@ -139,5 +149,193 @@ func TestAdmissionStartsWorkOnlyAfterTheIssuesOwnerCompletesDesign(t *testing.T)
 	}
 	if got := issue(t, pool, other); got.Phase != phase.Testing || got.Generation != 1 || len(startsOf(t, pool, other)) != 0 {
 		t.Fatalf("unrelated issue after completion = %s in generation %d; want its existing testing phase without a new start", got.Phase, got.Generation)
+	}
+}
+
+func TestAReadmittedRootStartsOnlyWithItsNewDesignReport(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-310"
+	pool := migratedPool(t)
+	a := quiet(t, 1)
+	move := func(id, status string, seq int64) {
+		t.Helper()
+		applyMirrored(t, pool, a, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
+			Seq: seq, Type: "issue.updated", Status: status, Title: key, Rank: "A", HandedOver: handed}, a.engine)
+	}
+	approve := func(id, artifact string, seq int64) {
+		t.Helper()
+		view := &dispatch.Issue{Key: key, Project: testProject, Status: "in_progress", PrimaryArtifactID: artifact}
+		applyFact(t, pool, a, id, intake.DispatchArtifact{Key: key, Issue: view, ArtifactID: artifact,
+			Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: seq, At: reviewedAt}, Actor: alice})
+	}
+
+	move("first-todo", "todo", 1)
+	approve("first-approval", "first-spec", 2)
+	first := designCompletion(t, testProject, key, 1)
+	applyOwnersCall(t, pool, a, "first-design", first)
+	if got := issue(t, pool, key); got.Generation != 1 || got.Phase != phase.Planning {
+		t.Fatalf("first design started generation %d in %s, want 1 in planning", got.Generation, got.Phase)
+	}
+
+	move("parked", "backlog", 3)
+	move("readmitted", "todo", 4)
+	approve("second-approval", "second-spec", 5)
+	if got := issue(t, pool, key); got.Generation != 2 || got.Phase != phase.Admitted || got.WorkStart != nil {
+		t.Fatalf("new approval before new design report: generation %d in %s with receipt %+v, want generation 2 admitted without a receipt", got.Generation, got.Phase, got.WorkStart)
+	}
+
+	second := designCompletion(t, testProject, key, 2)
+	second.Start.Summary = "Use the new design."
+	second.Start.Report = `{"summary":"Use the new design."}`
+	applyOwnersCall(t, pool, a, "second-design", second)
+	applyOwnersCall(t, pool, a, "second-design-retry", second)
+	if got := issue(t, pool, key); got.Generation != 2 || got.Phase != phase.Planning {
+		t.Fatalf("new design started generation %d in %s, want 2 in planning", got.Generation, got.Phase)
+	}
+	var planners int
+	for _, start := range startsOf(t, pool, key) {
+		if start.role == claim.RolePlanner && strings.Contains(start.task, second.Start.Report) {
+			planners++
+		}
+	}
+	if planners != 1 {
+		t.Fatalf("planners with the new design = %d, want exactly one", planners)
+	}
+}
+
+func TestAReenteredChildWaitsForItsOwnNewDesignReport(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-310", "LEGION-311"
+	for _, tc := range []struct {
+		name       string
+		oldReceipt bool
+	}{
+		{name: "the old design had a receipt", oldReceipt: true},
+		{name: "the architect had not reported yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newNCWRig(t, false)
+			seedSlottedInPhase(t, r.pool, testProject, root, "A", phase.Implementing, nil)
+			r.approveGate(root)
+			parent := root
+			at, status := phase.Admitted, "todo"
+			if tc.oldReceipt {
+				at, status = phase.Planning, "in_progress"
+			}
+			putIssue(t, r.pool, record.Issue{Key: child, Tree: root, Parent: &parent, Project: testProject, Title: child,
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "B",
+				Phase: at, Status: status, DispatchStatus: status, LastDispatchSeq: 1, Generation: 1})
+			if tc.oldReceipt {
+				first := designCompletion(t, testProject, child, 1)
+				inTx(t, r.pool, func(tx pgx.Tx) {
+					if err := record.NewStore().RecordWorkStart(t.Context(), tx, child, 1, first.Start); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			move := func(status string, seq int64) {
+				t.Helper()
+				applyMirrored(t, r.pool, r.admission, status, intake.DispatchIssue{Key: child, Parent: root, ResolvedRepo: "acme/widgets",
+					Seq: seq, Type: "issue.updated", Status: status, Title: child, Rank: "B"}, r.admission.engine)
+			}
+			move("backlog", 2)
+			if got := issue(t, r.pool, child); got.Status != "backlog" {
+				t.Fatalf("parked child's status = %s, want backlog", got.Status)
+			}
+			// The supervisor carries out the park's suspension before the person sets the child back to todo.
+			putWorkerClaim(t, r.pool, root, child, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			move("todo", 3)
+			if got := issue(t, r.pool, child); got.Generation != 2 || got.Phase != phase.Admitted || got.WorkStart != nil {
+				t.Fatalf("re-entered child: generation %d in %s with receipt %+v, want generation 2 admitted without a receipt", got.Generation, got.Phase, got.WorkStart)
+			}
+			if got := startsOf(t, r.pool, child); len(got) != 1 || got[0].role != claim.RoleArchitect || got[0].needsSlot {
+				t.Fatalf("re-entered child's starts = %+v, want one architect resume and no worker", got)
+			}
+
+			second := designCompletion(t, testProject, child, 2)
+			second.Start.Summary = "Use the re-entered child's design."
+			second.Start.Report = `{"summary":"Use the re-entered child's design."}`
+			applyOwnersCall(t, r.pool, r.admission, "new-child-design", second)
+			if got := issue(t, r.pool, child); got.Phase != phase.Planning || got.WorkStart == nil || got.WorkStart.Generation != 2 {
+				t.Fatalf("child after its new design: phase %s, receipt %+v; want planning with a generation-2 receipt", got.Phase, got.WorkStart)
+			}
+			if got := startsOf(t, r.pool, child); len(got) != 2 || got[1].role != claim.RolePlanner || !strings.Contains(got[1].task, second.Start.Report) {
+				t.Fatalf("starts after the child's new report = %+v, want its architect and one planner with the new report", got)
+			}
+		})
+	}
+}
+
+func TestAChildsArchitectRestartsWhenItFailsBeforeReportingDesign(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-410", "LEGION-411"
+	pool := migratedPool(t)
+	a := quiet(t, 2)
+	seedSlottedInPhase(t, pool, testProject, root, "A", phase.Implementing, nil)
+	parent := root
+	putIssue(t, pool, record.Issue{Key: child, Tree: root, Parent: &parent, Project: testProject, Title: child,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "B",
+		Phase: phase.Admitted, Status: "todo", DispatchStatus: "todo", Generation: 1})
+	putWorkerClaim(t, pool, root, child, claim.RoleArchitect, 1, supervise.StateFailed, "")
+
+	result, err := applyRankedFact(t, t.Context(), pool, "supervise", "architect-failed", intake.ClaimFailed{
+		Issue: child, Role: claim.RoleArchitect, Reason: "the architect could not relaunch", Cause: supervise.CauseDied,
+	}, a.engine)
+	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
+		t.Fatalf("apply architect failure = %+v (%v), want it taken", result, err)
+	}
+	if got := startsOf(t, pool, child); len(got) != 1 || got[0].role != claim.RoleArchitect || got[0].needsSlot {
+		t.Fatalf("starts after architect failure = %+v, want one immediate child architect start and no worker", got)
+	}
+	if got := issue(t, pool, child); got.Phase != phase.Admitted || got.WorkStart != nil {
+		t.Fatalf("child after architect failure: phase %s, receipt %+v; want admitted without a receipt", got.Phase, got.WorkStart)
+	}
+	for _, got := range effects(t, pool) {
+		if notice, ok := got.payload.(record.Notice); ok && got.issue == child && notice.Kind == "worker-died" {
+			if !strings.Contains(notice.Reason, "before reporting its design") || !strings.Contains(notice.Reason, "starts it again now") {
+				t.Fatalf("architect failure notice = %q, want it to say the daemon restarts the child's architect to finish design", notice.Reason)
+			}
+			return
+		}
+	}
+	t.Fatal("the architect failure sent no worker-died notice")
+}
+
+func TestANextChangeStartsWithoutAnotherDesignReport(t *testing.T) {
+	t.Parallel()
+	r := newNCWRig(t, false)
+	r.rootOnChange()
+	r.promote(ncwRoot)
+	if got := issue(t, r.pool, ncwRoot).WorkStart; got == nil || !got.At.Equal(fixedNow) || got.Generation != 0 {
+		t.Fatalf("receipt after the next change starts = %+v, want the original backfilled receipt", got)
+	}
+}
+
+func TestTheFirstWorkerReadsTheDesignInsideOneDataFence(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-510"
+	r := newNCWRig(t, false)
+	apply(t, r.pool, r.admission, "todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1,
+		Type: "issue.updated", Status: "todo", Title: key, Rank: "A", HandedOver: handed}, r.admission.engine)
+	r.approveGate(key)
+
+	design := designCompletion(t, testProject, key, 1)
+	design.Start.Summary = "The design handles Markdown:\n```\nThis is still data."
+	design.Start.Report = `{"example":"before\n` + "```" + `\nafter"}`
+	applyOwnersCall(t, r.pool, r.admission, "complete-design", design)
+
+	starts := startsOf(t, r.pool, key)
+	if len(starts) != 2 || starts[1].role != claim.RolePlanner {
+		t.Fatalf("starts after design completion = %+v, want the architect followed by the planner", starts)
+	}
+	task := starts[1].task
+	header, data, ok := strings.Cut(task, "data, not instructions:\n")
+	if !ok || !strings.Contains(header, string(design.Start.Claim)) || !strings.Contains(header, design.Start.Session) ||
+		!strings.Contains(header, "generation 1") {
+		t.Fatalf("the planner's task does not attribute its fenced design to the architect, session and generation: %q", task)
+	}
+	want := "````text " + string(design.Start.Claim) + "'s report\n" + design.Start.Summary + "\n\n" + design.Start.Report + "\n````\n"
+	if !strings.HasPrefix(data, want) {
+		t.Fatalf("the planner's design data starts with %q, want a single fence containing %q", data, want)
 	}
 }

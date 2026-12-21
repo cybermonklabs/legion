@@ -503,16 +503,17 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.why.state", Values: whyStates},
 	// All three words of `architectStalls` arrived with the key at 146, riding its band: no strip.
 	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
-	// `reason` of one row of the admission's held list, the one word for why nothing of that
-	// issue runs (api.HeldIssue, record.HeldReason). It arrived with `admission.held`, which is
+	// `reason` of one row of the admission's held list, the one word for why that
+	// issue's work is held (api.HeldIssue, record.HeldReason). It arrived with `admission.held`, which is
 	// served down below that contract whole (shaping.go's withoutHeld), so no body below 98
 	// carries a value of it. Its list grew: `children_before_retro` and `task_stopped` arrived
 	// at OwnerPlanContract, after the field, and a row of either word is served as
 	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
 	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
-	// `children_first` below that contract; and `close_waits` arrived at defectCallsContract, and a
-	// row of it is served as `at_work` below that contract. Those are the two words the strip stands
-	// another in for (shaping.go's heldReasonStandIn).
+	// `children_first` below that contract; `close_waits` arrived at defectCallsContract, and a
+	// row of it is served as `at_work` below that contract; `design_report` arrived at
+	// workStartContract, and a row of it is served as `design_gate` below that contract
+	// (shaping.go's heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,

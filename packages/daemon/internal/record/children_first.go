@@ -28,7 +28,7 @@ func ChildrenFirstCandidates(issues []Issue) []string {
 		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
 			continue
 		}
-		if issue.Key == issue.Tree && issue.WorkStart == nil {
+		if rootAwaitsDesignReport(issue) {
 			continue
 		}
 		keys = append(keys, issue.Key)

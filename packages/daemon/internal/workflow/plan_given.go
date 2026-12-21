@@ -720,8 +720,8 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // (waitForFirstStep). Then, once the work started, each task whose needs are done starts
 // (startReady), in the version's transaction: a task the version adds, and a task left waiting
 // whose needs the version made done.
-// Before the work starts nothing starts: the gate's opening starts each task whose needs are done
-// (gateOpened). A running task whose text alone the version changes goes on where it stands, and
+// Before first-phase promotion a plan version can change what will run but starts no task.
+// A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,

@@ -1,14 +1,19 @@
 package admit
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -149,6 +154,67 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	moveChild(t, pool, admission, "park-second", cfSecond, cfRoot, "backlog", 8)
 	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
 		t.Fatalf("the root once both children left = %#v, want it planning", got)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+}
+
+func TestARootWithDesignApprovalOffYieldsItsSlotToItsOpenChild(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := newAdmissionWithGate(t, 1, config.DesignGateOff, slog.New(slog.NewJSONHandler(&logged, nil)))
+	applyMirrored(t, pool, admission, "root-todo", intake.DispatchIssue{Key: cfRoot, ResolvedRepo: "acme/widgets", Seq: 1,
+		Type: "issue.updated", Status: "todo", Title: cfRoot, Rank: "A", HandedOver: handed}, admission.engine)
+	applyMirrored(t, pool, admission, "release-first", intake.DispatchIssue{Key: cfFirst, ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "todo", Title: cfFirst, Parent: cfRoot, Rank: cfFirst}, admission.engine)
+	if child := issue(t, pool, cfFirst); child.Tree != cfRoot || child.Status != "todo" || child.Phase != phase.Admitted || child.WorkStart != nil {
+		t.Fatalf("released child = %s in %s, phase %s, design report %+v; want todo in %s at admitted without a report",
+			child.Status, child.Tree, child.Phase, child.WorkStart, cfRoot)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+	if starts := startsOf(t, pool, cfFirst); len(starts) != 1 || starts[0].role != claim.RoleArchitect || starts[0].needsSlot {
+		t.Fatalf("child starts before either report = %+v, want only its architect without a slot", starts)
+	}
+	logged.Reset()
+
+	completeDesignBeforePass(t, pool, admission, cfRoot)
+	seedFixtureRank(t, pool, admission)
+	tick(t, pool, admission, "root-reported")
+	if starts := startsOf(t, pool, cfRoot); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+		t.Errorf("root starts after its design report with %s still open = %+v, want only its original architect", cfFirst, starts)
+	}
+	assertSlots(t, pool, nil)
+	if starts := startsOf(t, pool, cfFirst); len(starts) != 1 || starts[0].role != claim.RoleArchitect || starts[0].needsSlot {
+		t.Fatalf("child starts before its design report = %+v, want only its architect without a slot", starts)
+	}
+	state := pnState(t, pool, admission)
+	line := state.Issues[cfFirst].WaitingLine
+	if line == nil || !strings.Contains(line.Reason, "Its first worker waits for its architect's design report.") {
+		t.Errorf("the child's waiting line = %+v, want the first worker's design-report wait", line)
+	}
+	passes, _ := passRecords(t, &logged)
+	if !slices.ContainsFunc(passes, func(pass passRecord) bool {
+		return slices.ContainsFunc(pass.Passed, func(entry record.SlotPassed) bool {
+			return entry.Issue == cfFirst && entry.Reason == "design_report"
+		})
+	}) {
+		t.Errorf("slot passes = %+v, want %s passed over for design_report", passes, cfFirst)
+	}
+
+	completeDesign(t, pool, admission, cfFirst)
+	if starts := startsOf(t, pool, cfFirst); len(starts) != 2 || starts[0].role != claim.RoleArchitect ||
+		starts[1].role != claim.RolePlanner || !starts[1].needsSlot {
+		t.Fatalf("child starts after its design report = %+v, want its architect followed by one slot-bound planner", starts)
+	}
+	if starts := startsOf(t, pool, cfRoot); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+		t.Fatalf("root starts while the child works = %+v, want only its original architect", starts)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfFirst, Index: 0, AdmittedAt: fixedNow}})
+
+	moveChild(t, pool, admission, "park-first", cfFirst, cfRoot, "backlog", 3)
+	if starts := startsOf(t, pool, cfRoot); len(starts) != 2 || starts[0].role != claim.RoleArchitect ||
+		starts[1].role != claim.RolePlanner || !starts[1].needsSlot {
+		t.Fatalf("root starts after the child leaves = %+v, want its architect followed by one slot-bound planner", starts)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }

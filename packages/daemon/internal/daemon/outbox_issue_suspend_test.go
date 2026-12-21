@@ -939,6 +939,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 	t.Run("a parked child moved back to todo re-enters and starts its first phase", func(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("in_progress", phase.Implementing, claim.RoleImplementer))
 		child := rig.children[0]
+		seedDesignReport(t, rig.pool, child.Key, child.Generation)
 
 		// The implementer's start, written while the child still stood in the workflow and reaching
 		// the runner behind the park that took it out: its next_at puts it behind the park's own
@@ -959,7 +960,6 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		// Re-entry can launch the architect before it has a report; the planner cannot start yet.
 		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil || back.Generation != child.Generation+1 || back.Phase != phase.Admitted || back.Tree != rig.root.Key || back.WorkStart != nil {
@@ -968,15 +968,13 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		architect := startRequestsOf(t, rig.pool, child.Key)
 		readmission := record.Readmission{Issue: child.Key, Seq: 3}
 		if len(architect) != 1 || architect[0].Op != "start" || architect[0].Role != claim.RoleArchitect ||
-			architect[0].Tree != rig.root.Key || architect[0].Generation != back.Generation ||
-			architect[0].Phase != "" || architect[0].Task == "" || !reflect.DeepEqual(architect[0].Readmission, &readmission) {
+			architect[0].Tree != rig.root.Key || architect[0].Generation != back.Generation || architect[0].Phase != "" ||
+			!strings.Contains(architect[0].Task, workflow.DesignReportInstructionLabel) || !reflect.DeepEqual(architect[0].Readmission, &readmission) {
 			t.Fatalf("re-entry queued %+v, want only the architect's design task for re-admission %+v", architect, readmission)
 		}
-		applyFact(t, rig.pool, "api", "child-design-complete", intake.DesignCompleted{Issue: child.Key, Generation: back.Generation,
-			Start: record.WorkStart{At: time.Now(), Generation: back.Generation, Claim: mustClaimToken(t, child.Key, claim.RoleArchitect),
-				Session: "ses-child-architect", Summary: "Design complete", Report: `{"summary":"Plan the new run."}`}}, rig.engine, rig.admission)
+		reportDesign(t, rig.pool, child.Key, rig.engine, rig.admission)
 		started := readIssue(t, rig.pool, child.Key)
-		if started == nil || started.Generation != back.Generation || started.Phase != phase.Planning || started.Tree != rig.root.Key {
+		if started.Generation != back.Generation || started.Phase != phase.Planning || started.Tree != rig.root.Key {
 			t.Fatalf("the child after its design report = %+v, want planning at generation %d in tree %s", started, back.Generation, rig.root.Key)
 		}
 		queued := startRequestsOf(t, rig.pool, child.Key)

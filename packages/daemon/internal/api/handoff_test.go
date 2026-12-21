@@ -324,7 +324,7 @@ func reportDesignComplete(t *testing.T, h *harness, owner liveClaim) {
 		}
 	}
 	if answer := h.complete(HandoffCompleteRequest{
-		GrantID: owner.grant(t), DesignComplete: true, Summary: "Design is complete", Report: `{"summary":"Start the issue's work."}`,
+		GrantID: owner.grant(t), DesignComplete: new(true), Summary: "Design is complete", Report: `{"summary":"Start the issue's work."}`,
 	}); answer.Code != http.StatusOK {
 		t.Fatalf("complete design for %s: %d %s", owner.token, answer.Code, answer.Body)
 	}

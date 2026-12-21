@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -28,7 +29,6 @@ const (
 // ArchitectStart supplies the same current record to a new start, a sweep retry, or the
 // narrowing of a held task. The caller supplies only the kept decisions that the task can name.
 type ArchitectStart struct {
-	// Root includes the durable WorkStart receipt, which survives re-admission.
 	Root record.Issue
 	// RequiresApproval is project policy, not the issue's current approval status.
 	RequiresApproval bool
@@ -171,6 +171,9 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 		start.Root.Key, ArchitectFreshTreeLabel, start.Root.TreeRun(), runs, ArchitectDecompositionLabel)
 	writeDesignReport(task)
 	writeImplementationApproval(task, start.RequiresApproval)
+	if !start.MembersRun {
+		task.WriteString(" Do not wait for a message to start the design.")
+	}
 }
 
 // A hand-over record names the run, not the phase it originally carried. Describe the
@@ -239,4 +242,89 @@ func NarrowRootTask(start ArchitectStart, entry int64, decided string) string {
 		return architectLead(start)
 	}
 	return ArchitectStartTask(start)
+}
+
+// A design task still needs the outbox's child architect first-start fence.
+const DesignReportInstructionLabel = "Design report:"
+
+func (e *Engine) PrepareChildDesign(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	_, err := e.prepareChildDesign(ctx, tx, issue)
+	return err
+}
+
+func (e *Engine) prepareChildDesign(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
+	token, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return ownerLeft, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
+	if err != nil {
+		return ownerLeft, err
+	}
+	if childArchitectQueued(run, issue.Tree) {
+		return ownerStartQueued, nil
+	}
+	if childArchitectLive(issue, run.Claim) {
+		return ownerElsewhere, nil
+	}
+	if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, true); err != nil {
+		return ownerLeft, err
+	}
+	return ownerRestarted, nil
+}
+
+func childArchitectLive(issue record.Issue, held *record.RoleClaim) bool {
+	if held == nil || held.Tree != issue.Tree {
+		return false
+	}
+	switch held.State {
+	case "", supervise.StateFailed, supervise.StateRetired:
+		return false
+	case supervise.StateSuspended:
+		return held.SuspendedBy != supervise.SuspendedByDaemon
+	default:
+		return !supervise.SaidReady(held.State) || childArchitectServing(held, issue)
+	}
+}
+
+func (e *Engine) startChildArchitectForFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	run, child, err := e.ownArchitectRun(ctx, tx, issue)
+	if err != nil || !child || childArchitectQueued(run, issue.Tree) ||
+		run.Claim != nil && supervise.SaidReady(run.Claim.State) && childArchitectServing(run.Claim, issue) {
+		return err
+	}
+	return e.queueIssueBranchAndArchitect(ctx, tx, issue, false)
+}
+
+func childArchitectQueued(run record.RoleRun, tree string) bool {
+	for _, queued := range run.Queued {
+		if startActs(queued, 0, "") && queued.Request.Tree == tree {
+			return true
+		}
+	}
+	return false
+}
+
+func childArchitectServing(held *record.RoleClaim, issue record.Issue) bool {
+	return held.Tree == issue.Tree && (held.ServingGeneration >= issue.Generation ||
+		supervise.HoldsWork(held.Pending) && held.Pending.StillWorked(issue.Generation, "", held.State))
+}
+
+func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, prepareDesign bool) error {
+	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
+		return err
+	}
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if prepareDesign {
+		var separator string
+		if start.Task != "" {
+			separator = "\n\n"
+		}
+		start.Task = start.Task + separator + DesignReportInstructionLabel + " Own the design of " + issue.Key +
+			". Report the completed design with handoff_complete and design_complete: true."
+	}
+	return e.enqueue(ctx, tx, issue.Key, start)
 }

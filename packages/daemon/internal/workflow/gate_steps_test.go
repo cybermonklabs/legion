@@ -103,8 +103,8 @@ func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	admissionPassHolding(t, pool, engine, nil)
 }
 
-// This harness exercises first-phase starts and slot releases. It does not
-// grant slots, start root architects or resume returning issues.
+// This harness starts first phases and releases slots. It does not grant slots,
+// prepare child designs, start root architects, or resume returning issues.
 func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held func(string) bool) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(scoped context.Context, tx pgx.Tx) error {

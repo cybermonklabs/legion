@@ -30,8 +30,9 @@ func TestAReadmissionPreservesTheApprovedDocumentAndVersion(t *testing.T) {
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: root, Rank: "A", HandedOver: true}, admission.engine)
 	issue := issue(t, pool, root)
-	if issue.Generation != 2 || issue.WorkStart == nil || issue.WorkStart.Generation != 1 {
-		t.Fatalf("re-admitted root = generation %d with work start %+v; want generation 2 with its original receipt", issue.Generation, issue.WorkStart)
+	if issue.Generation != 2 || issue.Phase != phase.Admitted || issue.WorkStart != nil {
+		t.Fatalf("re-admitted root = generation %d in %s with work start %+v; want generation 2 admitted without a receipt",
+			issue.Generation, issue.Phase, issue.WorkStart)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()

@@ -26,7 +26,7 @@ func TestAnIssueReleasedForAWaitTakesNoHeldRow(t *testing.T) {
 		linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		working, admitted, control,
 	}
-	issues[0].WorkStart = &WorkStart{At: released.Add(-time.Hour), Generation: 1}
+	issues[0].WorkStart = &WorkStartMark{At: released.Add(-time.Hour), Generation: 1}
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
 		Waits:      map[string]StartedWait{"LEGION-12": {Issues: []string{"LEGION-300"}}, "LEGION-13": {Issues: []string{"LEGION-301"}}},

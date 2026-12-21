@@ -11,9 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ClearGeneration clears the issue's run facts while preserving legacy approval evidence.
+// ClearGeneration clears the work-start receipt for a fresh design without dropping approval evidence.
 func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := e.store.ClearGeneration(ctx, tx, issue, e.forgetSuperseded); err != nil {
+	return e.clearGeneration(ctx, tx, issue, e.store.ClearGeneration)
+}
+
+func (e *Engine) clearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue,
+	clear func(context.Context, pgx.Tx, record.Issue, record.KeptForget) error,
+) error {
+	if err := clear(ctx, tx, issue, e.forgetSuperseded); err != nil {
 		return err
 	}
 	if err := e.rereadLinks(ctx, tx, issue.Key); err != nil {

@@ -53,7 +53,7 @@ func (s *server) completeDesign(w http.ResponseWriter, r *http.Request, grant cr
 		}
 		fact.Approvals = basis
 	}
-	key := handoffRecordKey(fmt.Sprintf("design:%s:%d:%s:%q:%q:%q", issue.Key, issue.Generation, grant.Claim, architect.Session, req.Summary, req.Report))
+	key := handoffRecordKey(fmt.Sprintf("design:%s:%d:%s:%q:%q", issue.Key, issue.Generation, grant.Claim, req.Summary, req.Report))
 	if s.factTaken(w, r, key, fact) {
 		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	}

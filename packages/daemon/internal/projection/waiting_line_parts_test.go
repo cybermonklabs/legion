@@ -30,8 +30,7 @@ import (
 // of its own, so it stands first in the whole line, ahead of the band with no priority.
 func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	completedAt, owedAt, answeredAt := projectedAt.Add(-3*time.Hour), projectedAt.Add(-2*time.Hour), projectedAt.Add(-time.Hour)
-	startedRoot := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M")
-	startedRoot.WorkStart = &record.WorkStart{At: completedAt, Generation: startedRoot.Generation}
+	startedRoot := withCompletedDesign(lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"), completedAt)
 	answered := lineIssue("LEGION-40", "LEGION-40", "in_progress", phase.AwaitingPerson, "D")
 	answered.Awaiting = &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 9},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByReply}
@@ -40,7 +39,7 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
 			startedRoot,
-			lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
+			withCompletedDesign(lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"), completedAt),
 			// The member that owes its worker a start stands at testing and not in accepting,
 			// retro or merging, which need none of the cap's slots and so stand in no line
 			// (record.SlotRule.PhaseKeepsSlot), as internal/record's own fixture has it.
@@ -66,7 +65,6 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 			},
 		}},
 	}
-
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)

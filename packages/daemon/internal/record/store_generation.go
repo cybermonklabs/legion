@@ -31,13 +31,20 @@ func (s *Postgres) TreeLifecycles(ctx context.Context, tx pgx.Tx, project string
 	return treelifecycle.ReadMany(ctx, tx, project, trees)
 }
 
-// ClearGeneration clears the run that issue.Generation identifies, preserving legacy approvals.
 func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) error {
+	return s.clearIssueGeneration(ctx, tx, issue, forget, true)
+}
+
+func (s *Postgres) ClearGenerationKeepingWorkStart(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) error {
+	return s.clearIssueGeneration(ctx, tx, issue, forget, false)
+}
+
+func (s *Postgres) clearIssueGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget, clearWorkStart bool) error {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return err
 	}
-	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe)
+	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, clearWorkStart, describe)
 }
 
 // ClearTreeGeneration clears each issue's run and raises the root's tree generation.
@@ -51,7 +58,7 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 		return fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	if err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe); err != nil {
+	if err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, true, describe); err != nil {
 		return err
 	}
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
@@ -224,7 +231,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // then on. The one-time rename pass moves it to a configured rename's new name with the issue's
 // other rows, and where it merges the moved row into one the new name already holds, that row
 // names the moved row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) error {
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, clearWorkStart bool, describe string) error {
 	where := by.relatedRows()
 	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, key); err != nil {
 		return err
@@ -241,21 +248,19 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	// A delivery's copy of what a prompt carried is fenced by the issue and tree generations.
 	// It cannot credit work in the run that replaces the one cleared here.
 	statements := append(runStatements(where, where), "delete from design_news_told where "+where)
+	if clearWorkStart {
+		receipts := "update issues set work_start = null where " + string(by) + " = $1 and work_start is not null"
+		if by == clearedTree {
+			// A member still on its next change works from the same design after the tree returns.
+			receipts += " and (key = $1 or next_change is distinct from generation)"
+		}
+		statements = append(statements, receipts)
+	}
 	return runClearStatements(ctx, tx, statements, key, describe)
 }
 
-// ClearChangeGeneration empties one issue's facts of the generation a next change leaves,
-// generation: its merged pull request, with its clock kept and its merge saved as the issue's
-// snapshot (clearPullRequests, which chooses that merge in generation's plan), the reading of one
-// still open, and its recorded handoffs and the step each phases row ran, the rows of a role folded
-// first into its row now (runStatements), as ClearGeneration empties them. It keeps the design
-// gate and what each holder took of it (design_news_told), so the change asks no person for a new
-// approval and owes nobody news of a design that did not change, and it runs no forget for the
-// same reason: nothing of the person's word is dropped, so there is nothing to forget and no
-// emptied gate to publish. For a tree root it keeps the tree's architect's phases rows whole too,
-// each row of each step it ran, unfolded: the tree's architect runs on the tree's generation,
-// which a next change leaves, so its entries' tasks, their steps and its counts are of a run that
-// goes on. It touches no other issue's rows.
+// A next change uses the same design; it owes no new approval or design news.
+// The tree's architect also remains on the same tree generation.
 func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
 	describe := fmt.Sprintf("clear the generation of %s for its next change", issue)
 	where := clearedIssue.relatedRows()

@@ -5495,17 +5495,14 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
 }
 
-// Losing the child's first architect start would leave nobody to report its
-// design: reopening a tree resumes claims but cannot resume a missing one.
-// Both design starts and first starts queued by older releases must wait for
-// the tree to run and the child's branch to exist. A news-only row cannot
-// create a claim and therefore must not wait here.
+// A readmission cannot resume a child's architect if the queued start has not yet created
+// its claim. Keep that start waiting through the linger, even across an upgrade.
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {
 	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
 		return false
 	}
-	// A design launch can already carry a task while the child is still admitted.
-	return payload.Task == "" || issue.Phase == phase.Admitted && issue.WorkStart == nil && payload.Entry == 0 ||
+	return payload.Task == "" || strings.Contains(payload.Task, workflow.DesignReportInstructionLabel) ||
+		issue.Phase == phase.Admitted && issue.WorkStart == nil && payload.Entry == 0 ||
 		record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
 }
 
@@ -5753,18 +5750,8 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 	return root, nil
 }
 
-// startRoot is root for a start and, when first asks, what the first start of a child's own
-// architect that found no claim (childArchitectFirstStart) still waits for, "" for nothing: the
-// tree of root to run again, while root lingers or waits in the line for its tree to be opened
-// (record.QueuedRoot, under the design-gate steps the project gates); then the branch of issue,
-// while a branch row of it is still in the outbox (record.Store.BranchQueued). The ordering rule
-// holds a start behind an older branch row of its issue alone (record's outboxInOrder), and a
-// re-admission queues the child's branch row again, newer than this start, which may have waited
-// out the whole linger: so the wait on the row keeps the order the child's first phase start
-// queued the two in (workflow's gateOpened), and no role of the issue starts before its branch
-// exists. It is all read in one read-only repeatable-read transaction, so the rule judges one state
-// of the root, its gate and the outbox, once per try and for that start alone: the gate is not read
-// of a root that lingers, nor the branch row of a tree that does not run.
+// Ordinary outbox ordering only sees older rows. Read the root and branch row in one
+// snapshot so the waiting architect cannot overtake a newer branch row from readmission.
 func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""

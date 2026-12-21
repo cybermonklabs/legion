@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -201,19 +203,17 @@ func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue s
 
 func (r *startsRig) recordWorkStart(key string) {
 	r.t.Helper()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RecordWorkStart(ctx, tx, key, 1, record.WorkStart{At: r.clock, Generation: 1})
-	}); err != nil {
-		r.t.Fatal(err)
-	}
+	seedDesignReport(r.t, r.pool, key, 1)
 }
 
 func TestTheFirstWorkerNeedsNoLegacyRegistrationWhereApprovalIsOff(t *testing.T) {
 	t.Parallel()
 	r := newStartsRig(t, nil, nil)
+	r.client.answers(startsNotStanding())
+	r.recordWorkStart(startsRoot)
 	start := r.firstPhase(startsChild)
-	if err := r.execute(startsChild, start); err == nil || r.spawns() != 0 {
-		t.Fatalf("launch before the design report: %v, spawns: %d", err, r.spawns())
+	if err := r.execute(startsChild, start); !errors.Is(err, wait.ErrWaiting) || r.spawns() != 0 {
+		t.Fatalf("launch with only the root's design report: %v, spawns: %d; want a wait and no spawn", err, r.spawns())
 	}
 	r.recordWorkStart(startsChild)
 	if err := r.execute(startsChild, start); err != nil || r.spawns() != 1 {

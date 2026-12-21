@@ -11,7 +11,7 @@ import (
 func TestCurrentWorkStartKeepsATodoRootRunning(t *testing.T) {
 	const key = "LEGION-1"
 	root := Issue{Key: key, Tree: key, Status: "todo", Phase: phase.Admitted, Generation: 2, HandedOver: true,
-		WorkStart: &WorkStart{Generation: 2}}
+		WorkStart: &WorkStartMark{Generation: 2}}
 	facts := LineFacts{Lifecycles: map[string]treelifecycle.Lifecycle{key: {Tree: key, Authority: treelifecycle.AuthorityWorkflow}}}
 	if _, running := RunningRoots([]Issue{root}, facts)[key]; !running {
 		t.Fatal("the tree stopped running when its root returned to todo after the owner completed its design")
@@ -31,7 +31,7 @@ func TestPriorWorkStartDoesNotBypassRootPromotion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := Issue{Key: key, Tree: key, Status: "todo", Phase: tc.phase, Generation: 2, HandedOver: true,
-				WorkStart: &WorkStart{Generation: 1}, MembersOwed: tc.members, HandedOverFrom: tc.from}
+				WorkStart: &WorkStartMark{Generation: 1}, MembersOwed: tc.members, HandedOverFrom: tc.from}
 			issues := []Issue{root}
 			facts := LineFacts{Lifecycles: map[string]treelifecycle.Lifecycle{key: {Tree: key, Authority: treelifecycle.AuthorityWorkflow}}}
 			line, _ := Waiting(issues, tc.slots, facts)
@@ -50,11 +50,11 @@ func TestFirstPhaseOrderUsesWorkStartOrCurrentAdmission(t *testing.T) {
 	answer, start, admission := time.Unix(10, 0), time.Unix(20, 0), time.Unix(30, 0)
 	issues := []Issue{
 		{Key: first, Tree: first, Status: "todo", Phase: phase.Admitted, Generation: 1, HandedOver: true,
-			WorkStart: &WorkStart{At: start, Generation: 1}},
+			WorkStart: &WorkStartMark{At: start, Generation: 1}},
 		{Key: resumed, Tree: resumed, Status: "in_progress", Phase: phase.AwaitingPerson, Generation: 1,
 			Awaiting: &Awaiting{AnsweredAt: &answer}},
 		{Key: readmitted, Tree: readmitted, Status: "in_progress", Phase: phase.Admitted, Generation: 2, HandedOver: true,
-			WorkStart: &WorkStart{At: time.Unix(1, 0), Generation: 1}},
+			WorkStart: &WorkStartMark{At: time.Unix(1, 0), Generation: 1}},
 	}
 	facts := LineFacts{Lifecycles: map[string]treelifecycle.Lifecycle{
 		first: {Tree: first, Authority: treelifecycle.AuthorityWorkflow}, readmitted: {Tree: readmitted, Authority: treelifecycle.AuthorityWorkflow},

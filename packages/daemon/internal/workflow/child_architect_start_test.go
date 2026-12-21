@@ -173,7 +173,7 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 	})
 }
 
-func TestChildDesignCanResumeAnArchitectSuspendedByItsPark(t *testing.T) {
+func TestChildDesignRestartsOnlyWhenItsArchitectNoLongerWorks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -184,6 +184,9 @@ func TestChildDesignCanResumeAnArchitectSuspendedByItsPark(t *testing.T) {
 	}{
 		{"parked by workflow", supervise.StateSuspended, supervise.SuspendedByDaemon, 3, 1},
 		{"stopped by controller", supervise.StateSuspended, supervise.SuspendedByController, 3, 0},
+		{"failed before reporting", supervise.StateFailed, "", 4, 1},
+		{"retired before reporting", supervise.StateRetired, "", 4, 1},
+		{"launch already in progress", supervise.StateLaunching, "", 0, 0},
 		{"design already running", supervise.StateWorking, "", 4, 0},
 		{"ready from the earlier generation", supervise.StateReady, "", 3, 1},
 	} {

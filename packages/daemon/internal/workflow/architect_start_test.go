@@ -74,7 +74,7 @@ func firstGenerationRoot() record.Issue {
 
 func reportedRootAt(generation uint64) record.Issue {
 	root := admittedRoot()
-	root.WorkStart = &record.WorkStart{Generation: generation}
+	root.WorkStart = &record.WorkStartMark{Generation: generation, Claim: "architect"}
 	return root
 }
 
@@ -98,12 +98,12 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		{
 			name:  "fresh root in an approval project",
 			start: ArchitectStart{Root: admittedRoot(), RequiresApproval: true},
-			want:  freshLead + planFirst + freshClosing + implementationApproval,
+			want:  freshLead + planFirst + freshClosing + implementationApproval + " Do not wait for a message to start the design.",
 		},
 		{
 			name:  "fresh root in a project without approval",
 			start: ArchitectStart{Root: admittedRoot()},
-			want:  freshLead + planFirst + freshClosing,
+			want:  freshLead + planFirst + freshClosing + " Do not wait for a message to start the design.",
 		},
 		{
 			name:  "fresh root with a running member",
@@ -538,7 +538,7 @@ func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := rootAt(tc.stand)
-			root.WorkStart = &record.WorkStart{Generation: 1}
+			root.WorkStart = &record.WorkStartMark{Generation: 1, Claim: "architect"}
 			start := ArchitectStart{Root: root, Served: 1}
 			if got := ArchitectStartTask(start); got != "" {
 				t.Fatalf("the architect's start task = %q, want none: this root is no root the derivation serves", got)

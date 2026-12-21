@@ -22,7 +22,7 @@ import (
 // branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
 // (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
 // task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
-// waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
+// waits for no task-branch row: a separate issue_branch row provisions that branch. So
 // the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
 // starts of a task at its first step: the start of each ready task (startReady) and the start again
 // of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it

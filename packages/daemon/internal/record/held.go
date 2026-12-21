@@ -38,6 +38,9 @@ const (
 	// still open (Issue.Phase awaiting_children): the daemon runs no phase of the parent's own
 	// work and holds the start it had while a child of it is open.
 	HeldAwaitingChildren HeldReason = "awaiting_children"
+	// HeldDesignReport names an architect's report rather than a person's approval.
+	// HeldBy identifies the issue whose architect must report.
+	HeldDesignReport HeldReason = "design_report"
 	// HeldDispatchBlocker is an issue an unfinished Dispatch issue holds where it stands
 	// (blockers.Holds, which fills LineFacts.Held).
 	HeldDispatchBlocker HeldReason = "dispatch_blocker"
@@ -119,6 +122,7 @@ var HeldReasons = []HeldReason{
 	HeldAncestry,
 	HeldRootAwaitingPerson,
 	HeldAwaitingChildren,
+	HeldDesignReport,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
 	HeldAcceptedAncestor,
@@ -330,6 +334,8 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// including after its last open child has gone.
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
+	case rootAwaitsDesignReport(issue):
+		return HeldDesignReport, []string{issue.Key}
 	}
 	if blockedBy := facts.Facts.Held[issue.Key]; len(blockedBy) > 0 {
 		return HeldDispatchBlocker, blockedBy

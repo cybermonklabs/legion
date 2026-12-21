@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -22,10 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A linger must hold, not discard, the unsent start of a child's architect.
-// No existing claim can resume to finish its design if the daemon loses this row.
-// This covers an ordinary release and a requested next change, inside or
-// after a linger, including a root waiting for a new admission slot.
+// Readmission can resume an existing claim, but it cannot resume the architect if the
+// lingering tree discarded its first start before it could create the claim.
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a reopen inside the linger", func(t *testing.T) {
@@ -36,6 +33,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		called := len(rig.rt.Calls())
 		reopenTheRoot(rig)
 		wantTheWaitingStartToAct(rig, token, called)
+		reportReopenedDesigns(rig)
 	})
 
 	t.Run("a request's next change, reopened inside the linger", func(t *testing.T) {
@@ -45,7 +43,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		parkTheRoot(rig)
 
 		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
+		reopenTheRootAt(rig, phase.Planning)
 		wantTheWaitingStartToAct(rig, token, called)
 	})
 
@@ -79,6 +77,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		called := len(rig.rt.Calls())
 		reopenTheRoot(rig)
 		wantTheWaitingStartToAct(rig, token, called)
+		reportReopenedDesigns(rig)
 	})
 
 	t.Run("a re-admitted root waiting for its slot", func(t *testing.T) {
@@ -132,6 +131,30 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	})
 }
 
+func TestATreeReopeningKeepsItsChildsOpenNextChangeDesignReport(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	startTheRequestedChange(rig)
+	parkTheRoot(rig)
+	before := readIssue(t, rig.pool, doorChild)
+	if !record.OnNextChange(*before) || !before.WorkStart.ReportedByArchitect() {
+		t.Fatalf("the child before reopening the tree = %+v, want an open next change with its design receipt", before)
+	}
+
+	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
+		Title: "root", Rank: "U"})
+
+	root := readIssue(t, rig.pool, doorRoot)
+	if root.Generation != 2 || root.Readmitted() == nil {
+		t.Fatalf("the root after reopening = %+v, want re-admission at generation 2", root)
+	}
+	after := readIssue(t, rig.pool, doorChild)
+	if after.NextChange != before.NextChange || !record.OnNextChange(*after) || after.WorkStart == nil || *after.WorkStart != *before.WorkStart {
+		t.Fatalf("the child after reopening the tree has change %d at generation %d and receipt %+v, want its open change %d and original receipt %+v",
+			after.NextChange, after.Generation, after.WorkStart, before.NextChange, before.WorkStart)
+	}
+}
+
 // A start queued for news alone (record.SuperviseRequest.News) of a child's own architect has the
 // shape of that architect's first start: the architect's role on a child, with no phase and no
 // task. It is no first start (childArchitectFirstStart). It carries news to a claim that already
@@ -146,36 +169,25 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 	for _, tc := range []struct {
 		name string
 		root func(*record.Issue)
-		// readmitted clears the root's design gate, as a re-admission clears it with the rest of
-		// the generation (admit's readmit), so the root's record says its tree has not run.
-		readmitted bool
-		says       string
+		says string
 	}{
 		{"a lingering tree", func(root *record.Issue) {
 			until := time.Now().Add(time.Hour)
 			root.Phase, root.Status, root.LingerUntil = phase.Done, "backlog", &until
-		}, false, "outbox start of a member of a lingering tree; finished without acting"},
+		}, "outbox start of a member of a lingering tree; finished without acting"},
 		{"a re-admitted root waiting in the line", func(root *record.Issue) {
 			root.Phase, root.Status = phase.Admitted, "todo"
-		}, true, "outbox news-only start reaches no claim; finished without acting"},
+		}, "outbox news-only start reaches no claim; finished without acting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newChildArchitectRig(t)
 			var logged testlog.Buffer
-			// The outbox reads the line under the design-gate steps the daemon gates, as the daemon
-			// wires it (startRoot).
-			rig.runner.log, rig.runner.gatedSteps = slog.New(slog.NewTextHandler(&logged, nil)), config.DesignGateRootIssues.Steps()
+			rig.runner.log = slog.New(slog.NewTextHandler(&logged, nil))
 			root := readIssue(t, rig.pool, doorRoot)
 			tc.root(root)
 			rig.put(*root, rig.member(doorChild, doorRoot, phase.Accepting, "needs_review", "V"))
-			if tc.readmitted {
-				if _, err := rig.pool.Exec(rig.ctx, `delete from design_gates where issue = $1`, doorRoot); err != nil {
-					t.Fatalf("clear the design gate of the re-admitted %s: %v", doorRoot, err)
-				}
-				// A setup guard: the case is the root waiting in the line, or it tests nothing.
-				if !record.QueuedRoot(*root, treelifecycle.Lifecycle{}) {
-					t.Fatalf("the re-admitted root %+v does not wait in the line", root)
-				}
+			if root.Phase == phase.Admitted && !record.QueuedRoot(*root, treelifecycle.Lifecycle{}) {
+				t.Fatalf("the re-admitted root %+v does not wait in the line", root)
 			}
 			row, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
 				Generation: 1, News: true}, time.Now())
@@ -201,7 +213,21 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.written("release", childAt("todo", 2))
-	parkTheRoot(rig)
+	child := readIssue(rig.t, rig.pool, doorChild)
+	if child == nil {
+		rig.t.Fatal("release left no child to prepare")
+	}
+	for _, start := range startRequestsOf(rig.t, rig.pool, doorChild) {
+		if start.Role != claim.RoleArchitect {
+			continue
+		}
+		if !strings.Contains(start.Task, workflow.DesignReportInstructionLabel) || !childArchitectFirstStart(*child, start) {
+			rig.t.Fatalf("child architect start = %+v, want its design-report task fenced as a first start", start)
+		}
+		parkTheRoot(rig)
+		return
+	}
+	rig.t.Fatal("release queued no child architect to prepare its design")
 }
 
 // Park the root before the outbox can run the child's architect start.
@@ -218,16 +244,16 @@ func parkTheRoot(rig *childArchitectRig) {
 	}
 }
 
-// A request on a merged child must give its architect both the request and
-// the design completion instruction before it can start any phase.
+// The next change carries the prior design and gives the architect the new request.
 func startTheRequestedChange(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.put(rig.member(doorChild, doorRoot, phase.Verifying, "testing", "V"))
+	seedDesignReport(rig.t, rig.pool, doorChild, 1)
 	rig.apply("child-requested", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 		Title: doorChild, Parent: doorRoot, Rank: "V"})
 	child := readIssue(rig.t, rig.pool, doorChild)
-	if !record.OnNextChange(*child) || child.Phase != phase.Admitted || child.Tree != doorRoot {
-		rig.t.Fatalf("the requested child = %+v, want its next change admitted, awaiting a design report in %s", child, doorRoot)
+	if !record.OnNextChange(*child) || child.Phase != phase.Planning || child.Tree != doorRoot || !child.WorkStart.ReportedByArchitect() {
+		rig.t.Fatalf("the requested child = %+v, want its next change planning with its prior design receipt in %s", child, doorRoot)
 	}
 	var architect []record.SuperviseRequest
 	for _, start := range startRequestsOf(rig.t, rig.pool, doorChild) {
@@ -236,11 +262,11 @@ func startTheRequestedChange(rig *childArchitectRig) {
 		}
 	}
 	if len(architect) != 1 {
-		rig.t.Fatalf("the queued starts of %s's architect = %+v, want the one its first phase start queued", doorChild, architect)
+		rig.t.Fatalf("the queued starts of %s's architect = %+v, want one start for the request", doorChild, architect)
 	}
 	start := architect[0]
-	if !strings.Contains(start.Task, workflow.RequestInstructionLabel) || !strings.Contains(start.Task, "design_complete: true") {
-		rig.t.Fatalf("the start of %s's architect carries %q, want both the request and the design-report instruction", doorChild, start.Task)
+	if !strings.Contains(start.Task, workflow.RequestInstructionLabel) {
+		rig.t.Fatalf("the start of %s's architect carries %q, want the request", doorChild, start.Task)
 	}
 	if !childArchitectFirstStart(*child, start) {
 		rig.t.Fatalf("the start of %s's architect %+v on its change %d is no first start of that architect, want the outbox to read it as one",
@@ -258,6 +284,19 @@ func reopenTheRootAt(rig *childArchitectRig, want phase.Phase) {
 		Title: "root", Rank: "U"})
 	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != want || got.Tree != doorRoot {
 		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want %s in the tree of %s", got.Phase, got.Tree, want, doorRoot)
+	}
+}
+
+func reportReopenedDesigns(rig *childArchitectRig) {
+	rig.t.Helper()
+	child := readIssue(rig.t, rig.pool, doorChild)
+	if child.Phase != phase.Admitted || child.WorkStart != nil || child.Tree != doorRoot {
+		rig.t.Fatalf("the child after reopening its tree = %s with receipt %+v in %s, want admitted without a report in %s",
+			child.Phase, child.WorkStart, child.Tree, doorRoot)
+	}
+	reportDesign(rig.t, rig.pool, doorChild, rig.handlers...)
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
+		rig.t.Fatalf("the child after its design report = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
 	}
 }
 

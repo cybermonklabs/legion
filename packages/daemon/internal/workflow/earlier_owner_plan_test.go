@@ -15,17 +15,17 @@ import (
 )
 
 // The owner of an issue changes where an orphan is admitted again as a root of its own, and a plan
-// that an earlier owner gave is then passed over at the issue's first step (StartFirstPhase's
-// gateOpened), never in silence: one log line for each version passed over, naming the issue, the
-// generation, the version, its document, its giver and the plan the first step runs; one
-// plan-not-taken notice to the issue's architect that names the same; and no row of the old plan
-// left in issue_plans, plan_tasks and plan_steps, so its walk never reads it, also where it stood at
-// the issue's own generation: the first step stores the project's default steps in their place. The
-// owner is any architect of the issue's tree now (record.ArchitectOfTree): a sub-architect's plan
-// for an issue of its tree is the owner's: it is carried to the issue's generation and its first
-// step starts, and nobody is told or logged. TestAnOwnersPlanStartsItsFirstStep holds the tree
-// root architect's plan for its child. The twin: an issue given no plan starts planning on the
-// default steps, with no notice and no log line.
+// that an earlier owner gave is then passed over when the plan is selected. This fixture selects
+// it at the issue's first step (StartFirstPhase's gateOpened), never in silence: one log line for
+// each version passed over, naming the issue, the generation, the version, its document, its
+// giver and the plan the first step runs; one plan-not-taken notice to the issue's architect that
+// names the same; and no row of the old plan left in issue_plans, plan_tasks and plan_steps, so its
+// walk never reads it, also where it stood at the issue's own generation: the first step stores
+// the project's default steps in their place. The owner is any architect of the issue's tree now
+// (record.ArchitectOfTree): a sub-architect's plan for an issue of its tree is the owner's: it is
+// carried to the issue's generation and its first step starts, and nobody is told or logged.
+// TestAnOwnersPlanStartsItsFirstStep holds the tree root architect's plan for its child. The twin:
+// an issue given no plan starts planning on the default steps, with no notice and no log line.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"

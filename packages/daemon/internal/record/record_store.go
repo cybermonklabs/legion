@@ -21,6 +21,7 @@ type Store interface {
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	WorkStartOf(ctx context.Context, tx pgx.Tx, key string) (*WorkStart, error)
 	RecordWorkStart(ctx context.Context, tx pgx.Tx, key string, generation uint64, start WorkStart) error
 	DesignOpenings(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
 	MarkDesignOpen(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error)
@@ -774,23 +775,15 @@ type Store interface {
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
-	// ClearGeneration clears the issue's run, not its prior approval evidence. Before
-	// clearing, it passes the kept decisions and queued requests to the required forget callback.
+	// ClearGeneration clears the run and its work-start receipt, not approval evidence.
+	// Before clearing, it passes the kept decisions and queued requests to the required forget callback.
 	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) error
-	// ClearTreeGeneration clears every issue's run and raises the root's tree generation.
-	// generation identifies the run the root is leaving; the root's row already names the next.
+	ClearGenerationKeepingWorkStart(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) error
+	// ClearTreeGeneration raises the root's tree generation. generation identifies the run
+	// the root is leaving; the root's row already names the next.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) error
-	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
-	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
-	// statements but the gate's and what its holders took of it. The merged pull request goes,
-	// with its clock kept in cleared_pull_requests and its merge saved as the issue's snapshot, and
-	// each role's handoff, review rounds, verdict and summary go, with the step each of its phases
-	// rows ran, the rows of a role folded first into its row now (RoleRowNowRun), as ClearGeneration
-	// folds them. For a tree root the tree's architect's phases rows stay whole as well, each with
-	// its step, since the tree's architect runs on the tree's generation, which a next change does
-	// not raise. No other issue's row is touched, nothing of the gate is published, and no forget
-	// runs: the clear drops nothing of the person's word, so it empties no gate and answers no
-	// issue.
+	// A next change uses the same design, so its receipt and approvals survive.
+	// The root's architect stays in the tree generation, which does not change.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
 	// is the one writer that replaces a snapshot: CompleteMergeSnapshot fills only the fields that

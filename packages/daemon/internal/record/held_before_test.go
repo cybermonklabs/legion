@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// The reason table gives holds that precede dispatch_blocker precedence over the links.
 func TestHeldWordsBeforeDispatchBlocker(t *testing.T) {
 	var before []HeldReason
 	for _, word := range HeldReasons {
@@ -13,7 +12,7 @@ func TestHeldWordsBeforeDispatchBlocker(t *testing.T) {
 			before = append(before, word)
 		}
 	}
-	want := []HeldReason{HeldTreeClosed, HeldTreeParked, HeldLabelOff, HeldAncestry, HeldRootAwaitingPerson, HeldAwaitingChildren}
+	want := []HeldReason{HeldTreeClosed, HeldTreeParked, HeldLabelOff, HeldAncestry, HeldRootAwaitingPerson, HeldAwaitingChildren, HeldDesignReport}
 	if !slices.Equal(before, want) {
 		t.Errorf("the words HeldBefore reads before dispatch_blocker = %v, want %v", before, want)
 	}

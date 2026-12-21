@@ -972,6 +972,10 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		a.shows(key, status, adoptionTree, 2, false)
 	}
 
+	original := a.record(member).WorkStart
+	if original == nil {
+		t.Fatal("the merged member has no receipt before the release")
+	}
 	if recorder := a.release(member, sibling, open); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s, %s and %s = %d %s, want released", member, sibling, open, recorder.Code, recorder.Body)
 	}
@@ -981,6 +985,9 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	got := a.record(member)
 	if got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 3 || got.Phase != phase.Planning {
 		t.Fatalf("%s after the release = %#v, want its next change 3 planning in the tree of %s", member, got, adoptionTree)
+	}
+	if got.WorkStart == nil || *got.WorkStart != *original {
+		t.Fatalf("receipt after adopting %s into its next change = %+v, want the original receipt %+v", member, got.WorkStart, original)
 	}
 	keepsMerge("after the release", got)
 	if got.NextChangeFollows != mergedPR || got.NextChangeFollowsRepo != merge.Repo {
@@ -1002,9 +1009,12 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		t.Fatalf("%s's open request = %+v, want the architect's release request, carried by change 3", member, request)
 	}
 
-	if got := a.record(sibling); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 || got.Merge.Number != 0 || got.Phase != phase.Planning {
-		t.Fatalf("%s after the release = %#v, want it rerun as today at generation 3, planning, with no next change and no merge", sibling, got)
+	if got := a.record(sibling); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 || got.Merge.Number != 0 ||
+		got.Phase != phase.Admitted || got.WorkStart != nil {
+		t.Fatalf("%s after the release = %#v, want it admitted at generation 3 without a design report, a next change or a merge", sibling, got)
 	}
+	reportChildDesignComplete(t, a.harness, adoptionTree, sibling)
+	a.assertJoinedAndPlanning(sibling, 3)
 	if n := pullRows(sibling); n != 0 {
 		t.Fatalf("%s holds %d pull request rows after the release, want none: no pull request was ever its own", sibling, n)
 	}
@@ -1187,6 +1197,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if recorder := a.release(member); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
 	}
+	reportChildDesignComplete(t, a.harness, adoptionTree, member)
 	a.assertJoinedAndPlanning(member, 4)
 	stored := a.planAt(member, 4)
 	if stored == nil || stored.Version.ArtifactID != memberDoc || stored.Version.Version != 2 || stored.Version.GivenBy != a.architect.token {
@@ -1328,6 +1339,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		if release := a.release(member); release.Code != http.StatusOK {
 			t.Fatalf("release of %s = %d %s, want released", member, release.Code, release.Body)
 		}
+		reportChildDesignComplete(t, a.harness, adoptionTree, member)
 		runs(t, a, 4, doc, 2)
 	})
 

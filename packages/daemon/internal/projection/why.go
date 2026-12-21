@@ -449,6 +449,9 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "It waits on its open children: the daemon runs no phase of its own work, and holds the " +
 			"start it had, while a child of it is open."
 	}},
+	record.HeldDesignReport: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
+		return "The first worker waits for the design report from the architect of " + heldBy + "."
+	}},
 	record.HeldAcceptedAncestor: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "The daemon has accepted the head of " + heldBy + " that the last step of its task passed, and " + heldBy + " stands above it, " +
 			"so nothing of its own work starts while that issue stands in retro or merging."
