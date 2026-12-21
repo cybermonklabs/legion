@@ -6071,14 +6071,14 @@
       "test": "TestLean_Faults_OnMainOutside_facts"
     },
     {
-      "name": "Workflow.Round.reviewOn_comment",
+      "name": "Workflow.Round.roundEvent_review_noop",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_reviewOn_comment"
+      "test": "TestLean_Round_roundEvent_review_noop"
     },
     {
-      "name": "Workflow.Round.reviewOn_earlier",
+      "name": "Workflow.Round.step_raw_review_noop",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_reviewOn_earlier"
+      "test": "TestLean_Round_step_raw_review_noop"
     },
     {
       "name": "Workflow.Round.roundEvent_earlier",

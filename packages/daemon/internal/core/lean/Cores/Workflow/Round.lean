@@ -68,40 +68,6 @@ def Earlier (t : Task) (run : Run × Bool) (rv : Review) : Prop :=
   rv.byApp = true ∧ t.wait ≠ WaitAgent ∧ rv.entry ≠ 0 ∧ run.2 = true ∧ rv.entry ≠ run.1.entry ∨
     rv.byApp = false ∧ rv.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt
 
-/-- The legacy GitHub review writer ignores a comment. -/
-theorem reviewOn_comment (st : Stepping) (ti : Nat) (rv : Review) :
-    reviewOn st ti { rv with state := "commented" } = st := by
-  unfold reviewOn
-  simp [DecisionApproved, DecisionChangesRequested]
-
-/-- The legacy GitHub review writer ignores a deciding review of an earlier run. -/
-theorem reviewOn_earlier (st : Stepping) (ti : Nat) (rv : Review)
-    (hs : rv.state = DecisionApproved ∨ rv.state = DecisionChangesRequested)
-    (hE : Earlier (st.s.tasks.getD ti default)
-      (entryRun st.s.runs (st.s.tasks.getD ti default).id (rolePlace (st.s.tasks.getD ti default) Reviewer) Reviewer)
-      rv) :
-    reviewOn st ti rv = st := by
-  generalize ht : st.s.tasks.getD ti default = t at hE
-  generalize hr : entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer = run at hE
-  obtain ⟨run, ran⟩ := run
-  simp only [Earlier] at hE
-  have hd : (rv.state == "dismissed") = false := by rcases hs with h | h <;> rw [h] <;> decide
-  have hs' : (rv.state != DecisionApproved && rv.state != DecisionChangesRequested) = false := by
-    rcases hs with h | h <;> rw [h] <;> decide
-  unfold reviewOn
-  simp only [Id.run]
-  rw [ht]
-  rcases hE with ⟨hb, hw, he0, hran, hne⟩ | ⟨hb, hsub, hra, hlt⟩
-  · have h1 : (rv.byApp && t.wait == WaitAgent) = false := by simp [hb, hw]
-    have h2 : (rv.byApp && rv.entry != 0 && ran && rv.entry != run.entry) = true := by
-      simp [hb, he0, hran, hne]
-    simp only [hd, hs', hr, h1, h2, Bool.false_eq_true, ↓reduceIte, ite_self]
-    rfl
-  · have h3 : (rv.submitted != 0 && run.raisedAt != 0 && decide (rv.submitted + answerSkew < run.raisedAt)) = true := by
-      simp [hsub, hra, hlt]
-    simp only [hd, hs', hr, hb, h3, Bool.false_and, Bool.not_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte,
-      ite_self]
-    rfl
 
 /-- A raw GitHub review leaves the state and effects unchanged, without a premise about the task, run, or review. -/
 theorem roundEvent_review_noop (s : State) (at_ : Core.Time) (p : PullRequestEvent) (hc : p.cause = CauseReview) :
@@ -1953,10 +1919,6 @@ theorem settleRound_keeps_merged_work :
     rw [moveOn_pass _ ti c n w (hK.1 ▸ hti)]
     exact congrArg (fun x => x.2.2.1) (hK.2 ti)
 
-/-- info: 'Workflow.Round.reviewOn_comment' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewOn_comment
-/-- info: 'Workflow.Round.reviewOn_earlier' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewOn_earlier
 /-- info: 'Workflow.Round.roundEvent_review_noop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms roundEvent_review_noop
 /-- info: 'Workflow.Round.step_raw_review_noop' depends on axioms: [propext, Classical.choice, Quot.sound] -/

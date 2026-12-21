@@ -12338,8 +12338,11 @@ def StaleEntryBehind : Prop :=
 /-- Past rule 8. -/
 def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r
 
-/-- Rule 13's site (doc.go:475): T's place where current, stepOfRole(T, r.Role) otherwise. -/
-def site : Int64 := if Current s r then (task s r).«at» else stepPlaceOf (task s r) r.role
+def reviews : Bool := effectiveReview (task s r) (place s r) (entry s r) r
+
+/-- A failed review rerun returns from its review place, not from the merge. -/
+def site : Int64 :=
+  reportReturnSite (task s r) (place s r) (decide (Rerun s r)) (reviews s r) (decide (Current s r)) r
 
 /-- Rule 13 (doc.go:475-477). -/
 def ReturnRefused : Prop :=
@@ -12348,12 +12351,10 @@ def ReturnRefused : Prop :=
 /-- Rule 14a (doc.go:483-486). -/
 def ForwardFenced : Prop := (mergedForwardRefusal s (task s r) r (reported s r) (decide (Current s r))).2 = true
 
-def reviews : Bool := effectiveReview (task s r) (place s r) (entry s r) r
+def decidesReview : Bool := reviews s r && decide (Current s r) && !decide (Late s r)
 
 def reviewGate : Option (Int64 × String × String) :=
-  reviewAdmission (reviews s r) (entryOf s (task s r) r.role).isSome (entry s r) r
-
-def decidesReview : Bool := reviews s r && decide (Current s r) && !decide (Late s r)
+  reviewAdmission (reviews s r) (entryOf s (task s r) r.role).isSome (decidesReview s r) (row s r) (entry s r) r
 
 def reviewBasis : Option (String × String) :=
   reviewBasisRefusal (decidesReview s r) s.pullRequest (entry s r) r
@@ -12429,13 +12430,7 @@ theorem staleEntryBehind_iff : StaleEntryBehind s r ↔ Workflow.StaleEntryBehin
 theorem judged_iff : Judged s r ↔ Workflow.Judged s r := by
   simp only [Judged, Workflow.Judged, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff]
 theorem site_eq : site s r = Workflow.site s r := by
-  unfold site Workflow.site
-  rw [task_eq, ← stepOfRole_rule]
-  by_cases h : Current s r
-  · have h' : Case.current s r = true := current_iff.mp h
-    simp only [h, h', ↓reduceIte]
-  · have h' : Case.current s r = false := Bool.eq_false_iff.mpr fun h2 => h (current_iff.mpr h2)
-    simp only [h, h', ↓reduceIte, Bool.false_eq_true]
+  simp only [site, Workflow.site, reviews, Case.reviews, task_eq, place_eq, entry_eq, rerun_eq, current_eq]
 theorem returnRefused_iff : ReturnRefused s r ↔ Workflow.ReturnRefused s r := by
   simp only [ReturnRefused, Workflow.ReturnRefused, task_eq, site_eq, reported_eq]
 theorem forwardFenced_iff : ForwardFenced s r ↔ Workflow.ForwardFenced s r := by
@@ -12444,7 +12439,7 @@ theorem decidesReview_eq : decidesReview s r = Case.decidesReview s r := by
   simp only [decidesReview, reviews, Case.decidesReview, Case.reviews, task_eq, place_eq, entry_eq, current_eq, late_eq]
 theorem reviewGate_eq : reviewGate s r = Case.reviewGate s r := by
   have h := (congrArg Prod.snd (entry_rule s (Case.task s r) r.role)).symm
-  simp only [reviewGate, reviews, Case.reviewGate, Case.reviews, task_eq, place_eq, entry_eq, h]
+  simp only [reviewGate, reviews, Case.reviewGate, Case.reviews, task_eq, place_eq, entry_eq, row_eq, decidesReview_eq, h]
 theorem reviewBasis_eq : reviewBasis s r = Case.reviewBasis s r := by
   simp only [reviewBasis, Case.reviewBasis, decidesReview_eq, entry_eq]
 theorem attestCode_eq : attestCode s r = AttestRules.attestCode s (Case.task s r) (Case.attestingRow s r)

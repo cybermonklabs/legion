@@ -9,8 +9,8 @@ import (
 )
 
 var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
-	"Workflow.Round.reviewOn_comment",
-	"Workflow.Round.reviewOn_earlier",
+	"Workflow.Round.roundEvent_review_noop",
+	"Workflow.Round.step_raw_review_noop",
 	"Workflow.Round.roundEvent_earlier",
 	"Workflow.Round.step_earlier_run_decides_nothing",
 	"Workflow.Round.hold_ne_merge",
@@ -185,12 +185,12 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.moveOn_pass",
 	"Workflow.Round.settleRound_keeps_merged_work")
 
-func TestLean_Round_reviewOn_comment(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.reviewOn_comment")
+func TestLean_Round_roundEvent_review_noop(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.roundEvent_review_noop")
 }
 
-func TestLean_Round_reviewOn_earlier(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.reviewOn_earlier")
+func TestLean_Round_step_raw_review_noop(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.step_raw_review_noop")
 }
 
 func TestLean_Round_roundEvent_earlier(t *testing.T) {
