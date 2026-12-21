@@ -93,8 +93,13 @@ func TestATaskDeliverySendsTheAgentNothingButItsPrompt(t *testing.T) {
 		t.Parallel()
 		r, issue := newTaskDeliveryRig(t, supervise.StateIdle)
 		const task = "Implement the next change."
-		r.enqueue(issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1,
-			Phase: phase.Implementing, Entry: 1, Task: task,
+		// The next change's start raised the implementer's entry 1 on its run, as the entry into a
+		// phase does (workflow's enter, record.RunStart.Entry), and the start names that run's task
+		// and entry (workflow's startRequest): the outbox holds a start to that exact run
+		// (outboxStartStands).
+		run := seedEntryRun(t, r.pool, issue, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: task, Given: task}, r.clock.Now().UTC())
+		r.enqueue(issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: run.Ref.Generation(),
+			Phase: phase.Implementing, PlanTask: run.Ref.Task().String(), Entry: run.Entry.Entry, Task: task,
 			StartAt: &record.StartAt{Bookmark: claim.IssueBranch(issue), Base: "main", MergedHead: strings.Repeat("4", 40)}})
 		r.boot()
 		implementer := r.dialShim(pauseRigBootToken(r.token(issue, claim.RoleImplementer)))

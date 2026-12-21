@@ -102,6 +102,7 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		RootHears:            answers.rootHears,
+		LookHolds:            answers.lookHolds,
 		RetroWakeHolds:       answers.retroWakeHolds,
 		RetroAfterCloseHolds: answers.retroAfterCloseHolds,
 		SpecialStartHolds:    answers.specialStartHolds,
@@ -1528,6 +1529,12 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			r.sup.deps.Clock = clock
 			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			machine, token := r.claimOf(inRetro, claim.RoleImplementer, supervise.StateQueued)
+			// The start of the retro phase raised the implementer's entry on the retro's run, as
+			// the entry into a phase does (workflow's enter, record.RunStart.Entry), and its task
+			// names that entry: the claim's task is held to its own run, entry included, until the
+			// close keeps the retro on that entry (record.RunRetro.Entry).
+			task := retroTaskLine(inRetro)
+			seedEntryRun(t, r.pool, inRetro.Key, claim.RoleImplementer, record.RunEntry{Entry: retroPhaseEntry, Task: task, Given: task}, time.Time{})
 			conn, _ := r.sup.deps.Conns.Conn(token)
 			w := &retroWindow{t: t, r: r, issue: inRetro, machine: machine, token: token, conn: conn.(*fake.Conn), clock: clock}
 			tc.before(w)

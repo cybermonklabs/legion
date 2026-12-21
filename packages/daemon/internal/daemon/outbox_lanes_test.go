@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -603,7 +604,12 @@ func TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep(t *testing.T) {
 }
 
 // startingWorker writes a phase worker's start inside the fact's transaction, as a transition
-// does (workflow.StartOrOwe, which writes it through record.Store.EnqueueStart).
+// does: the entry into the phase raises the role's entry on the run it starts (workflow's enter,
+// record.RunStart.Entry), and the start names that run's task and entry (workflow's startRequest,
+// then workflow.StartOrOwe, which writes it through record.Store.EnqueueStart). The outbox holds a
+// start to the run it names, entry included (outboxStartStands), so a start of an entry no run
+// raised launches nothing. The raise goes through the bare store, which wakes no lane: only the
+// start's own write may.
 type startingWorker struct {
 	records record.Store
 	issue   record.Issue
@@ -613,9 +619,13 @@ type startingWorker struct {
 }
 
 func (h startingWorker) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	run, err := recordtest.SeedEntry(ctx, tx, record.NewStore(), h.issue.Key, h.role, record.RunEntry{Entry: 1, Task: h.task, Given: h.task}, h.at)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, workflow.StartOrOwe(ctx, tx, h.records, h.issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: h.issue.Tree, Role: h.role, Task: h.task, Generation: h.issue.Generation,
-		Phase: h.issue.Phase, Entry: 1}, h.at)
+		Phase: h.issue.Phase, PlanTask: run.Ref.Task().String(), Entry: run.Entry.Entry}, h.at)
 }
 
 // A phase worker's start runs on its lane as soon as the transition that wrote it commits, as
