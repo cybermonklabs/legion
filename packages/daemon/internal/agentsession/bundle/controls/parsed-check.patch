@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/bundle/config.go
 +++ b/packages/daemon/internal/agentsession/bundle/config.go
-@@ -172,7 +172,7 @@
+@@ -177,7 +177,7 @@
  				s.Args[j] = rep.Replace(s.Args[j])
  			}
  		}

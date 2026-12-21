@@ -24,6 +24,8 @@ go_test(
     embed = [":bundle"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

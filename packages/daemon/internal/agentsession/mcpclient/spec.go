@@ -131,6 +131,7 @@ type oauthObject struct {
 // env, url, headers, and oauth's clientId and callbackPort) a server object may hold the
 // harness's own: legionPlacement, auth, bearerTokenFile, oauth's clientSecretFile, scopes and
 // resource, startupTimeoutSec and callTimeoutSec. An oauth object with no auth means auth oauth.
+// Use auth "none" for a server without OAuth or another built-in credential source.
 // The whole object is refused, naming every refused part, for an unknown field, a server that is
 // not exactly one of stdio and http, an http server placed beside the executor, auth on a stdio
 // server, or an auth without the fields it needs. Strings are kept as they are written: a caller
@@ -176,16 +177,17 @@ func parseServer(src hooks.Source, name string, raw json.RawMessage) (ServerSpec
 		Name: name, Type: o.Type, Command: o.Command, Args: o.Args, Env: o.Env, URL: o.URL, Headers: o.Headers,
 		Auth: o.Auth, BearerTokenFile: o.BearerTokenFile, Placement: hooks.Placement(o.Placement), Source: src,
 	}
+	var refused []string
 	if o.Auth == "none" {
 		s.Auth = AuthNone
 		if o.OAuth != nil {
-			return ServerSpec{}, []string{"auth none cannot be combined with oauth"}
+			refused = append(refused, "auth none cannot be combined with oauth")
 		}
 	}
 	if o.OAuth != nil {
 		s.OAuth = &OAuthSpec{ClientID: o.OAuth.ClientID, ClientSecretFile: o.OAuth.ClientSecretFile, Scopes: o.OAuth.Scopes,
 			Resource: o.OAuth.Resource, CallbackPort: o.OAuth.CallbackPort}
-		if s.Auth == AuthNone {
+		if o.Auth == AuthNone {
 			s.Auth = AuthOAuth
 		}
 	}
@@ -197,7 +199,6 @@ func parseServer(src hooks.Source, name string, raw json.RawMessage) (ServerSpec
 			s.Type = TypeHTTP
 		}
 	}
-	var refused []string
 	for _, t := range []struct {
 		field string
 		sec   *float64

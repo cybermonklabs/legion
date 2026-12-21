@@ -63,9 +63,11 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 		ext.Agents = append(ext.Agents, b.Agents...)
 	}
 	problem = &LoadError{Path: definitionSource(root)}
-	for _, name := range root.Bundles {
-		if !clientSupplied && !available[name] {
-			problem.add("bundles", fmt.Sprintf("bundle %q is not installed", name))
+	if !clientSupplied {
+		for _, name := range root.Bundles {
+			if !available[name] {
+				problem.add("bundles", fmt.Sprintf("bundle %q is not installed", name))
+			}
 		}
 	}
 	dh, ds := definitionParts(root, clientSupplied, problem)
@@ -86,8 +88,8 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 	return ext, nil
 }
 
-// ValidateClientDefinition checks a parsed definition before the gateway stores it. Bundle
-// selection and workspace provenance are checked later by Resolve against the deployment.
+// ValidateClientDefinition checks a definition before the gateway stores it. Clients
+// cannot supply hooks, select bundles, or use server credentials from the deployment.
 func ValidateClientDefinition(def agentdef.Definition) error {
 	problem := &LoadError{Path: definitionSource(def)}
 	definitionParts(def, true, problem)

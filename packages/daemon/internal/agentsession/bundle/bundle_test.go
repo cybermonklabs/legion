@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"gopkg.in/yaml.v3"
 )
 
@@ -251,6 +253,74 @@ func TestClientDefinitionRefused(t *testing.T) {
 				t.Fatal("invalid client definition loaded")
 			} else if !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("client definition refused for the wrong reason: %v; want %q", err, tc.refused)
+			}
+		})
+	}
+}
+func TestClientDefinitionAliasNullRefused(t *testing.T) {
+	for _, tc := range []struct{ name, fields, first, second, forbidden string }{
+		{"stdio", `Command: /bin/sh, command: null, args: [-c, "true"]`, "Command", "command", "stdio command"},
+		{"session", `url: "https://example.invalid", Auth: session, auth: null`, "Auth", "auth", "auth"},
+		{"oauth", `url: "https://example.invalid", auth: client_credentials, OAuth: {clientId: c, clientSecretFile: /k}, oauth: {clientId: c}`, "OAuth", "oauth", "oauth.clientSecretFile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := definition(t, "mcpServers: {srv: {"+tc.fields+"}}")
+			admission := ValidateClientDefinition(def)
+			_, resolution := Resolve(def, true, Config{}, nil, "")
+			for _, err := range []error{admission, resolution} {
+				if err == nil {
+					t.Fatal("invalid client alias server loaded")
+				}
+				if !strings.Contains(err.Error(), "duplicate JSON keys") ||
+					!strings.Contains(err.Error(), fmt.Sprintf("%q", tc.first)) ||
+					!strings.Contains(err.Error(), fmt.Sprintf("%q", tc.second)) {
+					t.Errorf("aliased keys not both named: %v", err)
+				}
+			}
+		})
+		t.Run("parsed_backstop/"+tc.name, func(t *testing.T) {
+			def := definition(t, "mcpServers: {srv: {"+tc.fields+"}}")
+			raw, err := json.Marshal(def.MCPServers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			specs, err := mcpclient.ParseServers(hooks.Source{}, raw)
+			if err != nil || len(specs) != 1 {
+				t.Fatalf("parser did not accept the fixture: %+v, %v", specs, err)
+			}
+			object := def.MCPServers["srv"].(map[string]any)
+			named := forbiddenClientFields(object)
+			if slices.Contains(named, tc.forbidden) {
+				t.Fatalf("fixture did not isolate the backstop: raw fields already refused %v", named)
+			}
+			var problem LoadError
+			refuseParsedClientServer(specs[0], named, "mcpServers", &problem)
+			if !strings.Contains(problem.Error(), "srv: "+tc.forbidden+" is not allowed") {
+				t.Errorf("parsed client server was not refused: %v", problem.Parts)
+			}
+		})
+	}
+}
+
+func TestDuplicateHookKeysRefused(t *testing.T) {
+	for _, tc := range []struct{ file, manifest, hooks string }{
+		{".claude-plugin/plugin.json", `{"name":"guard","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"guard"}]}]},"Hooks":null}`, ""},
+		{"hooks/hooks.json", `{"name":"guard"}`, `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"guard"}],"Hooks":null}]}}`},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, ".claude-plugin/plugin.json", tc.manifest)
+			if tc.hooks != "" {
+				write(t, dir, "hooks/hooks.json", tc.hooks)
+			}
+			_, err := LoadBundle(dir, t.TempDir())
+			if err == nil {
+				t.Fatal("bundle loaded with duplicate hook keys")
+			}
+			for _, part := range []string{tc.file, "duplicate JSON keys", `"hooks"`, `"Hooks"`} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("refusal omitted %q: %v", part, err)
+				}
 			}
 		})
 	}
@@ -562,7 +632,7 @@ func TestBundleAgentMayInheritModels(t *testing.T) {
 func TestUnscopedPluginVariables(t *testing.T) {
 	for _, prefix := range []string{"CLAUDE_PLUGIN_", "PLUGIN_"} {
 		for _, suffix := range []string{"ROOT", "DATA"} {
-			for _, variable := range []string{"$" + prefix + suffix, "${" + prefix + suffix + "}"} {
+			for _, variable := range []string{"$" + prefix + suffix, "${" + prefix + suffix + "}", "${" + prefix + suffix + "%/}", "${" + prefix + suffix + ":-x}"} {
 				def := definition(t, fmt.Sprintf(`hooks: {PreToolUse: [{hooks: [{type: command, command: %q, args: [%q]}]}]}`, variable, variable))
 				_, err := Resolve(def, false, Config{}, nil, "")
 				if err == nil || !strings.Contains(err.Error(), "command: unsupported placeholder "+variable) ||

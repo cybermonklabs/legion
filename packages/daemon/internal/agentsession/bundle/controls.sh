@@ -5,7 +5,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 daemon=$(cd "$here/../../.." && pwd)
 root=$(cd "$daemon/../.." && pwd)
 if (($# == 0)); then
-    set -- hook-event bearer-file client-secret auth skill-hooks bundle-agent plugin-path parsed-check bundle-id loaded-provenance client-bundles
+    for patch in "$here"/controls/*.patch; do
+        set -- "$@" "$(basename "$patch" .patch)"
+    done
 fi
 for control in "$@"; do
     case "$control" in
@@ -19,6 +21,9 @@ for control in "$@"; do
         bundle-id) test='^TestBundleHookPathsAndID$'; message='changed with its installation directory';;
         loaded-provenance) test='^TestResolveKeepsLoadedSourceProvenance$'; message='the disappearance of a loaded revision invalidated its provenance';;
         client-bundles) test='^TestClientDefinitionBundles$'; message='client selected bundles';;
+        duplicate-hook-keys) test='^TestDuplicateHookKeysRefused$'; message='bundle loaded with duplicate hook keys';;
+        client-alias-null) test='^TestClientDefinitionAliasNullRefused$/^(stdio|session)$'; message='invalid client alias server loaded';;
+        parsed-client-backstop) test='^TestClientDefinitionAliasNullRefused$/^parsed_backstop$'; message='parsed client server was not refused';;
         *) printf 'unknown bundle control: %s\n' "$control" >&2; exit 2;;
     esac
     patch=$here/controls/$control.patch

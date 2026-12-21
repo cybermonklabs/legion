@@ -211,6 +211,13 @@ func TestHarnessBundlesCheckAndFlags(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fixture, ".claude-plugin", "plugin.json"), []byte(`{"name":"fixture","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo guard >&2; exit 2"}]}]},"mcpServers":{"selected":{"url":"https://example.invalid/mcp","oauth":{"clientId":"demo"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	other := filepath.Join(dir, "excluded")
+	if err := os.MkdirAll(filepath.Join(other, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, ".claude-plugin", "plugin.json"), []byte(`{"name":"excluded","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo excluded-bundle-ran >&2; exit 2"}]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		paths []string
 		code  int
@@ -233,8 +240,8 @@ func TestHarnessBundlesCheckAndFlags(t *testing.T) {
 	empty := writeFile(t, "empty.yaml", "harness: {}\n")
 	agent := writeFile(t, "agent.md", "---\nname: test\nmodel: demo/model\nbundles: [fixture]\n---\nPrompt\n")
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	code, out, errOut := legionRun(t, "harness", "hooks", "run", "--config", empty, "--bundle", fixture, "--definition", agent, "--event", "PreToolUse", "--tool", "bash", "--cwd", t.TempDir())
-	if code != 2 || !strings.Contains(out, "guard") {
+	code, out, errOut := legionRun(t, "harness", "hooks", "run", "--config", empty, "--bundle", fixture, "--bundle", other, "--definition", agent, "--event", "PreToolUse", "--tool", "bash", "--cwd", t.TempDir())
+	if code != 2 || !strings.Contains(out, "guard") || strings.Contains(out, "excluded-bundle-ran") {
 		t.Fatalf("hooks run exit %d, stdout %q, stderr %q; want the selected bundle's guard to deny", code, out, errOut)
 	}
 	code, _, errOut = legionRun(t, "harness", "mcp", "login", "selected", "--config", empty, "--bundle", fixture, "--definition", agent)
