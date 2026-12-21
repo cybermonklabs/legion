@@ -14,10 +14,9 @@ at 3e5132c7; R27: "A review of another run moves nothing").
 On `Witnesses/ClearedEntryReview.lean`'s state, Legion's own approval of entry 1 at `h2` moves the reviewer's commit to
 `h2` under the plant (`fires`).
 
-- `refutes`: `ReviewMovesOnlyGiven` refuses the planted step; the copy meets it
-  (`Witnesses.ClearedEntryReview.review_moves_only_given`).
-- `control`: where the entry stands with its task given (entry 1 given, and entry 2 after the promotion), the plant and
-  the copy answer the review alike: the plant changes only a review of a cleared entry.
+- `refutes`: the historical plant writes a cleared entry's commit from a raw webhook, which violates the current
+  property (`Witnesses.ClearedEntryReview.review_moves_only_given`).
+- `control`: the plant and the historical writer agree where the entry stands with its task given.
 -/
 
 namespace Workflow.Faults.ClearedEntryMoves
@@ -82,6 +81,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if !reviewFresh pr rv then return st
   let st := consume st
   if rv.byApp then
+    if pr.commentReviews then return st
     let reviewer := Workflow.reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then
@@ -100,7 +100,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       if standing t != Merging then
         return resetOn st ti (.review rv)
       if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0
+        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti
@@ -121,11 +121,13 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
+  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let answered := p.cause == CauseReview && p.review.byApp && p.review.claim == Workflow.reviewerClaim s t &&
-    p.review.claim != "" && row.completed != 0 && p.review.submitted > row.completed + answerSkew
+  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
+    p.review.claim == Workflow.reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
+    p.review.submitted > row.completed + answerSkew
   let st : Stepping := { s, effects := [], «at» }
   let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
@@ -146,14 +148,14 @@ theorem fires :
 
 /-- CLOSED: `ReviewMovesOnlyGiven` refuses the planted step. -/
 theorem refutes : ¬ ReviewMovesOnlyGiven step := fun h => by
-  have f := fires
-  exact absurd (h.1.symm.trans f.1) (by decide)
+  have d := congrArg (fun out : State × List Effect => (rowAt out.1.rows "a" 2 Reviewer).reviewedHead) h.1
+  have d := show (reviewerRow step cleared (ownApproval 1)).reviewedHead = "" from d
+  exact absurd (d.symm.trans fires.1) (by decide)
 
-/-- The control: where the entry stands with its task given, entry 1 given and entry 2 after the promotion, the plant
-answers Legion's own approval as the copy does. -/
+/-- A given current entry still records the same historical result under both writers. -/
 theorem control :
-    step givenHere (ownApproval 1) = Workflow.step givenHere (ownApproval 1) ∧
-      step promoted (ownApproval 2) = Workflow.step promoted (ownApproval 2) := by
+    step givenHere (ownApproval 1) = githubWrites givenHere (ownApproval 1) ∧
+      step promoted (ownApproval 2) = githubWrites promoted (ownApproval 2) := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.ClearedEntryMoves.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

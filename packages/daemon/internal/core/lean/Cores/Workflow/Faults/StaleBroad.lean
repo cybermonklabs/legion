@@ -42,7 +42,7 @@ planted reset of the approval owes it. -/
 theorem fires :
     atMergeHere.attests = true ∧ (1 : Int64) ∈ stalePlaces atMergeHere taskA true ∧
     ¬ GatePlace atMergeHere taskA true 1 ∧
-    OwesAt (resetApproval (stepping atMergeHere) 0 why (stalePlaces atMergeHere taskA true)).effects 1 := by
+    OwesAt (resetApproval (stepping atMergeHere) 0 why (stalePlaces atMergeHere taskA true) true).effects 1 := by
   decide +kernel
 
 /-- CLOSED: `RerunGated` refuses a selection that runs again a step the merge never waits for. -/
@@ -55,7 +55,8 @@ theorem control : RerunGated Workflow.stalePlaces := reruns_gated
 /-- The control on the same task: the copy runs only the review step at place 3 again, and owes it. -/
 theorem control_here :
     Workflow.stalePlaces atMergeHere taskA true = [3] ∧
-    OwesAt (resetApproval (stepping atMergeHere) 0 why (Workflow.stalePlaces atMergeHere taskA true)).effects 3 := by
+    OwesAt (resetApproval (stepping atMergeHere) 0 why (Workflow.stalePlaces atMergeHere taskA true) true).effects
+      3 := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.StaleBroad.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

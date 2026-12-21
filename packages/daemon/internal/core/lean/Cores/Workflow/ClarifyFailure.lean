@@ -12,16 +12,19 @@ key `issue:generation:task:entry:joinAttempt:head`, `attestation.go:658-659`), a
 with the words of `attestation.go:663-665`. The copy makes it the third once-told kind of `tellRejection`
 (`ToldFailureClarification`, `tellClarification`), beside `attestation-failure-on-main` and
 `linked-rejection-undecided`, and sends it where the engine did: `settleRound` calls `tellRejection` where
-`rejectedAttestation` returns no work.
+`rejectedAttestation` returns no work. Since 8594292a (Go `review.go:749-767` at ee7c1f79) it is told only at a fact
+other than the reviewer's completion (a review, or the round's re-ask at a pull-request fact), as a prompt to the
+reviewer's claim (`EffectTell`, the engine's `CapPrompt`); at the completion main's core tells no clarification.
 
 - `clarification_only`: `rejectionTell` names the clarification only for a task not on main that implements nothing,
   whose round reads inputs, other than exactly one, whose reviewer's row holds a decision and no input failed; and it
   names the inputs the round reads. `clarification_when`: there it names it.
 - `tellClarification_once`: where the told record of its key stands, the tell changes nothing: told at most once per
   key. `clarification_twice`: the same rejection twice tells once.
-- `clarify_words`, `clarify_asked`, `clarify_at_completion`, `clarify_again_silent`: on integration task `c` reading
-  `a` and `b`, a request for changes naming no failed input tells the reviewer `v` once, with the engine's words, and
-  writes the told record `L-7:3:c:1:1:c1`; at the reviewer's completion (`settleRound`) it returns no input; the same
+- `clarify_words`, `clarify_asked`, `clarify_at_review`, `clarify_at_completion`, `clarify_again_silent`: on
+  integration task `c` reading `a` and `b`, a request for changes naming no failed input, at a review, prompts the
+  reviewer `v` once, with the engine's words, and writes the told record `L-7:3:c:1:1:c1`; settled at a review
+  (`settleRound`) it returns no input; at the reviewer's completion it tells nothing and returns no input; the same
   rejection again tells nothing.
 - `named_failure_asks_nothing` (the control): where the reviewer named `a` failed (its evidence at the decision's head),
   the rejection returns `a` and asks nothing.
@@ -82,17 +85,29 @@ theorem clarification_when (s : State) (t : Task) (row : Row) (other : Nat)
   unfold rejectionTell
   simp [hm, hi, hn, hl, hd, hf]
 
-/-- `tellRejection` of a rejection `rejectionTell` names the clarification of is `tellClarification`. -/
-theorem tellRejection_clarification {st : Stepping} {t : Task} {row : Row} {other : Nat} {xs : List String}
-    (h : rejectionTell st.s t row other = some (ToldFailureClarification, xs)) :
-    tellRejection st t row other = tellClarification st t row xs := by
+/-- `tellRejection` of a rejection `rejectionTell` names the clarification of, at a fact other than the reviewer's
+completion, is `tellClarification`. -/
+theorem tellRejection_clarification {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    {xs : List String} (h : rejectionTell st.s t row other = some (ToldFailureClarification, xs))
+    (hby : by_ ≠ byCompletion) :
+    tellRejection st t row other by_ = tellClarification st t row xs := by
   unfold tellRejection
   rw [h]
-  simp only [beq_self_eq_true, ↓reduceIte]
+  have hb : (by_ != byCompletion) = true := bne_iff_ne.mpr hby
+  simp only [beq_self_eq_true, ↓reduceIte, hb]
+
+/-- At the reviewer's completion `tellRejection` of a rejection `rejectionTell` names the clarification of changes
+nothing: main's core tells no clarification there. -/
+theorem tellRejection_clarification_completion {st : Stepping} {t : Task} {row : Row} {other : Nat}
+    {xs : List String} (h : rejectionTell st.s t row other = some (ToldFailureClarification, xs)) :
+    tellRejection st t row other byCompletion = st := by
+  unfold tellRejection
+  rw [h]
+  simp only [beq_self_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_eq_true]
 
 /-- `tellRejection` of a rejection `rejectionTell` names nothing of changes nothing. -/
-theorem tellRejection_none {st : Stepping} {t : Task} {row : Row} {other : Nat}
-    (h : rejectionTell st.s t row other = none) : tellRejection st t row other = st := by
+theorem tellRejection_none {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : rejectionTell st.s t row other = none) : tellRejection st t row other by_ = st := by
   unfold tellRejection
   rw [h]
 
@@ -119,28 +134,29 @@ theorem tellClarification_contains (st : Stepping) (t : Task) (row : Row) (input
       exact mem_putTold_self _ _
     · exact mem_putTold_self _ _
 
-/-- A step that only tells (`TellsOnly`) changes nothing `rejectionTell` reads. -/
-theorem rejectionTell_tellsOnly {st p : Stepping} (h : TellsOnly st p) (t : Task) (row : Row) (other : Nat) :
+/-- A step that only tells or prompts (`PromptsOnly`) changes nothing `rejectionTell` reads. -/
+theorem rejectionTell_tellsOnly {st p : Stepping} (h : PromptsOnly st p) (t : Task) (row : Row) (other : Nat) :
     rejectionTell p.s t row other = rejectionTell st.s t row other := by
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
   rw [hs]
   rfl
 
-/-- A step that only tells (`TellsOnly`) changes nothing the clarification's key reads. -/
-theorem clarificationTold_tellsOnly {st p : Stepping} (h : TellsOnly st p) (t : Task) (row : Row) :
+/-- A step that only tells or prompts (`PromptsOnly`) changes nothing the clarification's key reads. -/
+theorem clarificationTold_tellsOnly {st p : Stepping} (h : PromptsOnly st p) (t : Task) (row : Row) :
     clarificationTold p.s t row = clarificationTold st.s t row := by
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
   rw [hs]
   rfl
 
 /-- The same rejection twice tells once: where `rejectionTell` names the clarification, the tell of the same
-rejection after the first changes nothing. -/
-theorem clarification_twice (st : Stepping) (t : Task) (row : Row) (other : Nat) (xs : List String)
-    (h : rejectionTell st.s t row other = some (ToldFailureClarification, xs)) :
-    tellRejection (tellRejection st t row other) t row other = tellRejection st t row other := by
-  rw [tellRejection_clarification h]
+rejection after the first changes nothing, at a fact other than the reviewer's completion (at the completion neither
+tells, `tellRejection_clarification_completion`). -/
+theorem clarification_twice (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) (xs : List String)
+    (h : rejectionTell st.s t row other = some (ToldFailureClarification, xs)) (hby : by_ ≠ byCompletion) :
+    tellRejection (tellRejection st t row other by_) t row other by_ = tellRejection st t row other by_ := by
+  rw [tellRejection_clarification h hby]
   have hT := tellClarification_shape st t row xs
-  rw [tellRejection_clarification ((rejectionTell_tellsOnly hT t row other).trans h)]
+  rw [tellRejection_clarification ((rejectionTell_tellsOnly hT t row other).trans h) hby]
   apply tellClarification_once
   rw [clarificationTold_tellsOnly hT]
   exact tellClarification_contains st t row xs
@@ -195,6 +211,9 @@ def named : Stepping :=
 /-- `c`'s round settled at the reviewer's completion, on the request for changes that names no failed input. -/
 def completed : Stepping := settleRound unnamed 2 rejected byCompletion 200 default default default
 
+/-- `c`'s round settled at a review that is not the reviewer's answer, on the same request for changes. -/
+def reviewed : Stepping := settleRound unnamed 2 rejected byOtherReview 200 default default default
+
 end Witness
 
 open Witness
@@ -208,45 +227,55 @@ theorem clarify_words :
       "No input returned because the failure identifies no tasks." := by
   decide +kernel
 
-/-- A request for changes of `c`'s round naming no failed input returns nothing, names the clarification, tells the
-reviewer `v` once with the engine's words, and writes the told record `L-7:3:c:1:1:c1`. -/
+/-- A request for changes of `c`'s round naming no failed input returns nothing, names the clarification, and at a
+review prompts the reviewer `v` once with the engine's words (`EffectTell`), and writes the told record
+`L-7:3:c:1:1:c1`. -/
 theorem clarify_asked :
     (rejectedAttestation unnamed cTask rejected).1 = false ∧
     rejectionTell unnamed.s cTask rejected 0 = some (ToldFailureClarification, ["a", "b"]) ∧
-    (tellRejection unnamed cTask rejected 0).effects.map
-        (fun f => (f.kind, f.message.«to», f.message.role, f.message.body)) =
-      [(EffectRoleMessage, "v", Reviewer, clarificationWords "c" "c1" ["a", "b"])] ∧
-    (tellRejection unnamed cTask rejected 0).s.told =
+    (tellRejection unnamed cTask rejected 0 byOtherReview).effects.map
+        (fun f => (f.kind, f.tell.claim, f.tell.role, f.tell.task, f.tell.why)) =
+      [(EffectTell, "v", Reviewer, "c", clarificationWords "c" "c1" ["a", "b"])] ∧
+    (tellRejection unnamed cTask rejected 0 byOtherReview).s.told =
       [{ kind := ToldFailureClarification, key := "L-7:3:c:1:1:c1" }] := by
   decide +kernel
 
-/-- Where the engine asked it: at the reviewer's completion the round's settle (`settleRound`) tells the reviewer `v`
-with the engine's words, writes the told record, and moves no task: no input returned. -/
-theorem clarify_at_completion :
-    completed.s.told = [{ kind := ToldFailureClarification, key := "L-7:3:c:1:1:c1" }] ∧
-    (completed.effects.filter (·.kind == EffectRoleMessage)).map
-        (fun f => (f.message.«to», f.message.role, f.message.body)) =
+/-- Where the engine asked it: settled at a review, the round (`settleRound`) prompts the reviewer `v` with the
+engine's words, writes the told record, and moves no task: no input returned. -/
+theorem clarify_at_review :
+    reviewed.s.told = [{ kind := ToldFailureClarification, key := "L-7:3:c:1:1:c1" }] ∧
+    (reviewed.effects.filter (·.kind == EffectTell)).map (fun f => (f.tell.claim, f.tell.role, f.tell.why)) =
       [("v", Reviewer, clarificationWords "c" "c1" ["a", "b"])] ∧
+    reviewed.s.tasks.map (fun t => (t.id, t.«at», t.state)) =
+      [("a", 1, TaskPassed), ("b", 1, TaskPassed), ("c", 1, TaskRunning)] := by
+  decide +kernel
+
+/-- At the reviewer's completion the round's settle (`settleRound`) tells no clarification, as main's core: no told
+record, no role message or prompt, and no task moves: no input returned. -/
+theorem clarify_at_completion :
+    completed.s.told = [] ∧
+    completed.effects.filter (fun f => f.kind == EffectRoleMessage || f.kind == EffectTell) = [] ∧
     completed.s.tasks.map (fun t => (t.id, t.«at», t.state)) =
       [("a", 1, TaskPassed), ("b", 1, TaskPassed), ("c", 1, TaskRunning)] := by
   decide +kernel
 
 /-- The same rejection again tells nothing: the told record stands (`clarification_twice`). -/
 theorem clarify_again_silent :
-    tellRejection (tellRejection unnamed cTask rejected 0) cTask rejected 0 = tellRejection unnamed cTask rejected 0 :=
-  clarification_twice _ _ _ _ _ clarify_asked.2.1
+    tellRejection (tellRejection unnamed cTask rejected 0 byOtherReview) cTask rejected 0 byOtherReview =
+      tellRejection unnamed cTask rejected 0 byOtherReview :=
+  clarification_twice _ _ _ _ _ _ clarify_asked.2.1 (by decide)
 
 /-- The control: where the reviewer named `a` failed, the rejection returns work, the input `a` (`returnAttested`),
 and asks nothing. -/
 theorem named_failure_asks_nothing :
     (rejectedAttestation named cTask rejected).1 = true ∧
     failedInputs named.s cTask cTask.«at» 1 = ["a"] ∧ (returnAttested named 2 default).1 = true ∧
-    rejectionTell named.s cTask rejected 0 = none ∧ tellRejection named cTask rejected 0 = named := by
+    rejectionTell named.s cTask rejected 0 = none ∧ ∀ by_, tellRejection named cTask rejected 0 by_ = named := by
   have h : (rejectedAttestation named cTask rejected).1 = true ∧
       failedInputs named.s cTask cTask.«at» 1 = ["a"] ∧ (returnAttested named 2 default).1 = true ∧
       rejectionTell named.s cTask rejected 0 = none := by
     decide +kernel
-  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, tellRejection_none h.2.2.2⟩
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ => tellRejection_none h.2.2.2⟩
 
 /-- info: 'Workflow.ClarifyFailure.clarification_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms clarification_only
