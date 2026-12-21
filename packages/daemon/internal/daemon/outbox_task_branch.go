@@ -346,7 +346,7 @@ const taskJoinToldPrefix = "the owner is told: "
 func (r *outbox) joinCannotEnd(ctx context.Context, row record.OutboxRow, issue record.Issue, task record.PlanTask, missing *needBranchMissing) error {
 	words := fmt.Sprintf("task %s of %s waits for the join of its needs: GitHub has no branch %s of its need %s", task.Task, issue.Key, missing.branch, missing.need)
 	if !strings.HasPrefix(row.LastError, taskJoinToldPrefix) {
-		notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: words + ". Push that branch again, or stop the task with stop_task."}
+		notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: words + ". Push that branch again, or ask the project controller to move the issue to backlog."}
 		if err := r.enqueueNotice(ctx, issue.Key, notice.Kind, notice); err != nil {
 			return err
 		}

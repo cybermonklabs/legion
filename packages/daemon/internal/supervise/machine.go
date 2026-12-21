@@ -2383,9 +2383,10 @@ type Machine struct {
 	// about it is the answer (stopPrevious); and a start that succeeds clears it as well: the
 	// launch that started was handed the process it replaces (start).
 	stopUnconfirmed bool
-	// endingStart is whether the decision is the daemon's end of the claim's session that a
-	// project pause did not ask (endSession), whose write ends the claim's newest start as a stop's
-	// and a close's do (ended, endsItsStart). It holds only for that decision.
+	// endingStart is whether the decision is the daemon's end of the claim's session that neither
+	// a project pause nor a backlog (RequestEnd.CutsTurn) asked (endSession), whose write ends the
+	// claim's newest start as a stop's and a close's do (ended, endsItsStart). It holds only for
+	// that decision.
 	endingStart bool
 	// relaunch is the relaunch relaunchLater left waiting, tried again when TimerRelaunch fires,
 	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
@@ -5256,7 +5257,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var unavailable *runtime.RoleUnavailable
 		if errors.As(err, &unavailable) {
 			stopErr := m.stopPrevious(starting)
-			return errors.Join(err, stopErr, m.fail(ctx, CauseLaunchRefused, unavailable.Reason))
+			return errors.Join(err, stopErr, m.fail(ctx, CauseRoleUnavailable, unavailable.Reason))
 		}
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)

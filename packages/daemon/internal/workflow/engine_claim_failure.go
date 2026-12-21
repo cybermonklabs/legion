@@ -240,9 +240,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
 	}
-	if why, _, unavailable := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); unavailable && fact.Cause == supervise.CauseLaunchRefused {
+	if fact.Cause == supervise.CauseRoleUnavailable {
 		notice := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: working, Failure: failure,
-			Reason: fmt.Sprintf("%s cannot start task %s at step %d: %s", issue.Key, s.walk.Task, s.walk.Place.Position, why)}
+			Reason: fmt.Sprintf("%s cannot start task %s at step %d: %s", issue.Key, s.walk.Task, s.walk.Place.Position, fact.Reason)}
 		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 	}
 	from := s.at()
@@ -497,8 +497,12 @@ func noticeFailure(fact intake.ClaimFailed) *record.NoticeFailure {
 	if fact.Cause == "" {
 		return nil
 	}
+	cause := fact.Cause
+	if cause == supervise.CauseRoleUnavailable {
+		cause = supervise.CauseLaunchRefused
+	}
 	return &record.NoticeFailure{
-		Cause:          string(fact.Cause),
+		Cause:          string(cause),
 		Detail:         fact.Reason,
 		LaunchFailures: record.FailureBudget{Count: fact.Budgets.LaunchFailures, Limit: fact.Limits.LaunchFailures},
 		Deaths:         record.FailureBudget{Count: fact.Budgets.Deaths, Limit: fact.Limits.LaunchFailures},

@@ -1297,7 +1297,8 @@ var admitTrySQL = func() string {
 		case when c.start_phase = '' or c.launch_origin = 'asked' then true
 		else i.key is not null and (c.start_generation = 0 or c.start_generation = i.generation)
 			and coalesce(r.stands, ` + runfence.StandsSQL(scope) + `) end,
-		coalesce(r.stands, false)
+		coalesce(r.stands, false),
+		coalesce(i.dispatch_status = 'backlog' or i.ancestor_in_backlog or i.backlog_at is not null, false)
 		from claims c left join issues i on i.key = c.issue
 		cross join lateral (select case when c.start_fence->>'row' = c.launch_start_row::text
 				and ((c.launch_origin = 'started' and c.launch_start_row > 0)
@@ -1307,8 +1308,8 @@ var admitTrySQL = func() string {
 		where c.token = $1`
 }()
 
-// AdmitTry reads the claim's state, generation, launch provenance, stop fence, unfinished work
-// and issue status (empty when no issue record exists).
+// AdmitTry reads the claim's state, generation, launch provenance, stop fence, unfinished work,
+// issue status (empty when no issue record exists) and whether Dispatch backlog stops the issue.
 // It is one read-only statement by the claim's token, and a claim no row holds answers
 // the zero facts, which the gate refuses.
 func (s *Store) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
@@ -1321,7 +1322,7 @@ func (s *Store) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryF
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, admitTrySQL, string(token)).
 			Scan(&state, &generation, &facts.StoppedStartRow, &facts.LaunchFrom.Origin, &facts.LaunchFrom.StartRow, &facts.IssueStatus,
-				&startPhase, &startGeneration, &facts.Start.PlanTask, &startFence, &facts.StartStands, &facts.RetainedPhaseRetro)
+				&startPhase, &startGeneration, &facts.Start.PlanTask, &startFence, &facts.StartStands, &facts.RetainedPhaseRetro, &facts.Backlogged)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.TryFacts{}, nil

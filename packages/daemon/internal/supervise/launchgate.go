@@ -10,7 +10,8 @@ import (
 // TryFacts is what the launch gate reads of a claim's row right before a try of its launch starts
 // a process: the row's state, generation, launch provenance, stop fence and work, and the
 // issue's status (empty when the claim has no issue record). StartStands is the stored phase
-// start's authority, not the status of a different run this claim can also work.
+// start's authority, not the status of a different run this claim can also work. Backlogged is
+// whether Dispatch backlog stops the claim's issue.
 type TryFacts struct {
 	State              ClaimState
 	Generation         uint64
@@ -20,6 +21,7 @@ type TryFacts struct {
 	Start              StartWork
 	StartStands        bool
 	RetainedPhaseRetro bool
+	Backlogged         bool
 }
 
 // TryFactsOf is what a row holding c answers, with no record of its issue: a store that keeps the
@@ -160,6 +162,11 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		stopped := fmt.Errorf("start row %d of %s, at or below the start row %d a stop ended: %w",
 			from.StartRow, m.claim.Token, fence, ErrStartStopped)
 		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
+	case facts.Backlogged:
+		m.log.Info("supervise: the claim's issue is stopped for Dispatch backlog; the try starts nothing and the claim's session ends",
+			"generation", m.claim.Generation, "issue", m.claim.Issue)
+		waits := fmt.Errorf("launch of %s: %s is stopped for Dispatch backlog: %w", m.claim.Token, m.claim.Issue, ErrLaunchWaits)
+		return false, errors.Join(waits, m.ended(starting, daemonEnd, stopOwed))
 	case from.Origin == launchStarted && facts.Start.Fence.Special != "":
 		holds, err := m.specialStartHolds(starting, facts.Start)
 		if err != nil {

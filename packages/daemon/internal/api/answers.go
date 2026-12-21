@@ -665,16 +665,7 @@ var lineKinds = []EnumeratedValue{
 	{Value: "waiting_on_issue", Since: waitingOnIssueContract},
 }
 
-// heldReasons is every word of a held row's `reason`. The field arrived at heldContract with
-// eleven words, and its list grew: `children_before_retro`, a parent whose task's last step is
-// not the owner's acceptance, held before its retro for the issues beneath it, and
-// `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
-// it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
-// `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file, and the defect-calls entry adds `close_waits`, a merged issue whose close waits in
-// verifying (record.HeldCloseWaits), in its own file. It names each constant rather than
-// reading record.HeldReasons, because a word added to the ladder later arrives at its own
-// contract.
+// heldReasons names the values of a held row's reason and when each contract added them.
 var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
@@ -685,20 +676,15 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
 	{Value: string(record.HeldLabelOff), Since: heldContract},
 	{Value: string(record.HeldRootAwaitingPerson), Since: heldContract},
-	{Value: string(record.HeldTaskStopped), Since: OwnerPlanContract},
 	{Value: string(record.HeldTreeClosed), Since: heldContract},
 	{Value: string(record.HeldTreeParked), Since: heldContract},
 	{Value: string(record.HeldUnclassified), Since: heldContract},
 }
 
-// holdReasons is every reason an issue's hold can carry (record.HoldReason). `escalated` is older
-// than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting
-// before its retro for the issues beneath it, and `task-stopped`, a task its owner stopped,
-// arrived at OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
+// holdReasons names the values of an issue's hold reason and when each contract added them.
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},
-	{Value: string(record.HoldTaskStopped), Since: OwnerPlanContract},
 }
 
 // claimViewStates is every value of a claim view's `state`, in the order a launch reaches them.

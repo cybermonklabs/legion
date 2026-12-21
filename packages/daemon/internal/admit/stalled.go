@@ -544,7 +544,6 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldAwaitingChildren:    true,
 	record.HeldAcceptedAncestor:    false,
 	record.HeldChildrenBeforeRetro: false,
-	record.HeldTaskStopped:         false,
 	record.HeldCloseWaits:          true,
 	record.HeldAtWork:              false,
 	record.HeldUnclassified:        false,

@@ -153,7 +153,7 @@ func (issue Issue) WantsBacklogStop() bool {
 
 func (issue Issue) ReturnsFromBacklog() bool {
 	return issue.BacklogAt != nil && issue.BacklogStopped && !issue.WantsBacklogStop() &&
-		!OutOfWorkflow(issue.DispatchStatus) && (!claim.IsTreeRoot(issue.Key, issue.Tree) || issue.HandedOver)
+		!OutOfWorkflow(issue.DispatchStatus)
 }
 
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
@@ -217,7 +217,7 @@ func CarriedNow(defect Defect, issue Issue) bool {
 // Stopped is whether the issue's own record says its work has stopped: it is out of the
 // workflow, or its tree lingers. It is the one statement of that rule, and the readers that
 // must agree — the boot's claim release pass and the row it queues — both call it.
-func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
+func Stopped(issue Issue) bool { return !issue.Standing().InWorkflow(OutOfWorkflow) || issue.Lingers() }
 
 // StandsAt is the phase an issue's work stands at: the issue's own phase, or, where that phase
 // is phase.Held and the record names the phase the hold came from, that phase (Hold.From). A

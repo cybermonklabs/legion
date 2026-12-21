@@ -37,13 +37,6 @@ type HoldReason string
 // HoldEscalated is a hold its architect sent to the controller.
 const HoldEscalated HoldReason = "escalated"
 
-// HoldTaskStopped is a hold whose issue's owner stopped the task it ran (workflow's taskStopped):
-// the task keeps its place and the reason it was stopped for (PlanTask.StoppedReason, StopTask).
-// A later version of the plan that changes the task, or a person's todo on a root, ends the hold:
-// a task whose work ran starts again at its first step, and a task stopped before its first step
-// (TaskPlace.Started) waits for that step again, as a task never stopped does.
-const HoldTaskStopped HoldReason = "task-stopped"
-
 // HoldForChildren is a hold that stands in place of the retro of an issue whose task's last step
 // is not the owner's acceptance, while one of the three holds on its acceptance holds it: an
 // issue beneath it whose work has still to happen (WorkBeneath), a root that rests on its approval
@@ -109,23 +102,15 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 	return at, hold
 }
 
-// HeldTask is a task of an issue's plan that stands held (HeldTasks): its id, the phase its
-// hold is from, the reason of that hold (HoldTaskStopped for a stopped task), the role that works
-// the place it stands at (PlaceRole over the plan step there, the role a retry of it starts, which
-// is never the architect's at admitted: no hold is from admitted), and whether it is stopped,
-// whose hold its stop is.
+// HeldTask is a held task of an issue's plan and the role that works its current place.
 type HeldTask struct {
 	Task    string
 	From    phase.Phase
 	Reason  HoldReason
 	Role    claim.Role
-	Stopped bool
 }
 
-// HeldTasks is each task of stored, the plan of issue's run, in task id order, that stands held
-// (StandingOfTask, on Line): a held task and a stopped task. It is the one rule of which tasks an
-// owner's decision on a hold is of (the workflow's heldScope) and of which held task a retry of a
-// claim is of (api's heldTaskOfClaim). None where stored is nil.
+// HeldTasks returns the plan tasks that stand held, in task ID order.
 func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil

@@ -332,15 +332,8 @@ func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 		if issue.Hold == nil {
 			return standing{}, errors.New("it names no hold (Hold)")
 		}
-		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == record.HoldTaskStopped {
-			// A task stopped before its first act stands stopped at no act, no step of it ran, and
-			// the issue keeps the state of its own its admission wrote.
-			return standing{state: record.TaskStopped, run: noRun, own: record.IssueAdmitted, hold: issue.Hold, planned: true}, nil
-		}
 		s = standing{from: issue.Hold.From, state: record.TaskHeld, reason: issue.Hold.Reason, run: openRun, hold: issue.Hold, planned: true}
 		switch issue.Hold.Reason {
-		case record.HoldTaskStopped:
-			s.state, s.reason, s.run = record.TaskStopped, "", endedRun
 		case record.HoldForChildren:
 			s.run = noRun
 		}
@@ -455,9 +448,7 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 		return err
 	}
 	moved := s.state
-	if moved == record.TaskHeld || moved == record.TaskStopped {
-		// A held or stopped task was running at its place when the hold or the stop came, and a
-		// task stopped at no act was waiting there for its first step.
+	if moved == record.TaskHeld {
 		moved = record.TaskRunning
 		if !place.Started() {
 			moved = record.TaskWaiting
@@ -473,13 +464,8 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 			return err
 		}
 	}
-	switch s.state {
-	case record.TaskHeld:
+	if s.state == record.TaskHeld {
 		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
-			return err
-		}
-	case record.TaskStopped:
-		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
 			return err
 		}
 	}
