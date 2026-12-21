@@ -148,9 +148,9 @@ interface TreePair {
  *  A priority's history states every change to the priority in acts of one shape, and the only
  *  act whose `value` is a stored text is the one stating its description: every other states a
  *  title, an owner, a rank, a state, a visibility or an issue, none of which any writer stores a
- *  tree of (`model.PriorityAct`'s own words, `api/priorities.go`'s `shapePriorityActs`, and
- *  `descriptionAct` of `api/display_trees_routes_test.go`, which holds the Go rows to the same
- *  line).
+ *  tree of (`displaymodel.PriorityAct`'s own words, `api/priorities.go`'s `shapePriorityActs`,
+ *  and `descriptionAct` of `api/display_trees_routes_test.go`, which holds the Go rows to the
+ *  same line).
  *
  *  Each is a narrowing of one pair's demand and never of another's, and the canary below holds
  *  every one of them to a pair the walk demands, so a condition on a pair the contract no longer
