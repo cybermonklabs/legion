@@ -8,9 +8,9 @@ TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass:
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -385,21 +385,7 @@
- 		case leadBroken:
- 			return a.damagedLead(s)
+@@ -429,21 +429,7 @@
+ 			s, from = both, control.msg.Sequence
+ 			continue
  		case leadOne:
 -			repaired, err := a.repair(ctx, s)
 -			switch {

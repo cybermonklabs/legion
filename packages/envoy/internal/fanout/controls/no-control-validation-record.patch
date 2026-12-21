@@ -8,9 +8,9 @@ TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -123,9 +123,13 @@
- // definite refusal stores nothing and discards the pass.
- func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
+@@ -149,9 +149,13 @@
+ 		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, rec.ControlStreamID, identity)
+ 	}
  	if !a.controlTipped {
 -		if _, err := a.validateControl(ctx); err != nil {
 +		// Control no-control-validation-record: after a change of ENVOY_CONTROL's identity taken in
@@ -23,7 +23,7 @@ TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
  	}
  	rec.PredecessorSeq = a.controlTip
  	body, err := listenerwire.EncodeCatchup(rec)
-@@ -353,25 +357,13 @@
+@@ -381,22 +385,10 @@
  // repairs only where ENVOY_CONTROL still leads by one, never resending.
  func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
  	var s leadState
@@ -46,10 +46,7 @@ TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
 +	// Control no-control-validation-record: the takeover stores no validation record in
 +	// ENVOY_CONTROL and classifies from its first read of the pass subject's last message there.
 +	control, s, err := a.readBothLocked(ctx)
++	from := control.msg.Sequence
  	if err != nil {
  		return err
  	}
-+	from := control.msg.Sequence
- 	for attempt := 1; ; attempt++ {
- 		if err := a.readControlLead(ctx, &s, from); err != nil {
- 			return err

@@ -63,22 +63,40 @@ type dispatchRead struct {
 	answers  map[string][]string
 	failing  map[string]bool
 	hanging  map[string]bool
+	holds    map[string]*readHold
 	inFlight int
 	most     int
 	held     []time.Duration
+}
+
+// readHold holds a project's reads until release closes, or each read's context ends; held
+// receives once for each read it holds.
+type readHold struct {
+	held, release chan struct{}
 }
 
 func (d *dispatchRead) Repositories(ctx context.Context, project string) ([]string, error) {
 	d.mu.Lock()
 	d.inFlight++
 	d.most = max(d.most, d.inFlight)
-	answer, failing, hanging := slices.Clone(d.answers[project]), d.failing[project], d.hanging[project]
+	answer, failing, hanging, hold := slices.Clone(d.answers[project]), d.failing[project], d.hanging[project], d.holds[project]
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		d.inFlight--
 		d.mu.Unlock()
 	}()
+	if hold != nil {
+		select {
+		case hold.held <- struct{}{}:
+		default:
+		}
+		select {
+		case <-hold.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	switch {
 	case hanging:
 		start := time.Now()
@@ -93,6 +111,21 @@ func (d *dispatchRead) Repositories(ctx context.Context, project string) ([]stri
 		return []string{}, nil
 	}
 	return answer, nil
+}
+
+// hold holds project's reads from the next read on, each until release, which the test calls
+// once; held receives as each read is held.
+func (d *dispatchRead) hold(project string) (held <-chan struct{}, release func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	h := &readHold{held: make(chan struct{}, 1), release: make(chan struct{})}
+	d.holds[project] = h
+	return h.held, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.holds, project)
+		close(h.release)
+	}
 }
 
 // answer makes project's answer repositories from the next read on, and ends its failure or hang.
@@ -153,7 +186,7 @@ func startCipher(t *testing.T, projects ...string) *cipherRig {
 	if err != nil {
 		t.Fatalf("parse fan-out's entry of BROKER_NATS_SERVICES: %v", err)
 	}
-	dispatch := &dispatchRead{answers: map[string][]string{}, failing: map[string]bool{}, hanging: map[string]bool{}}
+	dispatch := &dispatchRead{answers: map[string][]string{}, failing: map[string]bool{}, hanging: map[string]bool{}, holds: map[string]*readHold{}}
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{
 		Callers: []identity.CallerVerifier{pods.CallerVerifier([]string{cipherAudience})},

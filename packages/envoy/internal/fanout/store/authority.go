@@ -180,11 +180,15 @@ type AuthorityWriter struct {
 	// led is whether the writer took over its lead in its term (takeOverLocked). controlTip is the
 	// sequence of the newest message it stored on ControlPassSubject, which its next copy names, and
 	// controlTipped whether it holds one in its term, or since it took ENVOY_CONTROL's identity in
-	// place; controlIdentity is the identity of ENVOY_CONTROL its copies name.
-	led             bool
-	controlTip      uint64
-	controlTipped   bool
-	controlIdentity string
+	// place; controlIdentity is the identity of ENVOY_CONTROL its copies name, and controlReconnects
+	// and controlViolation the storage connection's marks of a writer hold when it last read that
+	// identity (readControlIdentity).
+	led               bool
+	controlTip        uint64
+	controlTipped     bool
+	controlIdentity   string
+	controlReconnects uint64
+	controlViolation  error
 	// entries is each key with a set in force and the sequence of its newest record, which the next
 	// index lists: from the writer's own acknowledgement in its term, or proved by a validation
 	// record of the term.

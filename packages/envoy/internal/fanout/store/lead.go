@@ -30,6 +30,12 @@ import (
 // and the next owner repairs the lead of one.
 var ErrPassRefused = errors.New("store: ENVOY_NOTIFICATIONS refused a pass whose copy ENVOY_CONTROL stores")
 
+// ErrComputedUnderEarlierIdentity discards a pass whose copy the writer was about to store when it
+// read, after a writer hold during the pass, that ENVOY_CONTROL had taken another identity since the
+// pass read its names: the pass names the earlier identity, so the writer stores nothing of it and
+// its next pass is computed under the new one.
+var ErrComputedUnderEarlierIdentity = errors.New("store: ENVOY_CONTROL took another identity during the pass")
+
 // DamageKind is what a DamagedError names: a record no read returns, or a lead of ENVOY_CONTROL
 // over ENVOY_NOTIFICATIONS that the write order makes impossible.
 type DamageKind int
@@ -60,49 +66,59 @@ func sameDecided(a, b listenerwire.CatchupPassRecord) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// readNames reads the pass's names before its reads of Cipher (passNames): ENVOY_CONTROL's and
-// ENVOY_NOTIFICATIONS' information and ENVOY_NOTIFICATIONS' newest message, each at its stream's
-// leader, all sent together. ENVOY_CONTROL's identity is read so before each pass: where it is not
-// the one the writer holds, a restore of ENVOY_CONTROL kept the control fence's version or not, so
-// the owner checks every fence and the owner key first (Owner.checkFences, checkOwnerKey), as
-// RecoverInPlace does, and stops restored where any lost the owner's version; otherwise the writer
-// takes the identity in place and forgets its tip of ENVOY_CONTROL's pass subject alone, so its
-// next copy comes after a validation record.
+// readNames reads the pass's names before its reads of Cipher (passNames): ENVOY_CONTROL's identity
+// through its chain of recovery records (readControlIdentity), then ENVOY_NOTIFICATIONS'
+// information and its newest message, each at its stream's leader, the two sent together.
 func (a *AuthorityWriter) readNames(ctx context.Context) (passNames, error) {
-	var control, notifications bus.StreamStatus
+	control, err := a.readControlIdentity(ctx, true)
+	if err != nil {
+		return passNames{}, err
+	}
+	var notifications bus.StreamStatus
 	var newest bus.SubjectMessage
-	errs := make([]error, 3)
+	errs := make([]error, 2)
 	var reads sync.WaitGroup
-	reads.Go(func() { control, errs[0] = a.owner.h.status(ctx, topology.ControlStream, "") })
-	reads.Go(func() { notifications, errs[1] = a.owner.h.status(ctx, bus.Stream, "") })
-	reads.Go(func() { newest, errs[2] = a.owner.h.client.LastBySubject(ctx, bus.Stream, ">") })
+	reads.Go(func() { notifications, errs[0] = a.owner.h.status(ctx, bus.Stream, "") })
+	reads.Go(func() { newest, errs[1] = a.owner.h.client.LastBySubject(ctx, bus.Stream, ">") })
 	reads.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return passNames{}, fmt.Errorf("read the pass's names: %w", err)
 	}
-	if err := a.takeControlIdentity(ctx, control.ID); err != nil {
-		return passNames{}, err
-	}
-	return passNames{control: control.ID, notifications: notifications.ID, coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
+	return passNames{control: control, notifications: notifications.ID, coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
 }
 
-// takeControlIdentity takes identity, ENVOY_CONTROL's as read now, as the one the writer's copies
-// name (readNames).
-func (a *AuthorityWriter) takeControlIdentity(ctx context.Context, identity string) error {
-	if identity == a.controlIdentity {
-		return nil
+// readControlIdentity is ENVOY_CONTROL's identity that the writer's copies name, read through its
+// chain of recovery records at the stream's leader (StreamRecords): before each pass (always), and
+// otherwise only where the writer holds none or the storage connection may have been held since
+// the last read, being not connected now or having reconnected or reported another permissions
+// violation since (holdMarksOf), as the copy writer reads its chains after each writer hold
+// (CopyWriter.readAfterHold), so a restore under a hold during the pass is met before its copy.
+// Where the identity read is not the one the writer holds, a restore of ENVOY_CONTROL kept the
+// control fence's version or not: the owner checks every fence and the owner key first
+// (Owner.checkFences, checkOwnerKey), as RecoverInPlace does, and stops restored where any lost the
+// owner's version; otherwise the writer takes the identity in place and forgets its tip of
+// ENVOY_CONTROL's pass subject alone, so its next copy comes after a validation record.
+func (a *AuthorityWriter) readControlIdentity(ctx context.Context, always bool) (string, error) {
+	conn := a.owner.h.client.Conn
+	reconnects, violation := holdMarksOf(conn)
+	if !always && a.controlIdentity != "" && conn.IsConnected() && reconnects == a.controlReconnects && violation == a.controlViolation {
+		return a.controlIdentity, nil
 	}
-	if a.controlIdentity != "" {
+	chain, err := StreamRecords(a.owner.h.client).Read(ctx, topology.ControlStream)
+	if err != nil {
+		return "", err
+	}
+	if chain.Identity != a.controlIdentity && a.controlIdentity != "" {
 		if err := a.owner.checkFences(ctx); err != nil {
-			return err
+			return "", err
 		}
 		if err := a.owner.checkOwnerKey(ctx); err != nil {
-			return err
+			return "", err
 		}
 		a.controlTipped = false
 	}
-	a.controlIdentity = identity
-	return nil
+	a.controlIdentity, a.controlReconnects, a.controlViolation = chain.Identity, reconnects, violation
+	return chain.Identity, nil
 }
 
 // storePass stores rec, a pass whose decided fields are set, first as its copy in ENVOY_CONTROL
@@ -116,12 +132,22 @@ func (a *AuthorityWriter) storePass(ctx context.Context, rec listenerwire.Catchu
 
 // writeCopy stores rec's copy on ControlPassSubject, naming the writer's tip there as its
 // predecessor, under the owner's control fence and with no Nats-Msg-Id (fencedWrite), storing a
-// validation record first where the writer holds no tip there (validateControl). A copy the stream
-// refuses for room waits, unsettled, and is stored again each retryEvery with the same decided
-// fields, while the owner keeps its term; a refusal by the control fence stops the owner
-// (ErrFenceRefused), and a write whose outcome is unknown stops it too (ErrUnanswered); any other
-// definite refusal stores nothing and discards the pass.
+// validation record first where the writer holds no tip there (validateControl). It reads
+// ENVOY_CONTROL's identity again first where a writer hold may have come since (readControlIdentity),
+// and discards the pass where that identity is no longer the one rec names
+// (ErrComputedUnderEarlierIdentity). A copy the stream refuses for room waits, unsettled, and is
+// stored again each retryEvery with the same decided fields, while the owner keeps its term; a
+// refusal by the control fence stops the owner (ErrFenceRefused), and a write whose outcome is
+// unknown stops it too (ErrUnanswered); any other definite refusal stores nothing and discards the
+// pass.
 func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
+	identity, err := a.readControlIdentity(ctx, false)
+	if err != nil {
+		return err
+	}
+	if identity != rec.ControlStreamID {
+		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, rec.ControlStreamID, identity)
+	}
 	if !a.controlTipped {
 		if _, err := a.validateControl(ctx); err != nil {
 			return err
@@ -346,7 +372,9 @@ func (s leadState) restoredSinceNewestPass() bool {
 // ENVOY_CONTROL's side from the tip it proved (readControlLead) and classifies the lead
 // (classify). A lead of one it repairs (repair) before its term's validation record on
 // ENVOY_NOTIFICATIONS' pass subject; a broken lead stops the owner at damage (ErrDamaged with a
-// DamagedError of DamageLead naming ENVOY_CONTROL's newest copy); every other case writes no copy.
+// DamagedError of DamageLead naming ENVOY_CONTROL's newest copy) once that validation record proves
+// R too, so both tips the alert rests on are proved; where it proves another tip, R having been
+// stale, the takeover reads both again and judges the lead anew. Every other case writes no copy.
 // Then it stores the term's validation record on ENVOY_NOTIFICATIONS' pass subject, expecting the
 // repair or R, the tip it read (validateFrom), after which the writer's first pass stores its copy
 // first. A repair its condition refused, R having been stale, reads both pass subjects again and
@@ -377,13 +405,29 @@ func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
 			return err
 		}
 		a.controlIdentity = s.control
+		a.controlReconnects, a.controlViolation = holdMarksOf(a.owner.h.client.Conn)
 		tip := &tipRead{}
 		if s.r != nil {
 			tip = &tipRead{msg: *s.r, found: true}
 		}
 		switch s.classify() {
 		case leadBroken:
-			return a.damagedLead(s)
+			proved, err := a.validateFrom(ctx, native.AuthorityPassSubject, tip)
+			if err != nil {
+				return err
+			}
+			if s.r == nil && proved == nil || s.r != nil && proved != nil && proved.Sequence == s.r.Sequence {
+				return a.damagedLead(s)
+			}
+			if attempt == maxAttempts {
+				return fmt.Errorf("%w: the proof of ENVOY_NOTIFICATIONS' pass-subject tip found another tip than the one read, %d times", ErrUndecided, maxAttempts)
+			}
+			control, both, err := a.readBothLocked(ctx)
+			if err != nil {
+				return err
+			}
+			s, from = both, control.msg.Sequence
+			continue
 		case leadOne:
 			repaired, err := a.repair(ctx, s)
 			switch {

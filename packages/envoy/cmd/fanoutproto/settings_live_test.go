@@ -90,11 +90,11 @@ func TestTheDecisionTraceSettingRefusesAValueOtherThanOffOrOn(t *testing.T) {
 
 // The program exports envoy_unreadable_subject_total at 0 for each stream fan-out's expect-empty
 // guard reads, under writer fanout, from its start: its started line, logged before its arm
-// contends for anything, carries the series of envoy_fanout's stream, ENVOY_NOTIFICATIONS and
-// ENVOY_MAILBOXES at 0, in either layout. Its context has ended before it starts, so it drains at
-// once and contends for nothing.
+// contends for anything, carries the series of envoy_fanout's stream, ENVOY_NOTIFICATIONS,
+// ENVOY_MAILBOXES and ENVOY_CONTROL at 0, in either layout. Its context has ended before it
+// starts, so it drains at once and contends for nothing.
 func TestTheProgramExportsEachGuardedStreamsUnreadableSeriesAtZeroAtStart(t *testing.T) {
-	want := map[string]any{"KV_" + topology.FanoutStateBucket: float64(0), bus.Stream: float64(0), native.MailboxStream: float64(0)}
+	want := map[string]any{"KV_" + topology.FanoutStateBucket: float64(0), bus.Stream: float64(0), native.MailboxStream: float64(0), topology.ControlStream: float64(0)}
 	for _, layout := range []string{layoutScan, layoutRouter} {
 		t.Run(layout, func(t *testing.T) {
 			environ := prototypeEnvironment(t)

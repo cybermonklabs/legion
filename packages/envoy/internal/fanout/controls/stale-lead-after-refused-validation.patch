@@ -1,0 +1,24 @@
+Control stale-lead-after-refused-validation of fanout-v-engine: after a refused validation record in
+ENVOY_CONTROL the owner reads only ENVOY_CONTROL's pass subject again and judges the lead with the R its
+takeover read first, so B in the late-repair row misjudges the lead.
+It must fail the late-repair row, TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -381,7 +381,15 @@
+ // repairs only where ENVOY_CONTROL still leads by one, never resending.
+ func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
+ 	var s leadState
++	read := false
+ 	from, err := a.proveControl(ctx, func(ctx context.Context) (tipRead, error) {
++		if read {
++			// Control stale-lead-after-refused-validation: after a refused validation record the
++			// owner reads only ENVOY_CONTROL's pass subject again and keeps the R its takeover read
++			// first.
++			return a.readControlTip(ctx)
++		}
++		read = true
+ 		tip, both, err := a.readBothLocked(ctx)
+ 		if err != nil {
+ 			return tip, err

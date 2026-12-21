@@ -7,14 +7,15 @@ It must fail TestTheWriterHoldEndsEveryConnectionFanoutHolds:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -479,7 +479,9 @@
- 	if !errors.Is(violation, nats.ErrPermissionViolation) {
- 		violation = nil
- 	}
--	return w.conn.Stats().Reconnects, violation
+@@ -727,7 +727,10 @@
+ 
+ // holdMarks are the storage connection's marks of a writer hold (holdMarksOf).
+ func (w *CopyWriter) holdMarks() (uint64, error) {
+-	return holdMarksOf(w.conn)
 +	// Control reconnect-in-place: a reconnection is no mark of a writer hold, so the writer goes on
 +	// under the state it read before it.
++	_, violation := holdMarksOf(w.conn)
 +	return 0, violation
  }
  
- // firstStored is position, a source's, in the identity of the stream that first stored the source,
+ // holdMarksOf are conn's marks of a writer hold: how often it reconnected, and the last permissions

@@ -7,9 +7,9 @@ TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -346,7 +346,17 @@
- 		case leadBroken:
- 			return a.damagedLead(s)
+@@ -429,7 +429,17 @@
+ 			s, from = both, control.msg.Sequence
+ 			continue
  		case leadOne:
 +			// Control validation-before-repair: the term's validation record is stored before the
 +			// repair, which then expects it.

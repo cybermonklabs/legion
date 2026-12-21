@@ -5,11 +5,26 @@ It must fail the ahead row, TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWi
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -383,7 +383,8 @@
+@@ -412,22 +412,8 @@
  		}
  		switch s.classify() {
  		case leadBroken:
--			return a.damagedLead(s)
+-			proved, err := a.validateFrom(ctx, native.AuthorityPassSubject, tip)
+-			if err != nil {
+-				return err
+-			}
+-			if s.r == nil && proved == nil || s.r != nil && proved != nil && proved.Sequence == s.r.Sequence {
+-				return a.damagedLead(s)
+-			}
+-			if attempt == maxAttempts {
+-				return fmt.Errorf("%w: the proof of ENVOY_NOTIFICATIONS' pass-subject tip found another tip than the one read, %d times", ErrUndecided, maxAttempts)
+-			}
+-			control, both, err := a.readBothLocked(ctx)
+-			if err != nil {
+-				return err
+-			}
+-			s, from = both, control.msg.Sequence
+-			continue
 +			// Control lead-go-on-when-ahead: the owner goes on where ENVOY_CONTROL leads by more than
 +			// one pass.
  		case leadOne:

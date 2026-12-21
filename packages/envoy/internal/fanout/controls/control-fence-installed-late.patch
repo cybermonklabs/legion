@@ -20,7 +20,7 @@ It must fail TestPartitionZeroInstallsItsControlFenceBeforeItsFirstControlWrite:
  	return c.Activate(ctx)
  }
  
-@@ -492,7 +489,7 @@
+@@ -494,7 +491,7 @@
  	refused := func(err error) (*Owner, error) {
  		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
  	}
@@ -31,9 +31,9 @@ It must fail TestPartitionZeroInstallsItsControlFenceBeforeItsFirstControlWrite:
  	}
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -120,6 +120,23 @@
- // (ErrFenceRefused), and a write whose outcome is unknown stops it too (ErrUnanswered); any other
- // definite refusal stores nothing and discards the pass.
+@@ -141,6 +141,23 @@
+ // unknown stops it too (ErrUnanswered); any other definite refusal stores nothing and discards the
+ // pass.
  func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
 +	if a.owner.ControlFence().Seq == 0 {
 +		seq, _, err := install(ctx, a.owner.h, a.owner.log, controlFenceOf(0), a.owner.mailboxes, listenerwire.FanoutFence{Term: a.owner.term, Holder: a.owner.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}, &deleteBudget{})
@@ -52,6 +52,6 @@ It must fail TestPartitionZeroInstallsItsControlFenceBeforeItsFirstControlWrite:
 +			return err
 +		}
 +	}
- 	if !a.controlTipped {
- 		if _, err := a.validateControl(ctx); err != nil {
- 			return err
+ 	identity, err := a.readControlIdentity(ctx, false)
+ 	if err != nil {
+ 		return err

@@ -3,14 +3,14 @@ It must fail the ENVOY_CONTROL restore row, TestARestoreOfTheControlStoreBehindG
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy)$' ./internal/fanout/store/
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -83,7 +83,9 @@
- 	if err := a.takeControlIdentity(ctx, control.ID); err != nil {
- 		return passNames{}, err
+@@ -84,7 +84,9 @@
+ 	if err := errors.Join(errs...); err != nil {
+ 		return passNames{}, fmt.Errorf("read the pass's names: %w", err)
  	}
--	return passNames{control: control.ID, notifications: notifications.ID, coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
+-	return passNames{control: control, notifications: notifications.ID, coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
 +	// Control pass-without-identity: the pass names no identity of either store.
-+	_ = notifications
++	_, _ = control, notifications
 +	return passNames{coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
  }
  
- // takeControlIdentity takes identity, ENVOY_CONTROL's as read now, as the one the writer's copies
+ // readControlIdentity is ENVOY_CONTROL's identity that the writer's copies name, read through its

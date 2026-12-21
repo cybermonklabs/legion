@@ -725,14 +725,19 @@ func (w *CopyWriter) readStreams(ctx context.Context) (streamsRead, error) {
 	return streamsRead{}, fmt.Errorf("%w: a restore came between the reads of the chains of recovery records and of the identity they give, %d times: %w", ErrUndecided, maxAttempts, differ)
 }
 
-// holdMarks are the storage connection's marks of a writer hold: how often it reconnected, and the
-// last permissions violation the server reported on it, nil for none.
+// holdMarks are the storage connection's marks of a writer hold (holdMarksOf).
 func (w *CopyWriter) holdMarks() (uint64, error) {
-	violation := w.conn.LastError()
+	return holdMarksOf(w.conn)
+}
+
+// holdMarksOf are conn's marks of a writer hold: how often it reconnected, and the last permissions
+// violation the server reported on it, nil for none.
+func holdMarksOf(conn *nats.Conn) (uint64, error) {
+	violation := conn.LastError()
 	if !errors.Is(violation, nats.ErrPermissionViolation) {
 		violation = nil
 	}
-	return w.conn.Stats().Reconnects, violation
+	return conn.Stats().Reconnects, violation
 }
 
 // firstStored is position, a source's, in the identity of the stream that first stored the source,
