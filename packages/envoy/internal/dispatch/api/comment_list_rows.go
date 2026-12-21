@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A comment list of a large issue holds thousands of comments, and its watermark moves with any one
@@ -120,40 +121,24 @@ type commentListStamp struct {
 
 // commentListStampSQL is the select list of a list's stamp, read from w, the list's
 // comment_watermarks row as a table of its seq and its xmin, empty where the list has no row.
-const commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
+var commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
 	floor(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint, ` + commentListStorageSQL
 
-// commentListStorageSQL is a stamp's storage: the hash of the oid and relfilenode of each table a
-// comment list is read and marked from, of the oid and xmin of each trigger that marks or guards
-// those tables with its function's oid and xmin, and of comment_list_mark's oid and xmin; or the
-// empty string where one of them is missing or a trigger does not fire in every session
-// (commentListStamp.settle): disabled, or turned back on for ordinary sessions only, as a
-// data-only restore with --disable-triggers leaves it (ENABLE TRIGGER ALL). Writes such a trigger
-// misses move nothing the stamp reads, so a hash of its state would stand through them. A table's
-// relfilenode changes when it is truncated or rewritten (VACUUM FULL, CLUSTER, a rewriting ALTER
-// TABLE); a trigger's row is written again when it is disabled or enabled, a function's when it is
-// replaced; a restore with --clean makes each of them again. Each is looked up by its name as the
-// statement runs (to_regclass, to_regprocedure), through the search path that resolves the
-// statement's own table names: a '...'::regclass literal is resolved when a statement is prepared,
-// and a statement a connection keeps would go on naming a table a restore dropped.
-const commentListStorageSQL = `coalesce((
-	select case when count(*) = 11 then md5(string_agg(part, ',' order by part)) end
-	from (
-		select concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) as part
-		from unnest(array['comments', 'comment_mentions', 'comment_deliveries', 'comment_watermarks', 'comment_list_marks']) as kept(name)
-		join pg_class c on c.oid = to_regclass(kept.name)
-		union all
-		select concat_ws(' ', 'trigger', t.tgname, t.oid, t.xmin, p.oid, p.xmin)
-		from (values ('comments', 'comments_watermark'), ('comment_mentions', 'comment_mentions_watermark'),
-		             ('comment_deliveries', 'comment_deliveries_watermark'), ('comment_watermarks', 'comment_watermarks_guard'),
-		             ('comment_list_marks', 'comment_list_marks_guard')) as kept(rel, name)
-		join pg_trigger t on t.tgrelid = to_regclass(kept.rel) and t.tgname = kept.name and t.tgenabled = 'A'
-		join pg_proc p on p.oid = t.tgfoid
-		union all
-		select concat_ws(' ', 'function', p.proname, p.oid, p.xmin)
-		from pg_proc p where p.oid = to_regprocedure('comment_list_mark(text, uuid, uuid)')
-	) as storage
-), '')`
+// commentListStorageSQL is a stamp's storage (store.StorageIdentity): the tables a comment list is
+// read and marked from, each trigger that marks or guards those tables, and comment_list_mark.
+// Writes a trigger not in mode A misses move nothing the stamp reads, so a hash of its state would
+// stand through them, and the identity is empty then (commentListStamp.settle).
+var commentListStorageSQL = store.StorageIdentity{
+	Tables: []string{"comments", "comment_mentions", "comment_deliveries", "comment_watermarks", "comment_list_marks"},
+	Triggers: []store.StorageTrigger{
+		{Table: "comments", Name: "comments_watermark"},
+		{Table: "comment_mentions", Name: "comment_mentions_watermark"},
+		{Table: "comment_deliveries", Name: "comment_deliveries_watermark"},
+		{Table: "comment_watermarks", Name: "comment_watermarks_guard"},
+		{Table: "comment_list_marks", Name: "comment_list_marks_guard"},
+	},
+	Functions: []string{"comment_list_mark(text, uuid, uuid)"},
+}.SQL()
 
 // settle gives a stamp read with no storage a value no other reading shares, so no kept list
 // builds from it and no validator built on it is matched: a trigger missing, or not firing in

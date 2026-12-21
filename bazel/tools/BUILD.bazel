@@ -21,8 +21,9 @@ exports_files(
 # The memory cap of a with_tools_test: with-tools.sh and race_memory.py over stand-in tests, a test
 # over a low cap failing and naming the one test running, a test whose grandchild, started from a
 # thread other than its parent's main one, passes that cap failing, one under it passing, a test's
-# own status kept over the cap, an unset or bad cap refused and a deadline's TERM leaving the
-# test's last output in the log.
+# own status kept over the cap, a module beside the sampler or on PYTHONPATH that shadows one it
+# imports never running, an unset or bad cap refused and a deadline's TERM leaving the test's last
+# output in the log.
 harness_test(
     name = "race_memory_cap_test",
     size = "small",

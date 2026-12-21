@@ -57,8 +57,9 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 
 /-- The plant meets `SettlePassesAt` as it stood, read at `NewSettle t`: there it is the copy. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
-      AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+    ∃ R A B C D : Stepping,
+      VerifyingReleased { s, effects := [], «at» := t } R ∧
+      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
         JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
@@ -68,7 +69,9 @@ theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup
 the passes leave the tester's owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  rw [show R = releaseVerifying { s := startState, effects := [], «at» := 300 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
   have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0

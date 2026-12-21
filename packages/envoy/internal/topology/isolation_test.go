@@ -43,7 +43,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // isolationService is one listed service, with the token of its own test account and a reply
-// prefix its grant subscribes. The entry decides the CONNECT user, including stepdown's own.
+// prefix its grant subscribes.
 type isolationService struct {
 	entry config.NATSService
 	token string
@@ -204,6 +204,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.TopologyInbox
 	case config.NATSConsumerAge:
 		inbox = natsgrant.ConsumerAgeInbox
+	case config.NATSCaptureRead:
+		inbox = natsgrant.CaptureReadInbox
 	case config.NATSOperator:
 		inbox = natsgrant.OperatorInbox
 	case config.NATSProbe:

@@ -100,7 +100,7 @@ export type ClaimStep =
 
 /** Tests only: the environment variable that names the file `claimStepRecord` appends each
  *  `ClaimStep` to, one JSON line each. Unset, as every deployment runs, nothing is written. */
-export const CLAIM_RECORD_FILE = "LEGION_CLAIM_RECORD_FILE";
+const CLAIM_RECORD_FILE = "LEGION_CLAIM_RECORD_FILE";
 
 /** A `recordClaimStep` that appends each step to the file `env` names under `CLAIM_RECORD_FILE`
  *  (`jsonLineRecord`), or undefined where it names none. A write it cannot make is dropped, so

@@ -63,11 +63,8 @@ harness_test(
     tags = ["block-network"],
 )
 
-# wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
-# inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
-# that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the
-# deadline's TERM is kept, the seconds left of a deadline the inner reads as TEST_TIMEOUT, and an
-# inner run as one shard of its tests, with the shard refusals.
+# The wrapper preserves a checked inner's output after TERM, gives it the seconds left of its
+# deadline, and runs one shard of its tests or refuses invalid shard settings.
 harness_test(
     name = "wrapper_test",
     src = "wrapper.test.sh",
