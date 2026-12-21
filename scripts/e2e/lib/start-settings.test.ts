@@ -2703,7 +2703,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       withoutLines([
         "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-        'scripts/e2e/multi-task-release.sh:536: "$@": its name may be `source`: the arguments here are not known',
+        'scripts/e2e/multi-task-release.sh:539: "$@": its name may be `source`: the arguments here are not known',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );

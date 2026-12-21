@@ -211,7 +211,8 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT
-trap 'printf "FAIL %s: line %s exited %s: %s\n" "$check" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
+on_err() { printf 'FAIL %s: line %s exited %s: %s\n' "$check" "$1" "$2" "$3" >&2; }
+trap 'on_err "$LINENO" "$?" "$BASH_COMMAND"' ERR
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -527,12 +528,18 @@ scenario() {
     fi
   done
   begin "$name"
+  # The check's own fail prints its FAIL line and exits 1; the shell's ERR trap prints a line for any
+  # other command that fails inside it, and is off for the subshell's own exit status, which the
+  # outcome records.
   set +e
+  trap - ERR
   (
+    trap 'on_err "$LINENO" "$?" "$BASH_COMMAND"' ERR
     set -e
     "$@"
   )
   status=$?
+  trap 'on_err "$LINENO" "$?" "$BASH_COMMAND"' ERR
   set -e
   if [ "$status" = 0 ]; then
     pass
