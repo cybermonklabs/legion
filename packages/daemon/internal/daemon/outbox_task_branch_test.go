@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -477,6 +478,75 @@ func TestAReaddedTaskMovesOnlyFromTheHeadCheckedAtRegistration(t *testing.T) {
 				}
 			} else if notices := rig.refKeptNotices(t); len(notices) != 0 {
 				t.Errorf("an unchanged registered tip sent notices: %q", notices)
+			}
+			if got := rig.github.Head(t, branch); got != want {
+				t.Errorf("%s stands at %s, want %s", branch, got, want)
+			}
+		})
+	}
+}
+
+// A ref that appears after a 404 at registration must not be reset, even if the
+// proposed start contains its tip. A ref that is still absent is created without a notice.
+func TestAReaddedTaskKeepsARefCreatedAfterAnAbsentRegistrationRead(t *testing.T) {
+	t.Parallel()
+	for _, createdAfterRead := range []bool{false, true} {
+		name := "still absent"
+		if createdAfterRead {
+			name = "created after registration"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const branch = "legion/LEGION-208.b"
+			rig := newTaskBranchRig(t, plannedTask{id: "a"})
+			rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
+			github, repo, err := rig.runner.branchClient(t.Context(), taskBranchIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tip, err := ghbranch.Head(t.Context(), github, repo, branch)
+			if tip != "" || !ghbranch.NoBranch(err) {
+				t.Fatalf("registration read of %s = (%q, %v), want a missing ref", branch, tip, err)
+			}
+			pushed := rig.github.Commit(t, "main", map[string]string{"shared.txt": "already on main\n"}, "earlier main commit")
+			base := rig.github.Commit(t, "main", map[string]string{"base.txt": "new base\n"}, "advance main")
+			if !slices.Equal(rig.parents(t, base), []string{pushed}) {
+				t.Fatal("the proposed start must contain the tip that could appear on b")
+			}
+
+			issue := taskBranchIssue
+			rows, steps := plannedRows(2, []plannedTask{{id: "a"}, {id: "b"}})
+			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2,
+				ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := rig.records.PutPlan(ctx, tx, version, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
+					return err
+				}
+				if err := record.KeepReaddedRefs(ctx, tx, issue.Key, issue.Generation, "b", map[string]record.ReaddedRef{branch: {Head: tip}}); err != nil {
+					return err
+				}
+				return startReusedTask(t, ctx, tx, rig, issue, "b")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if task := rig.task(t, "b"); task.Branch != branch || task.BranchAllocation == 0 {
+				t.Fatalf("re-added task b = %+v, want a new allocation of %s", task, branch)
+			}
+			if createdAfterRead {
+				git := fixturegit.Isolated(t, t.TempDir())
+				git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, pushed)
+			}
+			serveTaskRefReuse(t, rig, false, func(before, after string) {
+				t.Errorf("reset of a ref registration read as absent: %s to %s", before, after)
+			})
+			rig.run(t, "b")
+			rig.run(t, "b")
+			want := base
+			if createdAfterRead {
+				want = pushed
+				rig.requireRefKeptNotice(t, branch, pushed)
+			} else if notices := rig.refKeptNotices(t); len(notices) != 0 {
+				t.Errorf("creating the absent ref sent notices: %q", notices)
 			}
 			if got := rig.github.Head(t, branch); got != want {
 				t.Errorf("%s stands at %s, want %s", branch, got, want)

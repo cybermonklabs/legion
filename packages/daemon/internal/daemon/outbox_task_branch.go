@@ -549,7 +549,7 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 	}
 	var unkept []string
 	var comparisonErr error
-	start := ghbranch.RefStart{Head: head, MergedHeads: merged, Before: source.registered.Head,
+	start := ghbranch.RefStart{Head: head, MergedHeads: merged, BeforeKnown: source.readded, Before: source.registered.Head,
 		BeforeKept: head == source.registered.Start, CanDiscard: func(ctx context.Context, tip string) (bool, error) {
 			merges, err := store.ReadOnly(ctx, r.pool, "read task ref merges of "+issue.Key, func(ctx context.Context, tx pgx.Tx) (map[string]record.TaskRefMerge, error) {
 				return record.TaskRefMerges(ctx, tx, issue.Key)
@@ -571,12 +571,13 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 	// The version is already taken: pushes it could not have checked belong to the new task.
 	// Join its needs without resetting the ref over those commits.
 	return result, r.tellTaskRefKept(ctx, issue.Key, allocation, branch, keptTaskRef{
-		tip: result.Tip, before: source.registered.Head, commits: unkept, comparisonErr: comparisonErr,
+		tip: result.Tip, beforeKnown: source.readded, before: source.registered.Head, commits: unkept, comparisonErr: comparisonErr,
 	})
 }
 
 type keptTaskRef struct {
 	tip           string
+	beforeKnown   bool
 	before        string
 	commits       []string
 	comparisonErr error
@@ -593,7 +594,9 @@ func (r *outbox) tellTaskRefKept(ctx context.Context, issue string, allocation i
 			numbers[i] = fmt.Sprintf("#%d", number)
 		}
 		reason += " Legion is closing the earlier work's pull requests: " + strings.Join(numbers, ", ") + "."
-	case kept.before != "" && kept.tip != kept.before:
+	case kept.beforeKnown && kept.before == "":
+		reason += " The ref did not exist at registration."
+	case kept.beforeKnown && kept.tip != kept.before:
 		reason += fmt.Sprintf(" The ref pointed to %s at registration.", kept.before)
 	case len(kept.commits) != 0:
 		reason += " It keeps these commits: " + strings.Join(kept.commits, ", ") + "."
@@ -627,7 +630,7 @@ func (r *outbox) tellTaskRefKept(ctx context.Context, issue string, allocation i
 	}
 	if fresh {
 		r.log.Warn("starting a task without resetting its ref", "issue", issue, "allocation", allocation,
-			"branch", branch, "tip", kept.tip, "registration_tip", kept.before, "commits", kept.commits,
+			"branch", branch, "tip", kept.tip, "registration_read", kept.beforeKnown, "registration_tip", kept.before, "commits", kept.commits,
 			"comparison_error", kept.comparisonErr, "earlier_pull_requests", kept.earlierPulls)
 		r.wake(issue, notice.OutboxKind())
 	}
