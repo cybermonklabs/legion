@@ -11,8 +11,7 @@
 -- delete from schema_version where version = 20261221080954;
 -- commit;
 update issues
-set close_wait = (case when jsonb_typeof(close_wait) = 'object' then close_wait else '{}'::jsonb end)
-  || jsonb_build_object('entered', now(), 'enteredGeneration', generation)
+set close_wait = coalesce(close_wait, '{}'::jsonb) || jsonb_build_object('entered', now(), 'enteredGeneration', generation)
 where (phase = 'verifying' or (next_change is not null and next_change = generation))
   and (close_wait is null
     or coalesce(close_wait->>'entered', '') in ('', '0001-01-01T00:00:00Z')

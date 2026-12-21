@@ -14,7 +14,7 @@ Each rule is named by its row of the assumption ledger:
 - CL-5: a stored answer that is JSON `null` is unread, as an empty or undecodable one is.
 - CL-18/20: a read counts only where the entry into verifying is stamped (not zero) in the issue's
   generation, the read is of that generation, and it began after the entry. The engine stamps no
-  entry at its boot: the store migration `20261218183712_close_entry_generation` writes the entries
+  entry at its boot: the `close_entry_generation` migration writes the entries
   of the rows an earlier release stored once (`Migrated`), and the engine loads each issue in
   verifying or on a next change with an entry of its current generation (`Loaded`, the loader
   contract).
@@ -256,7 +256,7 @@ def tellsOf (judge : Facts → Wait) : List String → List Facts → List (List
 on a next change (`record.OnNextChange`) has an entry of its current generation, the stored wait's
 `Entered` (`issues.close_wait`'s `entered`) not zero and its `EnteredGeneration`
 (`enteredGeneration`) the issue's `Generation`. The entry is the upgrade's, which the store
-migration `20261218183712_close_entry_generation` writes once for each row an earlier release
+migration `close_entry_generation` writes once for each row an earlier release
 stored (`Migrated`), or one the engine stamps later in the issue's generation (workflow's
 `enterWait` and `enteredAt`): at the merge's entry into verifying (`enterVerifying`, and a
 lingering tree's `closeMerged`, through `storeEnteredWait`), at a lingering tree's entry again
@@ -266,7 +266,7 @@ def Loaded (f : Facts) : Prop := f.entered.isZero = false ∧ f.enteredGeneratio
 
 instance (f : Facts) : Decidable (Loaded f) := inferInstanceAs (Decidable (_ ∧ _))
 
-/-- What the store migration `20261218183712_close_entry_generation` writes, once, at the upgrade's
+/-- What the `close_entry_generation` migration writes, once, at the upgrade's
 moment `deployAt`, to an issue in verifying or on a next change: a row that meets the contract
 stays as it was, and a row whose stored wait is missing, names no entry or the zero one, or names
 an entry of another generation (an earlier release's names none) is entered at `deployAt` in its

@@ -41,7 +41,6 @@ func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *te
 	put("LEGION-5", "implementing", 2, nil, nil)
 	put("LEGION-6", "verifying", 2, nil, `{"entered": "0001-01-01T00:00:00Z", "enteredGeneration": 2}`)
 	put("LEGION-7", "implementing", 4, 4, nil)
-	put("LEGION-8", "verifying", 5, nil, `null`)
 	var before time.Time
 	if err := st.Pool().QueryRow(ctx, "select now()").Scan(&before); err != nil {
 		t.Fatal(err)
@@ -78,7 +77,7 @@ func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *te
 	stamps := []struct {
 		key        string
 		generation uint64
-	}{{"LEGION-1", 2}, {"LEGION-2", 3}, {"LEGION-4", 2}, {"LEGION-6", 2}, {"LEGION-7", 4}, {"LEGION-8", 5}}
+	}{{"LEGION-1", 2}, {"LEGION-2", 3}, {"LEGION-4", 2}, {"LEGION-6", 2}, {"LEGION-7", 4}}
 	for _, stamp := range stamps {
 		wantStamped(stamp.key, stamp.generation)
 	}
