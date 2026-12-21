@@ -61,6 +61,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -117,6 +118,7 @@ type namedBuild struct {
 	BinarySHA256              string  `json:"binary_sha256"`
 	PublicSourceArchiveSHA256 string  `json:"public_source_archive_sha256,omitempty"`
 	HealthCommit              *string `json:"health_commit"`
+	BuildStamp                string  `json:"build_stamp,omitempty"`
 
 	role    buildRole
 	process *dispatchProcess
@@ -249,6 +251,43 @@ func (run *namedBuildRun) recordBuild(t *testing.T, checkout sourceCheckout, rol
 		role.name, build.Binary, role.variable, build.Commit, build.BinarySHA256, build.PublicSourceArchiveSHA256)
 	run.builds = append(run.builds, build)
 	return build
+}
+
+// requireBuildStamp reads the linker stamp recorded in the binary's own Go build information.
+// Runtime identity is checked separately, since a source commit is not necessarily a build stamp.
+func (build *namedBuild) requireBuildStamp(t *testing.T, expected string) {
+	t.Helper()
+	info, err := buildinfo.ReadFile(build.Binary)
+	if err != nil {
+		couldNotRun(t, fmt.Sprintf("read the build information of %s: %v", build.Binary, err))
+	}
+	var stamps []string
+	for _, setting := range info.Settings {
+		if setting.Key != "-ldflags" {
+			continue
+		}
+		flags := strings.Fields(setting.Value)
+		for index := 0; index < len(flags); index++ {
+			value := strings.Trim(flags[index], "'\"")
+			if value == "-X" && index+1 < len(flags) {
+				index++
+				value = strings.Trim(flags[index], "'\"")
+			} else if !strings.HasPrefix(value, "-X=") {
+				continue
+			} else {
+				value = strings.TrimPrefix(value, "-X=")
+			}
+			if stamp, found := strings.CutPrefix(value, "main.buildCommit="); found {
+				stamps = append(stamps, stamp)
+			}
+		}
+	}
+	if len(stamps) == 1 {
+		build.BuildStamp = stamps[0]
+	}
+	if len(stamps) != 1 || !fullCommitID.MatchString(stamps[0]) || stamps[0] != expected {
+		couldNotRun(t, fmt.Sprintf("the binary %s records build stamps %q, want exactly %s in its Go build information", build.Binary, stamps, expected))
+	}
 }
 
 // couldNotRun fails the test where problems names any input it lacks, one line for each, each
