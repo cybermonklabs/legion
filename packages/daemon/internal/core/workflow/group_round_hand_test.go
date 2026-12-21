@@ -92,36 +92,56 @@ func TestAGroupHandedToTheCoreStartsEachMemberOnTheGroupsWork(t *testing.T) {
 	}
 }
 
-func TestAwaitAgentDoesNotStartAGroupWhileItsTaskWaitsForJoin(t *testing.T) {
+func TestAwaitAgentClearsTheWaitOfAnOwedStart(t *testing.T) {
 	t.Parallel()
-	line := []LineStep{
-		{Phase: Testing, Role: Tester, Claim: cTester, Agent: "tester"},
-		{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Agent: "reviewer", Together: true},
+	for _, tc := range []struct {
+		name  string
+		wait  string
+		want  int
+		group bool
+	}{
+		{name: "idle", want: 1},
+		{name: "idle group", want: 2, group: true},
+		{name: "serial attestation wait", wait: WaitAttestation, want: 1},
+		{name: "grouped attestation wait", wait: WaitAttestation, want: 2, group: true},
+		{name: "serial agent wait", wait: WaitAgent, want: 1},
+		{name: "join wait", wait: WaitJoin, group: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line := []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Agent: "tester"}}
+			if tc.group {
+				line = append(line, LineStep{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Agent: "reviewer", Together: true})
+			}
+			s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, RunningAgentsKnown: true,
+				Tasks: []Task{{ID: "a", At: 1, State: TaskRunning, Wait: tc.wait, JoinAttempt: 1, Line: line}}}
+			event := NewAwaitAgent(200, Owe{Task: "a", Place: 1, Phase: Testing, Role: Tester, Claim: cTester})
+			next, effects := Step(s, event)
+			if tc.want == 0 {
+				if len(effects) != 0 || !reflect.DeepEqual(next, s) {
+					t.Fatal("the hand-off changed a task still waiting for its join")
+				}
+				return
+			}
+			owes := 0
+			for _, effect := range effects {
+				if effect.Kind == EffectOweTask && effect.Owe.Task == "a" {
+					owes++
+				}
+			}
+			if owes != tc.want || len(next.RunningAgents) != tc.want || next.Tasks[0].At != 1 {
+				t.Fatalf("hand-off owed %d starts, recorded %d occupants, left place %d; want %d starts and occupants, place 1",
+					owes, len(next.RunningAgents), next.Tasks[0].At, tc.want)
+			}
+			if wait := next.Tasks[0].Wait; wait != "" {
+				t.Fatalf("the hand-off owed %d starts but the task still waits for %q", owes, wait)
+			}
+			again, effects := Step(next, event)
+			if len(effects) != 0 || !reflect.DeepEqual(again, next) {
+				t.Fatal("the repeated hand-off changed an already-owed start")
+			}
+		})
 	}
-	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, RunningAgentsKnown: true,
-		Tasks: []Task{{ID: "a", Line: line, At: 1, State: TaskRunning}}}
-	event := NewAwaitAgent(200, Owe{Task: "a", Place: 1, Phase: Testing, Role: Tester, Claim: cTester})
-
-	t.Run("idle task starts both members", func(t *testing.T) {
-		next, effects := Step(s, event)
-		if len(next.RunningAgents) != 2 || !slices.ContainsFunc(effects, func(f Effect) bool {
-			return f.Kind == EffectOweTask && f.Owe.Place == 2
-		}) {
-			t.Fatalf("idle handoff: occupants %+v, effects %s; want both joined members started",
-				next.RunningAgents, encoded(effects))
-		}
-	})
-	t.Run("join-waiting task changes nothing", func(t *testing.T) {
-		waiting := s
-		waiting.Tasks = slices.Clone(s.Tasks)
-		waiting.Tasks[0].Wait = WaitJoin
-		waiting.Tasks[0].JoinAttempt = 1
-		next, effects := Step(waiting, event)
-		if len(effects) != 0 || !reflect.DeepEqual(next, waiting) {
-			t.Fatalf("handoff while awaiting join created occupants %+v or effects %s; want unchanged state and no effects",
-				next.RunningAgents, encoded(effects))
-		}
-	})
 }
 
 func TestAJoinedAcceptanceIsNotNotifiedAgainOnARepeatedHandOff(t *testing.T) {

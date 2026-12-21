@@ -391,10 +391,23 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 		st.carry = start.GroupReports
 		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
 		st.carry = nil
+		st.clearOwedHandOffWait(ti, 0)
 		return st.s, st.effects
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	st.forgetRunningAgent(t.ID)
 	st.waitAgent(t, step, start, since)
 	return st.s, st.effects
+}
+
+// A skipped member or an owner notice does not launch a worker. Only a worker start owed by this
+// hand-off ends the task's wait.
+func (st *stepping) clearOwedHandOffWait(ti, from int) {
+	t := st.s.Tasks[ti]
+	if t.Wait != "" && slices.ContainsFunc(st.effects[from:], func(f Effect) bool {
+		return f.Kind == EffectOweTask && f.Owe.Task == t.ID
+	}) {
+		t.Wait = ""
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	}
 }

@@ -48,6 +48,73 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 	joinsEnd(t, pool, engine, key)
 }
 
+func TestReturnFromChildrenAtSamePlaceStartsAndClearsAttestationWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		pass bool
+	}{
+		{name: "idle"},
+		{name: "waiting for attestation", pass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t, planTask{id: "a", steps: []string{"implementer"},
+				agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)})
+			key := f.issue.Key
+			deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
+			wait := record.StepWaitNone
+			if tc.pass {
+				mustTake(t, "the implementer's pass", f.complete("a", claim.RoleImplementer, "impl-a", "", "implementer-a"))
+				wait = record.StepWaitAttestation
+			}
+			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "a", stepPlace(1), wait)
+			mirrorChild(t, f.pool, cwChild, key, "todo", 1)
+			onStored(t, f.pool, f.engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				held, err := f.engine.StopForChildren(ctx, tx, issue, []record.OpenChild{{Key: cwChild, Status: "todo"}}, nil)
+				if err == nil && !held {
+					t.Fatalf("the stop did not hold task a for its open child: phase %s", issue.Phase)
+				}
+				return err
+			})
+			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "a", stepPlace(1), wait)
+			// Count even a second write of the empty wait. The row alone cannot detect that write.
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(t.Context(), `
+					create table counted_wait_clears (task text not null);
+					create function count_wait_clear() returns trigger language plpgsql as $$
+					begin
+						insert into counted_wait_clears values (new.task);
+						return new;
+					end;
+					$$;
+					create trigger count_wait_clear after update of step_wait on plan_tasks
+					for each row when (new.step_wait = '') execute function count_wait_clear();
+				`)
+				return err
+			})
+
+			returnsFromChildren(t, f.pool, f.engine, key)
+
+			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "a", stepPlace(1), record.StepWaitNone)
+			if n := len(startsOfTask(t, f.pool, key, claim.RoleImplementer, "a")); n != 1 {
+				t.Fatalf("same-place return queued %d worker starts, want one", n)
+			}
+			var clears int
+			if err := f.pool.QueryRow(t.Context(), `select count(*) from counted_wait_clears where task = 'a'`).Scan(&clears); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if tc.pass {
+				want = 1
+			}
+			if clears != want {
+				t.Fatalf("same-place return wrote the cleared wait %d times, want %d", clears, want)
+			}
+		})
+	}
+}
+
 // A held start of testing, reviewing or accepting comes back as the first step of the issue's walk
 // after the implementer's (record.ReturnStep, dispatch://INFRA-3320 R12). The plan `implementer
 // reviewer` holds no testing step, so its held reviewing comes back as reviewing, the start it
