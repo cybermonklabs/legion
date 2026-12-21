@@ -1686,10 +1686,14 @@ theorem handler_request_fail_on_main :
   decide +kernel
 
 /-- **The control.** The same request beside no fail evidence: the report with no verdict names nothing, so it passes,
-and `m`, which merges nothing, passes its line. -/
+and `m`, which merges nothing, passes its line. And an explicit fail beside the same evidence and request is the
+report's own fail (358d6eb3): it fails `a`, work on main, and goes on, so `m` passes its line, waiting for nothing. -/
 theorem handler_request_fail_off_main :
     ((reviewHandler { failBesideRequest with evidence := [] } 200 comment).1.tasks.getD 1 default).state ≠
-      TaskRunning := by
+      TaskRunning ∧
+    ((reviewHandler { failBesideRequest with
+        rows := failBesideRequest.rows.map fun x => { x with verdict := VerdictFail } } 200 comment).1.tasks.getD 1
+      default).state ≠ TaskRunning := by
   decide +kernel
 
 /-- `t` implements and merges nothing: its review after its implementation attests its own work (`attestedInputs`:
@@ -1712,12 +1716,18 @@ def selfFailBesideRequest : State :=
         state := DecisionChangesRequested, head := "t1", body := "t is wrong", person := true } }],
     evidence := [{ failOfA with task := "t", attester := "t", position := 2, sourceHead := "t1", readHead := "t1" }] }
 
-/-- **The guard of an implementer** (c8743e5c, the `!task.Implements()` guard on ed817aac's branch): a task that
-implements and merges nothing is never left waiting for its attestation, a wait the core gives only a task that merges
-or implements nothing (`Carried`). Its fail of its own work on main goes on. -/
+/-- **The implementer's fresh review** (c8743e5c's guard, and 11c8afb9): a task that implements is never left waiting
+for its attestation, a wait the core gives only a task that merges or implements nothing (`Carried`). Fail evidence of
+its own work beside a request, with no explicit fail, starts its review again at the step it stands at
+(`engineRequeueJoin`): it waits for a new join there, its join attempt raised. Before 11c8afb9 the evidence was read as
+the report's fail of work on main, which went on. -/
 theorem handler_request_fail_implementer :
     ((reviewHandler selfFailBesideRequest 200 { comment with task := "t", head := "t1" }).1.tasks.getD 0
-      default).wait ≠ WaitAttestation := by
+      default).wait = WaitJoin ∧
+    ((reviewHandler selfFailBesideRequest 200 { comment with task := "t", head := "t1" }).1.tasks.getD 0
+      default).joinAttempt = 2 ∧
+    ((reviewHandler selfFailBesideRequest 200 { comment with task := "t", head := "t1" }).1.tasks.getD 0
+      default).«at» = 2 := by
   decide +kernel
 
 /-- `m`'s own work on main, on a plan that does not attest, its reviewer completed at `m2` with verdict pass. -/
