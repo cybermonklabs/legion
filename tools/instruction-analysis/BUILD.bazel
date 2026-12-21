@@ -10,7 +10,7 @@ deadline_test(
     data = glob(
         ["**"],
         exclude = ["**/__pycache__/**"],
-    ),
+    ) + ["//:bazel_pins"],
 )
 
 filegroup(

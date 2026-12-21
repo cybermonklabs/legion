@@ -875,7 +875,8 @@ What each part is for:
   A range that contains no integer bucket gets no issues, even with a positive weight.
   Compare only issues first recorded while the declaration is active.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
-  Deploy a daemon that accepts hash mode before applying the configuration. Remove `mode: hash` from configuration before rolling back to a daemon that does not accept it.
+  Deploy a daemon that accepts hash mode before applying the configuration.
+  Remove `mode: hash` from configuration before rolling back to a daemon that does not accept it.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms (`architect`, `planner`,

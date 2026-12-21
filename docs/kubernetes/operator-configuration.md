@@ -477,10 +477,6 @@ each issue's pod (every role of it alike) and the image probe's.
   The record keeps that arm as `""`, and `legion state --json` shows `""` too.
   The plain `legion state` line prints it as `none`.
   `on` gives every new unit the arm `on_variant` names, and `random` draws among the arms by their weights (`crypto/rand`).
-  `hash` requires `unit: issue` and assigns each issue to an arm by its exact issue key.
-  It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
-  Only issues first recorded under the declaration enter the experiment.
-  Deploy the daemon that accepts hash mode before applying the configuration. To roll back, remove `mode: hash` before rolling back the daemon image.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the same arm, or `issue`, which draws for each issue of the project on its own.
 
   - `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may name only Legion's six.
@@ -513,6 +509,12 @@ each issue's pod (every role of it alike) and the image probe's.
   ```
 
   (beside the block's other volumes and mounts).
+
+- **`mode: hash`** requires `unit: issue` and assigns each issue to an arm by its exact issue key.
+  It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
+  Only issues first recorded under the declaration enter the experiment.
+  Deploy the daemon that accepts hash mode before applying the configuration.
+  To roll back, remove `mode: hash` before rolling back the daemon image.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues run the project's `default_steps`.
