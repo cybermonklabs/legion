@@ -79,7 +79,7 @@ body: |-
   operator's session sets, and which moves no name a claim already holds and to no claim the line
   does not name; a first run that named the wrong claim is undone by suspending that claim,
   forgetting its session while it still holds the name, moving the name, and resuming both);
-  docs/kubernetes.md gives the steps whole. A name only an
+  docs/kubernetes/operator-configuration.md gives the steps whole. A name only an
   abandoned session records is logged at Warn and suspends nothing. A hold the store does not
   answer at a relaunch is tried again at the probe interval, charging nothing. A refusal asked
   again at every sweep is logged at Warn once.
