@@ -164,7 +164,7 @@ func TestARoleAnExperimentLeavesOutTakesNoArmOfThatExperimentAlone(t *testing.T)
 	}
 }
 
-func TestOnlyEnrolledLiveTrialLaunchesEmitArmSpans(t *testing.T) {
+func TestOnlyEnrolledLiveTrialLaunchesEmitArmText(t *testing.T) {
 	const tree, issue = "DEMO-1", "DEMO-2"
 	for _, tc := range []struct {
 		name, declaration, drawMode, drawUnit string
@@ -231,9 +231,14 @@ nats_urls: [nats://127.0.0.1:4222]
 				}
 			}
 			drawnAt := declared[1].StartsAt
-			selected, wantPrompt := "treatment", "\n\nWorker.\n\n"+baseline+"\n\n"+text
+			selected, wantText := "treatment", text
+			const ordinary = "\n\nWorker.\n\n" + baseline
 			if tc.noInstructionFile {
-				selected, wantPrompt = "control", "\n\nWorker.\n\n"+baseline
+				selected, wantText = "control", ""
+			}
+			wantPrompt := ordinary
+			if !tc.wantManifest && wantText != "" {
+				wantPrompt += "\n\n" + wantText
 			}
 			recorded := map[string][]record.Assignment{issue: {
 				{Experiment: "baseline", Variant: "shipped", Mode: "on", Unit: "issue", DrawnAt: &drawnAt},
@@ -257,25 +262,16 @@ nats_urls: [nats://127.0.0.1:4222]
 				return
 			}
 			var envelope struct {
-				Spans []struct {
-					Experiment, Arm string
-					Start, End      int
+				Arms []struct {
+					Experiment, Arm, Text string
 				}
 			}
 			if err := json.Unmarshal([]byte(manifest), &envelope); err != nil {
 				t.Fatalf("reading enrolled launch's manifest: %v", err)
 			}
-			spans := envelope.Spans
-			if len(spans) != 1 || spans[0].Experiment != "prompt-trial" || spans[0].Arm != selected {
-				t.Fatalf("manifest = %s, want exactly one prompt-trial span for %q", manifest, selected)
-			}
-			span := spans[0]
-			if tc.noInstructionFile {
-				if span.Start != span.End || span.Start < 0 || span.End > len(prompt) {
-					t.Fatalf("manifest = %s, want a zero-length byte span within %q", manifest, prompt)
-				}
-			} else if span.Start != len("\n\nWorker.\n\n"+baseline+"\n\n") || span.End != len(prompt) {
-				t.Fatalf("manifest = %s, want the treatment's byte span in %q", manifest, prompt)
+			if len(envelope.Arms) != 1 || envelope.Arms[0].Experiment != "prompt-trial" ||
+				envelope.Arms[0].Arm != selected || envelope.Arms[0].Text != wantText {
+				t.Fatalf("manifest = %s, want exactly one prompt-trial arm %q with text %q", manifest, selected, wantText)
 			}
 		})
 	}
