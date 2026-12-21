@@ -1,4 +1,5 @@
 /** @stack real The bar searches a real Dispatch; these rows supply fixed answer frames at the HTTP boundary. */
+import type { GoingCapability } from "@legion/contracts";
 import { createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
 import { expect, test } from "./test";
@@ -45,9 +46,9 @@ for (const [name, text] of [
       await page.route("**/api/v1/going/capability", (route) =>
         route.fulfill({
           json: {
-            answer: { configured: true, kind: "anthropic", model: "fixture" },
-            decision: { configured: false },
-          },
+            model_configured: true,
+            answer: { configured: true, model: "fixture" },
+          } satisfies GoingCapability,
         })
       );
       await page.route("**/api/v2/going-requests", (route) =>

@@ -33,7 +33,7 @@
  * node build, which intercepts neither `fetch` nor `XMLHttpRequest` here.
  */
 
-import type { WhoamiUser } from "@legion/contracts";
+import type { GoingCapability, WhoamiUser } from "@legion/contracts";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
@@ -86,6 +86,14 @@ const shellHandlers: RequestHandler[] = [
       login: "alice",
       scopes: ["person", "approve", "p0", "issue-create"],
     } satisfies WhoamiUser)
+  ),
+  // SearchPalette checks for an answer model. The unit suite has none; a test that needs
+  // a configured model can override this read without allowing unmatched requests through.
+  http.get("/api/v1/going/capability", () =>
+    Response.json({
+      model_configured: false,
+      answer: { configured: false, model: "" },
+    } satisfies GoingCapability)
   ),
   http.get("/api/v1/agents", () => Response.json([])),
   // Every page that draws an agent's name reads the states of the sessions and roles it draws

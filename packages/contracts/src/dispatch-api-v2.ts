@@ -7,8 +7,8 @@
  * It declares types alone, so it is re-exported with
  * `export type *`: Bun erases the line.
  *
- * Reached as `@legion/contracts/dispatch-api-v2`, never from the barrel: the `/api/v1` document's
- * module, which `dispatch-api.ts` re-exports, declares many of the same schema names (`Issue`,
- * `Actor`, ...), and two `export *` of one name do not build (TS2308).
+ * Reached as `@legion/contracts/dispatch-api-v2`. The package barrel re-exports only named types
+ * that v2 owns: both generated modules declare names such as `Issue` and `Actor`, so exporting
+ * both modules whole would cause duplicate exports (TS2308).
  */
 export type * from "./dispatch-api-v2.generated";

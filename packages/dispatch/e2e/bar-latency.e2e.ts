@@ -136,6 +136,10 @@ test("the card's first word with the real model, twenty questions", async ({ bro
     expect(figures.shown).toBeGreaterThan(0);
     expect(figures.firstWord.p90).toBeLessThanOrEqual(CARD_FIRST_WORD_BAR_MS);
     expect(figures.shown + replaced).toBe(questions.length);
+    await info.attach("command bar with a real model answer", {
+      body: await page.getByRole("dialog", { name: "Search" }).screenshot(),
+      contentType: "image/png",
+    });
   } finally {
     await session.close();
   }
