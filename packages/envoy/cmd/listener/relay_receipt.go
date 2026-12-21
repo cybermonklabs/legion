@@ -9,9 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// relayReceiptPublishBound bounds the publish of one receipt (settleOwedReceipt) on the relay's
-// clock: the frame waits for its answer before it is acknowledged or sent again, and no caller
-// waits on it.
+// relayReceiptPublishBound limits a receipt publish. A pause probe can have less
+// time left in its enclosing call budget.
 const relayReceiptPublishBound = 10 * time.Second
 
 // relayReceiptDeliveries is the delivery of a frame at which a receipt that failed for a reason
@@ -87,9 +86,8 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
-			until := m.clk().Now().Add(delay)
 			m.answerConsumer(frame, relayReplyNak, frame.acker.NakWithDelay(delay))
-			return until
+			return m.clk().Now().Add(delay)
 		case !forwardRefused(err):
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
 			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)

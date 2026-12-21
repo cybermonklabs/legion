@@ -555,6 +555,7 @@ go_test(
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "relay_detach_wait_test.go",
+        "relay_probe_receipt_test.go",
         "relay_receipt_test.go",
         "relay_restart_closed_test.go",
         "relay_socket_caller_test.go",

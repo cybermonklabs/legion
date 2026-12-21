@@ -1226,6 +1226,9 @@ type roleFrameResult struct {
 // sends the frame itself, beside the copy the walk forwards. The holder can then receive the event
 // twice, under the same event id.
 //
+// A pause probe supplies reserve to decide who may settle the delivery after the claim read.
+// If the session has already answered, the probe leaves settlement to that reply.
+//
 // An edge listener takes no frame and reads no claim for it: its grant publishes no kept role
 // lane. It does not write takeover records on a claim, release or reap either, so withholding a
 // frame from its former holder would lose it. The edge sends it under the message's event ID.

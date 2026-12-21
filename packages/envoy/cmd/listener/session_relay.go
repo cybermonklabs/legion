@@ -2420,14 +2420,14 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	unlock := m.delivery.locks.lock(run.sessionID)
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
-	cancel()
 	if incarnation == probeMatches {
 		if frame.probeReceipt {
-			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(ctx), frame)
+			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
 		} else {
 			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
 		}
 	}
+	cancel()
 	unlock()
 	return m.waitProbeRetry(ctx, nakUntil)
 }
