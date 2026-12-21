@@ -313,19 +313,25 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 		testerFirst   bool
 		reviewerFirst bool
 		returnTo      int
+		from          phase.Phase
 		back          phase.Phase
 	}{
-		{name: "a tester's fail and a request for changes", tester: "fail", review: "changes_requested", testerFirst: true, back: phase.Implementing},
-		{name: "a request for changes and then a tester's fail", tester: "fail", review: "changes_requested", back: phase.Implementing},
-		{name: "a tester's fail and an approval", tester: "fail", review: "approved", testerFirst: true, back: phase.Implementing},
-		{name: "a tester's pass and a request for changes", tester: "pass", review: "changes_requested", testerFirst: true, back: phase.Implementing},
-		{name: "a request for changes and then a tester's pass", tester: "pass", review: "changes_requested", back: phase.Implementing},
+		{name: "a tester's fail and a request for changes", tester: "fail", review: "changes_requested", testerFirst: true,
+			from: phase.Reviewing, back: phase.Implementing},
+		{name: "a request for changes and then a tester's fail", tester: "fail", review: "changes_requested",
+			from: phase.Reviewing, back: phase.Implementing},
+		{name: "a tester's fail and an approval", tester: "fail", review: "approved", testerFirst: true,
+			from: phase.Testing, back: phase.Implementing},
+		{name: "a tester's pass and a request for changes", tester: "pass", review: "changes_requested", testerFirst: true,
+			from: phase.Reviewing, back: phase.Implementing},
+		{name: "a request for changes and then a tester's pass", tester: "pass", review: "changes_requested",
+			from: phase.Reviewing, back: phase.Implementing},
 		{name: "a request for changes and then a tester's fail naming the planner", tester: "fail", review: "changes_requested", returnTo: 1,
-			back: phase.Planning},
+			from: phase.Reviewing, back: phase.Planning},
 		{name: "later tester names the planner before the reviewer reports", tester: "fail", review: "changes_requested", testerFirst: true,
-			reviewerFirst: true, returnTo: 1, back: phase.Planning},
+			reviewerFirst: true, returnTo: 1, from: phase.Reviewing, back: phase.Planning},
 		{name: "later tester names the planner after the reviewer reports", tester: "fail", review: "approved",
-			reviewerFirst: true, returnTo: 1, back: phase.Planning},
+			reviewerFirst: true, returnTo: 1, from: phase.Testing, back: phase.Planning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, engine, root := joinRootInOrder(t, tc.reviewerFirst)
@@ -377,7 +383,7 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 				t.Fatalf("the returned task = %q, want the review's reason %q there exactly where the review requested changes", task, wantReason)
 			}
 			counts := taskOf(t, pool, engine, root.Key).Counts
-			if back := phase.Pair(at, tc.back); len(counts.BackwardMoves) != 1 || counts.BackwardMoves[back] != 1 {
+			if back := phase.Pair(tc.from, tc.back); len(counts.BackwardMoves) != 1 || counts.BackwardMoves[back] != 1 {
 				t.Fatalf("the moves back after both reports = %v, want one, %s, once: the join returns once", counts.BackwardMoves, back)
 			}
 			if counts.Pass != 1 {
