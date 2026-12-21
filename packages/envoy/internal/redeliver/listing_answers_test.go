@@ -330,9 +330,10 @@ func TestOwedOKAttemptsEndUnderACapOfOnePageForThem(t *testing.T) {
 // stretch was cut, and the sweeps after read them once the stretches before end. Here a first
 // request's answer lies under two minutes of OK traffic at 28 a second, the sweep capped at 20
 // pages leaves most of it owed and asks GitHub for a second delivery, whose OK answer GitHub logs a
-// second after that sweep, and every sweep after is capped at 2 pages, which each spends inside the
-// first stretch until it ends; within 40 sweeps both records are closed and GitHub is asked for
-// each delivery once.
+// second after that sweep, under two more minutes of OK traffic; every sweep after is capped at 2
+// pages, which each spends inside the first stretch until it ends, so the second answer lies in
+// the newest OK attempts of the first of them, which no later sweep's newest reach. Within 60
+// sweeps both records are closed and GitHub is asked for each delivery once.
 func TestACutInsideAnOwedStretchKeepsTheStretchesAfterIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -343,14 +344,17 @@ func TestACutInsideAnOwedStretchKeepsTheStretchesAfterIt(t *testing.T) {
 	second := h.fail("guid-second-above-the-cut", http.StatusBadGateway, time.Second)
 	h.cappedSweep(20)
 	h.requireAskedFor("the sweep the cap cut", first, second)
-	h.answerOK(second, h.clock.Now().Add(time.Second))
-	for range 40 {
-		h.clock.Advance(redeliver.Interval)
+	cut := h.clock.Now()
+	h.answerOK(second, cut.Add(time.Second))
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", cut, h.clock.Now())
+	for range 60 {
 		h.cappedSweep(2)
+		h.clock.Advance(redeliver.Interval)
 	}
-	h.requireDelivered("forty sweeps capped at two pages", first.GUID)
-	h.requireDelivered("forty sweeps capped at two pages", second.GUID)
-	h.requireAskedFor("forty sweeps capped at two pages", first, second)
+	h.requireDelivered("sixty sweeps capped at two pages", first.GUID)
+	h.requireDelivered("sixty sweeps capped at two pages", second.GUID)
+	h.requireAskedFor("sixty sweeps capped at two pages", first, second)
 }
 
 // An answer below every stretch a cut listing of OK attempts still owes is read all the same: the
