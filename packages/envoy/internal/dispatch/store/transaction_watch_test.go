@@ -710,10 +710,7 @@ func checkLine(t *testing.T, run wayRun, line longtx.Line) {
 }
 
 // checkOpenThenEnd holds lines to one transaction's open line, at 5 s or past it, and its end
-// line, at least hold long and no longer than the call that held it, ending as end says. A read
-// of the observer can find the transaction ended on the server before the client reads the
-// server's answer, and the end line then says end=unknown seen=observed, written before the call
-// returned.
+// line, at least hold long and no more than a second past it, ending as end says.
 func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.Duration, end string) {
 	t.Helper()
 	if len(lines) != 2 || lines[0].Kind != longtx.OpenLine || lines[1].Kind != longtx.EndLine {
@@ -727,13 +724,11 @@ func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.D
 	if open.AgeMs < 5000 {
 		t.Errorf("%s: the open line's age_ms %d, under 5000", run.way.name, open.AgeMs)
 	}
-	if took := run.returned.Sub(run.opened); ended.LengthMs < hold.Milliseconds() || ended.LengthMs > took.Milliseconds() {
-		t.Errorf("%s: length_ms %d, want %d to %d, the hold to the call's own time", run.way.name, ended.LengthMs, hold.Milliseconds(), took.Milliseconds())
+	if ended.LengthMs < hold.Milliseconds() || ended.LengthMs > hold.Milliseconds()+1000 {
+		t.Errorf("%s: length_ms %d, want %d to %d", run.way.name, ended.LengthMs, hold.Milliseconds(), hold.Milliseconds()+1000)
 	}
-	observedFirst := ended.End == longtx.Unknown && ended.Seen == longtx.SeenObserved && !ended.Time.After(run.returned)
-	if ended.Closed || ended.End != end && !observedFirst {
-		t.Errorf("%s: the end line at %s says end=%s seen=%s closed=%t, want end=%s, or end=%s seen=%s before the call returned at %s",
-			run.way.name, ended.Time.Format(time.RFC3339Nano), ended.End, ended.Seen, ended.Closed, end, longtx.Unknown, longtx.SeenObserved, run.returned.Format(time.RFC3339Nano))
+	if ended.End != end || ended.Closed {
+		t.Errorf("%s: the end line says end=%s closed=%t, want end=%s", run.way.name, ended.End, ended.Closed, end)
 	}
 	for _, line := range lines {
 		checkLine(t, run, line)
@@ -772,28 +767,26 @@ func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) 
 	}})
 }
 
-// A transaction held open 4.6 s and then committed logs nothing, on every way: with no evidence
-// threshold set, as every deployment runs, no evidence record either. The hold ends after the
-// observer's first look, at 4.5 s, and leaves a way's call 400 ms past it to return within 5 s: a
-// loaded runner can take even the fastest way's call 100 ms past its hold. The hold is a client
-// sleep between round trips, so a way's call can still return 5 s or more after it began, and its
-// transaction was then not known short: a correct watch logs it as one transaction of at least
-// 5 s, or, where its reads proved neither side of 5 s, as a late look leaves a transaction that
-// ended before 5 s (longtxtest.LateLookFaults). The test holds such a way to either, and fails
+// A transaction held open 4.9 s and then committed logs nothing, on every way: with no evidence
+// threshold set, as every deployment runs, no evidence record either. The hold is a client sleep
+// between round trips, so on a loaded runner a way's call can return 5 s or more after it began,
+// and its transaction was then not known short: a correct watch logs it as one transaction of at
+// least 5 s, or, where its reads proved neither side of 5 s, as a late look leaves a transaction
+// that ended before 5 s (longtxtest.LateLookFaults). The test holds such a way to either, and fails
 // where no way's call returned within 5 s.
 func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
 	t.Parallel()
-	const hold = 4600 * time.Millisecond
+	const hold = 4900 * time.Millisecond
 	runs := runTransactionCase(t, transactionCase{hold: hold, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
 		if took := run.returned.Sub(run.opened); took >= 5*time.Second {
 			if len(longtxtest.LateLookFaults(lines)) > 0 {
 				checkOpenThenEnd(t, run, lines, hold, run.way.ends)
 			}
 		} else if len(lines) > 0 {
-			t.Errorf("%s: a transaction of %s, whose call returned after %s, logged %+v", run.way.name, hold, took, lines)
+			t.Errorf("%s: a transaction of 4.9 s, whose call returned after %s, logged %+v", run.way.name, took, lines)
 		}
 		if evidence := evidenceEntries(t, run.log.text.String()); len(evidence) > 0 {
-			t.Errorf("%s: with no evidence threshold set, a transaction of %s logged the evidence records %+v", run.way.name, hold, evidence)
+			t.Errorf("%s: with no evidence threshold set, a transaction of 4.9 s logged the evidence records %+v", run.way.name, evidence)
 		}
 	}})
 	short := 0
