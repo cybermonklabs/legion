@@ -64,7 +64,7 @@ def same_checks(a, b, excluded=()):
 
 
 class Probe:
-    def __init__(self, repo, candidate, evidence, live=None):
+    def __init__(self, repo, candidate, evidence, live):
         self.repo, self.candidate, self.evidence, self.live = repo, candidate, evidence, live
         self.request_ids = set()
         self.delivery_ids = set()
@@ -82,16 +82,13 @@ class Probe:
         need({'bot', 'native'} <= c['routes'].keys(), 'both bot and native queue routes are required')
         for r in c['routes'].values():
             need(text(r['source']) and r['role'] in c['images'], 'route has no authorized source or image')
-        if self.live:
-            self.live.bind(e)
+        self.live.bind(e)
 
     def restore(self):
-        a, b = self.evidence['rules_before'], self.evidence['rules_restored']
-        need(isinstance(a, list) and a == b, 'scratch rules were not restored exactly')
-        if self.live:
-            self.live.restore(self.evidence)
+        self.live.restore(self.evidence)
 
     def phase(self, p, admitted, *, stale=False):
+        p.update(self.live.phase(p))
         need(ident(p['number']) and oid(p['head']) and oid(p['base']) and ident(p['at']), 'missing head/base observation')
         profile = p.get('profile', p['target'] if p['target'] in self.candidate['rules'] else 'main')
         need(p['rules'] == self.candidate['rules'][profile], 'effective rules do not match the intended profile')
@@ -113,11 +110,10 @@ class Probe:
              and oid(d['base']) and (d['base'] != p['base'] if stale else d['base'] == p['base'])
              and d['image'] == self.candidate['images'][self.candidate['routes'][route]['role']]
              and text(d['source']), 'candidate verdict not bound to this pull request, head, base or image')
-        need(type(d['admitted']) is bool and (admitted is None or d['admitted'] == admitted), 'wrong readiness decision')
+        if route == 'bot':
+            need(type(d['admitted']) is bool and (admitted is None or d['admitted'] == admitted), 'wrong readiness decision')
         if p['reviewDecision'] is None:
             need(d.get('owner_approved') is not True, 'null review decision counted as code-owner approval')
-        if self.live:
-            self.live.phase(p, stale)
         return p
 
     def positive(self, p, *, own=False, zero=False):
@@ -148,18 +144,17 @@ class Probe:
         need(r['at'] >= p['at'] and r['request'] == {'sha': p['head'], 'merge_method': 'squash'},
              'merge request was not pinned to the tested head')
         if reason:
-            if self.live:
-                self.live.direct(p)
+            self.live.direct(p)
             message = r['body']['message']
             need(r['status'] in (405, 409, 422) and r['body'].get('merged') is not True
                  and re.search(reason, message, re.I) and not re.search('permission|bad credentials|not accessible|not authori[sz]ed|rate limit', message, re.I),
                  'not a terminal GitHub refusal for the intended rule')
         else:
-            body, commit = r['body'], p['commit']
-            need(r['status'] == 200 and body['merged'] is True and oid(body['sha']) and body['sha'] == commit['sha']
-                 and commit['parents'] == [p['base']] and oid(commit['tree']), 'no terminal squash with the expected parent')
-            if self.live:
-                self.live.merged(p, commit)
+            body = r['body']
+            need(r['status'] == 200 and body['merged'] is True and oid(body['sha']), 'no terminal squash receipt')
+            commit = self.live.merged(p, body['sha'])
+            need(commit['parents'] == [p['base']] and oid(commit['tree']), 'squash used another base')
+            p['commit'] = commit
         return r
 
     def stage(self, s, members, operations):
@@ -180,8 +175,7 @@ class Probe:
                          and c['status'] == 'completed' and c['conclusion'] == 'success' for c in own),
                  'success was not published on the tested head between staging and merge')
         need(max(op['at'] for op in operations) - s['started'] <= 300, 'group exceeded five minutes')
-        if self.live:
-            self.live.stage(s, members, operations)
+        self.live.stage(s, members, operations)
 
     def self_check(self, a):
         before = self.positive(a['absent'])
@@ -198,6 +192,10 @@ class Probe:
     def check_denial(self, a, wrong_app):
         good = self.positive(a['before'], own=True)
         bad = self.phase(a['blocked'], False)
+        decision = bad['decision']
+        need(decision['reason'] == 'ci_ok_not_passed'
+             or decision['reason'] == 'check_not_passed' and decision['check'] == 'ci-ok',
+             'candidate excluded the head for a different reason than the required check')
         matched(good, bad)
         same_checks(good, bad, ('ci-ok',))
         self.required(bad, own=True, except_name='ci-ok')
@@ -217,6 +215,7 @@ class Probe:
         times = []
         for key, state in (('required', 'REVIEW_REQUIRED'), ('changes', 'CHANGES_REQUESTED')):
             p = self.phase(a[key], False)
+            need(p['decision']['reason'] == 'not_approved', 'candidate excluded the head for a reason other than review')
             matched(good, p, 'reviewDecision')
             same_checks(good, p)
             need(p['reviewDecision'] == state, 'GitHub did not report the review control')
@@ -239,6 +238,8 @@ class Probe:
     def disabled(self, a, key, value, reason, *, advances_base=False):
         before = self.positive(a['before'], own=True)
         after = self.phase(a['blocked'], False)
+        need(after['decision']['reason'] == ('not_mergeable' if advances_base else 'draft'),
+             'candidate exclusion did not report the intended conflict or draft')
         if advances_base:
             # With the same head and base commits the trees cannot acquire a new conflict.
             matched(before, after, key, 'base')
@@ -251,6 +252,7 @@ class Probe:
 
     def fresh_base(self, a):
         before, stale, fresh = self.positive(a['before']), self.phase(a['stale'], False, stale=True), self.positive(a['fresh'])
+        need(stale['decision']['reason'] == 'fact_not_read', 'candidate did not report the stale readiness fact as unread')
         matched(before, fresh, 'base')
         matched(before, stale, 'base', 'mergeable')
         same_checks(before, stale)
@@ -272,8 +274,7 @@ class Probe:
         yes = self.merge(after)
         self.merge(unowned)
         need(no['at'] < yes['at'], 'owner-approved merge did not follow GitHub refusal')
-        if self.live:
-            self.live.codeowner(a)
+        self.live.codeowner(a)
 
     def queue(self, a):
         p1, p2 = (self.positive(a[key]) for key in ('first', 'second'))
@@ -291,8 +292,7 @@ class Probe:
             self.receipt(r, 'POST', '/graphql', 'enqueue')
             need(r['status'] == 200 and r['request'] == {'head': p['head'], 'pullRequestId': p['node_id']}
                  and text(p['node_id']) and r['at'] >= p['at'], 'enqueue did not target this exact head')
-            if self.live:
-                self.live.direct(p)
+            self.live.direct(p)
         errors = p1['operation']['body']['errors']
         need(len(errors) == 1 and errors[0]['type'] == 'UNPROCESSABLE' and errors[0]['path'] == ['enqueuePullRequest']
              and re.search(r'required status check ["\']?merge-window["\']?', errors[0]['message'], re.I),
@@ -300,34 +300,30 @@ class Probe:
         r = winner['operation']
         entry = r['body']['data']['enqueuePullRequest']['mergeQueueEntry']['id']
         need(text(entry) and not r['body'].get('errors') and p1['operation']['at'] < r['at'], 'enqueue has no terminal successful entry')
-        before, after, cap = a['before'], a['after'], a['cap']
+        before, after, cap = self.live.queue(a)
         need(ident(cap) and len(before) == cap - 1 and len(before) > 0 and len(after) == cap
              and after == before + [{'id': entry, 'number': winner['number'], 'head': winner['head']}]
              and len({x['id'] for x in after}) == cap and len({x['number'] for x in after}) == cap
              and all(text(x['id']) and ident(x['number']) and oid(x['head']) and x['number'] != p2['number'] for x in after),
              'not exactly one free place filled with retained entries unchanged')
-        if self.live:
-            self.live.queue(a)
 
     def group(self, a, stack):
         one, two = [self.positive(p, own=True) for p in a['members']]
         s = a['staging']
         need(one['number'] != two['number'] and one['head'] != two['head'], 'staging does not cover two exact heads')
         if stack:
-            r, terminal = a['request'], a['terminal']
+            r, terminal = (self.live.operation(a[key]) for key in ('request_capture', 'terminal_capture'))
             endpoint = f'/repos/{self.repo}/pulls/{two["number"]}/merge-async'
             self.receipt(r, 'PUT', endpoint, 'merge')
             request = r['body']['uuid']
             need(text(request) and r['status'] == 202 and r['request'] == {'sha': two['head'], 'merge_method': 'squash'},
                  'stack request was not accepted at the pinned top head')
             self.receipt(terminal, 'GET', f'{endpoint}/{request}', 'merge')
-            first, last = a['commits']
             need(two['base'] == one['head'] and two['target'] != one['target']
                  and terminal['status'] == 200 and terminal['at'] > r['at'] and terminal['body']['status'] == 'merged'
-                 and terminal['body']['details']['sha'] == last['sha'], 'stack lacks an exact-base terminal merge')
-            if self.live:
-                self.live.merged(one, first)
-                self.live.merged(two, last)
+                 and oid(terminal['body']['details']['sha']), 'stack lacks an exact-base terminal merge')
+            first = self.live.merged(one)
+            last = self.live.merged(two, terminal['body']['details']['sha'])
             operations = [r, r]
         else:
             ops = [self.merge(p) for p in (one, two)]
@@ -343,7 +339,8 @@ class Probe:
     def delivery(self, route, kind):
         spec = self.candidate['routes'][route]
         r = self.evidence['routes'][route][kind]
-        g, c = r['github'], r['consumed']
+        c = r['consumed']
+        g = self.live.delivery_receipt(route, c)
         payload = g['request']['payload']
         repo = payload['repository']
         key = (spec['source'], g['guid'])
@@ -353,10 +350,7 @@ class Probe:
              and repo['full_name'] == c['repository'] == self.repo and c['guid'] == g['guid'] and c['event'] == kind
              and c['source'] == spec['source'] and c['route'] == route and c['image'] == self.candidate['images'][spec['role']],
              'missing or unmatched real route delivery')
-        if self.live:
-            self.live.delivery(route, kind, g, c)
-        else:
-            need(c['ref'] == payload['ref'] and c['head'] == payload['sha'], 'delivery reached a different subject')
+        self.live.delivery_effect(kind, g, c)
         self.delivery_ids.add(key)
         self.deliveries += 1
 
@@ -415,10 +409,9 @@ def main():
         parser.error('queue and delivery captures cannot send protected operations or read a pull request')
     try:
         c = read_json(args.candidate)
-        live = None
-        if not args.fixture:
-            from github_probe_live import Live
-            live = Live(args.repo, c, args.record, need)
+        from github_probe_live import Live
+        transport = read_json(args.record / 'transport.json') if args.fixture else None
+        live = Live(args.repo, c, args.record, need, transport=transport)
         if args.capture:
             live.capture(args.capture, args.pull, args.route, args.attempt,
                          queue=args.queue_snapshot, delivery=args.delivery)

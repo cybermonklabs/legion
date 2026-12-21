@@ -47,15 +47,18 @@ def epoch():
 
 
 class Live:
-    def __init__(self, repo, candidate, root, require):
+    def __init__(self, repo, candidate, root, require, *, transport=None):
         self.repo, self.c, self.root, self.need = repo, candidate, root, require
         self.need(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) and repo.lower() not in PRODUCTION
                   and repo == candidate['repository'] and type(candidate['repository_id']) is int
                   and str(candidate['authorization']).startswith('https://'), 'not the authorized disposable repository')
         self.repo_path = f'/repos/{repo}'
         self.snapshots = {}
+        self.transport = transport
 
     def gh(self, method, path, body=None):
+        if self.transport is not None:
+            return self.transport[f'{method} {path}']
         argv = ['gh', 'api', '--hostname', 'github.com', '--include', '--method', method,
                 '-H', 'Accept: application/vnd.github+json', path]
         payload = None if body is None else json.dumps(body).encode()
@@ -103,16 +106,20 @@ class Live:
                   and host.hostname and not (host.username or host.password or host.query or host.fragment),
                   'Dispatch URL must pin a disposable HTTPS server or localhost')
         token = os.environ['GITHUB_PROBE_DISPATCH_TOKEN']
+        query = parse.urlencode({'repo': self.repo, 'day': day})
+        paths = {key: (f'/api/v2/{path}?{query}', field) for key, (path, field) in ROUTES.items()}
+        if route == 'native':
+            paths = {'decisions': paths['decisions'],
+                     'tail': (f'/api/v1/merge-window/repos/{self.repo.lower()}/tail', None)}
+        opener = request.build_opener(NoRedirect)
         answer = {}
-        for key, (path, field) in ROUTES.items():
-            if route == 'native' and key in ('groups', 'staging', 'journal'):
-                continue
-            query = parse.urlencode({'repo': self.repo, 'day': day})
-            req = request.Request(f'{url}/api/v2/{path}?{query}', headers={'Authorization': 'Bearer ' + token})
+        for key, (path, field) in paths.items():
+            req = request.Request(url + path, headers={'Authorization': 'Bearer ' + token})
             try:
-                with request.build_opener(NoRedirect).open(req, timeout=30) as res:
+                with opener.open(req, timeout=30) as res:
                     self.need(res.geturl() == req.full_url and res.status == 200, f'candidate {route}/{key} redirected')
-                    answer[key] = json.load(res)[field]
+                    data = json.load(res)
+                    answer[key] = data if field is None else data[field]
             except (error.URLError, ValueError) as exc:
                 raise ValueError(f'cannot read candidate {route}/{key}: {type(exc).__name__}') from None
         return answer
@@ -141,6 +148,9 @@ class Live:
                   'rules': self.get(f'{self.repo_path}/rules/branches/{target}'),
                   'check_runs': self.get(f'{self.repo_path}/commits/{head}/check-runs?filter=all&per_page=100'),
                   'statuses': self.get(f'{self.repo_path}/commits/{head}/status?per_page=100')}
+        result['classic_protection'] = self.gh('GET', f'{self.repo_path}/branches/{target}/protection')
+        result['applicable_rulesets'] = [self.get(f'{self.repo_path}/rulesets/{i}')
+                                         for i in self.applicable_ids(result['rules']['body'])]
         r2, p2 = self.pull(number)
         self.need(p == p2, 'GitHub changed the pull request during the snapshot')
         result['pull_again'] = r2
@@ -221,14 +231,34 @@ class Live:
         before = self.load(evidence['rules_before_capture'])
         after = self.load(evidence['rules_restored_capture'])
         self.need(before['repository'] == after['repository'] == self.repo
-                  and before['at'] < after['at'] and before['rulesets'] == evidence['rules_before']
-                  and after['rulesets'] == evidence['rules_restored'] == self.raw_rules(),
+                  and before['at'] < after['at'] and isinstance(before['rulesets'], list)
+                  and before['rulesets'] == after['rulesets'] == self.raw_rules(),
                   'scratch rules do not match the original capture and current GitHub API readback')
 
     def github_body(self, receipt, method, path):
         self.need(receipt['method'] == method and receipt['path'] == path and receipt['status'] == 200
                   and bool(receipt['request_id']), f'missing successful GitHub receipt for {path}')
         return receipt['body']
+
+    def applicable_ids(self, rules):
+        self.need(isinstance(rules, list) and bool(rules) and all(
+            r['ruleset_source_type'] == 'Repository' and r['ruleset_source'] == self.repo
+            and type(r['ruleset_id']) is int and r['ruleset_id'] > 0 for r in rules),
+            'missing effective scratch repository rules or inherited policy')
+        return sorted({r['ruleset_id'] for r in rules})
+
+    def protection(self, snap, target, rules):
+        classic = snap['classic_protection']
+        self.need(classic['path'] == f'{self.repo_path}/branches/{parse.quote(target, safe="")}/protection'
+                  and classic['method'] == 'GET' and classic['status'] == 404 and classic['request_id']
+                  and classic['body']['message'] == 'Branch not protected',
+                  'classic branch protection is present or unreadable')
+        applicable = self.applicable_ids(rules)
+        self.need(len(snap['applicable_rulesets']) == len(applicable), 'missing applicable ruleset bypass read')
+        for r, ident in zip(snap['applicable_rulesets'], applicable):
+            ruleset = self.github_body(r, 'GET', f'{self.repo_path}/rulesets/{ident}')
+            self.need(ruleset['id'] == ident and ruleset['current_user_can_bypass'] == 'never',
+                      'attempting identity can bypass the applicable rules or bypass status was unread')
 
     def facts(self, snap):
         raw = self.github_body(snap['pull'], 'POST', '/graphql')
@@ -244,6 +274,7 @@ class Live:
         self.need(combined['total_count'] == len(combined['statuses']) and combined['sha'] == head,
                   'status context page is incomplete')
         rules = self.github_body(snap['rules'], 'GET', f'{self.repo_path}/rules/branches/{parse.quote(target, safe="")}')
+        self.protection(snap, target, rules)
         profile = {'approvals': 0, 'codeowners': False, 'checks': {}, 'queue': False}
         for rule in rules:
             parameters = rule.get('parameters', {})
@@ -270,52 +301,82 @@ class Live:
                     reviewDecision=p['reviewDecision'], draft=p['isDraft'], mergeable=p['mergeable'],
                     checks=checks, rules=profile)
 
-    def phase(self, p, stale):
+    def phase(self, p):
         snapshot = self.load(p['capture'])
-        decision = p['decision']
+        selector = p['decision']
+        route = selector['route']
         before, after = snapshot['before'], snapshot['after']
         if 'before_capture' in p:
             before = self.load(p['before_capture'])['before']
         facts = self.facts(before)
-        self.need(facts == self.facts(after) and all(p[k] == v for k, v in facts.items() if k != 'node_id'),
-                  'raw GitHub phase does not match indexed facts')
-        self.need(snapshot['repository'] == self.repo and snapshot['route'] == decision['route']
-                  and before['captures_at'] <= p['at'] <= after['completed_at'], 'wrong or unbracketed candidate phase')
+        self.need(facts == self.facts(after) and snapshot['repository'] == self.repo and snapshot['route'] == route,
+                  'GitHub phase changed or was captured on another route')
         data = snapshot['dispatch']
-        if decision['route'] == 'bot':
-            rows = [g for g in data['groups'] if g['id'] == decision['source']]
-            self.need(len(rows) == 1, 'candidate grouping decision missing from the journal')
-            group = rows[0]
-            expected = group['members'] if decision['admitted'] else group['left_out']
-            self.need(any(x['number'] == p['number'] and x['head'] == p['head'] for x in expected),
-                      'candidate group did not decide this exact head as indexed')
-            if not stale and 'observation' not in p:
-                self.need(group['base_sha'] == p['base'], 'candidate group is for a different trunk')
+        decision = {'route': route, 'repo': self.repo, 'source': selector['source'],
+                    'number': facts['number'], 'head': facts['head'],
+                    'image': self.c['images'][self.c['routes'][route]['role']]}
+
+        def exact(row):
+            return row['number'] == facts['number'] and row['head'] == facts['head']
+
+        if route == 'bot':
+            groups = [g for g in data['groups'] if unix(g['pass_at']) <= after['completed_at']]
+            self.need(bool(groups), 'candidate grouping decision missing from the journal')
+            last = max(g['judgement'] for g in groups)
+            latest = [g for g in groups if g['judgement'] == last]
+            self.need(len(latest) == 1 and latest[0]['id'] == selector['source'],
+                      'selected group is not the latest candidate judgement in the bracket')
+            group = latest[0]
+            selected = [(yes, row) for yes, key in [(True, 'members'), (False, 'left_out')]
+                        for row in group[key] if exact(row)]
+            self.need(len(selected) == 1, 'missing or contradictory group verdict for this exact head')
+            admitted, row = selected[0]
+            decision.update(admitted=admitted, base=group['base_sha'], owner_approved=row.get('owner_approved', False))
+            if not admitted:
+                decision.update(reason=row['reason'], check=row.get('check'))
+            decided = unix(group['pass_at'])
         else:
-            rows = [d for d in data['decisions'] if d['source_id'] == decision['source']
-                    and d['number'] == p['number'] and d['head'] == p['head'] and d['decided_at']]
-            self.need(len(rows) == 1 and before['captures_at'] <= unix(rows[0]['decided_at']) <= after['completed_at']
-                      and (rows[0]['verdict'] == 'free') == decision.get('slot', rows[0]['verdict'] == 'free'),
-                      'candidate window verdict missing, stale or for another slot')
-        if stale or 'observation' in p:
+            rows = [d for d in data['decisions'] if d['source_id'] == selector['source']
+                    and exact(d) and d['decided_at'] and d['verdict'] in ('free', 'held', 'unread')]
+            self.need(len(rows) == 1, 'candidate window verdict missing or ambiguous')
+            decision.update(slot=rows[0]['verdict'] == 'free', base=facts['base'])
+            decided = unix(rows[0]['decided_at'])
+        if 'observation' in p:
             observation = self.load(p['observation'])
-            self.need(observation['head'] == p['head'] and observation['base_ref'] == p['target']
-                      and observation['base'] == decision['base'] and unix(observation['read_at']) <= p['at'],
-                      'candidate observation does not bind the decision to the target base')
+            self.need(observation['head'] == facts['head'] and observation['base_ref'] == facts['target']
+                      and unix(observation['read_at']) <= decided, 'candidate observation is not for this decision')
+            decision['base'] = observation['base']
+        self.need(before['captures_at'] <= decided <= after['completed_at'], 'candidate verdict is outside its GitHub bracket')
+        facts.update(at=decided, decision=decision, operation=None)
+        if 'operation_capture' in p:
+            captured = self.load(p['operation_capture'])
+            if 'before' in captured:
+                self.need(self.facts(captured['before']) == self.facts(captured['after']) == self.facts(before),
+                          'protected operation was made under different head, base, checks or effective rules')
+            facts['operation'] = self.operation(p['operation_capture'])
+        return facts
+
+    def operation(self, label):
+        capture = self.load(label)
+        self.need(capture['repository'] == self.repo, 'operation response is for another repository')
+        return capture['operation']
 
     def direct(self, p):
-        self.need(self.load(p['capture'])['operation'] == p['operation'],
-                  'direct operation is not the response captured at this head and base')
+        capture = self.load(p['operation_capture'])
+        self.need(capture['route'] == p['decision']['route']
+                  and capture['after']['completed_at'] <= p['operation']['at'],
+                  'direct operation lacks its preceding no-bypass GitHub bracket')
 
-    def merged(self, pull, commit):
-        number, sha = pull['number'], commit['sha']
-        i = self.get(f'{self.repo_path}/pulls/{number}')['body']
-        c = self.get(f'{self.repo_path}/git/commits/{sha}')['body']
-        self.need(i['number'] == number and i['head']['sha'] == pull['head'] and i['merged'] is True
-                  and i['merged_by']['login'] == self.c['actors']['merge'] and i['merge_commit_sha'] == sha
-                  and c['sha'] == sha and c['tree']['sha'] == commit['tree']
-                  and [p['sha'] for p in c['parents']] == commit['parents'],
-                  'GitHub did not read back the pinned terminal merge and tested commit')
+    def merged(self, pull, sha=None):
+        number = pull['number']
+        row = self.get(f'{self.repo_path}/pulls/{number}')['body']
+        sha = row['merge_commit_sha'] if sha is None else sha
+        self.need(row['number'] == number and row['head']['sha'] == pull['head'] and row['merged'] is True
+                  and row['merged_by']['login'] == self.c['actors']['merge'] and row['merge_commit_sha'] == sha
+                  and isinstance(sha, str) and OID.fullmatch(sha), 'GitHub did not read back the pinned terminal merge')
+        commit = self.get(f'{self.repo_path}/git/commits/{sha}')['body']
+        self.need(commit['sha'] == sha, 'GitHub returned another merge commit')
+        return {'sha': sha, 'tree': commit['tree']['sha'], 'parents': [p['sha'] for p in commit['parents']]}
 
     def stage(self, s, members, operations):
         snapshot = self.load(s['capture'])
@@ -368,38 +429,73 @@ class Live:
         self.need(all(n['pullRequest'] and OID.fullmatch(n['pullRequest']['headRefOid']) for n in nodes),
                   'queue entries do not name the current pull request heads')
         return repo['defaultBranchRef'], [
-            {'id': n['id'], 'number': n['pullRequest']['number'], 'head': n['headCommit']['oid']}
+            {'id': n['id'], 'number': n['pullRequest']['number'], 'head': n['pullRequest']['headRefOid']}
             for n in nodes
         ]
 
     def queue(self, a):
-        target = None
-        for phase in ('before', 'after'):
-            r = self.load(a[f'{phase}_capture'])
-            branch, entries = self.queue_facts(r)
-            self.need(entries == a[phase] and branch['name'] == a['first']['target']
-                      and branch['target']['oid'] == a['first']['base'] and (target is None or target == branch),
-                      'queue content or target does not match the one-free-place fixture')
-            target = branch
-        for key in ('first', 'winner'):
-            p = a[key]
-            self.need(p['node_id'] == self.facts(self.load(p['capture'])['before'])['node_id'], 'enqueue targeted another node')
+        snapshots = [self.queue_facts(self.load(a[f'{phase}_capture'])) for phase in ('before', 'after')]
+        for branch, _ in snapshots:
+            self.need(branch['name'] == a['first']['target'] and branch['target']['oid'] == a['first']['base'],
+                      'queue target changed during the one-free-place fixture')
+        tail = self.load(a['first']['capture'])['dispatch']['tail']
+        before, after = [entries for _, entries in snapshots]
+        self.need(tail['repo'] == self.repo and tail['refused'] == '' and tail['queue_read_at']
+                  and tail['queue_entries'] == len(before), 'candidate did not record the queue with the retained entries')
+        return before, after, tail['queue_cap']
 
-    def delivery(self, route, kind, github, consumed):
+    def delivery_receipt(self, route, consumed):
         spec = self.c['routes'][route]
         raw = self.load(consumed['capture'])
-        self.need(raw['github'] == github and raw['source'] == consumed['source'] == spec['source']
-                  and raw['request_id'] and raw['method'] == 'GET'
-                  and raw['path'] == f'/app/hook/deliveries/{github["id"]}', 'missing GitHub App delivery readback')
+        github = raw['body']
+        self.need(raw['source'] == consumed['source'] == spec['source'], 'webhook read does not use this route’s authorized App')
+        return self.github_body(raw, 'GET', f'/app/hook/deliveries/{github["id"]}')
+
+    def delivery_effect(self, kind, github, consumed):
+        record = self.load(consumed['effect_capture'])
+        envelope, applied, row = (record[k] for k in ('envelope', 'applied', 'observation'))
         payload = github['request']['payload']
+        normalized = json.loads(envelope['payload'])
+        event = 'readiness_status' if kind == 'status' else 'policy'
+        topic = 'notifications.github.' + self.repo.lower().replace('/', '.') + '.repository'
+        self.need(envelope['source'] == 'github' and envelope['source_event_id'] == github['guid']
+                  and envelope['github_event'] == kind and envelope['topic'] == topic
+                  and normalized['repo'] == self.repo and normalized['kind'] == event
+                  and applied['delivery_id'] == github['guid'] and applied['effect'] == 'merge_window',
+                  'GitHub delivery was not applied from the matching listener envelope')
+        before, after = row['before'], row['after']
+        instant = lambda t: dt.datetime.fromisoformat(t.replace('Z', '+00:00'))
+        fence = instant(row['github_readiness_invalidated_at'])
+        self.need(row['repo'] == self.repo and type(row['number']) is int and row['number'] > 0
+                  and before['head'] == after['head'] == consumed['head']
+                  and OID.fullmatch(after['head']) and before['base'] == after['base'] and OID.fullmatch(after['base'])
+                  and 'refs/heads/' + after['base_ref'] == consumed['ref'] == 'refs/heads/' + before['base_ref']
+                  and instant(before['read_at']) < fence < instant(after['read_at'])
+                  and instant(github['delivered_at']) <= instant(applied['applied_at']) <= fence,
+                  'delivery claim has no fresh observation of the affected subject')
         if kind == 'status':
-            self.need(payload['sha'] == consumed['head'] and bool(payload['context'])
-                      and payload['state'] in ('pending', 'success', 'failure', 'error'), 'status delivery did not change its subject')
+            context, sha, when = (payload[k] for k in ('context', 'sha', 'created_at'))
+            self.need(all(normalized[k] == payload[k] for k in ('sha', 'context', 'state', 'created_at'))
+                      and context in after['rules']['required'] and payload['state'] in ('pending', 'success', 'failure', 'error'),
+                      'status event did not change a required context')
+            expected = payload['state'].upper()
+            def matching(observation):
+                return [c for key in ('head_checks', 'merge_checks') if (checks := observation.get(key))
+                        and checks['commit'] == sha for c in checks['contexts']
+                        if c['name'] == context and not c.get('run') and not c.get('app')]
+            self.need(any(c['state'] == expected and instant(c['at']) == instant(when) for c in matching(after))
+                      and all(c['state'] != expected for c in matching(before)),
+                      'refreshed status does not match the delivered change and timestamp')
         else:
             rule = payload['repository_ruleset']
-            self.need(payload['action'] in ('created', 'edited', 'deleted') and rule['id'] == consumed['ruleset_id']
-                      and consumed['ref'] in rule['conditions']['ref_name']['include'], 'policy delivery did not affect the target ref')
-        journal = self.load(consumed['journal'])
-        self.need(journal['repository'] == self.repo and journal['route'] == route
-                  and any(d['source'] == 'github' and d['source_id'] == github['guid'] and d['kind'] == kind and d['decided_at']
-                          for d in journal['dispatch']['decisions']), 'candidate journal does not show that GitHub delivery')
+            conditions = rule['conditions']['ref_name']
+            self.need(normalized['action'] == payload['action'] == 'edited' and type(rule['id']) is int
+                      and rule['target'] == 'branch' and json.loads(envelope['github_body']) == payload
+                      and consumed['ref'] in conditions['include'] and not conditions['exclude'],
+                      'ruleset delivery did not apply to the exact target branch')
+            changed = [r['parameters']['required_approving_review_count']
+                       for r in rule['rules'] if r['type'] == 'pull_request']
+            self.need(len(changed) == 1 and after['rules']['ref'] == before['rules']['ref'] == after['base_ref']
+                      and fence < instant(after['rules']['read_at'])
+                      and before['rules']['reviews']['Approvals'] != changed[0] == after['rules']['reviews']['Approvals'],
+                      'no fresh read of the changed effective approval rule')

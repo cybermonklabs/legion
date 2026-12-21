@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+from github_probe_fixture import Fixture
+
 HERE = Path(__file__).resolve().parent
 PROBE = Path(os.environ.get('GITHUB_PROBE_UNDER_TEST', HERE / 'github-probe.sh'))
 REPO = 'example/disposable'
@@ -61,6 +63,8 @@ def refusal(p, key, reason):
 
 
 def landed(p, key, merged):
+    if p['number'] < 8:
+        merged = sha(100 + p['number'])
     p['operation'] = receipt(p, key, merged=merged, at=p['at'] + 2)
     p['commit'] = {'sha': merged, 'parents': [p['base']], 'tree': TREE}
     return p
@@ -74,6 +78,38 @@ def staging(members):
                     'conclusion': 'success', 'actor': {'login': ACTORS['stage']}},
             'posts': [{'number': p['number'], 'id': p['checks'][-1]['id'], 'head': p['head'],
                        'actor': ACTORS['post'], 'at': p['at'] + 1} for p in members]}
+
+
+def delivery_fixture(route, spec, kind, i):
+    guid, ref, head = f'event-{i}', 'refs/heads/main', sha(1)
+    sent, applied, refreshed = ('2026-12-20T00:00:01Z', '2026-12-20T00:00:02Z', '2026-12-20T00:00:03Z')
+    payload = {'repository': {'id': 700, 'full_name': REPO}, 'sha': head, 'ref': ref}
+    normalized = {'repo': REPO}
+    rules = {'ref': 'main', 'required': ['fixture-status'], 'reviews': {'Approvals': 1}, 'read_at': refreshed}
+    before = {'head': head, 'base': BASE, 'base_ref': 'main', 'read_at': '2026-12-20T00:00:00Z',
+              'rules': dict(rules, read_at='2026-12-20T00:00:00Z')}
+    after = dict(before, rules=rules, read_at=refreshed)
+    if kind == 'status':
+        payload.update(context='fixture-status', state='success', created_at=sent)
+        normalized.update(kind='readiness_status', sha=head, context='fixture-status', state='success', created_at=sent)
+        before['head_checks'] = {'commit': head, 'contexts': [{'name': 'fixture-status', 'state': 'PENDING'}]}
+        after['head_checks'] = {'commit': head, 'contexts': [{'name': 'fixture-status', 'state': 'SUCCESS', 'at': sent}]}
+    else:
+        payload.update(action='edited', repository_ruleset={'id': 88, 'target': 'branch',
+                       'conditions': {'ref_name': {'include': [ref], 'exclude': []}},
+                       'rules': [{'type': 'pull_request', 'parameters': {'required_approving_review_count': 2}}]})
+        normalized.update(kind='policy', action='edited')
+        rules['reviews'] = {'Approvals': 2}
+    return {'github': {'id': i, 'guid': guid, 'event': kind, 'status_code': 200, 'delivered_at': sent,
+                       'request': {'payload': payload}},
+            'consumed': {'guid': guid, 'event': kind, 'source': spec['source'], 'repository': REPO, 'route': route,
+                         'image': DIGESTS[spec['role']], 'head': head, 'ref': ref},
+            'effect': {'envelope': {'source': 'github', 'source_event_id': guid, 'github_event': kind,
+                                    'topic': 'notifications.github.example.disposable.repository',
+                                    'payload': json.dumps(normalized), 'github_body': json.dumps(payload)},
+                       'applied': {'delivery_id': guid, 'effect': 'merge_window', 'applied_at': applied},
+                       'observation': {'repo': REPO, 'number': 1, 'before': before, 'after': after,
+                                       'github_readiness_invalidated_at': applied}}}
 
 
 def good_record():
@@ -104,8 +140,8 @@ def good_record():
     m2 = phase(15, own='success', seq=22, base=FIRST)
     s1 = phase(16, own='success', seq=16)
     s2 = phase(17, own='success', seq=16, base=s1['head'], target='stack-lower')
-    first_stack_commit = {'sha': FIRST, 'parents': [BASE], 'tree': sha(50)}
-    last_stack_commit = {'sha': LAST, 'parents': [FIRST], 'tree': TREE}
+    first_stack_commit = {'sha': sha(60), 'parents': [BASE], 'tree': sha(50)}
+    last_stack_commit = {'sha': sha(61), 'parents': [first_stack_commit['sha']], 'tree': TREE}
     stack_path = f'/repos/{REPO}/pulls/17/merge-async'
     absent = refusal(phase(1, seq=5), 'self-no', 'Required status check "merge-bot" is expected.')
     absent['operation']['at'] = 8
@@ -113,12 +149,7 @@ def good_record():
             'actors': ACTORS, 'rules_before': [{'id': 87, 'enforcement': 'active'}],
             'rules_restored': [{'id': 87, 'enforcement': 'active'}],
             'routes': {
-                route: {kind: {'github': {'id': i, 'guid': f'event-{i}', 'event': kind, 'status_code': 200,
-                                          'request': {'payload': {'repository': {'id': 700, 'full_name': REPO},
-                                                                  'sha': sha(1), 'ref': 'refs/heads/main'}}},
-                               'consumed': {'guid': f'event-{i}', 'event': kind, 'source': spec['source'],
-                                            'repository': REPO, 'route': route, 'image': DIGESTS[spec['role']],
-                                            'head': sha(1), 'ref': 'refs/heads/main'}}
+                route: {kind: delivery_fixture(route, spec, kind, i)
                         for kind, i in [('status', j * 2 + 1), ('repository_ruleset', j * 2 + 2)]}
                 for j, (route, spec) in enumerate(CANDIDATE['routes'].items())},
             'arms': {
@@ -163,18 +194,21 @@ def good_record():
                                       'request': {'sha': s2['head'], 'merge_method': 'squash'}, 'body': {'uuid': 's42'}},
                           'terminal': {'request_id': 'stack-terminal', 'actor': ACTORS['merge'], 'method': 'GET',
                                        'path': stack_path + '/s42', 'at': 19, 'status': 200,
-                                       'body': {'status': 'merged', 'details': {'sha': LAST}}},
+                                       'body': {'status': 'merged', 'details': {'sha': last_stack_commit['sha']}}},
                           'commits': [first_stack_commit, last_stack_commit]},
             }}
 
 
 class GithubProbe(unittest.TestCase):
-    def run_probe(self, data):
+    def run_probe(self, data, alter_raw=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             candidate = root / 'candidate.json'
-            candidate.write_text(json.dumps(CANDIDATE))
-            (root / 'evidence.json').write_text(json.dumps(data))
+            manifest = copy.deepcopy(CANDIDATE)
+            Fixture(root, manifest, data).build()
+            candidate.write_text(json.dumps(manifest))
+            if alter_raw:
+                alter_raw(root)
             return subprocess.run(['bash', PROBE, '--fixture', '--repo', REPO, '--candidate', candidate,
                                    '--record', root], capture_output=True, text=True, check=False)
 
@@ -242,6 +276,43 @@ class GithubProbe(unittest.TestCase):
                     lambda d: d['routes']['native']['repository_ruleset']['consumed'].update(ref='refs/heads/other'))
         self.reject('missing serving route', 'delivery native/status', lambda d: d['routes'].pop('native'))
         self.reject('scratch rules changed', 'rules restore', lambda d: d.update(rules_restored={}))
+
+    def test_delivery_has_an_effect_on_its_required_subject(self):
+        for route, kind, fault, edit in (
+            ('bot', 'status', 'unmatched envelope', lambda d: d['effect']['envelope'].update(source_event_id='other')),
+            ('bot', 'status', 'parked delivery', lambda d: d['effect']['observation'].pop('github_readiness_invalidated_at')),
+            ('bot', 'status', 'stale refresh', lambda d: d['effect']['observation']['after'].update(read_at='2026-12-20T00:00:02Z')),
+            ('bot', 'status', 'wrong status outcome', lambda d: d['effect']['observation']['after']['head_checks']['contexts'][0].update(state='FAILURE')),
+            ('native', 'repository_ruleset', 'no policy change', lambda d: d['effect']['observation']['after']['rules'].update(reviews={'Approvals': 1})),
+        ):
+            with self.subTest(fault=fault):
+                self.reject(fault, f'delivery {route}/{kind}', lambda d: edit(d['routes'][route][kind]))
+
+    def test_a_correct_index_cannot_hide_raw_receipt_faults(self):
+        for section, name, mutate in (
+            ('self_check', 'self_check-tested', lambda r: r.pop('operation')),
+            ('self_check', 'self_check-absent', lambda r: r['dispatch']['groups'].clear()),
+            ('self_check', 'self_check-absent', lambda r: r['before']['applicable_rulesets'][0]['body'].update(current_user_can_bypass='always')),
+            ('self_check', 'self_check-absent', lambda r: r['before']['classic_protection'].update(status=200)),
+            ('self_check', 'self_check-tested', lambda r: r['dispatch']['groups'].append(
+                dict(r['dispatch']['groups'][0], judgement=2, id='latest'))),
+            ('ordinary', 'ordinary-blocked', lambda r: r['dispatch']['groups'][0]['left_out'][0].update(reason='beyond_size')),
+            ('stack', 'stack-request', lambda r: r['operation']['request'].update(sha=BASE)),
+            ('stack', 'stack-terminal', lambda r: r.pop('operation')),
+            ('queue', 'queue-after', lambda r: r['body']['data']['repository']['mergeQueue']['entries']['nodes'][0]['pullRequest'].update(headRefOid=BASE)),
+            ('queue', 'queue-after', lambda r: r['body']['data']['repository']['mergeQueue']['entries']['nodes'][1].update(id='not-the-enqueued-entry')),
+            ('queue', 'queue-after', lambda r: r['body']['data']['repository']['mergeQueue']['entries']['nodes'][0].update(pullRequest=None)),
+            ('queue', 'queue-first', lambda r: r['dispatch']['tail'].update(queue_cap=3)),
+        ):
+            with self.subTest(section=section, name=name):
+                def fault(root):
+                    path = root / (name + '.json')
+                    record = json.loads(path.read_text())
+                    mutate(record)
+                    path.write_text(json.dumps(record))
+                result = self.run_probe(good_record(), fault)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f'UNKNOWN {section}:', result.stderr)
 
 
 if __name__ == '__main__':
