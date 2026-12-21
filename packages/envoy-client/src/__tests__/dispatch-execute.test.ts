@@ -17571,9 +17571,8 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  // Dispatch takes a mention's target only as role:<name> or session:<id>
-  // (validateCommentMentions, model.ParseRoute), so the command refuses any other in the
-  // server's own words before it sends anything.
+  // The command refuses a target that does not match any of Dispatch's three mention forms
+  // before sending a request.
   test.each([
     ["no route prefix", ["legion-infra-infra-1-architect"]],
     ["an uppercase role", ["role:Architect"]],
@@ -17581,6 +17580,7 @@ describe("executeDispatchTool", () => {
     ["a space in a session id", ["session:ses 1"]],
     ["a trailing newline", ["role:architect\n"]],
     ["one bad target among good ones", ["role:architect", "user:alice"]],
+    ["a person without a dotted domain", ["person:bob@example"]],
   ])("refuses a mention target with %s before calling the server", async (_case, mentions) => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -17599,12 +17599,11 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       })
-    ).rejects.toThrow("- mention target must be role:<name> or session:<id>\n");
+    ).rejects.toThrow("- mention target must be role:<name>, session:<id>, or person:<login>\n");
     expect(requests).toEqual([]);
   });
 
-  // Dispatch takes at most ten mentions on one comment: ten are sent, and an eleventh is refused
-  // in the server's own words before anything is sent.
+  // Ten agent delivery targets are sent. An eleventh is refused before any request.
   test("sends ten mentions and refuses an eleventh before calling the server", async () => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
