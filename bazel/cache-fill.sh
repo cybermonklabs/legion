@@ -20,19 +20,22 @@
 #
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
-#       --config=ci --keep_going --nobuild //...` (every non-manual target, under the default
-#       configuration), then, on the platform ci.yaml's targets job runs on, `bazel mod graph
-#       --output=json`, the module graph that job's bazel-diff reads, whose module archives no
-#       --nobuild analysis fetches, then `--nobuild` over that platform's class population, which covers the
-#       manual targets the legs run. The population is `tests(//...)` except the tests tagged
-#       ci-inner (a wrapper's inner test, which only its wrapper runs), cut by the class tags to
-#       the classes whose test job runs on that platform: test-arm64 runs the arm64 class (no
-#       `x86_64` or `browser` tag), test-x86_64 the x86_64 class (`x86_64` and not `browser`), and
+#       --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //...` (every
+#       non-manual target, under the default configuration), then, on the platform ci.yaml's
+#       targets job runs on, `bazel mod graph --output=json`, the module graph that job's bazel-diff
+#       reads, whose module archives no --nobuild analysis fetches, then `--nobuild` over that
+#       platform's class population, which covers the manual targets the legs run. The population is
+#       `tests(//...)` except the tests a held tag marks (targets.py's HELD_TAGS, ci-inner and
+#       ci-service-inner: a wrapper's or a service runner's inner test, which only the test that
+#       holds it runs), cut by the class tags to the classes whose test job runs on that platform:
+#       test-arm64 runs the arm64 class (no `x86_64` or `browser` tag), test-x86_64 the x86_64 class
+#       (`x86_64` and not `browser`), and
 #       test-browser the browser class (`browser`), each on its job's runner. A platform whose jobs
 #       include no test job gets the //... analysis alone. No build action is executed. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
 #       only repository cache entries read or written by this run (newer than the moment this verb
 #       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
+#       Explicit targets incompatible with the platform are skipped; other analysis errors fail the fill.
 #       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
 #
 # BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
@@ -117,6 +120,26 @@ else:
 PY
 }
 
+# held_tags: one a line, the tags of the tests only the test that holds them runs, which the
+# targets job's queries leave out: targets.py's HELD_TAGS, read from that file so the fill's
+# population and the legs' cannot drift apart.
+held_tags() {
+  python3 - <<'PY'
+import ast
+import sys
+
+PATH = ".github/scripts/ci-targets/targets.py"
+with open(PATH) as handle:
+    module = ast.parse(handle.read(), PATH)
+for node in module.body:
+    if isinstance(node, ast.Assign) and [getattr(target, "id", None) for target in node.targets] == ["HELD_TAGS"]:
+        print("\n".join(ast.literal_eval(node.value)))
+        sys.exit(0)
+sys.stderr.write(f"::error::cache-fill: {PATH} assigns no HELD_TAGS\n")
+sys.exit(1)
+PY
+}
+
 case "${1:-}" in
   platforms)
     [ "$#" -eq 1 ] || { echo "usage: bazel/cache-fill.sh platforms" >&2; exit 2; }
@@ -142,7 +165,7 @@ case "${1:-}" in
       local name=$1
       shift
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*"
-      if ! "$bazel" build --config=ci --keep_going --nobuild "$@"; then
+      if ! "$bazel" build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets "$@"; then
         echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed"
         failed=1
       fi
@@ -162,8 +185,11 @@ case "${1:-}" in
       echo "::endgroup::"
     fi
     if [ "${#classes[@]}" -gt 0 ]; then
-      # The class queries of the `targets` job: the tests a leg can run, less the inner tests
-      # only their wrappers run, cut to each class this platform's test jobs run.
+      # The class queries of the `targets` job: the tests a leg can run, less the held tests only
+      # the tests that hold them run, cut to each class this platform's test jobs run.
+      held=""
+      tags=$(held_tags)
+      for tag in $tags; do held="$held except attr(tags, \"\\b$tag\\b\", //...)"; done
       parts=()
       for class in "${classes[@]}"; do
         case $class in
@@ -174,7 +200,7 @@ case "${1:-}" in
       done
       union=${parts[0]}
       for part in "${parts[@]:1}"; do union="$union + $part"; done
-      expression="let t = tests(//...) except attr(tags, \"\\bci-inner\\b\", //...) in $union"
+      expression="let t = tests(//...)$held in $union"
       name="classes ${classes[*]}"
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel query $expression"
       if "$bazel" query --output=label "$expression" > "$work/population.txt"; then

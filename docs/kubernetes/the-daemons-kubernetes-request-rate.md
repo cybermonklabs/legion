@@ -37,7 +37,7 @@ A charged launch failure is followed by the supervisor's launch backoff ([Superv
 
 A role's launcher credential is read once however often its launcher says hello.
 The read is single-flight per Secret of a Sandbox and outlives the hello that began it:
-the hello waits for it up to 30 s and is then refused, and the launcher's next hello, a second later, joins the same read or finds what it stored.
+the hello waits for it up to 30 s and is then refused, and the launcher's next hello joins the same read or finds what it stored.
 A read that fails is logged (`sandbox runtime: a launcher Secret could not
 be read; …`, naming the Secret and the error) and is not repeated for that Sandbox for 10 s;
 a hello meanwhile is refused without a request, so three hundred launchers whose reads fail ask for at most thirty a second.
