@@ -76,11 +76,12 @@ export interface AuthenticatedUser {
  *  `DISPATCH_FORCE_START_OWNER` seeds one person's explicit grant at boot. Minting, widening and
  *  consent delegate it only from a current holder, never from browser kind alone. A Legion
  *  daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step
- *  records, its plans and its role-holder publications. A project controller's own broker token,
- *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, answers
- *  `["issue-create"]`: where Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates
- *  issues only in the one project it names. The shared token, a verified service token and every
- *  other broker-issued token hold `[]`.
+ *  records, its plans and its role-holder publications. The broker token of the pod the broker's
+ *  `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod,
+ *  answers `["issue-create"]` when the trade proves its registered key and does not ask for `read`.
+ *  Where Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, that scope lets it create issues only
+ *  in the one project it names. The shared token, a verified service token and every other
+ *  broker-issued token hold `[]`.
  *  A read-only credential, a broker's or a person's, is answered
  *  `read` after the scopes it holds, never beside `approve`, `p0`, `issue-create` or `force-start`
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for

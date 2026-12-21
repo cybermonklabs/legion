@@ -182,7 +182,6 @@ NO_DATABASE = [
     "TestFirstTermSkipsOperators",
     "TestForceStartResponseSchemasDeclareRequestUUIDs",
     "TestForceStartResponseSchemasKeepOutcomeArmsDistinct",
-    "TestGoingItemTextCoversSearchsOwnKinds",
     "TestHistoricalTreeFieldInventory",
     "TestIfNoneMatchMatchesAListAWeakTagAndAStar",
     "TestIncludedPageLimitTextWordsTheBoundsItIsHanded",

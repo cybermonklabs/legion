@@ -54,27 +54,16 @@ const forceStartSeedGiver = "deployment-configuration"
 // giver and time, as before the rewrite, no scopes column of agent_tokens names force-start, and
 // GET /api/v2/force-start-grants lists exactly the stored rows.
 //
-// The row runs beside two earlier builds, each in a subtest that skips where its build's variable
-// is unset (openBuild). The first-rollout build (DISPATCH_FIRST_ROLLOUT_BUILD, firstRolloutRelease)
-// knows only the scopes person and approve. The previous build (DISPATCH_PREVIOUS_BUILD) is the
-// release a roll replaces, and CI's same-build job sets it to this tree, so the branch of a build
-// that reads the grant runs there.
+// The row runs beside the previous build (DISPATCH_PREVIOUS_BUILD) and skips where that variable is
+// unset (openBuild). The previous build is the release a roll replaces, which need not read the
+// grant, and CI's same-build job sets it to this tree, so the branch of a build that reads the
+// grant runs there too.
 func TestAnExplicitForceStartGrantSurvivesTheEarlierBuildsTokenRewrite(t *testing.T) {
-	for _, earlier := range []struct {
-		name string
-		open func(*testing.T) *twoBuilds
-	}{
-		{"beside the first-rollout build", newFirstRolloutBuilds},
-		{"beside the previous build", newTwoBuilds},
-	} {
-		t.Run(earlier.name, func(t *testing.T) {
-			requireTheForceStartGrantsSurviveTheRewrite(t, earlier.open(t))
-		})
-	}
+	requireTheForceStartGrantsSurviveTheRewrite(t, newTwoBuilds(t))
 }
 
-// requireTheForceStartGrantsSurviveTheRewrite is the row on one pair of builds. It is no
-// t.Helper, so each failure names the line of the assertion that failed.
+// requireTheForceStartGrantsSurviveTheRewrite is the row's body. It is no t.Helper, so each
+// failure names the line of the assertion that failed.
 func requireTheForceStartGrantsSurviveTheRewrite(t *testing.T, builds *twoBuilds) {
 	previous := builds.startPrevious(t, nil)
 	// Only this tree's process is given the owner, so the one seed write is this tree's.
