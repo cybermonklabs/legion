@@ -29,7 +29,7 @@ var workflowsDir = filepath.Join("..", "..", "..", "..", ".github", "workflows")
 // it (mergebot.CIOKCheck), and private-names, whose one poster this test holds whatever the
 // required set holds: the merge bot reads it (mergebot.PrivateNamesCheck), so a pass from another
 // job would read as the term-list scan's pass.
-func checkNames(required map[string]int64) []string {
+func checkNames(required map[string]cutoverCheck) []string {
 	names := []string{mergebot.CIOKCheck, mergebot.PrivateNamesCheck}
 	for name := range required {
 		names = append(names, name)
@@ -304,7 +304,7 @@ func TestRequiredCheckCarriersPlanted(t *testing.T) {
 	withoutPrivateNames := maps.Clone(cutoverChecks)
 	delete(withoutPrivateNames, mergebot.PrivateNamesCheck)
 	// required is the required set a case reads in place of cutoverChecks.
-	required := map[string]map[string]int64{
+	required := map[string]map[string]cutoverCheck{
 		"second private-names job with the required set read without private-names": withoutPrivateNames,
 	}
 	for _, tc := range []struct {
