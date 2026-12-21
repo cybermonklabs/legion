@@ -61,18 +61,29 @@ export function namedShortRegistryRemovals(
   let exact: Map<string, string> | undefined;
   for (const topic of named) {
     const key = observed.get(topic);
-    if (
-      key === undefined ||
-      topic.startsWith(AGENT_TOPIC_PREFIX) ||
-      topic.startsWith(ROLE_TOPIC_PREFIX) ||
-      removed.includes(topic)
-    ) {
+    if (key === undefined || isInboxOrRoleTopic(topic) || removed.includes(topic)) {
       continue;
     }
     exact ??= new Map();
     exact.set(topic, key);
   }
   return exact;
+}
+
+function isInboxOrRoleTopic(topic: string): boolean {
+  return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
+}
+
+/** Only retry an exact key that a fresh read of this session's row still shows. */
+export function shortKeysForRetry(
+  pending: readonly string[] | undefined,
+  observed: ReadonlyMap<string, string> | undefined
+): readonly string[] {
+  if (pending === undefined || observed === undefined) return [];
+  return pending.filter((key) => {
+    const full = normalizeSubscriptionTopic(key);
+    return !isInboxOrRoleTopic(full) && observed.get(full) === key;
+  });
 }
 
 /**
@@ -268,7 +279,5 @@ export function replayFollowedSubjects(
 export function rememberedTopics(topics: readonly string[] | undefined): string[] {
   return (topics ?? [])
     .map(normalizeSubscriptionTopic)
-    .filter(
-      (topic) => !topic.startsWith(AGENT_TOPIC_PREFIX) && !topic.startsWith(ROLE_TOPIC_PREFIX)
-    );
+    .filter((topic) => !isInboxOrRoleTopic(topic));
 }

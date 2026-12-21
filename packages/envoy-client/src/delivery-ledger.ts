@@ -56,10 +56,14 @@ export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
  * is what a resume releases the topic on (`releasedOnResume`). The field is optional and written
  * only when it holds a record: a client of an earlier release reads this state as it always did
  * and ignores the field, and a state such a client wrote has none.
+ *
+ * `unreleasedShortKeys` records exact registry keys, not unfollows of their canonical names.
+ * A canonical follow may coexist with an outstanding removal of its raw key.
  */
 export const LedgerStateSchema = z.object({
   topics: z.array(z.string()).default([]),
   unfollowed: z.array(z.string()).optional(),
+  unreleasedShortKeys: z.array(z.string()).optional(),
 });
 
 export type LedgerState = z.infer<typeof LedgerStateSchema>;
@@ -213,14 +217,16 @@ export interface DeliveryLedger {
    * so a resume releases it when the listener's entry still holds it (`releasedOnResume`, which
    * states when an unfollow holds across a resume). An agent subject or a role lane is never
    * recorded, and a topic the host follows again loses its record.
+   * `shortKeys` records exact keys separately; a canonical follow does not cancel their removal.
    */
-  followedChanged(unfollowed?: readonly string[]): Promise<void>;
+  followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<void>;
   /**
    * The listener released `topics`: their unfollow records are done with, and the state the
    * ledger persists next leaves them out. Called after each release that succeeded, so the state
    * holds only the unfollows whose release is still owed. It never rejects.
+   * `shortKeys` names exact keys confirmed absent, rather than canonical unfollows.
    */
-  released(topics: readonly string[]): Promise<void>;
+  released(topics: readonly string[], shortKeys?: readonly string[]): Promise<void>;
   /** The state the ledger holds now: the followed subjects as it last took them, and the
    *  person's unfollows it records (`LedgerState`). */
   state(): LedgerState;
@@ -287,6 +293,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   // The person's unfollows whose release the listener has not confirmed
   // (`LedgerState.unfollowed`).
   let unfollowed = new Set<string>();
+  let unreleasedShortKeys = new Set<string>();
   // The entries no write has persisted yet, and the state JSON the last write persisted.
   let unwritten: LedgerEntry[] = [];
   let writtenState: string | undefined;
@@ -335,6 +342,9 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   const currentState = (): LedgerState => ({
     topics: [...topics].sort(),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed].sort() }),
+    ...(unreleasedShortKeys.size === 0
+      ? {}
+      : { unreleasedShortKeys: [...unreleasedShortKeys].sort() }),
   });
   const stateJSON = (): string => JSON.stringify(currentState());
 
@@ -431,20 +441,22 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   };
 
   return {
-    async followedChanged(unfollowedNow = []) {
+    async followedChanged(unfollowedNow = [], shortKeys = []) {
       const alive = bind()?.alive;
       if (alive === undefined) return;
       try {
         syncFollowed(unfollowedNow);
+        for (const key of shortKeys) unreleasedShortKeys.add(key);
         await flush(alive);
       } catch (error) {
         log("delivery ledger: could not take the followed subjects", error);
       }
     },
-    async released(topics) {
+    async released(topics, shortKeys = []) {
       const alive = bind()?.alive;
       if (alive === undefined) return;
       for (const topic of topics) unfollowed.delete(topic);
+      for (const key of shortKeys) unreleasedShortKeys.delete(key);
       await flush(alive);
     },
     state: currentState,
@@ -494,6 +506,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       ledger.restore(snapshot.ledger);
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
+      unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
       unwritten = [];
     },

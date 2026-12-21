@@ -110,6 +110,7 @@ function removalFrame(sessionID: string, topic: string): string {
 interface Registry {
   readonly client: FakeClient
   topicsOf(sessionID: string): string[]
+  replaceTopics(sessionID: string, topics: readonly string[]): void
   /** The topics of every release a session asked for, landed or refused, in order. */
   readonly releases: string[][]
   /** While set, every release fails, as a listener that is down fails it, and the entry keeps
@@ -150,6 +151,9 @@ function registryClient(topics: readonly string[] = []): Registry {
       }),
     }),
     topicsOf: (sessionID: string) => [...entry(sessionID)],
+    replaceTopics: (sessionID, topics) => {
+      entries.set(sessionID, new Set(topics))
+    },
     releases: [],
     refusing: false,
     refusingRegistration: false,
@@ -310,9 +314,13 @@ test.each([
   ["registry only", "canonical succeeds"],
   ["registry only", "restart"],
   ["registry only", "heartbeat"],
+  ["registry only", "canonical alongside raw"],
+  ["registry only", "canonical after prune"],
 ] as const)(
   "unsubscribing an actual short registry key after failed registration (%s, %s)",
   async (source, outcome) => {
+    const competing = outcome === "canonical alongside raw" || outcome === "canonical after prune"
+    const pruned = outcome === "canonical after prune"
     const directory = scratchState()
     const saved = source === "saved follow"
     if (saved) {
@@ -352,6 +360,9 @@ test.each([
         }),
       )
     const first = await start()
+    const exactKeys = [SHORT_PR, `${SHORT_PR}.>`]
+    const canonical = [FULL_PR, `${FULL_PR}.>`]
+    const firstWire = saved ? [...canonical, ...exactKeys] : exactKeys
     try {
       expect(registry.topicsOf(SESSION)).toEqual(rawRow)
       expect(first.topics()).toEqual(
@@ -364,21 +375,22 @@ test.each([
         }),
       ).toEqual({ removed: [], kept: [] })
       expect(registry.releases).toEqual([])
-      registry.refusing = outcome === "restart" || outcome === "heartbeat"
+      registry.refusing = outcome === "restart" || outcome === "heartbeat" || competing
       const topics = [`${outcome === "succeeds" ? SHORT_PR : FULL_PR}.>`]
       const result = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics })
-      expect(registry.releases).toEqual([
-        saved ? [FULL_PR, `${FULL_PR}.>`, SHORT_PR, `${SHORT_PR}.>`] : [SHORT_PR, `${SHORT_PR}.>`],
-      ])
+      expect(registry.releases).toEqual([firstWire])
       expect(first.topics()).toEqual(followedAfterRemoval)
       if (registry.refusing) {
         expect(result).toHaveProperty("registrationError")
         expect(result).toMatchObject({ removed: saved ? [FULL_PR, `${FULL_PR}.>`] : [], kept: [] })
         expect(registry.topicsOf(SESSION)).toEqual(rawRow)
-        expect((await stateOf(directory, SESSION)).state?.unfollowed).toEqual([
-          FULL_PR,
-          `${FULL_PR}.>`,
-        ])
+        const state = (await stateOf(directory, SESSION)).state
+        if (saved) {
+          expect(state?.unfollowed).toEqual(canonical)
+        } else {
+          expect(state?.unfollowed).toBeUndefined()
+          expect(state).toHaveProperty("unreleasedShortKeys", exactKeys)
+        }
       } else {
         expect(result).toEqual({ removed: [FULL_PR, `${FULL_PR}.>`], kept: [] })
         expect(registry.topicsOf(SESSION)).toEqual(keptRow)
@@ -404,11 +416,20 @@ test.each([
     }
 
     registry.refusing = false
+    const competingTopics = competing ? [FULL_PR, `${FULL_PR}.>`] : []
+    if (competing) {
+      registry.replaceTopics(SESSION, [...(pruned ? keptRow : rawRow), ...competingTopics])
+    }
     const resumed = await start()
     try {
-      expect(resumed.topics()).toEqual(followedAfterRemoval)
-      expect(registry.topicsOf(SESSION)).toEqual(keptRow)
-      expect((await stateOf(directory, SESSION)).state?.unfollowed).toBeUndefined()
+      expect(resumed.topics()).toEqual([...followedAfterRemoval, ...competingTopics])
+      expect(registry.topicsOf(SESSION)).toEqual([...keptRow, ...competingTopics])
+      expect(registry.releases.slice(1)).toEqual(
+        pruned || outcome.endsWith("succeeds") ? [] : [firstWire],
+      )
+      const state = (await stateOf(directory, SESSION)).state
+      expect(state?.unfollowed).toBeUndefined()
+      expect(state).not.toHaveProperty("unreleasedShortKeys")
     } finally {
       await resumed.shutdown()
     }

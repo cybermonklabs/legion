@@ -9,6 +9,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
+  normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
   zodSchemaApi,
 } from "@legion/contracts"
@@ -72,6 +73,7 @@ import {
   registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
+  shortKeysForRetry,
   warningsForNamedTopics,
 } from "@legion/envoy-client/stream-topics"
 import {
@@ -2181,7 +2183,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   function dropFromTopicsAndRegistry(
     topics: readonly string[],
     unregistered: readonly string[] = topics,
-    registryOnly?: ReadonlyMap<string, string>,
+    exactShortKeys: readonly string[] = [],
   ): Promise<void> {
     // An empty list clears all local follows, including the inbox.
     if (topics.length > 0) followedTopics.unfollow(topics)
@@ -2196,13 +2198,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         ),
       )
     }
-    if (unregistered.length === 0 && registryOnly === undefined) return Promise.resolve()
+    if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
     return serialized(() => {
-      if (registryOnly !== undefined && identity.id !== sessionID) {
+      if (exactShortKeys.length > 0 && identity.id !== sessionID) {
         throw new LoggableError("the session changed before unsubscribing")
       }
-      return releaseAtListener(unregistered, registryOnly)
+      return releaseAtListener(unregistered, exactShortKeys)
     })
   }
 
@@ -2214,21 +2216,26 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   async function releaseAtListener(
     topics: readonly string[],
-    registryOnly?: ReadonlyMap<string, string>,
+    exactShortKeys: readonly string[] = [],
+    settledShortKeys = exactShortKeys,
   ): Promise<void> {
+    if (topics.length === 0 && exactShortKeys.length === 0) {
+      if (settledShortKeys.length > 0) await ledger.released([], settledShortKeys)
+      return
+    }
     const observed = shortRegistryKeys
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
       ...(observed === undefined ? {} : { shortRegistryKeys: observed }),
-      ...(registryOnly === undefined ? {} : { exactShortKeys: registryOnly.values() }),
+      ...(exactShortKeys.length === 0 ? {} : { exactShortKeys }),
       clientInstanceID: options.clientInstanceID,
     })
     if (observed !== undefined) {
       for (const topic of expandSubscriptionTopics(topics)) observed.delete(topic)
-      for (const topic of registryOnly?.keys() ?? []) observed.delete(topic)
+      for (const key of exactShortKeys) observed.delete(normalizeSubscriptionTopic(key))
     }
-    await ledger.released(registryOnly === undefined ? topics : [...topics, ...registryOnly.keys()])
+    await ledger.released(topics, settledShortKeys)
   }
 
   /**
@@ -2776,11 +2783,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (shuttingDown) return
     const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
     shortRegistryKeys = shortKeys
+    const state = ledger.state()
+    const pendingShortKeys = state.unreleasedShortKeys
+    const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys)
     const shortReleases =
       shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])
     if (!interestsRead) {
       const entry = expandSubscriptionTopics(topics)
-      const released = releasedOnResume([...entry, ...shortReleases], ledger.state(), userTopics)
+      const released = releasedOnResume([...entry, ...shortReleases], state, userTopics)
       for (const topic of entry) {
         if (
           topic === directSubject ||
@@ -2793,11 +2803,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         followedTopics.follow(topic)
       }
       interestsRead = true
-      if (released.length === 0) return
       // Not followed here whether or not this release lands: a failed one leaves the record, and
       // the topic not followed, so the next heartbeat's subtraction below releases it.
       try {
-        await releaseAtListener(released)
+        await releaseAtListener(released, exactShortKeys, pendingShortKeys)
       } catch (error) {
         process.stderr.write(
           `envoy-channel: could not release the topics this session unfollowed (${messageFor(error)}); the next heartbeat releases them\n`,
@@ -2810,9 +2819,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       (topic) =>
         topic !== directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX) && !followed.has(topic),
     )
-    const released = releasedOnResume(shortReleases, ledger.state(), userTopics)
-    if (drifted.length === 0 && released.length === 0) return
-    await releaseAtListener([...drifted, ...released])
+    const released = releasedOnResume(shortReleases, state, userTopics)
+    await releaseAtListener([...drifted, ...released], exactShortKeys, pendingShortKeys)
   }
 
   // One tick at a time, and at most one pending behind it. `serialized` already
@@ -3238,16 +3246,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // rather than thrown, as it is there: the topics stay unfollowed, and the heartbeat's
       // interest reconciliation takes them out of the entry.
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
-      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, registryOnly).then(
+      const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
+      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
         () => undefined,
         messageFor,
       )
       // Recorded at once, with the person's unfollow of each topic the listener is sent: neither a
       // restart nor the first read of the interests follows one again whose release failed
       // (`releasedOnResume` in `@legion/envoy-client/delivery-ledger`).
-      await ledger.followedChanged(
-        registryOnly === undefined ? unregistered : [...unregistered, ...registryOnly.keys()],
-      )
+      await ledger.followedChanged(unregistered, exactShortKeys)
       const registrationError = await unsubscribing
       if (registrationError !== undefined) return { removed, registrationError }
       return {

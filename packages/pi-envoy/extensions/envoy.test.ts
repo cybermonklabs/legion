@@ -127,7 +127,7 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
-import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
+import { newestReplayState, REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
@@ -7347,9 +7347,13 @@ describe("envoy OMP extension", () => {
     ["registry only", "succeeds"],
     ["registry only", "canonical succeeds"],
     ["registry only", "fails"],
+    ["registry only", "canonical alongside raw"],
+    ["registry only", "canonical after prune"],
   ] as const)(
     "a resumed Pi session removes actual short registry keys (%s, %s)",
     async (source, firstRemoval) => {
+      const pruned = firstRemoval === "canonical after prune";
+      const competing = firstRemoval === "canonical alongside raw" || pruned;
       const sessionID = "ses_short_registry";
       const inbox = `notifications.agent.${sessionID}`;
       const short = "github.acme.widgets.pr.7";
@@ -7359,7 +7363,7 @@ describe("envoy OMP extension", () => {
       const raw = [...keptRow, short, `${short}.>`];
       const held = new Set(raw);
       const releases: string[][] = [];
-      let refusing = firstRemoval === "fails";
+      let refusing = firstRemoval === "fails" || competing;
       globalThis.fetch = standInFetch(async (input, init) => {
         const path = new URL(input.toString()).pathname;
         if (path === `/v1/interests/${sessionID}`) {
@@ -7440,6 +7444,13 @@ describe("envoy OMP extension", () => {
         expect([...held]).toEqual(refusing ? raw : keptRow);
         if (refusing) {
           expect(removed.details.registrationError).toContain("removal failed");
+          if (!saved) {
+            expect(newestReplayState(entries)?.unfollowed).toBeUndefined();
+            expect(newestReplayState(entries)).toHaveProperty("unreleasedShortKeys", [
+              short,
+              `${short}.>`,
+            ]);
+          }
         } else {
           expect((await unsubscribe.execute("", { topics })).details.removed).toEqual([]);
           expect(releases).toHaveLength(1);
@@ -7449,10 +7460,22 @@ describe("envoy OMP extension", () => {
       }
 
       refusing = false;
+      const competingTopics = competing ? [full, `${full}.>`] : [];
+      if (pruned) {
+        held.delete(short);
+        held.delete(`${short}.>`);
+      }
+      for (const topic of competingTopics) held.add(topic);
       const second = await start("resumed");
       try {
-        expect(await followedTopics(second.tools, resumed)).toEqual([inbox]);
-        expect([...held]).toEqual(keptRow);
+        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...competingTopics]);
+        expect([...held]).toEqual([...keptRow, ...competingTopics]);
+        expect(releases.slice(1)).toEqual(
+          pruned || firstRemoval.endsWith("succeeds")
+            ? []
+            : [saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`]]
+        );
+        expect(newestReplayState(entries)).not.toHaveProperty("unreleasedShortKeys");
       } finally {
         await second.handlers.get("session_shutdown")?.({}, resumed);
       }

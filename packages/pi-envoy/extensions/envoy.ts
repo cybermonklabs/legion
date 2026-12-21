@@ -31,6 +31,7 @@ import {
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
+  normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
@@ -167,6 +168,7 @@ import {
   registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
+  shortKeysForRetry,
   warningsForNamedTopics,
 } from "@legion/envoy-client/stream-topics";
 import { readTmuxPlace } from "@legion/envoy-client/tmux-place";
@@ -3986,8 +3988,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`DeliveryLedger.followedChanged`).
   const ledgerOpen = (): boolean =>
     !shuttingDown && sessionID !== "" && registrationState.inboundOpenSession() === sessionID;
-  const ledgerFollowedChanged = async (unfollowed?: readonly string[]): Promise<void> => {
-    if (ledger !== undefined && ledgerOpen()) await ledger.followedChanged(unfollowed);
+  const ledgerFollowedChanged = async (
+    unfollowed?: readonly string[],
+    exactShortKeys?: readonly string[]
+  ): Promise<void> => {
+    if (ledger !== undefined && ledgerOpen())
+      await ledger.followedChanged(unfollowed, exactShortKeys);
   };
 
   // Consumer delivery (`@legion/envoy-client/consumer-delivery`). While a pass holds the
@@ -6295,8 +6301,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       state,
       followed
     );
-    if (
-      released.length > 0 &&
+    const pendingShortKeys = registry.known ? state?.unreleasedShortKeys : undefined;
+    const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
+    const needsRelease = released.length > 0 || exactShortKeys.length > 0;
+    const settled =
+      !needsRelease ||
       (await handle.unregisterTopics(
         sessionID,
         released,
@@ -6305,11 +6314,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             "envoy: could not release the topics this session unfollowed; the next resume releases them",
           busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
         },
-        shortKeys
-      ))
-    ) {
+        { shortRegistryKeys: shortKeys, exactShortKeys }
+      ));
+    if (settled && (needsRelease || (pendingShortKeys?.length ?? 0) > 0)) {
+      handle.check();
       for (const topic of released) shortKeys?.delete(topic);
-      await ledger?.released(released);
+      for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
+      await ledger?.released(released, pendingShortKeys);
     }
     // A topic followed as the session's own is its own even where a role's claims are already in
     // place (a host move with no hold, or a pass whose move decided nothing): `follow` adds
@@ -8309,10 +8320,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             removed,
             observed
           );
-          const registryNames =
-            registryOnly === undefined
-              ? registryRemoved
-              : [...registryRemoved, ...registryOnly.keys()];
+          const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
           // Persisted at once, so the topic stays unfollowed across a restart, with the person's
           // unfollow of each topic the listener is sent: a resume releases one whose release below
           // failed rather than follow it again from the listener's entry (`releasedOnResume` in
@@ -8320,9 +8328,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // role topic now only the role's (`released`) is persisted too, as no longer the
           // session's own.
           if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
-            await ledgerFollowedChanged(registryNames);
+            await ledgerFollowedChanged(registryRemoved, exactShortKeys);
           let registrationError: string | undefined;
-          if (registryNames.length > 0) {
+          if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
             try {
               if (target !== sessionID)
                 throw new LoggableError("the session changed before unsubscribing");
@@ -8330,7 +8338,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 sessionID: target,
                 topics: registryRemoved,
                 shortRegistryKeys: observed,
-                exactShortKeys: registryOnly?.values(),
+                exactShortKeys,
               });
               if (observed !== undefined) {
                 for (const topic of expandSubscriptionTopics(registryRemoved))
@@ -8339,7 +8347,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               }
               if (registryOnly !== undefined) removed.push(...registryOnly.keys());
               if (target === sessionID) {
-                await ledger?.released(registryNames);
+                await ledger?.released(registryRemoved, exactShortKeys);
                 if (registryRemoved.length > 0) await registerSession();
               }
             } catch (error) {
