@@ -380,6 +380,8 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A failure before the commit gives the connection back, which the pool's close at cleanup waits for.
+	defer func() { _ = writer.Rollback(ctx) }()
 	if _, err := writer.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1::uuid, 2, 'The pangolin rolls downhill.', '[]')`, documents[2]); err != nil {
 		t.Fatalf("save during the index build: %v", err)
@@ -409,6 +411,7 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = reader.Rollback(ctx) }()
 	if _, err := reader.Exec(ctx, `select count(*) from document_search`); err != nil {
 		t.Fatal(err)
 	}

@@ -549,7 +549,9 @@ const searchAsOfAskDocumentSession = `(
 // The first arm reads its candidates once into a materialized CTE, and the issues and projects at the
 // cut once for the keys those candidates name: the planner estimates a word's matches through q,
 // which hides the word, at a few rows, and with the shadows joined in the arm's own FROM list a plan
-// can then read the issue and the project at the cut again for every candidate.
+// can then read the issue and the project at the cut again for every candidate. Each CTE selects only
+// the columns the arm reads, since a materialized CTE computes every column it selects and a shadow at
+// the cut reads other tables for some of its columns.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -564,8 +566,8 @@ func searchAsOfDocumentLegs(cut string) string {
        and v.search @@ q.tsq and v.created_at <= ` + cut + `),
   cut_document_issues as materialized (
     select i.* from (select distinct h.issue_key from cut_document_hits h where h.issue_key is not null) k
-    cross join lateral (select * from issues i where i.key = k.issue_key) i),
-  cut_document_projects as materialized (select p.* from projects p where p.key in (select h.project_key from cut_document_hits h))
+    cross join lateral (select i.key, i.title, i.status, i.updated_at from issues i where i.key = k.issue_key) i),
+  cut_document_projects as materialized (select p.key from projects p where p.key in (select h.project_key from cut_document_hits h))
 ` + columns + `
     from cut_document_hits v
     cross join lateral (select v.artifact_id as id, v.issue_key, v.slug, v.name, v.created_by) a
