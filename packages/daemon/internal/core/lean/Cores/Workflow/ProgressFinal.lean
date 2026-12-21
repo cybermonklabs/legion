@@ -22,52 +22,79 @@ core is a `sorry` in a branch of a case split on exactly that configuration, nam
 after-cutover pull request, and each step that reads an engine write no constructor models is a `sorry` named by that
 gap (`README.md` lists them), so the three theorems print `sorryAx`. The kept tasks rest on none.
 
-Since S3 on main (INFRA-6532), the four theorems take the same named premises, in the same order, each stating the
-goal of one open site of the proof and each removed by the change its docstring names (`fact_keeps_inv_step`); none is
-a `sorry`.
+Since S3 on main (INFRA-6532), the open sites of S3's widened pull request event, of the hand-off and of a rerun's
+pass are each a `sorry` in a lemma whose hypotheses are exactly that site's configuration (`site_*` below), named by
+its ledger row and what discharges it; the statements keep no exclusion hypothesis.
 -/
 
 namespace Workflow
 namespace Progress
 
-/-- Guarantee 1 under the proof's invariant over every fact of #10082's core, given the named premises of the open
-sites of S3's widened pull request event, of the hand-off and of a rerun's pass (each states its site's goal):
+/-! ## The open sites, each a `sorry` on exactly its configuration -/
 
-- `hA` (`ProgressRoundEvent.SiteA`): a reset's rerun of a task that stands at its merge but is not idle. Backed by
-  A2's Go (LEGION's yes, relayed); removed when its mirror lands.
-- `hC` (`ProgressRoundEvent.SiteC`): the delivered branch of a reset with no new commit. Closed by C1 and lane B's
-  mirror of S3's Go c4ff4dda (`rerunDelivered` reads an owe at or after the run's entry as undelivered).
-- `hE` (`ProgressRoundEvent.SiteE`): a reset's rerun off the merge whose reruns hold the task's own place. Closed once
-  `S3OnMain.MirrorReset`'s guard (S3's Go 095e77b9) and `S3OnMain.InvClauses`' `RerunsAtMerge` land.
-- `hBr`, `hBs` (`ProgressRoundEvent.SiteBReturn`, `ProgressRoundEvent.SiteBSettle`): a passed task whose round stands.
-  Backed by B2's Go 3b377c07; removed when lane B mirrors it (item 8).
-- `hD` (`ProgressEvents.SiteD`): the refused hand-off of a rerun's owed start at a place its task does not stand at.
-  Pending LEGION (S3 one decider), Go test by CoreDeletions-2.
-- `hPass` (`ProgressRoundEvent.PassKeeps`, `ProgressReport.reportKeeps`' `hPass`): the pass of a rerun. Removed with
-  item 7, the mirror of S3's Go 1d26d7c0. -/
-theorem fact_keeps_inv_step (hA : ProgressRoundEvent.SiteA) (hC : ProgressRoundEvent.SiteC)
-    (hE : ProgressRoundEvent.SiteE) (hBr : ProgressRoundEvent.SiteBReturn) (hBs : ProgressRoundEvent.SiteBSettle)
-    (hD : ProgressEvents.SiteD) (hPass : ProgressRoundEvent.PassKeeps) : FactKeepsInv step :=
-  fact_keeps_progress_step_of (ProgressReport.reportKeeps hPass) ProgressEvents.eventKeeps_delivered
-    (ProgressEventsWhole.eventKeeps_pullRequest hA hC hE hBr hBs hPass) ProgressEventsWhole.eventKeeps_agentAvailable
-    (ProgressEventsWhole.eventKeeps_awaitAgent hD) ProgressEventsWhole.eventKeeps_settle
-    ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
+/-- **Open site A** (`ProgressRoundEvent.SiteA`): a reset's rerun of a task that stands at its merge but is not idle.
+Discharged by the mirror of A2's Go (LEGION's yes, relayed: a rerun may run while the task waits at its merge, and the
+loader lists its running step). -/
+theorem site_A : ProgressRoundEvent.SiteA := by
+  intros
+  sorry
 
-/-- **Guarantee 1 over every fact of #10082's core**, given the named premises of `fact_keeps_inv_step`. -/
-theorem fact_keeps_progress_step (hA : ProgressRoundEvent.SiteA) (hC : ProgressRoundEvent.SiteC)
-    (hE : ProgressRoundEvent.SiteE) (hBr : ProgressRoundEvent.SiteBReturn) (hBs : ProgressRoundEvent.SiteBSettle)
-    (hD : ProgressEvents.SiteD) (hPass : ProgressRoundEvent.PassKeeps) : FactKeepsProgress step := by
+/-- **Open site C** (`ProgressRoundEvent.SiteC`): the delivered branch of a reset with no new commit, at a task idle at
+its merge. Discharged by C1 (`S3OnMain.InvClauses`) and lane B's mirror of S3's Go c4ff4dda. -/
+theorem site_C : ProgressRoundEvent.SiteC := by
+  intros
+  sorry
+
+/-- **Open site E** (`ProgressRoundEvent.SiteE`): a reset's rerun off the merge whose reruns hold the task's own place.
+Discharged by `S3OnMain.MirrorReset`'s guard (S3's Go 095e77b9) and `S3OnMain.InvClauses`' `RerunsAtMerge`. -/
+theorem site_E : ProgressRoundEvent.SiteE := by
+  intros
+  sorry
+
+/-- **Open site B, the return** (`ProgressRoundEvent.SiteBReturn`): a request for changes at the merge returns a passed
+task. Discharged by lane B's mirror of B2's Go 3b377c07 (item 8: `returnWork` sets a passed task running). -/
+theorem site_BReturn : ProgressRoundEvent.SiteBReturn := by
+  intros
+  sorry
+
+/-- **Open site B, the round** (`ProgressRoundEvent.SiteBSettle`): the round of a passed task off main settles.
+Discharged by lane B's mirror of B2's Go 3b377c07 (item 8). -/
+theorem site_BSettle : ProgressRoundEvent.SiteBSettle := by
+  intros
+  sorry
+
+/-- **Open site D** (`ProgressEvents.SiteD`): the refused hand-off of a rerun's owed start at a place its task does not
+stand at. Pending LEGION (S3 one decider); its Go test by CoreDeletions-2. -/
+theorem site_D : ProgressEvents.SiteD := by
+  intros
+  sorry
+
+/-- **Open site: a rerun's pass** (`ProgressRoundEvent.PassKeeps`, `ProgressReport.reportKeeps`' `hPass`): the last
+rerun's pass where the task's own pull request already merged. Discharged by item 7, the mirror of S3's Go 1d26d7c0. -/
+theorem site_Pass : ProgressRoundEvent.PassKeeps := by
+  intros
+  sorry
+
+/-- Guarantee 1 under the proof's invariant over every fact of #10082's core. -/
+theorem fact_keeps_inv_step : FactKeepsInv step :=
+  fact_keeps_progress_step_of (ProgressReport.reportKeeps site_Pass) ProgressEvents.eventKeeps_delivered
+    (ProgressEventsWhole.eventKeeps_pullRequest site_A site_C site_E site_BReturn site_BSettle site_Pass)
+    ProgressEventsWhole.eventKeeps_agentAvailable (ProgressEventsWhole.eventKeeps_awaitAgent site_D)
+    ProgressEventsWhole.eventKeeps_settle ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
+
+/-- **Guarantee 1 over every fact of #10082's core.** -/
+theorem fact_keeps_progress_step : FactKeepsProgress step := by
   intro reaches s acts tm mid post h hk hF hR
   by_cases hH : AtWrites NoHolds s acts mid post
-  · by_cases hA' : AtWrites OwesApart s acts mid post
+  · by_cases hA : AtWrites OwesApart s acts mid post
     · by_cases hS : Writes.ReadmitStalls s
       · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event): a carried running task at a
         -- step that carries nothing in the new generation, at the fact's first state (`record/plan.go`'s `CarryPlan`
         -- loads it; after a write, `writeKeeps`' readmit split covers it). After-cutover PR: PR-9. Reached by:
         -- `Workflow.Progress.Stalls.readmit_start_stalls` (ProgressStalls.lean)
         sorry
-      · obtain ⟨hI, hK, hP⟩ := fact_keeps_inv_step hA hC hE hBr hBs hD hPass reaches s acts tm mid post
-          (inv_of_L h hH.1 hS hA'.1) hk (factActs_of_L hF fun s' hs => ⟨hH.2 s' hs, hA'.2 s' hs⟩) hR
+      · obtain ⟨hI, hK, hP⟩ := fact_keeps_inv_step reaches s acts tm mid post (inv_of_L h hH.1 hS hA.1) hk
+          (factActs_of_L hF fun s' hs => ⟨hH.2 s' hs, hA.2 s' hs⟩) hR
         exact ⟨invL_of hI, hK, hP⟩
     · -- SHARED stall: Re-admission carrying open runs (OwesApart): an owe beside an open run of its task, role and
       -- entry at another place or generation, at the fact's first state or after a write. After-cutover PR:
@@ -79,19 +106,13 @@ theorem fact_keeps_progress_step (hA : ProgressRoundEvent.SiteA) (hC : ProgressR
     -- `Workflow.Progress.Holds.holds_stalls` (ProgressHolds.lean)
     sorry
 
-/-- **Guarantee 1 over every run of #10082's core**, given the named premises of `fact_keeps_inv_step`. -/
-theorem run_keeps_progress_step (hA : ProgressRoundEvent.SiteA) (hC : ProgressRoundEvent.SiteC)
-    (hE : ProgressRoundEvent.SiteE) (hBr : ProgressRoundEvent.SiteBReturn) (hBs : ProgressRoundEvent.SiteBSettle)
-    (hD : ProgressEvents.SiteD) (hPass : ProgressRoundEvent.PassKeeps) : RunKeepsProgress step :=
-  run_keeps_progress_of (fact_keeps_progress_step hA hC hE hBr hBs hD hPass)
+/-- **Guarantee 1 over every run of #10082's core.** -/
+theorem run_keeps_progress_step : RunKeepsProgress step :=
+  run_keeps_progress_of fact_keeps_progress_step
 
-/-- **8a whole for #10082's core**: every task of an accepted plan stays, and every open task keeps a next move, given
-the named premises of `fact_keeps_inv_step`. -/
-theorem plan_carried_out_step (hA : ProgressRoundEvent.SiteA) (hC : ProgressRoundEvent.SiteC)
-    (hE : ProgressRoundEvent.SiteE) (hBr : ProgressRoundEvent.SiteBReturn) (hBs : ProgressRoundEvent.SiteBSettle)
-    (hD : ProgressEvents.SiteD) (hPass : ProgressRoundEvent.PassKeeps) : PlanCarriedOut step :=
-  DoneKept.plan_carried_out_of
-    ⟨fact_keeps_progress_step hA hC hE hBr hBs hD hPass, run_keeps_progress_step hA hC hE hBr hBs hD hPass⟩
+/-- **8a whole for #10082's core**: every task of an accepted plan stays, and every open task keeps a next move. -/
+theorem plan_carried_out_step : PlanCarriedOut step :=
+  DoneKept.plan_carried_out_of ⟨fact_keeps_progress_step, run_keeps_progress_step⟩
 
 end Progress
 end Workflow
