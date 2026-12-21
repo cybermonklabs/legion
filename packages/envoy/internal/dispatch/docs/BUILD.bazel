@@ -173,9 +173,9 @@ go_library(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
-# of the package runs each once.
+# The full-size memory, render-reuse, decisions rebuild, upload, placement and settlement tests that
+# cannot run under the race detector: docs_norace_test runs them, and docs_test skips them, so a
+# plain run of the package runs each once.
 # keep
 _NORACE_TESTS = [
     "TestABlocksReadInstallsAndReusesTheResidentEntry",
@@ -183,8 +183,8 @@ _NORACE_TESTS = [
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
     "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
     "TestAnEditedRoomHoldsOneCopyOfItsDocument",
+    "TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor",
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-    "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
@@ -825,7 +825,7 @@ go_test_part(
 # The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
 # target is their one run. They are serial, and each builds or reuses a history of a million items.
 # deadline: twice the part's measured run, 144 s on the remote runner (run
-# 20261218T052306Z-4d789c9ed5e6-3824), until CI's own time replaces it.
+# 20261218T052306Z-4d789c9ed5e6-3824).
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
