@@ -850,6 +850,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -1127,6 +1128,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
