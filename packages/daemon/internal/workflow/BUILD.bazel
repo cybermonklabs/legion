@@ -162,6 +162,7 @@ go_test(
         "awaiting_person_test.go",
         "awaiting_reconcile_test.go",
         "awaiting_slot_rule_test.go",
+        "backlog_return_test.go",
         "backward_entry_test.go",
         "backward_pair_counts_test.go",
         "backward_reason_test.go",
