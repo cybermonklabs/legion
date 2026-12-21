@@ -56,7 +56,7 @@ func TestDepthLegsRefusals(t *testing.T) {
 		{"same name", "depths.ci.legs[1].name", "duplicate name", []fields{{"name": "a", "stages": quint}, {"name": "a", "stages": []string{"go-tests"}}}},
 		{"other field", "depths.ci.legs[1].limit", "unknown field", []fields{{"name": "a", "stages": quint}, {"name": "b", "stages": []string{"go-tests"}, "limit": "1m"}}},
 		{"no stages", "depths.ci.legs[1].stages", "expected a non-empty array", legs(quint, []string{})},
-		{"not a stage", "depths.ci.legs[1].stages[0]", "expected a Quint stage: typecheck, test, simulate, exhaustive, go-tests", legs(quint, []string{"faults"})},
+		{"not a stage", "depths.ci.legs[1].stages[0]", "expected a Quint stage: typecheck, test, inductive, simulate, exhaustive, go-tests", legs(quint, []string{"faults"})},
 		{"twice in a leg", "depths.ci.legs[0].stages[3]", "the leg names simulate twice", legs([]string{"typecheck", "simulate", "exhaustive", "simulate"}, []string{"go-tests"})},
 		{"a stage the depth does not run", "depths.ci.legs[1].stages[1]", "depths.ci runs no test for this model", legs(quint, []string{"go-tests", "test"})},
 		{"a stage in two legs", "depths.ci.legs[1].stages[0]", "exhaustive also runs in depths.ci.legs[0]; each stage but typecheck runs in one leg",

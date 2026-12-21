@@ -7,11 +7,12 @@ import (
 )
 
 // QuintStages are a Quint model's stages, in the order a run reports them.
-var QuintStages = []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
+var QuintStages = []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}
 
 // quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it
-// has Quint tests, its own or an input the depth reads (InputAt), a search stage where the depth
-// has its bounds and a property it checks, and go-tests where a property it checks names a Go test.
+// has Quint tests, its own or an input the depth reads (InputAt), inductive and each search stage
+// where the depth has its bounds and a property it checks there, or, for a search stage, an
+// inductive hold's fault it searches, and go-tests where a property it checks names a Go test.
 func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	stages := []string{"typecheck"}
 	inputs, _ := m.get("inputs").([]any)
@@ -20,8 +21,9 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	}) {
 		stages = append(stages, "test")
 	}
-	for _, stage := range searchStages {
-		if d.has(stage) && slices.ContainsFunc(facts.props, func(p property) bool { return p.routing().ChecksAt(name) && p.routing().ChecksStage(stage) }) {
+	for _, stage := range []string{"inductive", "simulate", "exhaustive"} {
+		if d.has(stage) && (slices.ContainsFunc(facts.props, func(p property) bool { return p.routing().ChecksAt(name) && p.routing().ChecksStage(stage) }) ||
+			len(facts.inductiveFaults(name, stage)) != 0) {
 			stages = append(stages, stage)
 		}
 	}
@@ -42,7 +44,9 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 // property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
 // so neither ties two legs. A planted fault is checked against its property's results, so it goes
 // with them; a fault with tests runs in the test stage, so test goes in the leg that decides its
-// property, which is the only leg that selects that property.
+// property, which is the only leg that selects that property; and the searches of an inductive
+// hold's fault read its inductive row, so the stages that search it go in the leg that runs
+// inductive.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -143,6 +147,15 @@ func (v validator) legs(m object, facts modelFacts) error {
 			if len(deciding) != 0 && in["test"] != in[deciding[0]] {
 				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs %s, which decides its property %s; put test in the leg that decides the property",
 					j, f.name, field, in["test"], field, in[deciding[0]], deciding[0], p.name))
+			}
+		}
+		for _, stage := range []string{"simulate", "exhaustive"} {
+			for _, j := range facts.inductiveFaults(name, stage) {
+				if leg, ok := in[stage]; ok && leg != in["inductive"] {
+					f := facts.faults[j]
+					return v.error(field, fmt.Sprintf("faults[%d] (%s) is searched in %s, which %s[%d] runs, but %s[%d] runs inductive, which decides its property %s; put the stages that search it in the leg that runs inductive",
+						j, f.name, stage, field, leg, field, in["inductive"], f.violates))
+				}
 			}
 		}
 	}

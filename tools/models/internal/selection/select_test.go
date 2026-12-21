@@ -348,7 +348,7 @@ func TestDefaultStagesForEachModelKind(t *testing.T) {
 		id     string
 		stages []string
 	}{
-		{"fixture", []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}},
+		{"fixture", []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}},
 		{"airlock", []string{"build", "axioms", "go-tests", "fuzz"}},
 	} {
 		if got[i].ID != want.id || !slices.Equal(got[i].Stages, want.stages) {
@@ -563,5 +563,22 @@ func TestDeepCheckIDIsTheKebabCaseOfTheProperty(t *testing.T) {
 	}
 	if got := DeepCheckID("lock-v2", "mutex"); got != "lock-v-two-deep-mutex" {
 		t.Errorf("a model id with a position word: %q", got)
+	}
+}
+
+// The inductive stage runs Apalache on a Java runtime, so a leg that runs it needs Java even where
+// its depth has no exhaustive stage.
+func TestSelectJavaForInductive(t *testing.T) {
+	models := catalog()[:1]
+	models[0].Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "proved", Kind: "hold", Stage: "inductive"}}
+	models[0].Depths = map[string]manifest.Depth{"ci": {Simulate: &manifest.Search{}, Inductive: &manifest.Inductive{Invariant: "strong"}}}
+	for _, row := range []struct {
+		stages []string
+		java   bool
+	}{{nil, true}, {[]string{"inductive"}, true}, {[]string{"simulate"}, false}} {
+		got, err := Matrix(t.Context(), t.TempDir(), models, Options{Depth: "ci", Stages: row.stages}, nil, io.Discard)
+		if want := []Leg{{ID: "fixture", Model: "fixture", Kind: "quint", Java: row.java}}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("--stage %v: got %v (%v), want %v", row.stages, got, err, want)
+		}
 	}
 }

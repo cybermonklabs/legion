@@ -246,12 +246,12 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 	return ctx.Err()
 }
 
-// quintChecks typechecks a Quint model, then runs its scripted tests, simulation, exhaustive stage
-// (with its families), Go tests and planted faults side by side on the model's one --jobs pool,
-// and records them in that order. A fault waits only for the baselines it is checked against: a
-// Quint fault starts once each stage that checks its property has decided that property, beside
-// the checks still running, and a Go fault once the Go stage has ended. With --jobs 1 the faults
-// start after both search stages, as each checker runs alone.
+// quintChecks typechecks a Quint model, then runs its scripted tests, inductive checks, simulation,
+// exhaustive stage (with its families), Go tests and planted faults side by side on the model's one
+// --jobs pool, and records them in that order. A fault waits only for the baselines it is checked
+// against: a Quint fault starts once each stage that checks its property has decided that property,
+// beside the checks still running, and a Go fault once the Go stage has ended. With --jobs 1 the
+// faults start after both search stages, as each checker runs alone.
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
 	if slices.Contains(model.Stages, "typecheck") {
@@ -277,6 +277,16 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 				return nil
 			}
 			return c.stage("test", func() error { return c.quintTest(ctx, m, depth) })
+		},
+		func(c *session) error {
+			st, err := stages()
+			if err != nil || st == nil {
+				return err
+			}
+			if st.ind == nil {
+				return st.inductiveStage(ctx, c) // Publishes that the run gives no inductive row.
+			}
+			return c.stage("inductive", func() error { return st.inductiveStage(ctx, c) })
 		},
 		func(c *session) error {
 			defer simulated()

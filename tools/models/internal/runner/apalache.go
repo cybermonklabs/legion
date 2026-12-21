@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 // One Apalache server serves every transpile of a run. `quint compile --target=tlaplus` uses the
@@ -181,10 +183,14 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	if start == nil {
 		start = startApalache
 	}
+	// In place of the launcher's 4G default heap (apalache-mc:45-49): the fit rule counts this
+	// server at manifest.TranspileHeapGiB.
+	env := maps.Clone(q.env)
+	env["JVM_ARGS"] = fmt.Sprintf("-Xmx%dg -Xss16m", manifest.TranspileHeapGiB)
 	waited, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	began := time.Now()
-	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: q.env}, 0)
+	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: env}, 0)
 	if err != nil {
 		const name = "the Apalache server started with --port=0"
 		logf(a.log, "models: %s did not serve: %s\n", name, err)
