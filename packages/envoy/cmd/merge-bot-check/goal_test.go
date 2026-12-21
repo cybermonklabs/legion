@@ -481,6 +481,7 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 		{"stack_not_proven", "", "unknown"},
 		{"stack_not_proven", "ready", "ready"},
 		{"stack_not_proven", "ci_ok_not_passed", "not ready"},
+		{"stack_not_proven", "left_staging", "not ready"},
 		{"stack_not_proven", "fact_not_read", "unknown"},
 		{"check_not_passed", "", "not ready"},
 		{"waits_for_layer", "", "not ready"},

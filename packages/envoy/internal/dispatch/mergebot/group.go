@@ -136,6 +136,13 @@ func Build(in Input) Group {
 			}
 		}
 		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		switch run := trunk.Run; {
+		case !readiness.Ready:
+		case slices.Contains(in.Excluded[number], pr.Head):
+			readiness = Readiness{Reason: LeftOutLeftStaging}
+		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
+			readiness = notRead(LeftOutFactStack)
+		}
 		stackNotProven := in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
 		if !readiness.Ready || stackNotProven {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
@@ -152,14 +159,6 @@ func Build(in Input) Group {
 				}
 			}
 			left(number, out)
-			return false
-		}
-		if slices.Contains(in.Excluded[number], pr.Head) {
-			left(number, LeftOut{Reason: LeftOutLeftStaging})
-			return false
-		}
-		if run := trunk.Run; !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1 {
-			left(number, LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactStack})
 			return false
 		}
 		ready[number] = true

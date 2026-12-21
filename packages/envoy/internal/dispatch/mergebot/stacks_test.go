@@ -97,6 +97,19 @@ func TestMergeBotReadyKeepsAChangeToAnUnprovenLayersOwnReadiness(t *testing.T) {
 	}
 }
 
+func TestMergeBotReadyRecordsAStackLayerThatLeftStaging(t *testing.T) {
+	t.Parallel()
+	prs := append(githubStack(1, 2), plainPulls(3, 1)...)
+	in := windowPass(t, prs)
+	in.Excluded = map[int][]string{2: {prs[1].Head}}
+	requireGroup(t, mergebot.Build(in), []int{1, 3}, rows(prs, mergebot.LeftOutLeftStaging, 2))
+
+	in.Mode = mergebot.ModeLand
+	want := readyUnprovenRows(prs, 1, 2)
+	want[1].OwnReadiness = "left_staging"
+	requireGroup(t, mergebot.Build(in), []int{3}, want)
+}
+
 func readyUnprovenRows(prs []mergewindow.PullRequest, numbers ...int) []mergebot.LeftOut {
 	want := rows(prs, mergebot.LeftOutStackNotProven, numbers...)
 	for i := range want {
