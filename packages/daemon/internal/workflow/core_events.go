@@ -34,9 +34,14 @@ type CoreEvents interface {
 	StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error)
 	// RoundWaitsOnMergeState says whether the core's review round of task of issue stands and waits
 	// on GitHub's merge state for pr, the task's own pull request or one it links, as the record
-	// holds it now (workflow.RoundWaitsOnMergeState): the one judge of that wait, which the engine's
-	// ask for a read (mergeStateOwed) and the state's mergeWait read. It applies no event.
+	// holds it now (workflow.RoundWaitsOnMergeState): the wait the state's mergeWait serves. It
+	// applies no event.
 	RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
+	// RoundReadOwed says whether the core's review round of task of issue stands on an approval of
+	// pr that GitHub's next answer about its head can end, whatever merge state the record holds
+	// (workflow.RoundReadOwed): the read the engine asks for the round (mergeStateOwed). It applies
+	// no event.
+	RoundReadOwed(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.

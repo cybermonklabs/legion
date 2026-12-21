@@ -6,12 +6,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// RoundWaitsOnMergeState is the one judge of a review round that waits on GitHub's answer about
-// merging a pull request's head: the engine asks it whether a fact owes a read of that answer (its
-// mergeStateOwed), and the state asks it whether the round serves a mergeWait (projection's
-// mergeWaitView). Every way it answers is here, since a judge that drifts from the round the core
-// moves is a round that waits on an answer nobody asks for, or a state that says the daemon reads
-// where it does not.
+// RoundWaitsOnMergeState and RoundReadOwed are the core's two answers over one rule of a review
+// round that GitHub's answer about merging a pull request's head can end: the state serves a
+// mergeWait where the round waits (projection's mergeWaitView), and the engine asks a read wherever
+// the round stands on an approval that answer can end (its mergeStateOwed), the rounds that wait
+// and also those whose recorded state would end them, which no event has moved yet: a CI settlement
+// that concludes the head's last check under a recorded `blocked` moves no round, and GitHub's next
+// answer is the fact that ends it (deep review of c9979fe5). Every way they answer is here, since a
+// judge that drifts from the round the core moves is a round that waits on an answer nobody asks
+// for, or a state that says the daemon reads where it does not.
 //
 // The fixture is task a at its review step, whose reviewer approved h2, the head its own pull
 // request o/r#7 stands at, with an answer that ends a round: blocked and MERGEABLE, the head's own
@@ -67,6 +70,9 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 		task string
 		pr   PullRequestKey
 		want bool
+		// ends is a round whose approval stands on a state the record holds that ends it: it waits on
+		// nothing, and its read is owed all the same.
+		ends bool
 	}{
 		{name: "a task the state does not hold", s: reviewing(approved("h2"), behind(nil)), task: "b", pr: own},
 		{name: "a task at its implementer's step", s: with(reviewing(approved("h2"), behind(nil)), func(s *State) { s.Tasks[0].At = 2 }), pr: own},
@@ -81,7 +87,7 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 		{name: "an approval a forward merge carried to the head", s: reviewing(approved("h1"),
 			behind(func(pr *PullRequest) { pr.Approval = Approval{Yes: true, Head: "h1"} })), pr: own, want: true},
 		{name: "an approval a forward merge carried, on a head GitHub reports clean", s: reviewing(approved("h1"),
-			answered(func(pr *PullRequest) { pr.Approval, pr.MergeState = Approval{Yes: true, Head: "h1"}, MergeStateClean })), pr: own},
+			answered(func(pr *PullRequest) { pr.Approval, pr.MergeState = Approval{Yes: true, Head: "h1"}, MergeStateClean })), pr: own, ends: true},
 		{name: "an approval a reset took back", s: reviewing(approved("h1"),
 			behind(func(pr *PullRequest) { pr.Approval = Approval{Head: "h1"} })), pr: own},
 		// The push event reached the daemon before the synchronize that moves the head, so the
@@ -89,11 +95,11 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 		{name: "an approval of a head a push is on its way from", s: reviewing(approved("h2"),
 			behind(func(pr *PullRequest) { pr.Pushes = []Push{{Before: "h2", SHA: "h3"}} })), pr: own},
 		{name: "an approval of a head GitHub reports clean", s: reviewing(approved("h2"),
-			answered(func(pr *PullRequest) { pr.MergeState = MergeStateClean })), pr: own},
+			answered(func(pr *PullRequest) { pr.MergeState = MergeStateClean })), pr: own, ends: true},
 		{name: "an approval of a head GitHub reports unstable", s: reviewing(approved("h2"),
-			answered(func(pr *PullRequest) { pr.MergeState = MergeStateUnstable })), pr: own},
+			answered(func(pr *PullRequest) { pr.MergeState = MergeStateUnstable })), pr: own, ends: true},
 		{name: "an approval of a head GitHub reports has_hooks", s: reviewing(approved("h2"),
-			answered(func(pr *PullRequest) { pr.MergeState = MergeStateHasHooks })), pr: own},
+			answered(func(pr *PullRequest) { pr.MergeState = MergeStateHasHooks })), pr: own, ends: true},
 		{name: "an approval of the head of a merged pull request", s: reviewing(approved("h2"), behind(merged)), pr: own},
 		{name: "an approval of the head of a closed pull request", s: reviewing(approved("h2"), behind(closed)), pr: own},
 		// GitHub answered `dirty` twice, a minute apart: the record holds the head conflicting.
@@ -103,7 +109,7 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 			answered(func(pr *PullRequest) { pr.MergeState, pr.ConflictRead = "dirty", "h2" })), pr: own, want: true},
 		// What holds the head is a rule the daemon cannot read past; the merger's enqueue answers it.
 		{name: "an approval of a blocked head that is MERGEABLE, its checks concluded and no review asked for", s: reviewing(approved("h2"),
-			answered(nil)), pr: own},
+			answered(nil)), pr: own, ends: true},
 		{name: "an approval of a blocked head whose first conflicting read waits", s: reviewing(approved("h2"),
 			answered(func(pr *PullRequest) { pr.ConflictRead = "h2" })), pr: own, want: true},
 		{name: "an approval of a blocked head whose mergeability GitHub has not computed", s: reviewing(approved("h2"),
@@ -132,7 +138,7 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 		{name: "a linked draft, which merges in no round", s: linked(func(pr *PullRequest) { pr.Draft = true }), pr: PullRequestKey{Repo: "o/x", Number: 9}},
 		{name: "a linked pull request whose approval of an earlier head a forward merge would carry for the task's own",
 			s: linked(func(pr *PullRequest) { pr.Decision, pr.Approval = approved("x1"), Approval{Yes: true, Head: "x1"} }), pr: PullRequestKey{Repo: "o/x", Number: 9}},
-		{name: "the task's own pull request beside a linked one that waits", s: linked(nil), pr: own},
+		{name: "the task's own pull request beside a linked one that waits", s: linked(nil), pr: own, ends: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -141,7 +147,10 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 				task = "a"
 			}
 			if got := RoundWaitsOnMergeState(tc.s, task, tc.pr); got != tc.want {
-				t.Fatalf("RoundWaitsOnMergeState of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, tc.want, tc.name)
+				t.Errorf("RoundWaitsOnMergeState of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, tc.want, tc.name)
+			}
+			if got, want := RoundReadOwed(tc.s, task, tc.pr), tc.want || tc.ends; got != want {
+				t.Errorf("RoundReadOwed of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, want, tc.name)
 			}
 		})
 	}

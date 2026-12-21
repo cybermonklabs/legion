@@ -1493,8 +1493,8 @@ func (j *coreJudge) RoundWaitsOnMergeState(_ context.Context, _ pgx.Tx, issue, t
 }
 
 // An issue's view carries a mergeWait object for exactly the review rounds the workflow core judges
-// waiting on GitHub's merge state (Inputs.Rounds), the judge the engine asks whether a fact owes a
-// read of that state, and the projection asks it only for a round that is open, about the pull
+// waiting on GitHub's merge state (Inputs.Rounds), over the rule the engine's ask for a read of that
+// state reads too, and the projection asks it only for a round that is open, about the pull
 // request the round serves its wait on. The core's own account of which approvals wait is the
 // core's test (core workflow's TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands).
 // The core judges three rounds waiting: an approval standing on a head GitHub has answered nothing

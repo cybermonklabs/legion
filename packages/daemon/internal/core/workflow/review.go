@@ -617,14 +617,33 @@ func roundWaits(s State, t Task) bool {
 }
 
 // approvalWaits says whether an approval of pr, a pull request of the round of t, waits on GitHub's
-// merge state (roundWaitsOnMergeState): the task's own where own, judged on row, the reviewer's row;
-// else a linked one, judged on its own decision, where t works the links (worksLinks) and pr is open
-// and merges in the round (mergesInRound).
+// merge state (roundWaitsOnMergeState), judged on the decision of pr's round (roundDecision).
 func approvalWaits(t Task, row Row, pr PullRequest, own bool) bool {
+	d, member := roundDecision(t, row, pr, own)
+	return member && roundWaitsOnMergeState(d, pr, own)
+}
+
+// approvalReads says whether GitHub's next answer about pr's head can end the round of t on an
+// approval: pr is open and a member of the round, its round's approval stands (approvalStands, an
+// approval a forward merge carried among them; roundDecision), and the record holds no confirmed
+// conflict at the head, which decides the round whatever GitHub answers (conflictRound). It reads
+// no merge state, as approvalWaits does: a CI settlement that concludes the head's last check can
+// turn the state the record holds into one the round ends on, and a settlement moves no round, so
+// GitHub's next answer is the fact that ends it.
+func approvalReads(t Task, row Row, pr PullRequest, own bool) bool {
+	d, member := roundDecision(t, row, pr, own)
+	return member && pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, own, d.Head) && !conflictRound(pr)
+}
+
+// roundDecision is the decision an approval of pr is judged on in the round of t, and whether pr is
+// a member of that round: the task's own where own, judged on row, the reviewer's row, where the
+// record holds it; else a linked one, judged on its own decision, where t works the links
+// (worksLinks) and pr is open and merges in the round (mergesInRound).
+func roundDecision(t Task, row Row, pr PullRequest, own bool) (ReviewDecision, bool) {
 	if own {
-		return pr.State != "" && roundWaitsOnMergeState(row.Decision, pr, true)
+		return row.Decision, pr.State != ""
 	}
-	return worksLinks(t) && pr.State == PullRequestOpen && mergesInRound(pr, false) && roundWaitsOnMergeState(pr.Decision, pr, false)
+	return pr.Decision, worksLinks(t) && pr.State == PullRequestOpen && mergesInRound(pr, false)
 }
 
 // RoundWaitsOnMergeState says whether the review round of task stands in s (roundStands) and waits
@@ -632,21 +651,36 @@ func approvalWaits(t Task, row Row, pr PullRequest, own bool) bool {
 // forward merge carried among them (approvalStands), and the merge state the record holds for its
 // head does not end the round (approvalWaits). pr is the task's own pull request
 // (State.OwnsPullRequest) or one of its linked ones; a pull request the round does not hold waits on
-// nothing. It is the one judge of that wait: the engine asks for a read of GitHub's merge state where
-// it holds (the engine's mergeStateOwed), and the state serves the round's mergeWait where it holds
-// (projection's mergeWaitView). It decides nothing.
+// nothing. The state serves the round's mergeWait where it holds (projection's mergeWaitView). It
+// decides nothing.
 func RoundWaitsOnMergeState(s State, task string, pr PullRequestKey) bool {
+	return roundAsks(s, task, pr, approvalWaits)
+}
+
+// RoundReadOwed says whether the review round of task stands in s (roundStands) on an approval of
+// the pull request pr names that GitHub's next answer about its head can end (approvalReads),
+// whatever merge state the record holds: the read of GitHub's merge state the engine asks for that
+// round (the engine's mergeStateOwed). It holds wherever RoundWaitsOnMergeState does, and also where
+// the state the record holds would end the round that no event has moved yet. It decides nothing.
+func RoundReadOwed(s State, task string, pr PullRequestKey) bool {
+	return roundAsks(s, task, pr, approvalReads)
+}
+
+// roundAsks is judge over the review round of task in s and the pull request key names, the task's
+// own (State.OwnsPullRequest) or one of its linked ones (linkedIndex): false where the task is not in
+// s, its round does not stand (roundStands), or the round holds no such pull request.
+func roundAsks(s State, task string, key PullRequestKey, judge func(t Task, row Row, pr PullRequest, own bool) bool) bool {
 	ti, ok := taskIndex(s.Tasks, task)
 	if !ok || !roundStands(s.Tasks[ti]) {
 		return false
 	}
 	t := s.Tasks[ti]
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if s.OwnsPullRequest(PullRequest{Repo: pr.Repo, Number: pr.Number}) {
-		return approvalWaits(t, row, s.PullRequest, true)
+	if s.OwnsPullRequest(PullRequest{Repo: key.Repo, Number: key.Number}) {
+		return judge(t, row, s.PullRequest, true)
 	}
-	if li, ok := linkedIndex(s.Linked, pr.Repo, pr.Number); ok {
-		return approvalWaits(t, row, s.Linked[li], false)
+	if li, ok := linkedIndex(s.Linked, key.Repo, key.Number); ok {
+		return judge(t, row, s.Linked[li], false)
 	}
 	return false
 }
