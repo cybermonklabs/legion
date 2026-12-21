@@ -426,13 +426,20 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
 		Attempt: a.Attempt, SourceHead: a.SourceHead, Verdict: a.Verdict, Report: a.Report,
 	}
+	queued := 0
 	for _, pull := range pulls {
+		// A pass names only what this run read: a pull request carried from an earlier verdict
+		// takes a revocation, never a pass the run did not give it.
+		if pull.Carried && a.Verdict == "pass" {
+			continue
+		}
 		payload.Repo, payload.PullRequest, payload.ReadHead = pull.Repo, pull.Number, pull.Head
 		if err := s.enqueueAttestationRecord(ctx, tx, a.Issue, payload, due); err != nil {
 			return 0, err
 		}
+		queued++
 	}
-	return len(pulls), nil
+	return queued, nil
 }
 
 // The attester's verdict proves its own read head and the input's passed head. Neither is
@@ -465,29 +472,30 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 		return nil, fmt.Errorf("read the launch of attestation step %q for task %s of %s: %w", a.Step, a.Task, a.Issue, err)
 	}
 	pulls := make([]AttestationPull, 0, len(launch)+len(previous)+2)
-	add := func(pull AttestationPull) {
-		pull.Repo = strings.ToLower(pull.Repo)
+	add := func(pull AttestationPull, carried bool) {
+		pull.Repo, pull.Carried = strings.ToLower(pull.Repo), carried
 		if pull.Named() && !slices.ContainsFunc(pulls, func(held AttestationPull) bool {
 			return held.Repo == pull.Repo && held.Number == pull.Number
 		}) {
 			pulls = append(pulls, pull)
 		}
 	}
-	add(target)
-	add(own)
+	add(target, false)
+	add(own, false)
 	for _, pull := range launch {
-		add(pull)
+		add(pull, false)
 	}
 	if len(pulls) == 0 {
 		pulls = append(pulls, AttestationPull{Head: a.ReadHead})
 	}
-	// A later verdict supersedes the earlier one even where the new run did not name its pull, and
-	// an earlier record that named no pull request is superseded by one that names none again.
+	// Every pull request an earlier verdict of this key named stays in the list at the head last
+	// published there, so a later fail or read revokes its pass though this run did not read it; an
+	// earlier record that named no pull request is carried as one that names none.
 	for _, pull := range previous {
 		if pull.Named() {
-			add(pull)
+			add(pull, true)
 		} else if !slices.ContainsFunc(pulls, func(held AttestationPull) bool { return !held.Named() }) {
-			pulls = append(pulls, AttestationPull{Head: a.ReadHead})
+			pulls = append(pulls, AttestationPull{Head: pull.Head, Carried: true})
 		}
 	}
 	return pulls, nil

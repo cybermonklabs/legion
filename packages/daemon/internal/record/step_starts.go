@@ -137,16 +137,19 @@ type RunPullRequest struct {
 	Number int
 }
 
-// AttestationPull is a pull request and the head the attesting step was given at launch.
+// AttestationPull is a pull request and the head the attesting step was given at launch. In a
+// verdict's publication list (task_attestations.publication_pulls), Carried marks a pull request
+// only an earlier verdict of the key named: it takes this verdict when it revokes, never a pass.
 type AttestationPull struct {
-	Repo   string `json:"repo"`
-	Number int    `json:"pull_request"`
-	Head   string `json:"head"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"pull_request"`
+	Head    string `json:"head"`
+	Carried bool   `json:"carried,omitempty"`
 }
 
-// Named reports whether Dispatch can accept the pull request and the snapshot has a head.
+// Named reports whether the snapshot has both a canonical pull request and a head.
 func (p AttestationPull) Named() bool {
-	return p.Number > 0 && p.Head != "" && validAttestationRepo(p.Repo)
+	return p.Number > 0 && p.Head != "" && validateAttestationPullRequest(p.Repo, p.Number) == nil
 }
 
 // PullRequestSnapshot keeps the selection made when saved task text was composed.

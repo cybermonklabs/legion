@@ -2657,7 +2657,7 @@ func TestAttestationOutboxAcceptsLegacyAndCompletePullRequestKeys(t *testing.T) 
 		{"not an owner/name", `,"repo":"acme/tool/other","pull_request":12`, false},
 		{"invalid owner", `,"repo":"_acme/tool","pull_request":12`, false},
 		{"invalid name", `,"repo":"acme/name:extra","pull_request":12`, false},
-		{"dot segment after suffix trim", `,"repo":"acme/...git","pull_request":12`, false},
+		{"git suffix", `,"repo":"acme/tool.git","pull_request":12`, false},
 		{"not canonical", `,"repo":"Acme/Tool","pull_request":12`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

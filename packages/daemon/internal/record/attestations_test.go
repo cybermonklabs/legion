@@ -305,6 +305,130 @@ func TestAnAttestationWithAnEmptyLaunchSnapshotQueuesAnUnscopedVerdict(t *testin
 	})
 }
 
+func TestAnAttestationPassDoesNotCreditPullRequestsTheCurrentRunDidNotRead(t *testing.T) {
+	t.Parallel()
+	x := AttestationPull{Repo: "acme/widgets", Number: 41, Head: "read-x"}
+	y := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "read-y"}
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		f.report("fail", x)
+		f.checkQueued("first failure", "fail", x)
+
+		f.report("pass", y)
+		f.checkQueued("later pass", "pass", y)
+		var head string
+		var carried bool
+		err := f.tx.QueryRow(t.Context(), `select pull.head, coalesce(pull.carried, false)
+			from task_attestations a
+			cross join lateral jsonb_to_recordset(a.publication_pulls) as pull(repo text, pull_request int, head text, carried bool)
+			where a.issue = $1 and a.generation = $2 and a.task = 'a' and a.attester = 'c' and a.position = 1
+				and pull.repo = $3 and pull.pull_request = $4`,
+			f.issue.Key, int64(f.issue.Generation), x.Repo, x.Number).Scan(&head, &carried)
+		if err != nil || head != x.Head || !carried {
+			t.Errorf("after the pass, %s#%d has saved head %q, carried %t (%v); want carried at %q",
+				x.Repo, x.Number, head, carried, err, x.Head)
+		}
+
+		replayed, err := f.records.QueueOpenAttestations(t.Context(), f.tx, f.issue.Project)
+		must(t, err)
+		if replayed != 1 {
+			t.Errorf("boot queued %d rows, want one", replayed)
+		}
+		f.checkQueued("boot replay of the pass", "pass", y)
+
+		f.report("fail", y)
+		f.checkQueued("failure after the pass", "fail", x, y)
+	})
+}
+
+func TestAnAttestationReadSupersedesThePassForAPullRequestLeftOutOfItsLaunch(t *testing.T) {
+	t.Parallel()
+	x := AttestationPull{Repo: "acme/widgets", Number: 41, Head: "read-x"}
+	y := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "passed-y"}
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		f.report("pass", x, y)
+		f.checkQueued("first pass", "pass", x, y)
+
+		y.Head = "read-y"
+		f.report("read", y)
+		f.checkQueued("later read", "read", x, y)
+	})
+}
+
+type attestationPublicationFixture struct {
+	t        *testing.T
+	tx       pgx.Tx
+	records  *Postgres
+	issue    Issue
+	attester TaskID
+	entry    int64
+}
+
+func withAttestationPublications(t *testing.T, check func(*attestationPublicationFixture)) {
+	t.Helper()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		v, tasks, steps := ownersPlan(issue.Key, gen, 1, planOwner, planGivenAt)
+		tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: gen, Task: "c", PlanVersion: 1,
+			Needs: []string{"a"}, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+		steps = append(steps, PlanStep{Issue: issue.Key, Generation: gen, Task: "c", Position: 1, Role: "reviewer", Type: plan.TypeReview})
+		putPlan(t, tx, v, tasks, steps)
+		check(&attestationPublicationFixture{
+			t: t, tx: tx, records: records, issue: issue, attester: taskOf(t, tx, issue.Key, gen, "c").ID,
+		})
+	})
+}
+
+func (f *attestationPublicationFixture) report(verdict string, pulls ...AttestationPull) {
+	f.t.Helper()
+	f.entry++
+	stepID := fmt.Sprintf("16aee37d-b058-49b3-98a4-%012d", f.entry)
+	ctx := f.t.Context()
+	run, err := f.records.StartRun(ctx, f.tx, f.attester, TaskPlace{Kind: PlaceStep, Position: 1}, RunStart{
+		Claim: claim.Token("legion-legion-legion-208-reviewer"), StartedAt: planGivenAt, Entry: RunEntry{Entry: f.entry},
+		Record:          func(StepRef) StepRecord { return StepRecord{ID: stepID, Role: "reviewer"} },
+		PullRequestRead: true, AttestationPulls: pulls,
+	})
+	must(f.t, err)
+	must(f.t, f.records.PutAttestation(ctx, f.tx, Attestation{
+		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "a", Attester: "c", Position: 1, Entry: f.entry,
+		Step: stepID, SourceHead: "source-a", ReadHead: "joined-c", Verdict: verdict,
+	}))
+	end(f.t, f.tx, run.Ref)
+}
+
+// checkQueued consumes the batch so the next assertion sees only the next publication or replay.
+func (f *attestationPublicationFixture) checkQueued(source, verdict string, want ...AttestationPull) {
+	f.t.Helper()
+	rows, err := f.tx.Query(f.t.Context(), `with sent as (
+		delete from outbox where issue = $1 and kind = $2 returning payload
+	) select payload from sent order by payload->>'repo', (payload->>'pull_request')::int`,
+		f.issue.Key, string(OutboxKindAttestationRecord))
+	must(f.t, err)
+	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AttestationRecord, error) {
+		var payload []byte
+		var a AttestationRecord
+		if err := row.Scan(&payload); err != nil {
+			return a, err
+		}
+		err := json.Unmarshal(payload, &a)
+		return a, err
+	})
+	must(f.t, err)
+	var got []AttestationPull
+	for _, a := range writes {
+		if a.Verdict != verdict || a.Entry != f.entry || a.Generation != f.issue.Generation || a.Task != "a" || a.Attester != "c" || a.Place != 1 {
+			f.t.Errorf("%s queued a different verdict or attestation key: %+v", source, a)
+		}
+		got = append(got, AttestationPull{Repo: a.Repo, Number: a.PullRequest, Head: a.ReadHead})
+	}
+	if !slices.Equal(got, want) {
+		f.t.Errorf("%s queued %s for %+v, want %+v", source, verdict, got, want)
+	}
+}
+
 // The boot queues the write onto Dispatch of each attestation an open issue of the project holds at
 // its current generation that no queued row already writes: an attestation an earlier release
 // wrote, which queued no row, reaches Dispatch without its step running again. An attestation of an
