@@ -61,6 +61,13 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 	return state, err
 }
 
+// provesProjectDaemon reports whether the writer is project's own Legion daemon, which alone may
+// publish the project's controller, write its outage, and mark and roll back its acceptance close.
+// A credential that holds the person scope is refused even with the daemon's session: its writes
+// are a person's, and a person's close must never become one that the daemon can roll back. The
+// credential's own session must be the recorded actor, because a bearer that proves no session
+// can name the daemon's session in its body (actorFrom), and only the credential issued for that
+// session proves it.
 func (writer issueWriter) provesProjectDaemon(project string) bool {
 	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
 		writer.actor.ID == legionDaemonSessionPrefix+project && writer.callerProject == project &&
@@ -148,6 +155,9 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
 }
 
+// controllerSessionInput refuses a blank session and one with surrounding blanks. Each controller
+// check matches the stored session exactly against the writer's proven session, so a stored blank
+// would bind no writer, and a trimmed session would bind one that the publisher did not send.
 func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (*string, bool) {
 	var session *string
 	if err := json.Unmarshal(raw, &session); err != nil {
