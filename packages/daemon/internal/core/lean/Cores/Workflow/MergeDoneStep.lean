@@ -436,8 +436,8 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
 
 /-! ## The events -/
 
-theorem mainOut_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String}
-    (h : KeepsMain { s, effects := [], «at» := t } X) : MainOut s (refuse X status code w) := by
+theorem mainOut_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsMain { s, effects := [], «at» := t } X) : MainOut s (refuse X status code w unspent) := by
   unfold refuse
   exact mainOut_of (KeepsMain.emit h)
 

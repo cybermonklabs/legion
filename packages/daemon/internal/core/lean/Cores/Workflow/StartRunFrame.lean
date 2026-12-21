@@ -598,8 +598,8 @@ def RunsKept (s : State) (out : State × List Effect) : Prop :=
 
 theorem runsKept_of {s : State} {st : Stepping} (h : Rf s.openRuns s.generation st) : RunsKept s (st.s, st.effects) := h
 
-theorem runsKept_refuse {s : State} {st : Stepping} {status : Int64} {code w : String}
-    (h : Rf s.openRuns s.generation st) : RunsKept s (refuse st status code w) := by
+theorem runsKept_refuse {s : State} {st : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : Rf s.openRuns s.generation st) : RunsKept s (refuse st status code w unspent) := by
   unfold refuse emit
   exact h
 

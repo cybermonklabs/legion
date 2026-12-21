@@ -28,7 +28,7 @@ def clearMain (s : State) : State :=
 /-- The copy's move back, judged on a state with no task's work on main. -/
 def backward (s : State) (at_ : Core.Time) (b : Backward) : State × List Effect :=
   match backwardJudge (clearMain s) b with
-  | .refused status code words => refuse { s, effects := [], «at» := at_ } status code words
+  | .refused r => refuse { s, effects := [], «at» := at_ } r.status r.code r.words r.unspent
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» := at_ } ti target b
     (st.s, st.effects)
@@ -62,7 +62,7 @@ def clearOutside (s : State) : State :=
 /-- The copy's move back, judged as the guard read "on main" before `onMain`: by the own pull request alone. -/
 def backwardOwnPullOnly (s : State) (at_ : Core.Time) (b : Backward) : State × List Effect :=
   match backwardJudge (clearOutside s) b with
-  | .refused status code words => refuse { s, effects := [], «at» := at_ } status code words
+  | .refused r => refuse { s, effects := [], «at» := at_ } r.status r.code r.words r.unspent
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» := at_ } ti target b
     (st.s, st.effects)

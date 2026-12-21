@@ -153,10 +153,10 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
 theorem pastOut_keeps {s : State} {X : Stepping} (h : KeepsPast (ref s) X) : PastOut s (X.s, X.effects) :=
   pastOut_of h
 
-theorem pastOut_refuse {s : State} {X : Stepping} {status : Int64} {code w : String} (h : KeepsPast (ref s) X) :
-    PastOut s (refuse X status code w) :=
+theorem pastOut_refuse {s : State} {X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsPast (ref s) X) : PastOut s (refuse X status code w unspent) :=
   pastOut_keeps (KeepsPast.emit
-    (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } }) h)
+    (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w, unspent } }) h)
 
 theorem pastOut_refuseSpent {s : State} {X : Stepping} {r : Report} {code w : String} (h : KeepsPast (ref s) X) :
     PastOut s (refuseSpent X r code w) :=

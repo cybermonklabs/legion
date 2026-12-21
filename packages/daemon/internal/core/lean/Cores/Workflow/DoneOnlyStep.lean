@@ -258,9 +258,10 @@ theorem doneOut_keeps {s : State} {a X : Stepping} (ha : NoNew s a) (h : KeepsDo
     DoneOut s (X.s, X.effects) :=
   doneOut_of (ha.keeps h)
 
-theorem doneOut_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} (ha : NoNew s a)
-    (h : KeepsDone a X) : DoneOut s (refuse X status code w) :=
-  doneOut_keeps ha (KeepsDone.emit (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } }) h)
+theorem doneOut_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (ha : NoNew s a) (h : KeepsDone a X) : DoneOut s (refuse X status code w unspent) :=
+  doneOut_keeps ha (KeepsDone.emit (f := { (default : Effect) with kind := EffectRefuse,
+    refuse := { status, code, words := w, unspent } }) h)
 
 theorem doneOut_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : String} (ha : NoNew s a)
     (h : KeepsDone a X) : DoneOut s (refuseSpent X r code w) :=

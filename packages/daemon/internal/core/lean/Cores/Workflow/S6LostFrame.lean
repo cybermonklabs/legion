@@ -560,8 +560,8 @@ def LwKept (s : State) (out : State × List Effect) : Prop := out.1.lostWorkers 
 
 theorem lwKept_of {s : State} {st : Stepping} (h : Lw s.lostWorkers st) : LwKept s (st.s, st.effects) := h
 
-theorem lwKept_refuse {s : State} {st : Stepping} {status : Int64} {code w : String}
-    (h : Lw s.lostWorkers st) : LwKept s (refuse st status code w) := by
+theorem lwKept_refuse {s : State} {st : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : Lw s.lostWorkers st) : LwKept s (refuse st status code w unspent) := by
   unfold refuse emit
   exact h
 

@@ -2945,8 +2945,8 @@ theorem ok_spend {st : Stepping} {r : Report} (h : Ok s e A st) :
     Ok s e (putApplied st.s.applied { key := r.key, report := r.body }) (spend st r) :=
   ⟨h.issue, h.owner, rfl, h.good, h.owed, h.lines, h.pull, h.waiters, h.generation, h.settings⟩
 
-theorem good_refuse {st : Stepping} {status : Int64} {code w : String} (h : Ok s e A st) :
-    Good s e (refuse st status code w).2 := (ok_emit' h rfl).good
+theorem good_refuse {st : Stepping} {status : Int64} {code w : String} {unspent : Bool} (h : Ok s e A st) :
+    Good s e (refuse st status code w unspent).2 := (ok_emit' h rfl).good
 
 theorem good_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : Ok s e A st) :
     Good s e (refuseSpent st r code w).2 := good_refuse (ok_spend h)
@@ -4624,8 +4624,8 @@ theorem work_point_closes_nothing : WorkPointClosesNothing step := by
 
 /-! ### A report refused unspent, sent again -/
 
-theorem noOpen_refuse {s : State} {t : Core.Time} {status : Int64} {code w : String} :
-    ∀ f ∈ (refuse { s, effects := [], «at» := t } status code w).2, f.kind ≠ EffectOpen := by
+theorem noOpen_refuse {s : State} {t : Core.Time} {status : Int64} {code w : String} {unspent : Bool} :
+    ∀ f ∈ (refuse { s, effects := [], «at» := t } status code w unspent).2, f.kind ≠ EffectOpen := by
   intro f hf
   simp only [refuse, emit, List.nil_append, List.mem_singleton] at hf
   rw [hf]

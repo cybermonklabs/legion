@@ -43,7 +43,7 @@ def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : S
 /-- The copy's move back, counting the return twice. -/
 def backward (s : State) (at_ : Core.Time) (b : Backward) : State × List Effect :=
   match backwardJudge s b with
-  | .refused status code words => refuse { s, effects := [], «at» := at_ } status code words
+  | .refused r => refuse { s, effects := [], «at» := at_ } r.status r.code r.words r.unspent
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» := at_ } ti target b
     (st.s, st.effects)

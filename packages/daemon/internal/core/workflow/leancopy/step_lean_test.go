@@ -4552,6 +4552,20 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// The third fence: a tester's move back sent by a claim that does not work the step (the step's
+			// worker is t) leaves its fact unspent, so the same request is judged again.
+			name:  "backward_not_the_worker_unspent",
+			start: s6Witness(3),
+			events: []workflow.Event{workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Tester,
+				To: workflow.Implementing, Reason: "the head fails", By: "x", Entry: 1})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the move back by a claim that does not work the step", effects[0], workflow.EffectRefuse)
+				if f := effects[0][0].Refuse; f.Code != "BACKWARD_REFUSED" || !f.Unspent {
+					t.Errorf("the move back by a claim that does not work the step was refused %+v, want BACKWARD_REFUSED, unspent", f)
+				}
+			},
+		},
 		retryEntersUnentered(false),
 		retryEntersUnentered(true),
 		{

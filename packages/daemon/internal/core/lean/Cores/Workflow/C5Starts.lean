@@ -976,10 +976,11 @@ theorem keptBy_of {s : State} {a X : Stepping} (h : KeepsStarts a X) (hw : a.s.a
   rw [hi] at hc
   exact hc
 
-theorem keptBy_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} (h : KeepsStarts a X)
-    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl) :
-    KeptBy s (refuse X status code w) :=
-  keptBy_of (KeepsStarts.emit (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } })
+theorem keptBy_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsStarts a X) (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl) :
+    KeptBy s (refuse X status code w unspent) :=
+  keptBy_of (KeepsStarts.emit (f := { (default : Effect) with kind := EffectRefuse,
+    refuse := { status, code, words := w, unspent } })
     h) hw hi
 
 theorem keptBy_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : String} (h : KeepsStarts a X)

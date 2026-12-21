@@ -1168,8 +1168,8 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
 
 /-! ## Every event keeps the rule -/
 
-theorem Ph.refuse {st : Stepping} {status : Int64} {code words : String} (h : Ph st) :
-    PhR (refuse st status code words) := by
+theorem Ph.refuse {st : Stepping} {status : Int64} {code words : String} {unspent : Bool} (h : Ph st) :
+    PhR (refuse st status code words unspent) := by
   unfold Workflow.refuse emit
   exact h
 

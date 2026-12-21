@@ -127,7 +127,7 @@ theorem eventKeeps_backward : EventKeeps step EventBackward := by
   revert hid
   unfold backward
   cases hj : backwardJudge s e.backward with
-  | refused status code words =>
+  | refused r =>
     intro hid
     exact ProgressReport.invAt_refuse (ProgressEntry.Keeps.start h) hid
   | applied ti target =>

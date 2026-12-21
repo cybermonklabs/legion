@@ -48,38 +48,40 @@ def guard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : List Int
   let t := s.tasks.getD ti default
   let stands := actStanding t
   let roles := backwardRoles t stands
-  if b.to == "" then .refused 409 "BACKWARD_REFUSED" (backwardNoToWords b.role s.issue)
+  if b.to == "" then .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardNoToWords b.role s.issue }
   else if two.length == 2 && roles.length > 0 then
-    .refused 409 "BACKWARD_REFUSED" (backwardTwoWords t.id s.issue (two.headD 0) (stepAt t (two.headD 0)).1.role
-      (two.getLastD 0) (stepAt t (two.getLastD 0)).1.role stands (theRoles roles))
+    .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardTwoWords t.id s.issue (two.headD 0)
+      (stepAt t (two.headD 0)).1.role (two.getLastD 0) (stepAt t (two.getLastD 0)).1.role stands (theRoles roles) }
   else backwardGuard s b ti target two
 
 /-- The copy's `backwardJudge` before S6Words: the step `returnTo` names named by its line's role. -/
 def judge (s : State) (b : Backward) : BackwardJudged :=
   if b.role == Architect && b.generation != 0 && b.generation != s.generation then
-    .refused 409 "BACKWARD_STALE_GENERATION" (backwardStaleGenerationWords s.issue b.generation s.generation)
+    .refused { status := 409, code := "BACKWARD_STALE_GENERATION",
+      words := backwardStaleGenerationWords s.issue b.generation s.generation, unspent := true }
   else if b.role == Architect && b.run != s.openStep then
-    .refused 409 "BACKWARD_STALE_ENTRY" (backwardStaleEntryWords s.issue b.run s.openStep)
-  else if (backwardScope s b).2.code != "" then
-    .refused (backwardScope s b).2.status (backwardScope s b).2.code (backwardScope s b).2.words
+    .refused { status := 409, code := "BACKWARD_STALE_ENTRY", words := backwardStaleEntryWords s.issue b.run s.openStep,
+      unspent := true }
+  else if (backwardScope s b).2.code != "" then .refused (backwardScope s b).2
   else
     let ti := (backwardScope s b).1
     let t := s.tasks.getD ti default
     let stands := actStanding t
-    if stands == AwaitingChildren then .refused 409 waitingOnChildren (waitingRefusalWords s t b.role)
+    if stands == AwaitingChildren then
+      .refused { status := 409, code := waitingOnChildren, words := waitingRefusalWords s t b.role }
     else if b.returnTo > 0 && b.to != "" then
       if !backwardReturnFits t b.returnTo then
-        .refused 409 "BACKWARD_REFUSED" (returnRefusal s.issue t stands b.returnTo)
+        .refused { status := 409, code := "BACKWARD_REFUSED", words := returnRefusal s.issue t stands b.returnTo }
       else if (stepAt t b.returnTo).1.phase != b.to then
-        .refused 409 "BACKWARD_REFUSED" (backwardReturnPhaseWords b.returnTo b.returnTo (stepAt t b.returnTo).1.role
-          t.id (stepAt t b.returnTo).1.phase b.to)
+        .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardReturnPhaseWords b.returnTo b.returnTo
+          (stepAt t b.returnTo).1.role t.id (stepAt t b.returnTo).1.phase b.to }
       else guard s b ti b.returnTo []
     else guard s b ti (backwardPlace t stands b.to).1 (backwardPlace t stands b.to).2
 
 /-- The copy's move back, judged with its words before S6Words. -/
 def backward (s : State) (at_ : Core.Time) (b : Backward) : State × List Effect :=
   match judge s b with
-  | .refused status code words => refuse { s, effects := [], «at» := at_ } status code words
+  | .refused r => refuse { s, effects := [], «at» := at_ } r.status r.code r.words r.unspent
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» := at_ } ti target b
     (st.s, st.effects)
