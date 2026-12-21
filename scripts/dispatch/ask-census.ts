@@ -12,6 +12,7 @@ import {
   DISPATCH_TOOL_DEADLINE_MS,
   DispatchClient,
 } from "../../packages/envoy-client/src/dispatch-http";
+import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
@@ -545,7 +546,7 @@ async function run(options: RunOptions): Promise<void> {
     { cwd: process.cwd() }
   );
   // A checkout's OpenCode-era file, which is not read, is said on every run while it is there.
-  for (const warning of warnings) console.error(`dispatch: ${warning}`);
+  for (const warning of warnings) console.error(formatDispatchWarning(warning));
   if (!resolution.enabled) {
     throw new Error(
       resolution.error === null

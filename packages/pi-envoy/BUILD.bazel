@@ -81,6 +81,8 @@ _DELIVERY_OMP = [
 # Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
 # under the runner's Docker. That daemon is outside the sandbox's mounts, so the target runs outside
 # it, as every target that uses Docker does.
+# resources:memory: its processes held 2,034 MB at once (run 50601219288's test-x86_64 (8), its
+# leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -96,6 +98,7 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2300",
         "x86_64",
     ],
 )

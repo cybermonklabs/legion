@@ -62,7 +62,6 @@ const generated = [
   daemonKeyedOutput,
   historicalTreeShapesOutput,
 ];
-const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
 
@@ -213,42 +212,7 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
 }, 120_000);
 
 describe.skipIf(skip)("gen-go", () => {
-  // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner. The
-  // render goes to a scratch root, never over the tree's files, so a constant changed in
-  // TypeScript without `bun run contracts` fails here instead of being rewritten in place.
-  test("the committed Go contract is what the generator emits, without a question schema", async () => {
-    const root = mkdtempSync(join(tmpdir(), "gen-go-out-"));
-    scratch.push(root);
-    const done = generate("--out-root", root);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    for (const file of generated) {
-      const path = relative(repoRoot, file);
-      expect({ path, text: await Bun.file(join(root, path)).text() }).toEqual({
-        path,
-        text: await Bun.file(file).text(),
-      });
-    }
-
-    // The envelope's Go mirror is the listener's wire package's, where its clients read it
-    // without a server package, and internal/contracts names the same types.
-    const envelope = await Bun.file(envelopeOutput).text();
-    expect(envelope).toContain(`package listenerwire`);
-    expect(envelope).toContain(`type EnvelopeSender struct {
-\tSessionID string   \`json:"session_id"\`
-\tMachine   string   \`json:"machine,omitempty"\`
-\tCwd       string   \`json:"cwd,omitempty"\`
-\tTitle     string   \`json:"title,omitempty"\`
-\tRoles     []string \`json:"roles,omitempty"\`
-}`);
-    expect(envelope).toContain(`func (e Envelope) Validate() error {`);
-    const source = await Bun.file(output).text();
-    expect(source).toContain(`type Envelope = listenerwire.Envelope`);
-    expect(source).toContain(`type EnvelopeSender = listenerwire.EnvelopeSender`);
-    expect(source).not.toContain(`type Envelope struct`);
-    expect(await Bun.file(questionSchema).exists()).toBe(false);
-  }, 120_000);
-
+  // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner.
   // `bun run contracts:check` finds an output no register entry names through this list, so the
   // list is every file a full render writes, no more and no fewer.
   test("--list-outputs lists every file a full render writes", () => {

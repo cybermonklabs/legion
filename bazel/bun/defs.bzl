@@ -498,6 +498,21 @@ contracts_generation = rule(
     doc = "The registered generated outputs and stamp, from one copy of the declared generation inputs.",
 )
 
+# The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
+# Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
+# run holds gigabytes, which Bazel would not count. A resource_set callback must be a top-level
+# function, so each value has its own; bun_build's memory attribute takes only these values.
+def _bun_build_memory_2300(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2300}
+
+def _bun_build_memory_5600(_os, _inputs_size):
+    return {"cpu": 1, "memory": 5600}
+
+_BUN_BUILD_MEMORY = {
+    2300: _bun_build_memory_2300,
+    5600: _bun_build_memory_5600,
+}
+
 def _bun_build_impl(ctx):
     directory = ctx.attr.directory or ctx.label.package
     sources = {}
@@ -531,6 +546,7 @@ def _bun_build_impl(ctx):
         env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
         mnemonic = "BunBuild",
         progress_message = "Building %%{label} (bun run %s in %s)" % (ctx.attr.script, directory),
+        resource_set = _BUN_BUILD_MEMORY.get(ctx.attr.memory),
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
@@ -550,6 +566,11 @@ bun_build = rule(
             doc = "//packages/contracts:generated, for a script that reads the registered generated outputs: build.sh copies the one generation action's tree and stamp onto the copy's root before the script. The action has no Go toolchain, so the script must not run the root contract command itself; srcs then hold //:contracts_generation_inputs, which the stamp's freshness check reads.",
         ),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
+        "memory": attr.int(
+            default = 0,
+            values = [0] + sorted(_BUN_BUILD_MEMORY.keys()),
+            doc = "The MB of memory the build holds at its peak, reserved from Bazel's local resources; 0 for Bazel's 250 MB.",
+        ),
         "_build": attr.label(default = "//bazel/bun:build.sh", executable = True, cfg = "exec", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),

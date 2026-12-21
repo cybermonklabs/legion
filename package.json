@@ -13,11 +13,13 @@
   "scripts": {
     "contracts": "bun scripts/contracts.ts",
     "contracts:check": "bun scripts/contracts.ts --check",
+    "census:cross-project-basis": "bun scripts/dispatch/cross-project-basis-census.ts",
+    "census:display-read": "bun scripts/dispatch/display-read-census.ts",
     "dispatch:local": "cd packages/dispatch && bun run dispatch:local",
     "docs:dev": "cd docs/site && bun run dev",
     "docs:build": "cd docs/site && bun run build",
     "docs:media": "bun docs/site/media/shots.ts",
-    "test:e2e-lib": "bun run contracts && bun test --parallel=8 --timeout 200000 scripts/e2e/lib"
+    "test:e2e-lib": "bun run contracts && bun test --parallel=4 --timeout 200000 scripts/e2e/lib"
   },
   "workspaces": [
     "packages/cipher-client",

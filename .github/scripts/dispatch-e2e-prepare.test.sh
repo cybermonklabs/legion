@@ -63,7 +63,7 @@ check "installs no host Chromium and pulls no Postgres" "$(is "$(grep -Ec '^(bun
 check "exports no Postgres image" "$(is "$(grep -c '^DISPATCH_E2E_PG_IMAGE=' "$GITHUB_ENV" || true)" 0)"
 
 echo "case: a part whose facts name no preparation, its labels the old switch's"
-prepare '["//packages/dispatch:e2e_ask_card", "//docs/site:build", "//packages/dispatch:e2e_full_shard_1"]' false false false
+prepare '["//packages/dispatch:e2e_cross_build_previous", "//docs/site:build", "//packages/dispatch:e2e_full_shard_1"]' false false false
 check "exits 0" "$(is "$status" 0)"
 check "runs nothing" "$(is "$calls" '')"
 check "says the leg needs none of it" "$(contains "$output" 'holds no Playwright target')"

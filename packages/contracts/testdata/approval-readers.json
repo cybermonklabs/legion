@@ -608,12 +608,7 @@
         ["contracts/package.json", "\"types\": \"./generated/*/index.ts\""]
       ],
       "mode": "types only",
-      "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "generated review and approval types keep old members"
-        ]
-      ],
+      "held": [],
       "later": []
     },
     {
