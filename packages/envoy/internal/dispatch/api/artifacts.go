@@ -1187,7 +1187,7 @@ func (s *server) storeArtifact(
 	blockCause := graphstore.NoEvent
 	if target.ownsEvents() {
 		stampKind := ""
-		if kind == "doc" {
+		if kind == "doc" && !created {
 			stampKind = "artifact"
 		}
 		event, err := s.queueStampedEvent(ledger, ownerForArtifact(artifact).event(eventType, actor, payload), stampKind, artifact.ID)
