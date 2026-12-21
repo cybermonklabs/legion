@@ -351,9 +351,38 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal the stand-in's registration: %v", err)
 	}
-	postListener(t, s.holder.port, "/v1/interests/subscribe", string(registration))
+	s.postListenerUntilAccepted(t, "the stand-in's registration", "/v1/interests/subscribe", registration)
 	postListener(t, s.holder.port, "/v1/roles/set", `{"session_id":"`+serverChangeSession+`","role":"`+serverChangeRole+`"}`)
 	go s.heartbeat(registration)
+}
+
+// postListenerUntilAccepted sends the stand-in's registration again until the listener accepts it
+// (200), while the listener answers 503 consumer_error: a session consumer's new group electing its
+// leader is answered that until a leader applies the assignment
+// (session_consumer_unanswered_registration_test, "the session's next heartbeat sets it"), which on a
+// loaded machine can lag the call. The stand-in's heartbeat tolerates that same 503; its first
+// registration must too, rather than fail the soak on a transient election. Each attempt waits
+// listenerWaitBound, so the listener's own answer is read, never a client timeout; it retries only a
+// 503 whose body names consumer_error and fails at once on any other answer (a real refusal is no
+// election); and it fails, naming the 503, if listenerWaitBound passes with the call never accepted.
+func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path string, body []byte) {
+	t.Helper()
+	bound := listenerWaitBound(t)
+	deadline := time.Now().Add(bound)
+	for {
+		status, answer, err := s.call(s.holder.port, http.MethodPost, path, json.RawMessage(body), listenerWaitBound(t))
+		if err == nil && status == http.StatusOK {
+			return
+		}
+		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+deliveryReasonConsumerError+`"`)) {
+			t.Fatalf("%s: status %d: %s %v", path, status, answer, err)
+		}
+		if time.Now().Add(serverChangeReconnectWait).After(deadline) {
+			t.Fatalf("%s not accepted within %s; last answer was 503 consumer_error: %s", what, bound, answer)
+		}
+		t.Logf("%s answered 503 consumer_error while its consumer group elects a leader; retrying: %s", what, answer)
+		time.Sleep(serverChangeReconnectWait)
+	}
 }
 
 // awaitStandInSeenBySenders waits until the listener the senders call (via) lists the stand-in
