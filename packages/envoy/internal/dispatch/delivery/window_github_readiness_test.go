@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -409,6 +410,9 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if _, err := in.route(ctx, nil, push); err != nil {
 		t.Fatal(err)
 	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_checks"] == nil {
+		t.Fatalf("a default-base push rewrote the whole observation instead of masking it on read: %v", got)
+	}
 	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
 	if observation == nil || observation.Review != "APPROVED" || observation.HeadChecks == nil ||
 		observation.Rules == nil || observation.Conflict != "UNKNOWN" || observation.MergeChecks != nil {
@@ -489,5 +493,37 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
 		t.Fatalf("the in-flight read restored a review after the event: %v", got)
+	}
+}
+
+func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	firstPull := readinessTestPull("MERGEABLE", "base")
+	fake.pulls = []map[string]any{firstPull}
+	primeReadiness(t, r)
+	var first time.Time
+	const coverage = `select github_readiness_complete_at from merge_window_repositories where repo='acme/widgets'`
+	if err := r.pool.QueryRow(ctx, coverage).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	firstPull["readinessHead"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
+		"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true}, "nodes": []any{}}}
+	for n := 8; n <= 107; n++ {
+		p := readinessTestPull("UNKNOWN", "base")
+		p["number"], p["headRefOid"], p["reviewDecision"] = n, fmt.Sprintf("head-%d", n), "REVIEW_REQUIRED"
+		fake.pulls = append(fake.pulls, p)
+	}
+	if err := r.sweepGitHubReadiness(ctx); err == nil {
+		t.Error("truncated check results advanced the completeness clock")
+	}
+	var after time.Time
+	if err := r.pool.QueryRow(ctx, coverage).Scan(&after); err != nil || !after.Equal(first) {
+		t.Fatalf("incomplete sweep kept clock %v, want %v: %v", after, first, err)
+	}
+	var head string
+	if err := r.pool.QueryRow(ctx, `select github_readiness->>'head' from pull_request_window_facts
+		where repo='acme/widgets' and number=107`).Scan(&head); err != nil || head != "head-107" {
+		t.Fatalf("the incomplete first rollup prevented the later page from being written: %q, %v", head, err)
 	}
 }
