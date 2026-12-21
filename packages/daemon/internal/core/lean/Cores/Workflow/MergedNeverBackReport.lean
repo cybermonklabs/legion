@@ -427,15 +427,55 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
     obtain ⟨r, hr, hk, -⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
     exact mout_keepsR hr hk
 
-/-- A `Settle`, from a state whose tasks meet the rows' contract: the attestations settle, the runs over end, each
-retro held for children is released or held again, the carried joins are asked, the return pass returns, the attesters
-holding an agent a returned input waits for are rejoined (none on main), and the runs that made over end. -/
+/-- A `Settle` ends runs, releases held retros, asks carried joins, returns lacking inputs, releases blocking
+attesters and ends the runs made over by that release. An attester already rejoined waits for its join, so the
+release does not rejoin it a second time. -/
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
-  unfold settle
-  obtain ⟨r, hr, hk, hw⟩ :=
-    KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
-  exact mout_keepsR hr (KeepsMerged.endOverRuns (KeepsMerged.releaseBlockingAttesters (KeepsMerged.returnLacking
-    (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro (KeepsMerged.endOverRuns hk))))))
+  let S : Stepping := { s, effects := [], «at» := at_ }
+  let A := settleAttestations S
+  let B := endOverRuns A none
+  let C := releaseHeldRetro B
+  let D := joinCarried C
+  let E := returnLacking D
+  obtain ⟨r, hr, hk, hw⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl S hc.1) hc.2.2
+  have hB := KeepsMerged.endOverRuns (starting := none) hk
+  have hC := KeepsMerged.releaseHeldRetro hB
+  have hD := KeepsMerged.joinCarried hC
+  have hE := KeepsMerged.returnLacking hD
+  have hcD : Rows.Contract D.s := hD.contract (hr.contract hc)
+  have hDlen : D.s.tasks.length = s.tasks.length := hD.2.1.trans hr.1
+  have hwait : ∀ i, r.getD i default ≠ s.tasks.getD i default →
+      (E.s.tasks.getD i default).state = TaskRunning ∧ (E.s.tasks.getD i default).wait = WaitJoin := by
+    intro i hne
+    have hi : i < s.tasks.length := by
+      by_contra hn
+      have ha := getD_default_of_le (l := s.tasks) (i := i) (by omega)
+      have hb := getD_default_of_le (l := r) (i := i) (by omega)
+      exact hne (hb.trans ha.symm)
+    have hA : (A.s.tasks.getD i default).state = TaskRunning ∧
+        (A.s.tasks.getD i default).wait = WaitJoin := hw i hne
+    have hBw : (B.s.tasks.getD i default).state = TaskRunning ∧
+        (B.s.tasks.getD i default).wait = WaitJoin := by
+      simpa [B, endOverRuns_tasks] using hA
+    have hCw := releaseHeldRetro_waitJoin hB.nodup hBw.1 hBw.2
+    have hDw := joinCarried_waitJoin hCw.1 hCw.2
+    have he := returnLacking_waitJoin hcD (j := i) (by omega) hDw.1 hDw.2
+    change (returnLacking D).s.tasks.getD i default = D.s.tasks.getD i default at he
+    change ((returnLacking D).s.tasks.getD i default).state = TaskRunning ∧
+      ((returnLacking D).s.tasks.getD i default).wait = WaitJoin
+    rw [he]
+    exact hDw
+  obtain ⟨r', hr', hrwait, hfinal⟩ := KeepsMerged.releaseBlockingAttesters hE
+  have hdis : ∀ i, r.getD i default ≠ s.tasks.getD i default → r'.getD i default = r.getD i default := by
+    intro i hi
+    by_contra hne
+    have h1 := (hwait i hi).2
+    have h2 := hrwait i hne
+    rw [h2] at h1
+    exact absurd h1 (by decide)
+  change MOut s ((endOverRuns (releaseBlockingAttesters E) none).s,
+    (endOverRuns (releaseBlockingAttesters E) none).effects)
+  exact mout_keepsR (hr.trans_disjoint hr' hdis) ((KeepsMerged.endOverRuns hfinal).ref rfl)
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by

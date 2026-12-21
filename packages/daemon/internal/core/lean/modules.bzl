@@ -1197,9 +1197,11 @@ MODULES = {
     "Cores.Workflow.MergedNeverBackWalk": [
         "Cores.Workflow.C5",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.LackingRules",
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.Rows.Inputs",
         "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.MergedRejectionRules": [
         "Cores.Workflow.Proofs",
