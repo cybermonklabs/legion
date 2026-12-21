@@ -2,8 +2,8 @@
  *
  *  The three answers decide a lot and are easy to get wrong in one direction without anyone
  *  noticing in the other: a run given the static file server where there is none to start dies
- *  before its first row, and a run refused it has no page at all. These rows fix the cases the
- *  config cannot show on a pull request, the deployed run and two-process mode among them.
+ *  before its first row, and a run refused it has no page at all. These rows fix the cases no
+ *  ordinary run of the config shows, the deployed run and two-process mode among them.
  */
 import { describe, expect, test } from "bun:test";
 
@@ -79,7 +79,7 @@ describe("how `--project` is read, which is what the stub-only answer rests on",
     expect(both.holdsStubRow).toBe(true);
     expect(both.onlyStub).toBe(false);
     // A value stops at the next option, so the grep is no project.
-    expect(selectionOf(["--project", "stub", "--grep", "@pr"]).onlyStub).toBe(true);
+    expect(selectionOf(["--project", "stub", "--grep", "@phone"]).onlyStub).toBe(true);
   });
 
   test("a name is matched without regard to case, as Playwright matches it", () => {

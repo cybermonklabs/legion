@@ -1,3 +1,3 @@
 package testcheckout
 
-import _ "github.com/sjawhar/envoy/internal/cmdtest"
+import _ "github.com/stretchr/testify/require"

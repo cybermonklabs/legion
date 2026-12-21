@@ -1,8 +1,7 @@
 """tracked_files: the paths the checkout's git index tracks, as a repository of one listing.
 
-A check over every file git tracks (the private-name check, the plugin-name and kept-for-one-release
-checks, the quality-class census, the CI images check's tree mode and the Gazelle diff) holds
-//:tree, the files of every package, as its data; which of them git tracks is no file of the tree.
+A check over every file git tracks holds //:tree, the files of every package, as its data.
+Which of them git tracks is no file of the tree.
 A tracked_files repository holds it:
   listing  for each path of the checkout's index, in the index's order, its mode (100644, 100755
            or 120000), its path, and for a symbolic link the path the link names, each field
@@ -16,8 +15,8 @@ the same reuses the result. A tracked_tree (bazel/tracked_tree.bzl) makes declar
 repository whose index holds these paths, and refuses an empty listing.
 
 Bazel fetches the repository again whenever the index file changes (a git add, rm, commit or
-checkout writes it), which rctx.watch follows, or the reader does, or the workspace's .git appears
-or goes.
+checkout writes it), the reader changes, or the workspace's .git or an indexed path changes.
+The listing leaves out a path missing from the working tree, even if the index still lists it.
 """
 
 _BUILD = """\
@@ -34,12 +33,24 @@ def _tracked_files_impl(rctx):
     reader = rctx.path(rctx.attr._reader)
     rctx.watch(reader)
     rctx.watch(workspace.get_child(".git"))
+    watch_paths = rctx.path("watch-paths")
     result = rctx.execute(
         ["bash", reader, str(workspace), str(rctx.path("listing"))],
+        environment = {"TRACKED_FILES_WATCH_PATHS": str(watch_paths)},
         timeout = 300,
     )
+    # The reader prints the index's path first, also where the listing then fails (a submodule),
+    # so the change that ends a refusal fetches the listing again.
+    index = result.stdout.removesuffix("\n")
+    if index:
+        rctx.watch(index)
+    if watch_paths.exists:
+        # Watching directory entries would fail when a directory disappears between builds:
+        # Bazel's directory-listing dependency assumes the old directory still exists.
+        for path in rctx.read(watch_paths, watch = "no").split("\000"):
+            if path:
+                rctx.watch(workspace.get_child(path))
     if result.return_code == 0:
-        rctx.watch(result.stdout.strip())
         reason = ""
     else:
         rctx.file("listing", "", executable = False)

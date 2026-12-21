@@ -106,7 +106,7 @@ build() {
     fi
   done
   if [ "${#lacking[@]}" -gt 0 ]; then
-    echo "tracked-tree.sh: the target's data hold no file at ${#lacking[@]} of the $count paths git tracks, so a check over the tree would pass over them unread; declare them (//:tree holds the files of every package), or git rm a file you removed:" >&2
+    echo "tracked-tree.sh: the target's data hold no file at ${#lacking[@]} of the $count paths git tracks, so a check over the tree would pass over them unread; declare them (//:tree holds the files of every package):" >&2
     printf '  %s\n' "${lacking[@]:0:20}" >&2
     [ "${#lacking[@]}" -le 20 ] || echo "  and $((${#lacking[@]} - 20)) more" >&2
     exit 1
@@ -116,6 +116,11 @@ build() {
   git init -q --template= .
   printf 'ref: refs/heads/main\n' > .git/HEAD
   printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n' > .git/config
+  # Bazel keeps no empty directory of a tree artifact (bazelbuild/bazel#15901), so a tree a cache
+  # hit gives would lack objects and refs, which hold only empty directories, and git reads a .git
+  # without them as no repository. An empty file in each keeps them; git reads neither.
+  : > .git/objects/.keep
+  : > .git/refs/.keep
   local oids=() info i
   mapfile -t oids < <(printf '%s\n' "${regular[@]}" | git hash-object --no-filters --stdin-paths)
   [ "${#oids[@]}" -eq "${#regular[@]}" ] || fail "git hash-object gave ${#oids[@]} ids for ${#regular[@]} files"

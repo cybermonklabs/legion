@@ -24,7 +24,7 @@ import (
 // names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
 // run beside the others, each of which says why in a `Not parallel:` comment on its first line: it
 // changes something the whole process shares, it is a helper process that exits the binary, or it
-// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing.md says
+// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md says
 // which). Those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test that
 // does neither.
 // Each parallel test clones a database and boots daemons whose pools hold up to four connections
@@ -46,10 +46,10 @@ var processDSN string
 // TestMain takes out of the process every variable that could lead the tests' real git and jj to
 // a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
 // kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
-// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI's pull-request
-// legs reduce the runs (the test jobs of .github/workflows/ci.yaml) and leave the steps at the
-// test's own default; the guard keeps all three, so a developer may set any of them by hand. It
-// keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
+// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI sets none of them,
+// so it runs the test's own defaults; the guard keeps all three, so a developer may set any of
+// them by hand. It keeps the news record's model test's four the same way
+// (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
 // LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It also keeps LEGION_CLAIMS_MEASURE,
 // which selects the claim-index build proofs' large seed and scan row, so a builds Job cannot
