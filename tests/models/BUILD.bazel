@@ -85,6 +85,23 @@ step_test(
     ],
 )
 
+# The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
+# fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
+# not, and when it cannot read a list.
+step_test(
+    name = "agentsession_steps",
+    command = [
+        "bash",
+        "tests/models/agentsession/steps-agree.sh",
+        "tests/models/agentsession/protocol.qnt",
+    ],
+    data = [
+        "agentsession/protocol.qnt",
+        "agentsession/steps-agree.sh",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -98,7 +115,10 @@ exports_files(
 
 # keep
 exports_files(
-    ["agentsession/agentsession.qnt"],
+    [
+        "agentsession/agentsession.qnt",
+        "agentsession/protocol.qnt",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
 )
 

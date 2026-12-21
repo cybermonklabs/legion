@@ -1,18 +1,26 @@
-// The agent harness's session protocol: one session's log in Postgres, its lease
-// row, a gateway that commits inputs, two drivers that take the lease in turn, one executor with
-// its records, the tool processes and the clients. README.md says what each part stands for.
-module agentsession {
+// The agent harness's session protocol at the bounds its checks use. protocol.qnt holds the
+// protocol with its bounds as constants; README.md says what each part stands for and which
+// module each check reads.
+
+// The instance every check reads: 2 drivers, 2 tool calls, 2 deliveries (u1 is sent twice; u2
+// once), 2 lease epochs and 2 crashes of any part in one run.
+module bounds {
   pure val DRIVERS = Set("d1", "d2")
   pure val CALLS = Set("c1", "c2")
   pure val CALL_ORDER = List("c1", "c2")
-  // u1 is sent twice; u2 once.
   pure val DELIVERIES = Set("u1", "u2")
   pure val MAX_SENDS = Map("u1" -> 2, "u2" -> 1)
-  // Each acquire raises the epoch, so this bounds the lease changes of a run.
   pure val MAX_EPOCH = 2
-  // Crashes of the gateway, a driver, the executor or its machine, together, in one run. Each can
-  // still happen at every step.
   pure val MAX_CRASHES = 2
+}
+
+// The module the scripted runs and TestSimulation's replay read: the protocol, and the session's
+// ordered log and tool starts as A1's model writes them, which no guard reads. Each action keeps
+// A1's name, so a trace names A1's actions, and does what protocol's action of that name does
+// while it appends what A1's action appends. Agrees says that the summary is the log's fold.
+module agentsession {
+  import bounds.*
+  import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
 
   // One committed log event. A field a kind does not use keeps its NO_ENTRY value. headEpoch
   // and headLive are the lease row at the commit of a driver's write, which FencedWrites reads.
@@ -29,31 +37,11 @@ module agentsession {
     headLive: bool,
   }
 
-  // A command from a driver to the executor: run, kill or reconcile.
-  type Cmd = { kind: str, call: str, calls: Set[str], epoch: int, driver: str }
-
-  // The lease row. live is false once the lease expired: lease_expires_at <= clock_timestamp().
-  type Lease = { epoch: int, live: bool }
-
-  // A driver's memory for this session. phase is idle (holds no lease), reconciling (waits for
-  // the executor's answer), reconciled (holds the missing calls to mark) or active.
-  type Driver = { epoch: int, phase: str, sent: Set[str], killed: Set[str], missing: Set[str] }
-
-  // The executor's memory (inbox, the Run it is starting), the newest epoch it has seen for the
-  // session, which it keeps in a file, and its records, which toolwrap keeps on disk: none;
-  // starting (toolwrap holds the tool at its gate); running (released); or exited as ok,
-  // cancelled or not_started (toolwrap ended before it released the tool).
-  type Executor = { inbox: Set[Cmd], busyCall: str, busyEpoch: int, newest: int, records: str -> str }
-
-  // The gateway's memory (requests received, commits not yet acknowledged) and what the clients
-  // hold: the acknowledgements they received and how often they sent each delivery.
-  type Gateway = { pending: Set[str], toAck: Set[str], acked: Set[str], sends: str -> int, cancelSent: bool }
-
   // A tool process start, with what the log and the executor held at that moment.
   type Start = { call: str, epoch: int, afterOutcome: bool, afterNewer: bool, afterCancel: bool }
 
-  // History the properties and witnesses read; no process acts on it.
-  type Ghost = { reconciledAt: str -> int, starts: List[Start], dupSeen: bool }
+  // protocol's command type, which this module's actions name.
+  type Cmd = { kind: str, call: str, calls: Set[str], epoch: int, driver: str }
 
   pure val NO_ENTRY: Entry = {
     kind: "",
@@ -68,17 +56,10 @@ module agentsession {
     headLive: false,
   }
 
-  pure val IDLE: Driver = { epoch: 0, phase: "idle", sent: Set(), killed: Set(), missing: Set() }
-
   var log: List[Entry]
-  var lease: Lease
-  var drivers: str -> Driver
-  var ex: Executor
-  var gw: Gateway
-  var crashes: int
-  var ghost: Ghost
+  var startList: List[Start]
 
-  // Log reads.
+  // A1's reads of the log, each named with an o.
 
   pure def firstIdx(l: List[Entry], p: Entry => bool): int =
     l.foldl({ i: 0, found: -1 }, (a, e) => { i: a.i + 1, found: if (a.found < 0 and p(e)) a.i else a.found }).found
@@ -92,645 +73,339 @@ module agentsession {
   pure def anyIn(l: List[Entry], p: Entry => bool): bool =
     l.foldl(false, (b, e) => b or p(e))
 
-  def inputCount(u: str): int = countIn(log, e => e.kind == "input" and e.delivery == u)
+  def oInputCount(u: str): int = countIn(log, e => e.kind == "input" and e.delivery == u)
 
-  def turns: int = countIn(log, e => e.kind == "turn_started")
+  def oTurns: int = countIn(log, e => e.kind == "turn_started")
 
-  def turnEnded(t: int): bool = anyIn(log, e => e.kind == "turn_ended" and e.turn == t)
+  def oTurnEnded(t: int): bool = anyIn(log, e => e.kind == "turn_ended" and e.turn == t)
 
-  // The turn in progress, or 0.
-  def running: int = if (turns > 0 and not(turnEnded(turns))) turns else 0
+  def oRunning: int = if (oTurns > 0 and not(oTurnEnded(oTurns))) oTurns else 0
 
-  def cancelled(t: int): bool = anyIn(log, e => e.kind == "cancel_applied" and e.turn == t)
+  def oCancelled(t: int): bool = anyIn(log, e => e.kind == "cancel_applied" and e.turn == t)
 
-  def plannedIdx(c: str): int = firstIdx(log, e => e.kind == "tool_planned" and e.call == c)
+  def oPlannedIdx(c: str): int = firstIdx(log, e => e.kind == "tool_planned" and e.call == c)
 
-  def planned(c: str): bool = plannedIdx(c) >= 0
+  def oPlanned(c: str): bool = oPlannedIdx(c) >= 0
 
-  def turnOf(c: str): int = log.foldl(0, (t, e) => if (e.kind == "tool_planned" and e.call == c) e.turn else t)
+  def oTurnOf(c: str): int = log.foldl(0, (t, e) => if (e.kind == "tool_planned" and e.call == c) e.turn else t)
 
-  def startedIn(c: str): bool = anyIn(log, e => e.kind == "tool_started" and e.call == c)
+  def oStartedIn(c: str): bool = anyIn(log, e => e.kind == "tool_started" and e.call == c)
 
-  def startedEpoch(c: str): int = log.foldl(0, (n, e) => if (e.kind == "tool_started" and e.call == c) e.epoch else n)
+  def oStartedEpoch(c: str): int = log.foldl(0, (n, e) => if (e.kind == "tool_started" and e.call == c) e.epoch else n)
 
-  def resultIdx(c: str): int = firstIdx(log, e => e.kind == "tool_result" and e.call == c)
+  def oResultIdx(c: str): int = firstIdx(log, e => e.kind == "tool_result" and e.call == c)
 
-  def finished(c: str): bool = resultIdx(c) >= 0
+  def oFinished(c: str): bool = oResultIdx(c) >= 0
+
+  def oResults(c: str): int = countIn(log, e => e.kind == "tool_result" and e.call == c)
+
+  def oStatuses(c: str): Set[str] =
+    log.foldl(Set(), (s, e) => if (e.kind == "tool_result" and e.call == c) s.union(Set(e.status)) else s)
 
   // An input that no turn start and no model reply has seen yet.
-  def unseenInput: bool =
+  def oUnseenInput: bool =
     lastIdx(log, e => e.kind == "input") > lastIdx(log, e => e.kind == "turn_started" or e.kind == "model_reply")
 
-  // Calls that the log shows started and not finished: the calls a new driver reconciles.
-  def unfinishedStarted: Set[str] = CALLS.filter(c => startedIn(c) and not(finished(c)))
+  def oUnfinishedStarted: Set[str] = CALLS.filter(c => oStartedIn(c) and not(oFinished(c)))
+
+  // applyCancel's guard: a cancel_requested after turn t's turn_started.
+  def oCancelAsked(t: int): bool =
+    lastIdx(log, e => e.kind == "cancel_requested") > firstIdx(log, e => e.kind == "turn_started" and e.turn == t)
 
   // The model_reply that carries call c's item: the last reply before its tool_planned, in the
   // same Write.
-  def replyIdx(c: str): int =
-    if (planned(c)) lastIdx(log.slice(0, plannedIdx(c)), e => e.kind == "model_reply") else -1
+  def oReplyIdx(c: str): int =
+    if (oPlanned(c)) lastIdx(log.slice(0, oPlannedIdx(c)), e => e.kind == "model_reply") else -1
 
   // True when a checkpoint that covers seqs 1..k (log indexes 0..k-1) keeps each call, from the
   // reply that made it to its result, on one side.
-  def pairsKept(k: int): bool =
+  def oPairsKept(k: int): bool =
     CALLS.forall(c => {
-      val p = replyIdx(c)
-      val r = resultIdx(c)
+      val p = oReplyIdx(c)
+      val r = oResultIdx(c)
       (p >= 0 and p < k) implies (r >= 0 and r < k)
     })
 
   // The exchange boundary a compaction covers to: the newest one that splits no pair.
-  def boundary: int =
-    log.indices().map(i => i + 1).filter(k => pairsKept(k)).fold(0, (m, k) => if (k > m) k else m)
+  def oBoundary: int = log.indices().map(i => i + 1).filter(k => oPairsKept(k)).fold(0, (m, k) => if (k > m) k else m)
 
-  // Postgres's fenced-write predicate: lease_epoch = epoch and lease_expires_at > clock_timestamp().
-  def fenceOk(e: int): bool = lease.epoch == e and lease.live
+  // The newest checkpoint's covers, or 0.
+  def oCovers: int = log.foldl(0, (n, e) => if (e.kind == "checkpoint") e.covers else n)
 
-  def driverEntry(kind: str, epoch: int): Entry =
-    { ...NO_ENTRY, kind: kind, author: "driver", epoch: epoch, headEpoch: lease.epoch, headLive: lease.live }
+  def oNewerThan(c: str, e: int): bool =
+    P::reconciledAt.get(c) > e or anyIn(log, x => (x.author == "driver" or x.kind == "tool_started") and x.epoch > e)
 
-  def callEntries(calls: Set[str], e: Entry): List[Entry] =
+  def oDriverEntry(kind: str, epoch: int): Entry =
+    { ...NO_ENTRY, kind: kind, author: "driver", epoch: epoch, headEpoch: P::leaseEpoch, headLive: P::leaseLive }
+
+  def oCallEntries(calls: Set[str], e: Entry): List[Entry] =
     CALL_ORDER.select(c => calls.contains(c)).foldl([], (l, c) => l.append({ ...e, call: c }))
 
-  // A fenced write or a reconcile of epoch newer than e has reached the session.
-  def newerThan(c: str, e: int): bool =
-    ghost.reconciledAt.get(c) > e or
-    anyIn(log, x => (x.author == "driver" or x.kind == "tool_started") and x.epoch > e)
-
-  // Clients and the gateway.
-
-  action clientSend(u: str): bool = all {
-    gw.sends.get(u) < MAX_SENDS.get(u),
-    gw' = { ...gw, pending: gw.pending.union(Set(u)), sends: gw.sends.set(u, gw.sends.get(u) + 1) },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // AppendInput: one entry per delivery id; a repeat commits nothing and is acknowledged too.
-  action gwCommit(u: str): bool = all {
-    gw.pending.contains(u),
-    val dup = inputCount(u) > 0
-    all {
-      log' = if (dup) log else log.append({ ...NO_ENTRY, kind: "input", author: "gateway", delivery: u }),
-      gw' = { ...gw, pending: gw.pending.exclude(Set(u)), toAck: gw.toAck.union(Set(u)) },
-      ghost' = { ...ghost, dupSeen: ghost.dupSeen or dup },
-    },
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    crashes' = crashes,
-  }
-
-  action gwAck(u: str): bool = all {
-    gw.toAck.contains(u),
-    gw' = { ...gw, toAck: gw.toAck.exclude(Set(u)), acked: gw.acked.union(Set(u)) },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // session/cancel from a client that sees a turn running. cancel_requested {} names no turn; a
-  // driver applies it to the turn running when it reads it.
-  action gwCancel: bool = all {
-    not(gw.cancelSent),
-    running > 0,
-    log' = log.append({ ...NO_ENTRY, kind: "cancel_requested", author: "gateway" }),
-    gw' = { ...gw, cancelSent: true },
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  action gwCrash: bool = all {
-    crashes < MAX_CRASHES,
-    gw.pending != Set() or gw.toAck != Set(),
-    gw' = { ...gw, pending: Set(), toAck: Set() },
-    crashes' = crashes + 1,
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    ghost' = ghost,
-  }
-
-  // Drivers.
-
-  // Acquire, then Load: a driver that finds started calls with no result asks the executor about
-  // them and writes nothing until it has the answer.
-  action acquire(d: str): bool = all {
-    drivers.get(d).phase == "idle",
-    not(lease.live),
-    lease.epoch < MAX_EPOCH,
-    val e = lease.epoch + 1
-    val u = unfinishedStarted
-    all {
-      lease' = { epoch: e, live: true },
-      drivers' = drivers.set(d, { ...IDLE, epoch: e, phase: if (u == Set()) "active" else "reconciling" }),
-      ex' = if (u == Set()) ex else { ...ex, inbox: ex.inbox.union(Set({ kind: "reconcile", call: "", calls: u, epoch: e, driver: d })) },
-    },
-    log' = log,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // Recovered: each call the executor reported missing becomes a may-have-run result.
-  action markMayHaveRun(d: str): bool = all {
-    val dr = drivers.get(d)
-    all {
-      dr.phase == "reconciled",
-      fenceOk(dr.epoch),
-      log' = log.concat(callEntries(dr.missing.filter(c => not(finished(c))), { ...driverEntry("tool_result", dr.epoch), status: "may_have_run" })),
-      drivers' = drivers.set(d, { ...dr, phase: "active", missing: Set() }),
-    },
-    lease' = lease,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  action startTurn(d: str): bool = all {
-    val dr = drivers.get(d)
-    all {
-      dr.phase == "active",
-      fenceOk(dr.epoch),
-      running == 0,
-      unseenInput,
-      log' = log.append({ ...driverEntry("turn_started", dr.epoch), turn: turns + 1 }),
-    },
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // One model call's reply, saved with its planned calls in one fenced Write. A reply that plans
-  // no call is final and ends the turn in the same Write.
-  action replyWith(d: str, calls: Set[str]): bool = all {
-    val dr = drivers.get(d)
-    val t = running
-    all {
-      dr.phase == "active",
-      fenceOk(dr.epoch),
-      t > 0,
-      not(cancelled(t)),
-      CALLS.forall(c => (planned(c) and turnOf(c) == t) implies finished(c)),
-      calls.forall(c => not(planned(c))),
-      val plans = callEntries(calls, { ...driverEntry("tool_planned", dr.epoch), turn: t })
-      val end = if (calls == Set()) [{ ...driverEntry("turn_ended", dr.epoch), turn: t, status: "done" }] else []
-      log' = log.append({ ...driverEntry("model_reply", dr.epoch), turn: t }).concat(plans).concat(end),
-    },
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  action reply(d: str): bool =
-    nondet calls = CALLS.filter(c => not(planned(c))).powerset().oneOf()
-    replyWith(d, calls)
-
-  // RunTool: a planned call that never started, at most once per epoch. The driver does not read
-  // its lease here; the executor's fenced write does.
-  action sendRun(d: str, c: str): bool = all {
-    val dr = drivers.get(d)
-    all {
-      dr.phase == "active",
-      planned(c),
-      not(startedIn(c)),
-      not(finished(c)),
-      not(cancelled(turnOf(c))),
-      not(dr.sent.contains(c)),
-      ex' = { ...ex, inbox: ex.inbox.union(Set({ kind: "run", call: c, calls: Set(), epoch: dr.epoch, driver: d })) },
-      drivers' = drivers.set(d, { ...dr, sent: dr.sent.union(Set(c)) }),
-    },
-    log' = log,
-    lease' = lease,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  action applyCancel(d: str): bool = all {
-    val dr = drivers.get(d)
-    val t = running
-    all {
-      dr.phase == "active",
-      fenceOk(dr.epoch),
-      t > 0,
-      not(cancelled(t)),
-      lastIdx(log, e => e.kind == "cancel_requested") > firstIdx(log, e => e.kind == "turn_started" and e.turn == t),
-      log' = log
-        .append({ ...driverEntry("cancel_applied", dr.epoch), turn: t })
-        .append({ ...driverEntry("turn_ended", dr.epoch), turn: t, status: "cancelled" }),
-    },
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // KillTool for each call of a cancelled turn that has no result.
-  action sendKill(d: str, c: str): bool = all {
-    val dr = drivers.get(d)
-    all {
-      dr.phase == "active",
-      planned(c),
-      cancelled(turnOf(c)),
-      not(finished(c)),
-      not(dr.killed.contains(c)),
-      ex' = { ...ex, inbox: ex.inbox.union(Set({ kind: "kill", call: c, calls: Set(), epoch: dr.epoch, driver: d })) },
-      drivers' = drivers.set(d, { ...dr, killed: dr.killed.union(Set(c)) }),
-    },
-    log' = log,
-    lease' = lease,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  action compact(d: str): bool = all {
-    val dr = drivers.get(d)
-    val k = boundary
-    all {
-      dr.phase == "active",
-      fenceOk(dr.epoch),
-      not(anyIn(log, e => e.kind == "checkpoint")),
-      k > 0,
-      log' = log.append({ ...driverEntry("checkpoint", dr.epoch), covers: k }),
-    },
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // The holder stops renewing (a pause, a slow disk, a partition) and its lease runs out while
-  // it still thinks it holds the session.
-  action pause(d: str): bool = all {
-    val dr = drivers.get(d)
-    all {
-      dr.phase != "idle",
-      fenceOk(dr.epoch),
-      lease' = { ...lease, live: false },
-    },
-    log' = log,
-    drivers' = drivers,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // A driver still waiting for its Reconcile asks again once the executor holds none of its
-  // epoch: a restarted executor dropped the first.
-  action resendReconcile(d: str): bool = all {
-    val dr = drivers.get(d)
-    all {
-      dr.phase == "reconciling",
-      not(ex.inbox.exists(c => c.kind == "reconcile" and c.driver == d and c.epoch == dr.epoch)),
-      ex' = { ...ex, inbox: ex.inbox.union(Set({ kind: "reconcile", call: "", calls: unfinishedStarted, epoch: dr.epoch, driver: d })) },
-    },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // A refused write or renewal tells the driver it lost the lease; it drops the session.
-  action driverFenced(d: str): bool = all {
-    val dr = drivers.get(d)
-    all {
-      dr.phase != "idle",
-      not(fenceOk(dr.epoch)),
-      drivers' = drivers.set(d, IDLE),
-    },
-    log' = log,
-    lease' = lease,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  action driverCrash(d: str): bool = all {
-    crashes < MAX_CRASHES,
-    drivers.get(d).phase != "idle",
-    drivers' = drivers.set(d, IDLE),
-    crashes' = crashes + 1,
-    log' = log,
-    lease' = lease,
-    ex' = ex,
-    gw' = gw,
-    ghost' = ghost,
-  }
-
-  // The lease of a crashed holder runs out.
-  action expireOrphan: bool = all {
-    lease.live,
-    DRIVERS.forall(d => drivers.get(d).phase == "idle" or drivers.get(d).epoch != lease.epoch),
-    lease' = { ...lease, live: false },
-    log' = log,
-    drivers' = drivers,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // The executor. It handles one command at a time per session: a Run holds the session from its
-  // fenced write until it releases the tool. Each command first meets the session's newest epoch:
-  // one older than the newest the executor has seen is refused, and a newer one becomes the newest.
-
-  def stale(cmd: Cmd): bool = cmd.epoch < ex.newest
-
-  def newestWith(cmd: Cmd): int = if (cmd.epoch > ex.newest) cmd.epoch else ex.newest
-
-  // Run, first step: a starting record, toolwrap with the tool held at its gate, then the fenced
-  // tool_started, refused when the lease moved, the call's turn has cancel_applied, or the log
-  // already holds the call's tool_started or result. If the write fails, the tool never runs and
-  // the record goes. A stale Run, and a Run of a call with a record, are refused before any of it.
-  action exRun(cmd: Cmd): bool = all {
-    cmd.kind == "run",
-    ex.inbox.contains(cmd),
-    ex.busyCall == "",
-    val inbox = ex.inbox.exclude(Set(cmd))
-    if (stale(cmd)) all {
-      log' = log,
-      ex' = { ...ex, inbox: inbox },
-    } else if (ex.records.get(cmd.call) != "none") all {
-      log' = log,
-      ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
-    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
-      log' = log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }),
-      ex' = { ...ex,
-        inbox: inbox,
-        busyCall: cmd.call,
-        busyEpoch: cmd.epoch,
-        newest: newestWith(cmd),
-        records: ex.records.set(cmd.call, "starting"),
-      },
-    } else all {
-      log' = log,
-      ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
-    },
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
-
-  // The start of call c's tool under a Run of epoch e: what the log and the executor held when the
-  // executor released it, after which toolwrap runs it whatever happens to the executor.
-  // afterCancel: the tool_started this start follows committed after its turn's cancel_applied.
-  def startOf(c: str, e: int): Start = {
-    val cancelIdx = firstIdx(log, x => x.kind == "cancel_applied" and x.turn == turnOf(c))
+  // The start of call c's tool under a Run of epoch e. afterCancel: the tool_started this start
+  // follows committed after its turn's cancel_applied.
+  def oStartOf(c: str, e: int): Start = {
+    val cancelIdx = firstIdx(log, x => x.kind == "cancel_applied" and x.turn == oTurnOf(c))
     {
       call: c,
       epoch: e,
-      afterOutcome: finished(c),
-      afterNewer: newerThan(c, e),
+      afterOutcome: oFinished(c),
+      afterNewer: oNewerThan(c, e),
       afterCancel: cancelIdx >= 0 and cancelIdx < lastIdx(log, x => x.kind == "tool_started" and x.call == c),
     }
   }
 
-  // Run, second step: the executor releases the tool, and toolwrap makes the record running.
+  // What compaction would cover now, in the summary.
+  def wouldCover: (Set[str], Set[str]) = {
+    val planned = CALLS.filter(c => P::planned(c))
+    val done = CALLS.filter(c => P::finished(c))
+    val good = planned.filter(c => P::plannedBefore.get(c).subseteq(P::doneBefore.get(c)))
+    val latest = good.filter(c => good.forall(c2 => P::replyNo.get(c2) <= P::replyNo.get(c)))
+    if (planned.subseteq(done)) (planned, done)
+    else (CALLS.filter(x => latest.exists(c => P::plannedBefore.get(c).contains(x))),
+          CALLS.filter(x => latest.exists(c => P::doneBefore.get(c).contains(x))))
+  }
+
+  // A1's properties and witnesses, over the log and the starts.
+
+  val oNoLostInput = DELIVERIES.forall(u => oInputCount(u) <= 1 and (P::acked.contains(u) implies oInputCount(u) == 1))
+
+  val oOneResultPerCall = CALLS.forall(c => oResults(c) <= 1)
+
+  val oNoSecondStart =
+    CALLS.forall(c => startList.select(s => s.call == c).length() <= 1) and
+    startList.foldl(true, (b, s) => b and not(s.afterOutcome))
+
+  val oFencedWrites = log.foldl(true, (b, e) => b and (e.author == "driver" implies (e.epoch == e.headEpoch and e.headLive)))
+
+  val oCheckpointKeepsPairs = log.foldl(true, (b, e) => b and (e.kind == "checkpoint" implies oPairsKept(e.covers)))
+
+  val oMayHaveRunOnlyWithoutRecord =
+    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "may_have_run") implies P::records.get(e.call) == "none"))
+
+  val oNoStartAfterNewerReconcile = startList.foldl(true, (b, s) => b and not(s.afterNewer))
+
+  val oNoStartAfterCancel = startList.foldl(true, (b, s) => b and not(s.afterCancel))
+
+  val oNotStartedOnlyWithoutStart =
+    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "not_started") implies startList.select(s => s.call == e.call).length() == 0))
+
+  // A1's dupSeen is whether some delivery was committed again; only u1 is sent twice.
+  val oDuplicateAcknowledged = P::dupSeen != Set() and P::acked.contains("u1")
+
+  val oAttachedAfterReconcile = CALLS.exists(c => P::reconciledAt.get(c) > oStartedEpoch(c) and anyIn(log, e => e.kind == "tool_result" and e.author == "executor" and e.call == c))
+
+  val oMayHaveRunMarked = anyIn(log, e => e.kind == "tool_result" and e.status == "may_have_run")
+
+  val oCheckpointCoversCall = anyIn(log, e => e.kind == "checkpoint" and CALLS.exists(c => oPlanned(c) and oPlannedIdx(c) < e.covers))
+
+  val oCancelKilledRunning = anyIn(log, e => e.kind == "tool_result" and e.status == "cancelled")
+
+  val oAttachedWhileStarting = CALLS.exists(c => P::records.get(c) == "starting" and P::reconciledAt.get(c) > oStartedEpoch(c))
+
+  val oNotStartedReported = anyIn(log, e => e.kind == "tool_result" and e.status == "not_started")
+
+  // The properties and witnesses the checks read.
+
+  val NoLostInput = P::NoLostInput
+  val OneResultPerCall = P::OneResultPerCall
+  val NoSecondStart = P::NoSecondStart
+  val FencedWrites = P::FencedWrites
+  val CheckpointKeepsPairs = P::CheckpointKeepsPairs
+  val MayHaveRunOnlyWithoutRecord = P::MayHaveRunOnlyWithoutRecord
+  val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
+  val NoStartAfterCancel = P::NoStartAfterCancel
+  val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val duplicateAcknowledged = P::duplicateAcknowledged
+  val staleDriverActive = P::staleDriverActive
+  val attachedAfterReconcile = P::attachedAfterReconcile
+  val mayHaveRunMarked = P::mayHaveRunMarked
+  val checkpointCoversCall = P::checkpointCoversCall
+  val cancelKilledRunning = P::cancelKilledRunning
+  val attachedWhileStarting = P::attachedWhileStarting
+  val notStartedReported = P::notStartedReported
+
+  // Every summary variable is its fold over the log, every read a guard of A1 made equals the
+  // summary's read, and every property and witness equals A1's.
+  val Agrees = all {
+    P::inputs == DELIVERIES.mapBy(u => oInputCount(u)),
+    P::unseen == oUnseenInput,
+    P::turns == oTurns,
+    P::running == oRunning,
+    1.to(P::turns).forall(t => P::turnEnded(t) == oTurnEnded(t)),
+    P::cancelledTurns == 1.to(oTurns).filter(t => oCancelled(t)),
+    P::running > 0 implies P::cancelAsked == oCancelAsked(P::running),
+    P::planTurn == CALLS.mapBy(c => oTurnOf(c)),
+    CALLS.forall(c => P::planned(c) == oPlanned(c)),
+    P::startEpoch == CALLS.mapBy(c => oStartedEpoch(c)),
+    CALLS.forall(c => P::startedIn(c) == oStartedIn(c)),
+    P::results == CALLS.mapBy(c => oResults(c)),
+    P::statuses == CALLS.mapBy(c => oStatuses(c)),
+    CALLS.forall(c => P::finished(c) == oFinished(c)),
+    P::unfinishedStarted == oUnfinishedStarted,
+    CALLS.forall(c => 0.to(MAX_EPOCH).forall(e => P::newerThan(c, e) == oNewerThan(c, e))),
+    CALLS.forall(c => P::startCancelled.contains(c) == (oStartedIn(c) and oStartOf(c, 0).afterCancel)),
+    P::unfenced == not(oFencedWrites),
+    P::checkpointed == anyIn(log, e => e.kind == "checkpoint"),
+    P::coveredReplies == CALLS.filter(c => oReplyIdx(c) >= 0 and oReplyIdx(c) < oCovers),
+    P::coveredResults == CALLS.filter(c => oResultIdx(c) >= 0 and oResultIdx(c) < oCovers),
+    // compact's guard, and what it would cover, in every state.
+    not(P::logEmpty) == (oBoundary > 0),
+    wouldCover._1 == CALLS.filter(c => oReplyIdx(c) >= 0 and oReplyIdx(c) < oBoundary),
+    wouldCover._2 == CALLS.filter(c => oResultIdx(c) >= 0 and oResultIdx(c) < oBoundary),
+    P::starts == CALLS.mapBy(c => startList.select(s => s.call == c).length()),
+    NoLostInput == oNoLostInput,
+    OneResultPerCall == oOneResultPerCall,
+    NoSecondStart == oNoSecondStart,
+    FencedWrites == oFencedWrites,
+    CheckpointKeepsPairs == oCheckpointKeepsPairs,
+    MayHaveRunOnlyWithoutRecord == oMayHaveRunOnlyWithoutRecord,
+    NoStartAfterNewerReconcile == oNoStartAfterNewerReconcile,
+    NoStartAfterCancel == oNoStartAfterCancel,
+    NotStartedOnlyWithoutStart == oNotStartedOnlyWithoutStart,
+    duplicateAcknowledged == oDuplicateAcknowledged,
+    attachedAfterReconcile == oAttachedAfterReconcile,
+    mayHaveRunMarked == oMayHaveRunMarked,
+    checkpointCoversCall == oCheckpointCoversCall,
+    cancelKilledRunning == oCancelKilledRunning,
+    attachedWhileStarting == oAttachedWhileStarting,
+    notStartedReported == oNotStartedReported,
+  }
+
+  // A1's actions. Each runs protocol's action of its name and appends what A1's appends, with
+  // A1's reads of the log.
+
+  action keepHistory = all { log' = log, startList' = startList }
+
+  action clientSend(u: str): bool = all { P::clientSend(u), keepHistory }
+
+  action gwCommit(u: str): bool = all {
+    P::gwCommit(u),
+    log' = if (oInputCount(u) > 0) log else log.append({ ...NO_ENTRY, kind: "input", author: "gateway", delivery: u }),
+    startList' = startList,
+  }
+
+  action gwAck(u: str): bool = all { P::gwAck(u), keepHistory }
+
+  action gwCancel: bool = all {
+    P::gwCancel,
+    log' = log.append({ ...NO_ENTRY, kind: "cancel_requested", author: "gateway" }),
+    startList' = startList,
+  }
+
+  action gwCrash: bool = all { P::gwCrash, keepHistory }
+
+  action acquire(d: str): bool = all { P::acquire(d), keepHistory }
+
+  action markMayHaveRun(d: str): bool = all {
+    P::markMayHaveRun(d),
+    val e = P::drvEpoch.get(d)
+    log' = log.concat(oCallEntries(P::drvMissing.get(d).filter(c => not(oFinished(c))), { ...oDriverEntry("tool_result", e), status: "may_have_run" })),
+    startList' = startList,
+  }
+
+  action startTurn(d: str): bool = all {
+    P::startTurn(d),
+    log' = log.append({ ...oDriverEntry("turn_started", P::drvEpoch.get(d)), turn: oTurns + 1 }),
+    startList' = startList,
+  }
+
+  action replyWith(d: str, calls: Set[str]): bool = all {
+    P::replyWith(d, calls),
+    val e = P::drvEpoch.get(d)
+    val t = oRunning
+    val plans = oCallEntries(calls, { ...oDriverEntry("tool_planned", e), turn: t })
+    val end = if (calls == Set()) [{ ...oDriverEntry("turn_ended", e), turn: t, status: "done" }] else []
+    log' = log.append({ ...oDriverEntry("model_reply", e), turn: t }).concat(plans).concat(end),
+    startList' = startList,
+  }
+
+  // The append needs the pick, so the pick is made here, from protocol's domain.
+  action reply(d: str): bool =
+    nondet calls = P::replyPicks.oneOf()
+    replyWith(d, calls)
+
+  action sendRun(d: str, c: str): bool = all { P::sendRun(d, c), keepHistory }
+
+  action applyCancel(d: str): bool = all {
+    P::applyCancel(d),
+    val e = P::drvEpoch.get(d)
+    log' = log
+      .append({ ...oDriverEntry("cancel_applied", e), turn: oRunning })
+      .append({ ...oDriverEntry("turn_ended", e), turn: oRunning, status: "cancelled" }),
+    startList' = startList,
+  }
+
+  action sendKill(d: str, c: str): bool = all { P::sendKill(d, c), keepHistory }
+
+  action compact(d: str): bool = all {
+    P::compact(d),
+    log' = log.append({ ...oDriverEntry("checkpoint", P::drvEpoch.get(d)), covers: oBoundary }),
+    startList' = startList,
+  }
+
+  action pause(d: str): bool = all { P::pause(d), keepHistory }
+
+  action resendReconcile(d: str): bool = all { P::resendReconcile(d), keepHistory }
+
+  action driverFenced(d: str): bool = all { P::driverFenced(d), keepHistory }
+
+  action driverCrash(d: str): bool = all { P::driverCrash(d), keepHistory }
+
+  action expireOrphan: bool = all { P::expireOrphan, keepHistory }
+
+  action exRun(cmd: Cmd): bool = all {
+    P::exRun(cmd),
+    val c = cmd.call
+    val writes = not(P::stale(cmd)) and P::records.get(c) == "none" and P::fenceOk(cmd.epoch) and
+      not(oCancelled(oTurnOf(c))) and not(oStartedIn(c)) and not(oFinished(c))
+    log' = if (writes) log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: c, epoch: cmd.epoch }) else log,
+    startList' = startList,
+  }
+
   action exStart: bool = all {
-    ex.busyCall != "",
-    ex' = { ...ex, busyCall: "", busyEpoch: 0, records: ex.records.set(ex.busyCall, "running") },
-    ghost' = { ...ghost, starts: ghost.starts.append(startOf(ex.busyCall, ex.busyEpoch)) },
+    P::exStart,
     log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
+    startList' = startList.append(oStartOf(P::busyCall, P::busyEpoch)),
   }
 
-  // A toolwrap that holds its tool at the gate after its executor died reads the end of its
-  // standard input with no go line, and records the call not_started: the tool never ran.
-  action toolwrapGateClosed(c: str): bool = all {
-    ex.records.get(c) == "starting",
-    ex.busyCall != c,
-    ex' = { ...ex, records: ex.records.set(c, "not_started") },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
+  action toolwrapGateClosed(c: str): bool = all { P::toolwrapGateClosed(c), keepHistory }
 
-  // Such a toolwrap dies instead, while the restarted executor follows it: the follower's
-  // markLost records the call not_started, since the record never said running.
-  action toolwrapDie(c: str): bool = all {
-    ex.records.get(c) == "starting",
-    ex.busyCall != c,
-    ex' = { ...ex, records: ex.records.set(c, "not_started") },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
+  action toolwrapDie(c: str): bool = all { P::toolwrapDie(c), keepHistory }
 
-  // Reconcile: a call with no record is missing; any other, a starting record (whose toolwrap
-  // lives: the restart drops one whose toolwrap died while the executor was down, and a follower
-  // ends one whose toolwrap dies later) included, is live or exited, and its result comes from the
-  // record. A stale Reconcile is refused, and the driver that sent it has lost its lease.
-  action exReconcile(cmd: Cmd): bool = all {
-    cmd.kind == "reconcile",
-    ex.inbox.contains(cmd),
-    ex.busyCall == "",
-    val dr = drivers.get(cmd.driver)
-    val mine = dr.phase == "reconciling" and dr.epoch == cmd.epoch
-    val missing = cmd.calls.filter(c => ex.records.get(c) == "none")
-    if (stale(cmd)) all {
-      ex' = { ...ex, inbox: ex.inbox.exclude(Set(cmd)) },
-      drivers' = if (mine) drivers.set(cmd.driver, IDLE) else drivers,
-      ghost' = ghost,
-    } else all {
-      ex' = { ...ex, inbox: ex.inbox.exclude(Set(cmd)), newest: newestWith(cmd) },
-      drivers' = if (mine) drivers.set(cmd.driver, { ...dr, phase: "reconciled", missing: missing }) else drivers,
-      ghost' = { ...ghost, reconciledAt: CALLS.mapBy(c =>
-        if (cmd.calls.contains(c) and cmd.epoch > ghost.reconciledAt.get(c)) cmd.epoch else ghost.reconciledAt.get(c)) },
-    },
-    log' = log,
-    lease' = lease,
-    gw' = gw,
-    crashes' = crashes,
-  }
+  action exReconcile(cmd: Cmd): bool = all { P::exReconcile(cmd), keepHistory }
 
-  // Kill, for a cancel: a running call's group is stopped and the call recorded cancelled; a call
-  // whose record says starting has its toolwrap killed, which keeps the gate shut, and is recorded
-  // not_started. A stale Kill is refused.
-  action exKill(cmd: Cmd): bool = all {
-    cmd.kind == "kill",
-    ex.inbox.contains(cmd),
-    ex.busyCall == "",
-    val r = ex.records.get(cmd.call)
-    ex' = if (stale(cmd)) { ...ex, inbox: ex.inbox.exclude(Set(cmd)) } else { ...ex,
-      inbox: ex.inbox.exclude(Set(cmd)),
-      newest: newestWith(cmd),
-      records:
-        if (r == "running") ex.records.set(cmd.call, "cancelled")
-        else if (r == "starting") ex.records.set(cmd.call, "not_started")
-        else ex.records,
-    },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
+  action exKill(cmd: Cmd): bool = all { P::exKill(cmd), keepHistory }
 
-  action procExit(c: str): bool = all {
-    ex.records.get(c) == "running",
-    ex' = { ...ex, records: ex.records.set(c, "ok") },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
+  action procExit(c: str): bool = all { P::procExit(c), keepHistory }
 
-  def exited(r: str): bool = r == "ok" or r == "cancelled" or r == "not_started"
-
-  // AppendResult from an exited record, unfenced: a fact about what a process did, or that the
-  // tool never ran. The log keeps one result per call.
   action exCollect(c: str): bool = all {
-    val r = ex.records.get(c)
-    all {
-      exited(r),
-      not(finished(c)),
-      log' = log.append({ ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: r, epoch: startedEpoch(c) }),
-    },
-    lease' = lease,
-    drivers' = drivers,
-    ex' = ex,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
+    P::exCollect(c),
+    log' = log.append({ ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }),
+    startList' = startList,
   }
 
-  // Once the log holds a call's result, the executor deletes the call's record.
-  action exForget(c: str): bool = all {
-    exited(ex.records.get(c)),
-    finished(c),
-    ex' = { ...ex, records: ex.records.set(c, "none") },
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    crashes' = crashes,
-    ghost' = ghost,
-  }
+  action exForget(c: str): bool = all { P::exForget(c), keepHistory }
 
-  // The calls whose records say starting.
-  pure def startingIn(records: str -> str): Set[str] = CALLS.filter(c => records.get(c) == "starting")
-
-  // records with each call of dropped set to none.
-  pure def without(records: str -> str, dropped: Set[str]): str -> str =
-    CALLS.mapBy(c => if (dropped.contains(c)) "none" else records.get(c))
-
-  // The records an executor crash leaves, before the restart's scan: a Run between its fenced write
-  // and its release had either written the go line (released: toolwrap releases the tool and makes
-  // the record running) or not, and its toolwrap holds the tool at the gate.
-  def crashRecords(released: bool): str -> str =
-    if (released and ex.busyCall != "") ex.records.set(ex.busyCall, "running") else ex.records
-
-  // The executor process dies and restarts: its memory goes; toolwrap, the records and the file of
-  // the newest epoch stay. At the restart the executor follows each starting record whose toolwrap
-  // lives, and drops each one whose toolwrap died while it was down (dropped), which then counts
-  // as none.
   action exCrashWith(released: bool, dropped: Set[str]): bool = all {
-    crashes < MAX_CRASHES,
-    ex.inbox != Set() or ex.busyCall != "",
-    released implies ex.busyCall != "",
-    dropped.subseteq(startingIn(crashRecords(released))),
-    ex' = { ...ex, inbox: Set(), busyCall: "", busyEpoch: 0, records: without(crashRecords(released), dropped) },
-    ghost' = if (released) { ...ghost, starts: ghost.starts.append(startOf(ex.busyCall, ex.busyEpoch)) } else ghost,
-    crashes' = crashes + 1,
+    P::exCrashWith(released, dropped),
     log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
+    startList' = if (released) startList.append(oStartOf(P::busyCall, P::busyEpoch)) else startList,
   }
 
   action exCrash: bool =
-    nondet released = Set(false, true).oneOf()
-    nondet dropped = startingIn(crashRecords(released)).powerset().oneOf()
+    nondet released = P::RELEASED.oneOf()
+    nondet dropped = P::crashPicks(released).oneOf()
     exCrashWith(released, dropped)
 
-  // The records a crash inside a Run leaves after the spawn and before the fenced write.
-  def runCrashRecords(cmd: Cmd): str -> str =
-    if (cmd.kind == "run") ex.records.set(cmd.call, "starting") else ex.records
+  action exRunCrash(cmd: Cmd, dropped: Set[str]): bool = all { P::exRunCrash(cmd, dropped), keepHistory }
 
-  // The executor dies inside a Run, after it spawned toolwrap and before the fenced write: the log
-  // has no tool_started, and toolwrap holds the tool at its gate. The restart drops each starting
-  // record whose toolwrap died while the executor was down (dropped).
-  action exRunCrash(cmd: Cmd, dropped: Set[str]): bool = all {
-    crashes < MAX_CRASHES,
-    cmd.kind == "run",
-    ex.inbox.contains(cmd),
-    ex.busyCall == "",
-    not(stale(cmd)),
-    ex.records.get(cmd.call) == "none",
-    dropped.subseteq(startingIn(runCrashRecords(cmd))),
-    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, newest: newestWith(cmd), records: without(runCrashRecords(cmd), dropped) },
-    crashes' = crashes + 1,
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    ghost' = ghost,
-  }
+  action machineLost: bool = all { P::machineLost, keepHistory }
 
-  // The executor's machine dies: the processes, the records and the file of the newest epoch go
-  // with it.
-  action machineLost: bool = all {
-    crashes < MAX_CRASHES,
-    ex.inbox != Set() or ex.busyCall != "" or CALLS.exists(c => ex.records.get(c) != "none"),
-    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, newest: 0, records: CALLS.mapBy(_ => "none") },
-    crashes' = crashes + 1,
-    log' = log,
-    lease' = lease,
-    drivers' = drivers,
-    gw' = gw,
-    ghost' = ghost,
-  }
+  action init = all { P::init, log' = [], startList' = [] }
 
-  action init = all {
-    log' = [],
-    lease' = { epoch: 0, live: false },
-    drivers' = DRIVERS.mapBy(_ => IDLE),
-    ex' = { inbox: Set(), busyCall: "", busyEpoch: 0, newest: 0, records: CALLS.mapBy(_ => "none") },
-    gw' = { pending: Set(), toAck: Set(), acked: Set(), sends: DELIVERIES.mapBy(_ => 0), cancelSent: false },
-    crashes' = 0,
-    ghost' = { reconciledAt: CALLS.mapBy(_ => 0), starts: [], dupSeen: false },
-  }
+  // protocol's stepWeighted, branch for branch and weight for weight, over these actions. A trace
+  // records the first action a step enters after its last any, so a branch with no any of its
+  // own keeps A1's form: fault's run crash is unnamed, or traces would record runCrash.
 
   action gatewayStep = any {
     nondet u = DELIVERIES.oneOf()
@@ -755,8 +430,8 @@ module agentsession {
 
   action executorStep = any {
     all {
-      ex.inbox != Set(),
-      nondet cmd = ex.inbox.oneOf()
+      P::inbox != Set(),
+      nondet cmd = P::inbox.oneOf()
       any { exRun(cmd), exReconcile(cmd), exKill(cmd) },
     },
     exStart,
@@ -766,7 +441,6 @@ module agentsession {
 
   action progress = any { gatewayStep, driverStep, executorStep, expireOrphan }
 
-  // Crashes, lease losses, and what an orphan toolwrap does after its executor crashed.
   action fault = any {
     gwCrash,
     nondet d = DRIVERS.oneOf()
@@ -774,9 +448,9 @@ module agentsession {
     exCrash,
     exCrash,
     all {
-      ex.inbox != Set(),
-      nondet cmd = ex.inbox.oneOf()
-      nondet dropped = startingIn(runCrashRecords(cmd)).powerset().oneOf()
+      P::inbox != Set(),
+      nondet cmd = P::inbox.oneOf()
+      nondet dropped = P::runCrashPicks(cmd).oneOf()
       exRunCrash(cmd, dropped),
     },
     machineLost,
@@ -784,74 +458,17 @@ module agentsession {
     any { toolwrapGateClosed(c), toolwrapDie(c) },
   }
 
-  // Each disjunct listed twice is the same disjunct, so TLC explores the same behaviours; the
-  // copies only weight sampled runs. progress is listed seven times, so a run takes a fault on
-  // about one step in eight and reaches the long recovery paths before both leases are spent.
-  // exCrash is listed twice, and toolwrapGateClosed and toolwrapDie sit with the faults, so that an
-  // executor crash inside a Run's release window happens, and its orphan toolwrap stays starting
-  // long enough for a new driver to reconcile it.
   action step = any { progress, progress, progress, progress, progress, progress, progress, fault }
 
-  // Properties.
+  def isIdle(d: str): bool = all {
+    P::drvEpoch.get(d) == 0,
+    P::drvPhase.get(d) == "idle",
+    P::drvSent.get(d) == Set(),
+    P::drvKilled.get(d) == Set(),
+    P::drvMissing.get(d) == Set(),
+  }
 
-  // An acknowledged input is in the log exactly once, and no delivery is in it twice.
-  val NoLostInput = DELIVERIES.forall(u => inputCount(u) <= 1 and (gw.acked.contains(u) implies inputCount(u) == 1))
-
-  // The log holds at most one tool_result per call. The executor deletes a call's record once the
-  // log holds its result, so a later Reconcile of that call answers missing; the driver marks only
-  // calls with no result, and that rule keeps this property.
-  val OneResultPerCall = CALLS.forall(c => countIn(log, e => e.kind == "tool_result" and e.call == c) <= 1)
-
-  // Each call's process starts at most once, and never after the log holds the call's outcome:
-  // a may-have-run result is the call's one possible run.
-  val NoSecondStart =
-    CALLS.forall(c => ghost.starts.select(s => s.call == c).length() <= 1) and
-    ghost.starts.foldl(true, (b, s) => b and not(s.afterOutcome))
-
-  // Every driver write committed while the lease row held the writer's epoch, unexpired.
-  val FencedWrites = log.foldl(true, (b, e) => b and (e.author == "driver" implies (e.epoch == e.headEpoch and e.headLive)))
-
-  // No checkpoint covers a planned call without its result.
-  val CheckpointKeepsPairs = log.foldl(true, (b, e) => b and (e.kind == "checkpoint" implies pairsKept(e.covers)))
-
-  // A call is marked may-have-run only while the executor holds no record of its process.
-  val MayHaveRunOnlyWithoutRecord =
-    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "may_have_run") implies ex.records.get(e.call) == "none"))
-
-  // No process starts after a newer epoch reconciled its call or wrote in the session.
-  val NoStartAfterNewerReconcile = ghost.starts.foldl(true, (b, s) => b and not(s.afterNewer))
-
-  // No tool process starts whose tool_started committed after its turn's cancel_applied. A call
-  // whose tool_started came first was running at the cancel; its Kill waits behind its Run.
-  val NoStartAfterCancel = ghost.starts.foldl(true, (b, s) => b and not(s.afterCancel))
-
-  // An executor result says not_started only for a call whose tool was never released: the model
-  // is never told that a tool which may have run did not.
-  val NotStartedOnlyWithoutStart =
-    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "not_started") implies ghost.starts.select(s => s.call == e.call).length() == 0))
-
-  // Witnesses: states each property must reach to say anything.
-
-  val duplicateAcknowledged = ghost.dupSeen and gw.acked.contains("u1")
-
-  val staleDriverActive = DRIVERS.exists(d => drivers.get(d).phase == "active" and drivers.get(d).epoch < lease.epoch)
-
-  // A newer epoch reconciled a running call and the executor then logged its real result.
-  val attachedAfterReconcile = CALLS.exists(c => ghost.reconciledAt.get(c) > startedEpoch(c) and anyIn(log, e => e.kind == "tool_result" and e.author == "executor" and e.call == c))
-
-  val mayHaveRunMarked = anyIn(log, e => e.kind == "tool_result" and e.status == "may_have_run")
-
-  val checkpointCoversCall = anyIn(log, e => e.kind == "checkpoint" and CALLS.exists(c => planned(c) and plannedIdx(c) < e.covers))
-
-  val cancelKilledRunning = anyIn(log, e => e.kind == "tool_result" and e.status == "cancelled")
-
-  // A newer epoch reconciled a call whose toolwrap holds its tool at the gate after its executor
-  // crashed.
-  val attachedWhileStarting = CALLS.exists(c => ex.records.get(c) == "starting" and ghost.reconciledAt.get(c) > startedEpoch(c))
-
-  val notStartedReported = anyIn(log, e => e.kind == "tool_result" and e.status == "not_started")
-
-  // Scripted runs.
+  // Scripted runs. Each checks what A1's run checks, over the log, and ends with Agrees.
 
   run duplicateDeliveryTest =
     init
@@ -861,7 +478,8 @@ module agentsession {
       .then(clientSend("u1"))
       .then(gwCommit("u1"))
       .then(gwAck("u1"))
-      .expect(inputCount("u1") == 1 and duplicateAcknowledged and NoLostInput)
+      .expect(oInputCount("u1") == 1 and oDuplicateAcknowledged and oNoLostInput)
+      .expect(Agrees)
 
   // d1 starts c1, pauses past its lease, d2 attaches the running process and collects its result;
   // d1 wakes and can write nothing.
@@ -881,16 +499,17 @@ module agentsession {
       .then(markMayHaveRun("d2"))
       .then(procExit("c1"))
       .then(exCollect("c1"))
-      .expect(staleDriverActive and not(fenceOk(drivers.get("d1").epoch)))
+      .expect(staleDriverActive and not(P::fenceOk(P::drvEpoch.get("d1"))))
       .then(driverFenced("d1"))
       .expect(all {
-        not(mayHaveRunMarked),
-        attachedAfterReconcile,
-        drivers.get("d1") == IDLE,
-        ghost.starts.length() == 1,
-        NoSecondStart,
-        NoStartAfterNewerReconcile,
+        not(oMayHaveRunMarked),
+        oAttachedAfterReconcile,
+        isIdle("d1"),
+        startList.length() == 1,
+        oNoSecondStart,
+        oNoStartAfterNewerReconcile,
       })
+      .expect(Agrees)
 
   // The machine that ran c1 dies with its record; the next driver marks c1 may-have-run.
   run mayHaveRunAfterRecordLossTest =
@@ -909,7 +528,8 @@ module agentsession {
       .then(acquire("d2"))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
       .then(markMayHaveRun("d2"))
-      .expect(mayHaveRunMarked and MayHaveRunOnlyWithoutRecord and NoSecondStart)
+      .expect(oMayHaveRunMarked and oMayHaveRunOnlyWithoutRecord and oNoSecondStart)
+      .expect(Agrees)
 
   // d1's Run reaches the executor after d2 took the lease: its fenced write fails and nothing
   // starts; d2 runs the never-started call once.
@@ -927,7 +547,8 @@ module agentsession {
       .then(sendRun("d2", "c1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
       .then(exStart)
-      .expect(ghost.starts == [{ call: "c1", epoch: 2, afterOutcome: false, afterNewer: false, afterCancel: false }])
+      .expect(startList == [{ call: "c1", epoch: 2, afterOutcome: false, afterNewer: false, afterCancel: false }])
+      .expect(Agrees)
 
   // A cancel during a running tool: the driver applies it, kills the process and the executor
   // logs the cancelled result.
@@ -946,7 +567,8 @@ module agentsession {
       .then(sendKill("d1", "c1"))
       .then(exKill({ kind: "kill", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
       .then(exCollect("c1"))
-      .expect(cancelKilledRunning and turnEnded(1) and NoStartAfterCancel)
+      .expect(oCancelKilledRunning and oTurnEnded(1) and oNoStartAfterCancel)
+      .expect(Agrees)
 
   // A Run queued before the cancel reaches the executor after cancel_applied: its fenced write
   // is refused and nothing starts.
@@ -961,7 +583,8 @@ module agentsession {
       .then(gwCancel)
       .then(applyCancel("d1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
-      .expect(not(startedIn("c1")) and ex.busyCall == "" and ex.inbox == Set())
+      .expect(not(oStartedIn("c1")) and P::busyCall == "" and P::inbox == Set())
+      .expect(Agrees)
 
   // The executor crashes after it wrote the go line for c1 and before the Run ended. toolwrap
   // releases the tool; the next driver's Reconcile reports c1 live, and its result comes; c1 is
@@ -984,14 +607,15 @@ module agentsession {
       .then(exCollect("c1"))
       .then(exForget("c1"))
       .expect(all {
-        not(mayHaveRunMarked),
-        attachedAfterReconcile,
-        ghost.starts.length() == 1,
-        ex.records.get("c1") == "none",
-        NoSecondStart,
-        NoStartAfterNewerReconcile,
-        MayHaveRunOnlyWithoutRecord,
+        not(oMayHaveRunMarked),
+        oAttachedAfterReconcile,
+        startList.length() == 1,
+        P::records.get("c1") == "none",
+        oNoSecondStart,
+        oNoStartAfterNewerReconcile,
+        oMayHaveRunOnlyWithoutRecord,
       })
+      .expect(Agrees)
 
   // The executor crashes before it released c1: toolwrap holds the tool at its gate. The next
   // driver's Reconcile reports c1 live, toolwrap reads the end of its input, and the result says
@@ -1009,17 +633,18 @@ module agentsession {
       .then(pause("d1"))
       .then(acquire("d2"))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
-      .expect(attachedWhileStarting)
+      .expect(oAttachedWhileStarting)
       .then(markMayHaveRun("d2"))
       .then(toolwrapGateClosed("c1"))
       .then(exCollect("c1"))
       .expect(all {
-        notStartedReported,
-        not(mayHaveRunMarked),
-        ghost.starts.length() == 0,
-        NotStartedOnlyWithoutStart,
-        MayHaveRunOnlyWithoutRecord,
+        oNotStartedReported,
+        not(oMayHaveRunMarked),
+        startList.length() == 0,
+        oNotStartedOnlyWithoutStart,
+        oMayHaveRunOnlyWithoutRecord,
       })
+      .expect(Agrees)
 
   // The same crash, but toolwrap dies while the executor is down: the restart drops the starting
   // record, the next driver's Reconcile reports c1 missing, and the driver marks it may-have-run.
@@ -1037,7 +662,8 @@ module agentsession {
       .then(acquire("d2"))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
       .then(markMayHaveRun("d2"))
-      .expect(mayHaveRunMarked and MayHaveRunOnlyWithoutRecord and NoSecondStart)
+      .expect(oMayHaveRunMarked and oMayHaveRunOnlyWithoutRecord and oNoSecondStart)
+      .expect(Agrees)
 
   // The same crash, and toolwrap dies after the restart, while the executor follows it: the
   // follower records c1 not_started, and its result ends the call; nothing marks it may-have-run.
@@ -1057,7 +683,8 @@ module agentsession {
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
       .then(markMayHaveRun("d2"))
       .then(exCollect("c1"))
-      .expect(notStartedReported and not(mayHaveRunMarked) and ghost.starts.length() == 0 and NotStartedOnlyWithoutStart)
+      .expect(oNotStartedReported and not(oMayHaveRunMarked) and startList.length() == 0 and oNotStartedOnlyWithoutStart)
+      .expect(Agrees)
 
   // A cancel reaches a call whose toolwrap holds the tool at its gate after an executor crash: the
   // Kill kills toolwrap and records the call not_started, whose result ends the call.
@@ -1076,7 +703,8 @@ module agentsession {
       .then(sendKill("d1", "c1"))
       .then(exKill({ kind: "kill", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
       .then(exCollect("c1"))
-      .expect(notStartedReported and finished("c1") and turnEnded(1) and ghost.starts.length() == 0 and NotStartedOnlyWithoutStart)
+      .expect(oNotStartedReported and oFinished("c1") and oTurnEnded(1) and startList.length() == 0 and oNotStartedOnlyWithoutStart)
+      .expect(Agrees)
 
   // The executor deletes c1's record once the log holds its result. A Reconcile that names c1
   // afterwards answers missing, and the driver marks nothing: c1 has its result.
@@ -1096,9 +724,10 @@ module agentsession {
       .then(exCollect("c1"))
       .then(exForget("c1"))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
-      .expect(drivers.get("d2").missing == Set("c1"))
+      .expect(P::drvMissing.get("d2") == Set("c1"))
       .then(markMayHaveRun("d2"))
-      .expect(not(mayHaveRunMarked) and MayHaveRunOnlyWithoutRecord and NoSecondStart)
+      .expect(not(oMayHaveRunMarked) and oMayHaveRunOnlyWithoutRecord and oNoSecondStart)
+      .expect(Agrees)
 
   // d1's Kill reaches the executor after d2's Reconcile: the executor refuses the stale Kill, and
   // d2's own Kill stops the call.
@@ -1119,11 +748,12 @@ module agentsession {
       .then(acquire("d2"))
       .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
       .then(exKill({ kind: "kill", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
-      .expect(ex.records.get("c1") == "running" and ex.newest == 2)
+      .expect(P::records.get("c1") == "running" and P::newest == 2)
       .then(markMayHaveRun("d2"))
       .then(sendKill("d2", "c1"))
       .then(exKill({ kind: "kill", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
-      .expect(ex.records.get("c1") == "cancelled")
+      .expect(P::records.get("c1") == "cancelled")
+      .expect(Agrees)
 
   // The executor dies inside c1's Run before the fenced write: no tool_started reaches the log,
   // toolwrap reads the end of its input, and c1 ends with a not_started result.
@@ -1138,13 +768,14 @@ module agentsession {
       .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
       .then(toolwrapGateClosed("c1"))
       .then(exCollect("c1"))
-      .expect(not(startedIn("c1")) and notStartedReported and ghost.starts.length() == 0 and NotStartedOnlyWithoutStart)
+      .expect(not(oStartedIn("c1")) and oNotStartedReported and startList.length() == 0 and oNotStartedOnlyWithoutStart)
+      .expect(Agrees)
 
-  // Found by PlanA13; the ci leg's random runs did not find it. d1's Run of c1 dies before its
-  // fenced write, and d2 takes the session with c1 not started and sends its own Run. toolwrap
-  // records c1 not_started, its result reaches the log and the record goes. d2's Run then reaches
-  // the executor: its fenced write is refused, because the log already holds c1's result, so the
-  // tool never runs. Without that refusal the tool starts after its not_started result.
+  // Random runs do not reach this path (README.md). d1's Run of c1 dies before its fenced write,
+  // and d2 takes the session with c1 not started and sends its own Run. toolwrap records c1
+  // not_started, its result reaches the log and the record goes. d2's Run then reaches the
+  // executor: its fenced write is refused, because the log already holds c1's result, so the tool
+  // never runs. Without that refusal the tool starts after its not_started result.
   run runAfterResultRefusedTest =
     init
       .then(acquire("d1"))
@@ -1156,21 +787,22 @@ module agentsession {
       .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
       .then(pause("d1"))
       .then(acquire("d2"))
-      .expect(drivers.get("d2").phase == "active")
+      .expect(P::drvPhase.get("d2") == "active")
       .then(sendRun("d2", "c1"))
       .then(toolwrapGateClosed("c1"))
       .then(exCollect("c1"))
       .then(exForget("c1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
       .expect(all {
-        not(startedIn("c1")),
-        ex.busyCall == "",
-        ex.records.get("c1") == "none",
-        ghost.starts.length() == 0,
-        NoSecondStart,
-        NotStartedOnlyWithoutStart,
-        OneResultPerCall,
+        not(oStartedIn("c1")),
+        P::busyCall == "",
+        P::records.get("c1") == "none",
+        startList.length() == 0,
+        oNoSecondStart,
+        oNotStartedOnlyWithoutStart,
+        oOneResultPerCall,
       })
+      .expect(Agrees)
 
   // A compaction while c1 runs stops before the reply that made c1, not only before its
   // tool_planned: the log is input, turn_started, model_reply, tool_planned.
@@ -1182,5 +814,197 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(compact("d1"))
-      .expect(log[2].kind == "model_reply" and log[4].covers == 2 and CheckpointKeepsPairs)
+      .expect(log[2].kind == "model_reply" and log[4].covers == 2 and oCheckpointKeepsPairs)
+      .expect(Agrees)
+
+  // A compaction after c1's result covers c1's reply and its result.
+  run checkpointCoversCallTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .then(compact("d1"))
+      .expect(oCheckpointCoversCall and oCheckpointKeepsPairs and log[6].covers == 6)
+      .expect(Agrees)
+}
+
+// The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
+// planted faults' searches. They need no log, which made the witness run cost 1.6 times as much.
+module agentsessionSim {
+  import bounds.*
+  import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+
+  action init = P::init
+  action step = P::stepWeighted
+
+  val NoLostInput = P::NoLostInput
+  val OneResultPerCall = P::OneResultPerCall
+  val NoSecondStart = P::NoSecondStart
+  val FencedWrites = P::FencedWrites
+  val CheckpointKeepsPairs = P::CheckpointKeepsPairs
+  val MayHaveRunOnlyWithoutRecord = P::MayHaveRunOnlyWithoutRecord
+  val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
+  val NoStartAfterCancel = P::NoStartAfterCancel
+  val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val duplicateAcknowledged = P::duplicateAcknowledged
+  val staleDriverActive = P::staleDriverActive
+  val attachedAfterReconcile = P::attachedAfterReconcile
+  val mayHaveRunMarked = P::mayHaveRunMarked
+  val checkpointCoversCall = P::checkpointCoversCall
+  val cancelKilledRunning = P::cancelKilledRunning
+  val attachedWhileStarting = P::attachedWhileStarting
+  val notStartedReported = P::notStartedReported
+}
+
+// The module TLC searches, with each branch once. ViewSym counts a state and its swap of the two
+// drivers as one: no definition of protocol names a driver, and every property quantifies over
+// them.
+module agentsessionTlc {
+  import bounds.*
+  import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+
+  action init = P::init
+  action step = P::stepOnce
+
+  val NoLostInput = P::NoLostInput
+  val OneResultPerCall = P::OneResultPerCall
+  val NoSecondStart = P::NoSecondStart
+  val FencedWrites = P::FencedWrites
+  val CheckpointKeepsPairs = P::CheckpointKeepsPairs
+  val MayHaveRunOnlyWithoutRecord = P::MayHaveRunOnlyWithoutRecord
+  val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
+  val NoStartAfterCancel = P::NoStartAfterCancel
+  val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val duplicateAcknowledged = P::duplicateAcknowledged
+  val staleDriverActive = P::staleDriverActive
+  val attachedAfterReconcile = P::attachedAfterReconcile
+  val mayHaveRunMarked = P::mayHaveRunMarked
+  val checkpointCoversCall = P::checkpointCoversCall
+  val cancelKilledRunning = P::cancelKilledRunning
+  val attachedWhileStarting = P::attachedWhileStarting
+  val notStartedReported = P::notStartedReported
+
+  pure def swap(d: str): str = if (d == "d1") "d2" else if (d == "d2") "d1" else d
+
+  val View = (
+    (P::pending, P::toAck, P::acked, P::sends, P::cancelSent, P::leaseEpoch, P::leaseLive),
+    (P::drvEpoch, P::drvPhase, P::drvSent, P::drvKilled, P::drvMissing),
+    (P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records),
+    (P::inputs, P::unseen, P::turns, P::turnOver, P::cancelAsked, P::cancelledTurns),
+    (P::planTurn, P::replyNo, P::plannedBefore, P::doneBefore, P::plans),
+    (P::startEpoch, P::startCancelled, P::results, P::statuses, P::maxEpoch, P::unfenced),
+    (P::checkpointed, P::coveredReplies, P::coveredResults, P::crashes),
+    (P::reconciledAt, P::starts, P::startedAfterOutcome, P::startedAfterNewer, P::startedAfterCancel, P::dupSeen),
+  )
+
+  // Every driver-keyed map, and each command's driver, with d1 and d2 swapped.
+  val Swapped = (
+    View._1,
+    (
+      P::drvEpoch.keys().mapBy(d => P::drvEpoch.get(swap(d))),
+      P::drvPhase.keys().mapBy(d => P::drvPhase.get(swap(d))),
+      P::drvSent.keys().mapBy(d => P::drvSent.get(swap(d))),
+      P::drvKilled.keys().mapBy(d => P::drvKilled.get(swap(d))),
+      P::drvMissing.keys().mapBy(d => P::drvMissing.get(swap(d))),
+    ),
+    (P::inbox.map(m => { ...m, driver: swap(m.driver) }), P::busyCall, P::busyEpoch, P::newest, P::records),
+    View._4, View._5, View._6, View._7, View._8,
+  )
+
+  val ViewSym = Set(View, Swapped)
+}
+
+// The module of the inductive check: IndInv holds initially, every step keeps it, and it implies
+// each property. TypeOK gives each variable a finite set, which Apalache needs because it starts
+// the step check from any state IndInv allows.
+module agentsessionInd {
+  import bounds.*
+  import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+
+  action init = P::init
+  action step = P::stepOnce
+
+  val NoLostInput = P::NoLostInput
+  val OneResultPerCall = P::OneResultPerCall
+  val NoSecondStart = P::NoSecondStart
+  val FencedWrites = P::FencedWrites
+  val CheckpointKeepsPairs = P::CheckpointKeepsPairs
+  val MayHaveRunOnlyWithoutRecord = P::MayHaveRunOnlyWithoutRecord
+  val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
+  val NoStartAfterCancel = P::NoStartAfterCancel
+  val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+
+  pure val EPOCHS = 0.to(MAX_EPOCH)
+  // A turn starts only on an unseen input, so there are at most as many turns as deliveries
+  // (Bounds); a reply plans at least one call, so as many call-planning replies as calls.
+  pure val TURNS = 0.to(2)
+  pure val PHASES = Set("idle", "reconciling", "reconciled", "active")
+  pure val RECORDS = Set("none", "starting", "running", "ok", "cancelled", "not_started")
+  pure val STATUSES = Set("ok", "cancelled", "not_started", "may_have_run")
+  pure val CMDS =
+    tuples(Set("run", "kill"), CALLS, 1.to(MAX_EPOCH), DRIVERS).map(t => { kind: t._1, call: t._2, calls: Set(), epoch: t._3, driver: t._4 })
+      .union(tuples(CALLS.powerset(), 1.to(MAX_EPOCH), DRIVERS).map(t => { kind: "reconcile", call: "", calls: t._1, epoch: t._2, driver: t._3 }))
+
+  val TypeOK = all {
+    P::pending.in(DELIVERIES.powerset()),
+    P::toAck.in(DELIVERIES.powerset()),
+    P::acked.in(DELIVERIES.powerset()),
+    P::sends.in(DELIVERIES.setOfMaps(0.to(2))),
+    P::cancelSent.in(Bool),
+    P::leaseEpoch.in(EPOCHS),
+    P::leaseLive.in(Bool),
+    P::drvEpoch.in(DRIVERS.setOfMaps(EPOCHS)),
+    P::drvPhase.in(DRIVERS.setOfMaps(PHASES)),
+    P::drvSent.in(DRIVERS.setOfMaps(CALLS.powerset())),
+    P::drvKilled.in(DRIVERS.setOfMaps(CALLS.powerset())),
+    P::drvMissing.in(DRIVERS.setOfMaps(CALLS.powerset())),
+    P::inbox.in(CMDS.powerset()),
+    P::busyCall.in(CALLS.union(Set(""))),
+    P::busyEpoch.in(EPOCHS),
+    P::newest.in(EPOCHS),
+    P::records.in(CALLS.setOfMaps(RECORDS)),
+    P::inputs.in(DELIVERIES.setOfMaps(0.to(1))),
+    P::unseen.in(Bool),
+    P::turns.in(TURNS),
+    P::turnOver.in(Bool),
+    P::cancelAsked.in(Bool),
+    P::cancelledTurns.in(1.to(2).powerset()),
+    P::planTurn.in(CALLS.setOfMaps(TURNS)),
+    P::replyNo.in(CALLS.setOfMaps(0.to(2))),
+    P::plannedBefore.in(CALLS.setOfMaps(CALLS.powerset())),
+    P::doneBefore.in(CALLS.setOfMaps(CALLS.powerset())),
+    P::plans.in(0.to(2)),
+    P::startEpoch.in(CALLS.setOfMaps(EPOCHS)),
+    P::startCancelled.in(CALLS.powerset()),
+    P::results.in(CALLS.setOfMaps(0.to(1))),
+    P::statuses.in(CALLS.setOfMaps(STATUSES.powerset())),
+    P::maxEpoch.in(EPOCHS),
+    P::unfenced.in(Bool),
+    P::checkpointed.in(Bool),
+    P::coveredReplies.in(CALLS.powerset()),
+    P::coveredResults.in(CALLS.powerset()),
+    P::crashes.in(0.to(MAX_CRASHES)),
+    P::reconciledAt.in(CALLS.setOfMaps(EPOCHS)),
+    P::starts.in(CALLS.setOfMaps(0.to(1))),
+    P::startedAfterOutcome.in(Bool),
+    P::startedAfterNewer.in(Bool),
+    P::startedAfterCancel.in(Bool),
+    P::dupSeen.in(DELIVERIES.powerset()),
+  }
+
+  // What keeps TypeOK's ranges closed under a step: turns and replies are counted against what
+  // they need.
+  val Bounds = all {
+    P::turns + (if (P::unseen) 1 else 0) <= DELIVERIES.filter(u => P::inputs.get(u) == 1).size(),
+    P::plans <= CALLS.filter(c => P::planned(c)).size(),
+  }
+
+  val IndInv = TypeOK and Bounds and P::Inv
 }
