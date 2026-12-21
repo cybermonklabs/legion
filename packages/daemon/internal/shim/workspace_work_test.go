@@ -347,8 +347,9 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
 // unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
 // workspace added to that clone, both in the directories workspace.Location gives the issue: the
-// shim reads its issue's own branch from the workspace's name (startsAtBranch, workspace.TaskDir),
-// and the read the clone's Git directory from the layout. Every command is real git or jj under
+// read finds the working copy of each task beside the workspace from the workspace's name
+// (workspace.SnapshotTaskWorkingCopies, workspace.TaskDir), and the clone's Git directory from
+// the layout. Every command is real git or jj under
 // the fixture's isolated home, which the shim under test is given too (workspaceCommand,
 // docs/testing.md).
 type workFixture struct {
