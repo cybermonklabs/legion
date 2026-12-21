@@ -8,6 +8,9 @@ No test compares, counts, requires or forbids words of a prompt part, a skill or
 
 Shared Actions artifact and log proof readers run through `.github/workflows/ci-proof-reader.yaml` and `tools/bazelci/cmd/ci-test-results`: [`docs/testing/shared-actions-proof-reader.md`](testing/shared-actions-proof-reader.md) states the contract.
 
+[Run named Go tests on GitHub Actions](../scripts/e2e/docs/github-hosted-runner.md#named-go-tests) for a pushed public commit, and download the results by run ID.
+Use [the daemon Go build Job](../scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits or worker-image tests.
+
 The leak guard's recording push tests require the pinned strace recorder: [`docs/testing/prepush-strace-recorder.md`](testing/prepush-strace-recorder.md) documents `LEGION_PREPUSH_STRACE` and installation.
 
 Each heading below is a section this file held before its rules moved to files of their own.

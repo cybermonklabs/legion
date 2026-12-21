@@ -1,6 +1,59 @@
 # On a GitHub-hosted runner
 
-[`.github/workflows/e2e.yaml`](../../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
+[`.github/workflows/e2e.yaml`](../../../.github/workflows/e2e.yaml) runs either a package's named Go tests or a proof script on `ubuntu-24.04`.
+
+## Named Go tests
+
+Use a pushed branch or tag in `cybermonklabs/legion` and its full 40-character commit hash.
+The job refuses the request if that hash differs from the event's commit or the checked-out `HEAD`.
+
+```sh
+request_id=$(uuidgen)
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch-or-tag> \
+  -f expected_sha=<commit-sha> \
+  -f "request_id=$request_id" \
+  -f go_test='packages/daemon:./internal/intake:TestAMergeCarriesItsBase'
+```
+
+Give one module directory relative to the checkout, one package relative to that module (`.` or `./path`), and a comma-separated list of exact top-level Go test names.
+The job uses the toolchain version in that module's `go.mod` and does not activate the checkout's `go.work`.
+Do not set `script` in the same dispatch.
+The job accepts no patches, regular expressions, subtest names, arbitrary Go flags or environment variables.
+Use `-f race=true` for the Go race detector or `-f services=true` for PostgreSQL 18 with the same extensions and settings as CI, plus NATS with JetStream enabled.
+Each flag defaults to `false`.
+If GitHub rejects the new inputs, update the branch from `main` so that it contains the named Go workflow, push it, and use the new full commit hash.
+
+Use the run URL printed by `gh workflow run`; the number after `/actions/runs/` is the run ID.
+If the command does not print a run URL or ID, find the exact title containing the unique `request_id` you sent:
+
+```sh
+gh run list --repo cybermonklabs/legion --workflow e2e.yaml --event workflow_dispatch \
+  --limit 100 --json databaseId,displayTitle,url \
+  --jq ".[] | select(.displayTitle == \"E2E proofs · $request_id\") | [.databaseId, .url] | @tsv"
+```
+
+Use the ID only when one title matches.
+When that run completes, download its evidence:
+
+```sh
+gh run download <run-id> --repo cybermonklabs/legion --name named-go-test-<run-id>-<attempt>
+```
+
+The artifact contains the checkout hashes, selection, tool and optional service versions, raw Go JSON events, standard error, and non-hidden files under `LEGION_GO_JOB_ARTIFACTS`.
+`results.json` records the Go exit code and the overall verdict; `verdict.tsv` gives one result per requested name.
+`PASS`, `FAIL` and `SKIP` come from Go's terminal test events.
+`MISSING` means that Go completed the package successfully without a terminal event for that test.
+`ERROR` means the job could not establish a verdict, for example because setup failed, the package did not compile, or the Go event stream was unreadable.
+An overall `ERROR` can retain individual `PASS` results if the package process failed after those tests passed.
+Only an overall `PASS` makes the GitHub job successful.
+For a refusal before Go runs, read the job's failed step and the checkout or selection evidence it produced.
+
+Send no private source, patches, credentials or test data to this public workflow, including in its inputs or published evidence.
+Use [the daemon Go build Job](daemon-go-job.md) for private inputs, unpushed commits, or tests that need the worker image.
+
+## Proof scripts
+
+The workflow runs one hosted proof per job, against a PostgreSQL service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `test-x86_64` job of `ci.yaml` also runs `stage1-skeleton.sh`, as the Bazel test `//scripts:stage1_skeleton_test`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
 `role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
@@ -15,7 +68,8 @@ A proof that needs the kernel's own `ptrace` and seccomp user notification, whic
 A person or a role starts one proof with a dispatch, and takes no devbox for it:
 
 ```sh
-gh workflow run e2e.yaml --ref <branch> -f script=child-adoption   # one proof, at that branch's head, with or without the .sh
+request_id=$(uuidgen)
+gh workflow run e2e.yaml --ref <branch> -f script=child-adoption -f "request_id=$request_id"
 ```
 
 To build a live proof's daemon test driver with the Go race detector, dispatch it with `-f race=true`.
@@ -25,10 +79,9 @@ Scripts that do not use the live driver do not read this option.
 A nightly run makes the whole hosted set on `main`, but each `dispatch_only` row:
 GitHub starts a scheduled run from the default branch alone, so it proves main's scripts, never a pull request's.
 
-Read the result, and take the evidence:
+Use the returned run ID, or [find the exact request title](#named-go-tests) if no ID was returned.
 
 ```sh
-gh run list --workflow e2e.yaml --limit 5
 gh run view <run id>        # one job per proof, each named for its script, and which one failed
 gh run view --log --job <job id>
 gh run download <run id>    # every evidence directory the run uploaded

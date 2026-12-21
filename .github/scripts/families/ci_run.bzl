@@ -139,6 +139,23 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the hosted named Go dispatch's routing, exact checkout and evidence.
+    tool_harness_test(
+        name = "named_go_test_test",
+        src = "named-go-test.test.sh",
+        data = [
+            "named-go-test.sh",
+            "test-lib.sh",
+            "workflow_expressions.py",
+            "//:.github/workflows/e2e.yaml",
+            "//scripts/e2e/lib:daemon-go-job-run.sh",
+        ],
+        tools = [
+            "jq",
+            "pyyaml",
+        ],
+    )
+
     # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
     # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(

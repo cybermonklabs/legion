@@ -48,6 +48,9 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
+- `.github/workflows/e2e.yaml`: [run named Go tests of a pushed public commit](scripts/e2e/docs/github-hosted-runner.md#named-go-tests).
+  Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits or worker-image tests.
+
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
