@@ -2042,7 +2042,7 @@ func (m moments) clone() moments {
 // pull requests of two repositories that share a number, a head and both times stay two rows.
 //
 // Of the rows of one pull request under several case spellings of its repository, each arm keeps
-// only the one that wins (headWinsItsSpellings), so a second spelling never answers beside the row
+// only the one that wins (HeadWinsItsSpellings), so a second spelling never answers beside the row
 // the pull request's writes keep current.
 //
 // Each row answers whether its credit is proven (headProven); a row an issue's link names is the
@@ -2056,23 +2056,24 @@ var headsAttributedQuery = `
 			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open' as is_open, h.checked_at, h.event_at,
 				'' as linked_repo, h.merged_at, h.attribution_rule, ` + headProven("h") + ` as proven
 			from pull_request_heads h
-			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
+			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open', h.checked_at, h.event_at, l.repo,
 				h.merged_at, h.attribution_rule, true
 			from linked_pulls l
 			` + linkedHeadJoin + `
-			where h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
+			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 		) arms
 		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
 
-// headWinsItsSpellings is true of the row h that wins among the rows of its pull request under
+// HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under
 // every case spelling of its repository: the one whose repository sorts first, the order the CI
 // reconcile and check_states_owe_pull_request read one pull request's rows in, so every reader of
-// a pull request stored under two spellings reads the same row.
-const headWinsItsSpellings = `not exists (
+// a pull request stored under two spellings reads the same row. It reads pull_request_heads as h
+// and its other rows as other.
+const HeadWinsItsSpellings = `not exists (
 				select 1 from pull_request_heads other
 				where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)`
 
@@ -2392,13 +2393,13 @@ const (
 
 // storedHistoryKeysQuery is storedHistoryKeys' statement after its WITH list, $1 the repository and
 // $2 the numbers of its pull requests: the row of each that wins among the spellings of its
-// repository (headWinsItsSpellings), with its base branch, its rule, whether its credit is proven
+// repository (HeadWinsItsSpellings), with its base branch, its rule, whether its credit is proven
 // and the commit keys it holds (history_keys).
 var storedHistoryKeysQuery = `
 	select h.number, h.base_ref, h.attribution_rule, h.attribution_whole_read, k.trailer_keys, k.mention_keys, k.keys_head
 	from pull_request_heads h
 	left join history_keys k on k.repo = h.repo and k.number = h.number
-	where lower(h.repo) = lower($1) and h.number = any($2::integer[]) and ` + headWinsItsSpellings
+	where lower(h.repo) = lower($1) and h.number = any($2::integer[]) and ` + HeadWinsItsSpellings
 
 // storedHistoryKeysRead is storedHistoryKeysQuery whole, for both callers, laying the answers of the
 // pull requests it reads alone.
