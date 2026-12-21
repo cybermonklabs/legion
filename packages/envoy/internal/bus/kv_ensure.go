@@ -565,7 +565,7 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if maxAge <= 0 {
 		return 0, nil
 	}
-	return setKeyValueMaxAge(ctx, conn, js, bucket, maxAge)
+	return setKeyValueMaxAge(ctx, conn, js, bucket, maxAge, true)
 }
 
 // ClearKeyValueMaxAge sets the existing bucket's stream to no maximum age when it carries one, on
@@ -575,15 +575,15 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 // connection of a client with StreamsOperatorMadeEnvVar set it writes nothing, and the bucket keeps
 // the age its maker gave it.
 func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) error {
-	_, err := setKeyValueMaxAge(ctx, conn, js, bucket, 0)
+	_, err := setKeyValueMaxAge(ctx, conn, js, bucket, 0, false)
 	return err
 }
 
 // setKeyValueMaxAge is SetKeyValueMaxAge for any maxAge, 0 being no age: the read, the gate of
 // StreamsOperatorMadeEnvVar and the update that SetKeyValueMaxAge and ClearKeyValueMaxAge share.
-func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
+func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration, gated bool) (time.Duration, error) {
 	owner := clientOwning(conn)
-	operatorMade := owner != nil && owner.operatorMade
+	operatorMade := gated && owner != nil && owner.operatorMade
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
