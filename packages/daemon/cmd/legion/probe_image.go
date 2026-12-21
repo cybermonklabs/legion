@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // imageClaudeRoot and imageClaudeCodePin are where the worker image carries the claude-envoy root
@@ -42,6 +43,37 @@ const (
 
 // digits is what --daemon-api-version accepts before it is read as a number.
 var digits = regexp.MustCompile(`^[0-9]+$`)
+
+// workingCopyOption is the --working-copy option as `jj workspace add --help` lists it, a word of
+// its own on its line.
+var workingCopyOption = regexp.MustCompile(`(?m)(^|\s)--working-copy(\s|=|$)`)
+
+// checkVirtualWorkingCopy refuses an image whose jj cannot register a virtual workspace, which
+// workspace-init does with `jj workspace add --working-copy vws` (workspace.ProvisionVirtual): a
+// virtual-mode pod runs lattice's jj, which takes the option, and the fork release's jj, which
+// Legion's own worker image carries, lists none. run runs `jj workspace add --help` in dir.
+func checkVirtualWorkingCopy(ctx context.Context, run workspace.Runner, dir string) error {
+	help, err := workspace.RunChecked(ctx, run, []string{"jj", "workspace", "add", "--help"}, nil, dir)
+	if err != nil {
+		return fmt.Errorf("--virtual-workspace: %w", err)
+	}
+	if !workingCopyOption.MatchString(help.Stdout) {
+		return errors.New("--virtual-workspace: this image's jj lists no --working-copy in `jj workspace add --help`, so workspace-init cannot register a virtual workspace with it; a virtual-mode pod runs lattice's jj, which registers the vws working copy")
+	}
+	return nil
+}
+
+// virtualSessionRefusal refuses, for --virtual-workspace, an image whose Oh My Pi does not take
+// --session-id (mark, the omp-session-id mark the probe read): the worker shim names each fresh
+// session of a virtual-mode pod with it, so that every call to vwsd names its session
+// (internal/shim's agentSession). "" is a read the probe's deadline cut, which has no verdict and
+// refuses nothing.
+func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
+	if mark == "" || mark == bootprobe.OmpFlagTaken {
+		return nil
+	}
+	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which the worker shim names each fresh session of a virtual-mode pod", mark)
+}
 
 // newProbeImageCommand is `legion probe-image`, run inside the worker image: by its build's final step
 // (packages/daemon/docker/worker.Dockerfile), and with the daemon's own contract by the daemon's
@@ -117,7 +149,9 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // its own in that directory (launcher.CheckRoleNamespaces), and refuses, exit 1, when the
 // namespaces, a mount role-init makes or the shim fails there. That layout's home is an empty
 // directory on the probe's volume carrying no mount, so the check does not bind a home's volume
-// back or copy a config home.
+// back or copy a config home. With --virtual-workspace, which the probe Sandbox passes for a
+// deployment that runs virtual-mode pods, it refuses, exit 1, an image whose jj cannot register a
+// virtual workspace (checkVirtualWorkingCopy).
 func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "probe-image --plugin-root <dir> --envoy-plugin-root <dir>",
@@ -141,6 +175,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&f.roleReferences, "role-references", "", "the task agents and skills the daemon's own role prompts name, resolved in place of the role prompts this binary embeds")
 	flags.StringVar(&f.roleNamespaces, "role-namespaces", "", "run one role generation's namespaces (legion launcher role-init) over a layout of its own in this directory, on a volume of its own, and refuse when it fails; its home is an empty directory there, not the image's (the probe Sandbox passes it)")
 	flags.StringVar(&f.testPostgres, "test-postgres", "", "prove the pod's own test database in this directory — the image's legion-testpg checked and started, a database made and dropped through LEGION_TEST_PG_DSN, and the server stopped — and refuse when it fails (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.test_postgres; the image build does not)")
+	flags.BoolVar(&f.virtualWorkspace, "virtual-workspace", false, "refuse an image whose jj takes no --working-copy on jj workspace add, the option every virtual workspace is registered with (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.sandbox.virtual; the image build does not)")
 	flags.Var(&f.roleOverlays, strings.TrimPrefix(bootprobe.RoleConfigFilesFlag, "--"), "<role>=<file>[:<file>…]: one whole PI_CONFIG_FILES tail of a role (role_config_files, and the overlays of one arm of one declared experiment), read after the environment's PI_CONFIG_FILES as that role's Oh My Pi starts on it; repeatable, once per role per arm, and each occurrence is read on its own (the probe Sandbox passes it)")
 	cmd.RunE = runs(func(ctx context.Context, args []string) int { return runProbeImage(ctx, f, args, stdout, stderr) })
 	return cmd
@@ -150,7 +185,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 type probeImageFlags struct {
 	omp, contract, pluginRoot, envoyPluginRoot, claudeRoot, claudeCodePin, providerEnvDir string
 	roleReferences, roleNamespaces, testPostgres                                          string
-	podSafety, skipAgentModels, skipBrowser                                               bool
+	podSafety, skipAgentModels, skipBrowser, virtualWorkspace                             bool
 	probeBudget                                                                           time.Duration
 	roleOverlays                                                                          roleConfigFilesFlag
 }
@@ -302,6 +337,24 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 		return 1
 	}
+	// The jj a virtual workspace is registered with, found on the PATH the launch probes ran under,
+	// as workspace-init finds it on the image's (workspaceProcess.tools).
+	if f.virtualWorkspace {
+		jj := workspaceProcess{environ: environ, newRunner: noReaperRunner}
+		tools, err := jj.tools("jj", "git")
+		if err != nil {
+			err = fmt.Errorf("--virtual-workspace: %w", err)
+		} else {
+			err = checkVirtualWorkingCopy(ctx, jj.runner(workspace.CommandTimeout, tools), workDir)
+		}
+		switch {
+		case err != nil && ctx.Err() != nil:
+			noVerdict = append(noVerdict, "virtual workspace: "+err.Error())
+		case err != nil:
+			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
+			return 1
+		}
+	}
 	// The capability check reads the environment the launch probes ran under — the pod baseline's
 	// and the provider keys' included — so a PATH or a PUPPETEER_EXECUTABLE_PATH the operator's pod
 	// env sets is checked as a worker's Oh My Pi would honour it. The table is printed whole even
@@ -358,6 +411,12 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			sessionFlags.SessionID, err)
 		fmt.Fprintf(stderr, "legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=%s, which a daemon with an Oh My Pi role refuses: %v\n",
 			sessionFlags.ResumeInCWD, err)
+	}
+	if f.virtualWorkspace {
+		if err := virtualSessionRefusal(sessionFlags.SessionID); err != nil {
+			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
+			return 1
+		}
 	}
 	// Each role's own overlays, read as that role's Oh My Pi will start on them, after the table so
 	// the log still reads as the declared list first.

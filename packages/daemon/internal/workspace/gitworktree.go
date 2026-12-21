@@ -272,45 +272,9 @@ func chmodDirectory(path string, mode uint32) error {
 	return nil
 }
 
-// WorkspaceOf is the jj workspace at dir and the shared clone it is a workspace of, derived from
-// dir's own place in the layout and from nothing inside dir. Location puts a workspace at
-// <state>/workspaces/<owner>/<name>/<issue> and its clone at CloneRoot(<state>)/<owner>/<name>,
-// so the state directory is the layoutDepth directories above dir, and the clone follows from the
-// owner and the name dir carries (locationOf). What is deliberately not read is the pair jj
-// resolves a git directory through, the workspace's .jj/repo and the repository's
-// store/git_target: every process working the workspace can write them, and an absolute path in
-// either is taken as it stands.
-//
-// It answers the whole location rather than the clone's git directory alone because a caller that
-// sweeps the clone again and again needs the workspace and the clone on every pass, not once: the
-// layout guard is what holds a sweep inside the clone, and it has to run before each walk
-// (GitLocksOf). The text of a derived path is role-proof; the directories it names are on the
-// issue's volume, which every role of the pod writes.
-//
-// The derivation holds where the runtime laid the workspace out with Location, which is the
-// Kubernetes issue pod: its `workspace-init provision` created the workspace there and
-// `internal/runtime/sandbox` mounts it at that path. A caller whose workspace came from anywhere
-// else is refused by the checks below rather than answered a derived path. It also leaves the
-// pod's two sweeps taking the clone from one source — the init container's takes it from
-// Location, which this inverts, and both walk it through GitLocksOf — so the two cannot
-// disagree about the directory they sweep.
-//
-// Five things are refused, each naming the path it derived, and none falls back to the
-// workspace's own files: a dir the layout does not account for, a layout directory below the
-// state directory that is a symlink (guardWorkspace, which every later pass runs again), a
-// derived clone with no git directory, and the two cases of gitWorktreeEntries' table it refuses
-// when no entry's gitdir names dir, each named with the line unread carries: dir's .git that
-// cannot be read or names no entry (B), and dir's .git naming an entry whose gitdir names another
-// path (D). A git directory that appeared after the walk found none, the one way no entry comes
-// with no unread, is refused as serving no git worktree of dir. The .git that names an entry
-// whose gitdir cannot be read (C) is accepted: the clone is still the layout's, a pass removes
-// nothing under that entry, and a roles container restarted over such a disk goes on sweeping the
-// clone's git directory, its first pass writing that entry and the cause. The two refusals are a
-// check on the derivation and not what holds anything out — the path is the layout's, not a
-// file's — and they cost the two real layouts they refuse: a colocated clone whose own working
-// copy is dir, which git keeps as the main worktree and registers under no entry, and a jj that
-// colocates no workspace at all (0.44). Such a workspace is one a caller is answered a reason for
-// rather than one it sweeps.
+// WorkspaceOf derives the clone from the workspace layout and validates that the workspace belongs
+// to it. Virtual workspaces have no git worktree entry, so their jj repository and git backend
+// pointers must both resolve to that same clone before the sweep can use it.
 func WorkspaceOf(dir string) (Workspace, error) {
 	workspace, err := layoutWorkspace(dir)
 	if err != nil {
@@ -328,6 +292,12 @@ func WorkspaceOf(dir string) (Workspace, error) {
 	if len(own) > 0 || errors.As(unread, &unreadable) {
 		return workspace, nil
 	}
+	if rel, err := filepath.Rel(VirtualRoot, dir); err == nil && filepath.IsLocal(rel) {
+		if err := verifyVirtualGitBackend(workspace); err != nil {
+			return Workspace{}, err
+		}
+		return workspace, nil
+	}
 	gitDir := filepath.Join(workspace.Clone, ".git")
 	if _, err := os.Stat(gitDir); err != nil {
 		return Workspace{}, fmt.Errorf("the clone of %s has no git directory at %s: %w", dir, gitDir, err)
@@ -336,6 +306,34 @@ func WorkspaceOf(dir string) (Workspace, error) {
 		return Workspace{}, fmt.Errorf("the clone of %s: %w", dir, unread)
 	}
 	return Workspace{}, fmt.Errorf("the git directory %s of the clone of %s serves no git worktree of it", gitDir, dir)
+}
+
+func verifyVirtualGitBackend(workspace Workspace) error {
+	guard, err := guardWorkspace(workspace.Dir, workspace.Clone, true)
+	if err != nil {
+		return err
+	}
+	store := filepath.Join(guard.repo, "store")
+	target, err := readGitdir(filepath.Join(store, "git_target"))
+	if err != nil {
+		return fmt.Errorf("read the virtual workspace's git backend: %w", err)
+	}
+	if !filepath.IsAbs(target) {
+		target = store + string(filepath.Separator) + target
+	}
+	actual, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("inspect the virtual workspace's git backend %q: %w", target, err)
+	}
+	expected := filepath.Join(workspace.Clone, ".git")
+	own, err := os.Stat(expected)
+	if err != nil {
+		return fmt.Errorf("inspect the shared clone's git directory %s: %w", expected, err)
+	}
+	if !os.SameFile(actual, own) {
+		return fmt.Errorf("the virtual workspace's git backend %q is not the shared clone's %s", target, expected)
+	}
+	return nil
 }
 
 // resolvedPath is path, made absolute, with the symlinks of its longest existing prefix resolved.

@@ -130,6 +130,7 @@ filegroup(
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
+        "//packages/stockgit:go.mod",
         "//tools:go.mod",
         "//tools:go.sum",
     ],
