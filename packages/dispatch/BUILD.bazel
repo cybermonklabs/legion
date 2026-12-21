@@ -1036,7 +1036,9 @@ _NIGHTLY_LEG = browser_legs(
 
 # The command every group target runs from this directory of the checkout, after the tool wrapper:
 # the run identity reader, then the group runner (.github/scripts/dispatch-browser-shard-suite.sh
-# --target), which starts a real-stack group's own file store and servers.
+# --target), which starts a real-stack group's own file store and servers. Its data also holds the
+# nightly's leg script (dispatch-browser-shard-by-name.sh), which names the group targets a leg
+# runs, so a change to it selects them.
 sh_binary(
     name = "e2e_group_command",
     testonly = True,
@@ -1047,6 +1049,7 @@ sh_binary(
         "//:bazel_pins",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
         "//scripts/e2e/lib:process-tree.sh",
