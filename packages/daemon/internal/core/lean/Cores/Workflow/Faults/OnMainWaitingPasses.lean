@@ -203,7 +203,7 @@ passed. -/
 theorem refutes_guard : ¬ RejoinsWaitingOnMain guardSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -⟩ := facts
-  have hs := (h (waitB PullRequestMerged) hN ha hl 1 (by decide) hm hR hok).2.2.2.2.2.2.1
+  have hs := (h (waitB PullRequestMerged) hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
   rw [guard_passes.1] at hs
   exact absurd hs (by decide)
 

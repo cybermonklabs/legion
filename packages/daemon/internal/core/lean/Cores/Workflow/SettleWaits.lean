@@ -270,15 +270,22 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     intro _ _
     exact hheld rfl
 
-/-- A rejoin leaves the task at its index as it was, or waiting for its join. -/
+/-- A rejoin leaves the task at its index as it was, waiting for its join, or, while a task verifies, waiting for the
+verifying (`waitVerifying`). -/
 theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
     (rejoinAttester st j).s.tasks.getD j default = st.s.tasks.getD j default ∨
-      ((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin := by
+      ((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin ∨
+      ((rejoinAttester st j).s.tasks.getD j default).wait = WaitVerifying := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact Or.inl rfl
-  · right
+  split
+  · rcases waitVerifying_getD st j j with e | ⟨-, -, -, e⟩
+    · exact Or.inl e
+    · rw [e]
+      exact Or.inr (Or.inr rfl)
+  · right; left
     rw [Rows.emit_tasks, (same_clearRejoinedRound _ _ _ _).1]
     dsimp only
     rw [putTask_getD (by rw [Rows.mootOwed_tasks]; exact hj)]
@@ -307,9 +314,10 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
       rw [← getD_id (hx.1.1.2.2.1.trans hids.symm) n]
       exact taskIndex_nodup hxN hxl
     have hrej : Inv st (finishAttested st).s.tasks (n + 1) (rejoinAttester x n) ∧ Waits st (rejoinAttester x n) :=
-      ⟨rejoin_step hx.1, hx.2.frame (rejoin_frame x n).1 fun _ hw => by
-        rcases rejoin_task x n hxl with h | h
+      ⟨rejoin_step hx.1 hW.2, hx.2.frame (rejoin_frame x n).1 fun _ hw => by
+        rcases rejoin_task x n hxl with h | h | h
         · exact h
+        · rw [h] at hw; exact absurd hw (by decide)
         · rw [h] at hw; exact absurd hw (by decide)⟩
     try dsimp only
     rw [hti]

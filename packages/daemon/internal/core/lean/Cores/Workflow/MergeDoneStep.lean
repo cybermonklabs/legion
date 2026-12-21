@@ -120,7 +120,7 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
     · have hTt : TaskMain a.s (taskIndex S.s.tasks t.id).1 t := by
         have := hF.task (taskIndex S.s.tasks t.id).1
         rwa [hSt] at this
-      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 hwt
+      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 (Or.inl hwt)
       have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1
@@ -192,7 +192,7 @@ theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s
   · obtain ⟨i, hi, rfl⟩ := hline u hu
     exact (hk.task i).2.2.2.1
   · obtain ⟨i, hi, rfl⟩ := hline u hu
-    exact fun hp hw => (hk.task i).2.2.2.2.1 hw hp
+    exact fun hp => ⟨fun hw => (hk.task i).2.2.2.2.1 (Or.inl hw) hp, fun hw => (hk.task i).2.2.2.2.1 (Or.inr hw) hp⟩
 
 /-! ## A taken report: rule 17's writes, then at most one move of its own task, at a step of its line that is no
 merge -/
@@ -553,7 +553,8 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried
-      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations (hk e.«at»))))))
+      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations
+        (KeepsMain.releaseVerifying (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

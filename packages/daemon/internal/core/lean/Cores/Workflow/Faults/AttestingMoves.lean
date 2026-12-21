@@ -57,7 +57,8 @@ theorem cases :
       ((moved stillPlan (tester "")).1.tasks.getD 0 default).«at» = (stillPlan.tasks.getD 0 default).«at» + 1 ∧
       (stillPlan.tasks.getD 0 default).«at» + 1 ≠ (stillPlan.tasks.getD 0 default).«at» ∧
       ((moved stillPlan (tester "")).1.tasks.getD 0 default).state ≠ TaskDone ∧
-      ((moved stillPlan (tester "")).1.tasks.getD 0 default).wait ≠ WaitAttestation) ∧
+      ((moved stillPlan (tester "")).1.tasks.getD 0 default).wait ≠ WaitAttestation ∧
+      ((moved stillPlan (tester "")).1.tasks.getD 0 default).wait ≠ WaitVerifying) ∧
     (Valid stuckPlan reviewer ∧ ¬ LateReviewed stuckPlan reviewer ∧ Case.stands stuckPlan reviewer = Reviewing ∧
       (reviewRound (takenSt stuckPlan 200 reviewer).s (reviewTask stuckPlan 200 reviewer)
         (completedRow stuckPlan 200 reviewer) 200).outcome = .roundStuck ∧
@@ -65,13 +66,15 @@ theorem cases :
       ((moved stuckPlan reviewer).1.tasks.getD 0 default).«at» = (stuckPlan.tasks.getD 0 default).«at» + 1 ∧
       (stuckPlan.tasks.getD 0 default).«at» + 1 ≠ (stuckPlan.tasks.getD 0 default).«at» ∧
       ((moved stuckPlan reviewer).1.tasks.getD 0 default).state ≠ TaskDone ∧
-      ((moved stuckPlan reviewer).1.tasks.getD 0 default).wait ≠ WaitAttestation) ∧
+      ((moved stuckPlan reviewer).1.tasks.getD 0 default).wait ≠ WaitAttestation ∧
+      ((moved stuckPlan reviewer).1.tasks.getD 0 default).wait ≠ WaitVerifying) ∧
     (Valid deferPlan reviewer ∧ ¬ LateReviewed deferPlan reviewer ∧ DeferredRoundAttest deferPlan 200 reviewer ∧
       (deferPlan.tasks.map (·.id)).Nodup ∧
       ((moved deferPlan reviewer).1.tasks.getD 0 default).«at» = (deferPlan.tasks.getD 0 default).«at» + 1 ∧
       (deferPlan.tasks.getD 0 default).«at» + 1 ≠ (deferPlan.tasks.getD 0 default).«at» ∧
       ((moved deferPlan reviewer).1.tasks.getD 0 default).state ≠ TaskDone ∧
-      ((moved deferPlan reviewer).1.tasks.getD 0 default).wait ≠ WaitAttestation) := by
+      ((moved deferPlan reviewer).1.tasks.getD 0 default).wait ≠ WaitAttestation ∧
+      ((moved deferPlan reviewer).1.tasks.getD 0 default).wait ≠ WaitVerifying) := by
   decide +kernel
 
 /-- The held case: an implementer's completion with no pull request known yet on an attesting plan is valid and moves
@@ -82,7 +85,8 @@ theorem held_case :
       ((moved heldPlan implementer).1.tasks.getD 0 default).«at» = (heldPlan.tasks.getD 0 default).«at» + 1 ∧
       (heldPlan.tasks.getD 0 default).«at» + 1 ≠ (heldPlan.tasks.getD 0 default).«at» ∧
       ((moved heldPlan implementer).1.tasks.getD 0 default).state ≠ TaskDone ∧
-      ((moved heldPlan implementer).1.tasks.getD 0 default).wait ≠ WaitAttestation := by
+      ((moved heldPlan implementer).1.tasks.getD 0 default).wait ≠ WaitAttestation ∧
+      ((moved heldPlan implementer).1.tasks.getD 0 default).wait ≠ WaitVerifying := by
   decide +kernel
 
 /-- What `SettleFacts` forbids: a task moved, not made done, not waiting, with no effect emitted. -/
@@ -91,62 +95,67 @@ theorem moved_breaks {s : State} {r : Report} {pre : Stepping} (hNT : NoTaskMove
     (hat : ((moved s r).1.tasks.getD 0 default).«at» = (s.tasks.getD 0 default).«at» + 1)
     (hne : (s.tasks.getD 0 default).«at» + 1 ≠ (s.tasks.getD 0 default).«at»)
     (hst : ((moved s r).1.tasks.getD 0 default).state ≠ TaskDone)
-    (hw : ((moved s r).1.tasks.getD 0 default).wait ≠ WaitAttestation) : False := by
+    (hw : ((moved s r).1.tasks.getD 0 default).wait ≠ WaitAttestation)
+    (hwv : ((moved s r).1.tasks.getD 0 default).wait ≠ WaitVerifying) : False := by
   obtain ⟨-, m, hm, hall⟩ := hF
   have hm0 : m = [] := (List.append_eq_nil_iff.mp hm.symm).2
   have hpre := getD_at_of_noTaskMoves hNT 0
-  rcases hall 0 with h | h | ⟨-, h | ⟨f, hf, -⟩⟩
+  rcases hall 0 with h | h | ⟨-, h | h | ⟨f, hf, -⟩⟩ | ⟨-, h⟩
   · have := congrArg Task.«at» h
     rw [hat, hpre] at this
     exact hne this
   · exact hst (by rw [h])
   · exact hw h
+  · exact hwv h
   · rw [hm0] at hf
     exact absurd hf (by simp)
+  · have := congrArg Task.«at» h
+    rw [hat, hpre] at this
+    exact hne this
 
 theorem refutes_held : ¬ ValidReportAdvances heldMoves := by
   intro h
-  obtain ⟨hv, hnl, hs, hN, hat, hne, hst, hw⟩ := held_case
+  obtain ⟨hv, hnl, hs, hN, hat, hne, hst, hw, hwv⟩ := held_case
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h19, -⟩ :=
     h.at heldPlan 200 implementer
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h19 hv rfl hnl hs
   have hout : heldMoves heldPlan (NewReport 200 implementer) = moved heldPlan implementer := by
     simp only [heldMoves, and_self, ↓reduceIte]
   rw [hout] at hSF
-  exact moved_breaks hNT (hSF hN) hat hne hst hw
+  exact moved_breaks hNT (hSF hN) hat hne hst hw hwv
 
 theorem refutes_still : ¬ ValidReportAdvances stillMoves := by
   intro h
-  obtain ⟨⟨hv, hnl, hs, hN, hat, hne, hst, hw⟩, -, -⟩ := cases
+  obtain ⟨⟨hv, hnl, hs, hN, hat, hne, hst, hw, hwv⟩, -, -⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h19, -⟩ :=
     h.at stillPlan 200 (tester "")
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h19 hv rfl hnl hs
   have hout : stillMoves stillPlan (NewReport 200 (tester "")) = moved stillPlan (tester "") := by
     simp only [stillMoves, and_self, ↓reduceIte]
   rw [hout] at hSF
-  exact moved_breaks hNT (hSF hN) hat hne hst hw
+  exact moved_breaks hNT (hSF hN) hat hne hst hw hwv
 
 theorem refutes_stuck : ¬ ValidReportAdvances stuckMoves := by
   intro h
-  obtain ⟨-, ⟨hv, hnl, hR, hround, hN, hat, hne, hst, hw⟩, -⟩ := cases
+  obtain ⟨-, ⟨hv, hnl, hR, hround, hN, hat, hne, hst, hw, hwv⟩, -⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h20, -⟩ :=
     h.at stuckPlan 200 reviewer
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h20 hv rfl hnl hR hround
   have hout : stuckMoves stuckPlan (NewReport 200 reviewer) = moved stuckPlan reviewer := by
     simp only [stuckMoves, and_self, ↓reduceIte]
   rw [hout] at hSF
-  exact moved_breaks hNT (hSF hN) hat hne hst hw
+  exact moved_breaks hNT (hSF hN) hat hne hst hw hwv
 
 theorem refutes_defer : ¬ ValidReportAdvances deferMoves := by
   intro h
-  obtain ⟨-, -, ⟨hv, hnl, hd, hN, hat, hne, hst, hw⟩⟩ := cases
+  obtain ⟨-, -, ⟨hv, hnl, hd, hN, hat, hne, hst, hw, hwv⟩⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h21, -⟩ :=
     h.at deferPlan 200 reviewer
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h21 hv rfl hnl hd
   have hout : deferMoves deferPlan (NewReport 200 reviewer) = moved deferPlan reviewer := by
     simp only [deferMoves, and_self, ↓reduceIte]
   rw [hout] at hSF
-  exact moved_breaks hNT (hSF hN) hat hne hst hw
+  exact moved_breaks hNT (hSF hN) hat hne hst hw hwv
 
 /-- info: 'Workflow.Faults.AttestingMoves.refutes_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_held

@@ -451,7 +451,7 @@ func TestLean_Faults_RevokeWaitKeepsOwed_control_here(t *testing.T) {
 
 var witnessesRevokeInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RevokeInputs",
 	"Workflow.Witnesses.RevokeInputs.done_input_revoked",
-	"Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
+	"Workflow.Witnesses.RevokeInputs.verifying_input_held",
 	"Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
 	"Workflow.Witnesses.RevokeInputs.all_on_main_refused",
 	"Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule",
@@ -461,8 +461,8 @@ func TestLean_Witnesses_RevokeInputs_done_input_revoked(t *testing.T) {
 	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.done_input_revoked")
 }
 
-func TestLean_Witnesses_RevokeInputs_verifying_input_revoked(t *testing.T) {
-	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.verifying_input_revoked")
+func TestLean_Witnesses_RevokeInputs_verifying_input_held(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.verifying_input_held")
 }
 
 func TestLean_Witnesses_RevokeInputs_on_main_input_skipped(t *testing.T) {
@@ -659,6 +659,8 @@ func TestLean_Faults_MergedHeadProves_refutes(t *testing.T) {
 var lackingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.LackingRules",
 	"Workflow.LackingRules.returnLacking_spec",
 	"Workflow.LackingRules.returnLacking_returns",
+	"Workflow.LackingRules.returnLacking_holds",
+	"Workflow.LackingRules.rejoinAttester_records",
 	"Workflow.LackingRules.gate_shut_on_lacking",
 	"Workflow.LackingRules.inputsDone_holds_no_dependent",
 	"Workflow.LackingRules.merged_outside_stands")
@@ -669,6 +671,14 @@ func TestLean_LackingRules_returnLacking_spec(t *testing.T) {
 
 func TestLean_LackingRules_returnLacking_returns(t *testing.T) {
 	lackingRules.Check(t, "Workflow.LackingRules.returnLacking_returns")
+}
+
+func TestLean_LackingRules_returnLacking_holds(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.returnLacking_holds")
+}
+
+func TestLean_LackingRules_rejoinAttester_records(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.rejoinAttester_records")
 }
 
 func TestLean_LackingRules_gate_shut_on_lacking(t *testing.T) {
@@ -705,6 +715,64 @@ func TestLean_Faults_GateWaits_control(t *testing.T) {
 
 func TestLean_Faults_GateWaits_refutes(t *testing.T) {
 	faultsGateWaits.Check(t, "Workflow.Faults.GateWaits.refutes")
+}
+
+var faultsHeldWithoutWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldWithoutWait",
+	"Workflow.Faults.HeldWithoutWait.control_pass",
+	"Workflow.Faults.HeldWithoutWait.refutes_pass",
+	"Workflow.Faults.HeldWithoutWait.control_rejoin",
+	"Workflow.Faults.HeldWithoutWait.refutes_rejoin")
+
+func TestLean_Faults_HeldWithoutWait_control_pass(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.control_pass")
+}
+
+func TestLean_Faults_HeldWithoutWait_refutes_pass(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.refutes_pass")
+}
+
+func TestLean_Faults_HeldWithoutWait_control_rejoin(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.control_rejoin")
+}
+
+func TestLean_Faults_HeldWithoutWait_refutes_rejoin(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.refutes_rejoin")
+}
+
+var faultsReleaseForgotten = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReleaseForgotten",
+	"Workflow.Faults.ReleaseForgotten.control",
+	"Workflow.Faults.ReleaseForgotten.refutes")
+
+func TestLean_Faults_ReleaseForgotten_control(t *testing.T) {
+	faultsReleaseForgotten.Check(t, "Workflow.Faults.ReleaseForgotten.control")
+}
+
+func TestLean_Faults_ReleaseForgotten_refutes(t *testing.T) {
+	faultsReleaseForgotten.Check(t, "Workflow.Faults.ReleaseForgotten.refutes")
+}
+
+var faultsFinishDoneUnpassed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FinishDoneUnpassed",
+	"Workflow.Faults.FinishDoneUnpassed.control",
+	"Workflow.Faults.FinishDoneUnpassed.refutes")
+
+func TestLean_Faults_FinishDoneUnpassed_control(t *testing.T) {
+	faultsFinishDoneUnpassed.Check(t, "Workflow.Faults.FinishDoneUnpassed.control")
+}
+
+func TestLean_Faults_FinishDoneUnpassed_refutes(t *testing.T) {
+	faultsFinishDoneUnpassed.Check(t, "Workflow.Faults.FinishDoneUnpassed.refutes")
+}
+
+var faultsPassLosesWitness = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PassLosesWitness",
+	"Workflow.Faults.PassLosesWitness.control",
+	"Workflow.Faults.PassLosesWitness.refutes")
+
+func TestLean_Faults_PassLosesWitness_control(t *testing.T) {
+	faultsPassLosesWitness.Check(t, "Workflow.Faults.PassLosesWitness.control")
+}
+
+func TestLean_Faults_PassLosesWitness_refutes(t *testing.T) {
+	faultsPassLosesWitness.Check(t, "Workflow.Faults.PassLosesWitness.refutes")
 }
 
 var faultsOnMainHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainHolds",

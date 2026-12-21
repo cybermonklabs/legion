@@ -811,6 +811,7 @@ var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsRe
 	"Workflow.oweFailedFrom_shape", "Workflow.oweFailedFrom_account",
 	"Workflow.oweFailedFrom_none", "Workflow.oweFailedFrom_last", "Workflow.returnInputStep_effects",
 	"Workflow.returnInputTrace_chain", "Workflow.enter_attests", "Workflow.enter_append", "Workflow.enter_shape",
+	"Workflow.returnAttested_held_trace", "Workflow.holdInputs_frame",
 )
 
 func TestLean_enter_append(t *testing.T) { returnedInputs.Check(t, "Workflow.enter_append") }
@@ -818,6 +819,35 @@ func TestLean_enter_shape(t *testing.T)  { returnedInputs.Check(t, "Workflow.ent
 
 func TestLean_returnAttested_input_trace(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnAttested_input_trace")
+}
+func TestLean_returnAttested_held_trace(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnAttested_held_trace")
+}
+func TestLean_holdInputs_frame(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.holdInputs_frame")
+}
+
+var revokeHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
+	"Workflow.revoke_holds", "Workflow.revoke_returns_or_holds")
+
+func TestLean_revoke_holds(t *testing.T) { revokeHolds.Check(t, "Workflow.revoke_holds") }
+func TestLean_revoke_returns_or_holds(t *testing.T) {
+	revokeHolds.Check(t, "Workflow.revoke_returns_or_holds")
+}
+
+var faultsRevokeWhileVerifying = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RevokeWhileVerifying",
+	"Workflow.Faults.RevokeWhileVerifying.fires",
+	"Workflow.Faults.RevokeWhileVerifying.refutes",
+	"Workflow.Faults.RevokeWhileVerifying.control")
+
+func TestLean_Faults_RevokeWhileVerifying_fires(t *testing.T) {
+	faultsRevokeWhileVerifying.Check(t, "Workflow.Faults.RevokeWhileVerifying.fires")
+}
+func TestLean_Faults_RevokeWhileVerifying_refutes(t *testing.T) {
+	faultsRevokeWhileVerifying.Check(t, "Workflow.Faults.RevokeWhileVerifying.refutes")
+}
+func TestLean_Faults_RevokeWhileVerifying_control(t *testing.T) {
+	faultsRevokeWhileVerifying.Check(t, "Workflow.Faults.RevokeWhileVerifying.control")
 }
 func TestLean_returnInputTrace_inputs(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnInputTrace_inputs")

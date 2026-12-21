@@ -483,6 +483,10 @@ theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
+theorem Rf.waitVerifying {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitVerifying st ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' rf_step
+
 theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
@@ -517,6 +521,14 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
     (h : Rf X G st) : Rf X G (returnInputs st ids base c) := by
   ok_unfold [Workflow.returnInputs]
   repeat' rf_step
+
+/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
+theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X G (Workflow.holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    exact ih (by split <;> first | exact h | exact Rf.waitVerifying h)
 
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
@@ -567,6 +579,10 @@ theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st)
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
+theorem Rf.releaseVerifying {st : Stepping} (h : Rf X G st) : Rf X G (releaseVerifying st) := by
+  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' rf_step
+
 /-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
 no open run. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
@@ -576,8 +592,10 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
   · refine rf_run (rf_forIn h fun t _ y hy => rfStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Rf.returnInput hy
+    · split
+      · exact Rf.waitVerifying hy
+      · rw [← returnInput_moved]
+        exact Rf.returnInput hy
     · split
       · exact Rf.rejoinAttester hy
       · exact hy
@@ -713,7 +731,7 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
   runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (rf_init s t))))))
+    (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t)))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

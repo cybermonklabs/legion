@@ -2,6 +2,7 @@ import Cores.Workflow.Types
 import Cores.Workflow.Codec
 import Cores.Workflow.Words
 import Cores.Workflow.Step
+import Cores.Workflow.StepVerifying
 import Cores.Workflow.Link
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Proofs
@@ -93,6 +94,8 @@ import Cores.Workflow.Faults.MergedHeadProves
 import Cores.Workflow.LackingRules
 import Cores.Workflow.Faults.LackingWaits
 import Cores.Workflow.Faults.GateWaits
+import Cores.Workflow.Faults.HeldWithoutWait
+import Cores.Workflow.SettleHolds
 import Cores.Workflow.Faults.OnMainHolds
 import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
@@ -154,6 +157,7 @@ import Cores.Workflow.StartAgentReport
 import Cores.Workflow.StartAgentWhole
 import Cores.Workflow.Faults.AttestWaitKeepsOwed
 import Cores.Workflow.Faults.RevokeWaitKeepsOwed
+import Cores.Workflow.Faults.RevokeWhileVerifying
 import Cores.Workflow.Faults.StartAlwaysWaits
 import Cores.Workflow.Faults.StartWhileBusy
 import Cores.Workflow.StartRunFrame

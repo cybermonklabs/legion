@@ -210,14 +210,14 @@ theorem merged_gate_asks_no_read : AsksNoMergedRead mergeAttested := by
 /-! ## Row 12: nobody is told that merged work failed -/
 
 /-- Main's rule over a revoke `ret` (`workflow/attestation.go:427-436` at 22fa0ba1, `returnable`): where a failure of
-the task at `ti`, which implements nothing, names failed inputs, the revoke is: the task waits for attestation
-(`waitAttestation`), the tasks that need a failed input whose work is not on main are told its failed head
+the task at `ti`, which implements nothing, names failed inputs and no task verifies, the revoke is: the task waits for
+attestation (`waitAttestation`), the tasks that need a failed input whose work is not on main are told its failed head
 (`failedTells` over those inputs), and each failed input returns in turn (`returnInputTrace`). An input whose work is on
-main is told to nobody. -/
+main is told to nobody. While a task verifies the inputs are held, not returned (`returnAttested_held_trace`). -/
 def TellsOffMain (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
   ∀ st ti c, st.s.attests = true → implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
-    failedFor st ti ≠ [] →
+    failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = false →
     let t := st.s.tasks.getD ti default
     let W := waitAttestation st ti
     (ret st ti c).2 =
@@ -225,8 +225,8 @@ def TellsOffMain (ret : Stepping → Nat → Handoff → Bool × Stepping) : Pro
         (rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role) c (failedFor st ti)).2
 
 /-- The copy's revoke tells no one that merged work failed. -/
-theorem revoke_tells_off_main : TellsOffMain returnAttested := fun st ti c ha himp hin hf =>
-  returnAttested_input_trace st ti c ha himp hin hf
+theorem revoke_tells_off_main : TellsOffMain returnAttested := fun st ti c ha himp hin hf hv =>
+  returnAttested_input_trace st ti c ha himp hin hf hv
 
 /-- The tells of a revoke each name a failed input whose work is not on main (the effect-level reading of
 `revoke_tells_off_main`, from `input_tells_prefix`). -/
@@ -234,7 +234,7 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedFor st ti ≠ []) :
+    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = false) :
     ∃ moots inputTells rest,
       (returnAttested st ti c).2.effects = st.effects ++ moots ++ inputTells ++ rest ∧
       (∀ f ∈ moots, f.kind = EffectMoot) ∧
@@ -244,7 +244,7 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
           f.tell.task := by
-  obtain ⟨moots, tells, rest, he, hm, -, ht⟩ := input_tells_prefix st ti c hi ha himp hin hf
+  obtain ⟨moots, tells, rest, he, hm, -, ht⟩ := input_tells_prefix st ti c hi ha himp hin hf hv
   refine ⟨moots, tells, rest, he, hm, fun f hfm => ?_⟩
   obtain ⟨hk, id, hid, hw⟩ := ht f hfm
   obtain ⟨hidf, hom⟩ := List.mem_filter.mp hid

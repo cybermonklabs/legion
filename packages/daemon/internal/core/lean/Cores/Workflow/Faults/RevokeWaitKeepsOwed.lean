@@ -100,7 +100,7 @@ theorem fires :
 /-- CLOSED: `RevokeMeetsWait` refuses the revoke with the old wait. -/
 theorem refutes : ¬ RevokeMeetsWait returnOld := fun h => by
   obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
-  exact (h base 2 default hC hti ha himp hin hf hw).1 fires.2.2
+  exact (h base 2 default hC hti ha himp hin hf (by decide +kernel) hw).1 fires.2.2
 
 /-- The control: the copy's `returnAttested` meets the statement over every stepping. -/
 theorem control : RevokeMeetsWait returnAttested := revoke_meets_wait
@@ -113,7 +113,7 @@ theorem control_here :
     Started (base.s.tasks.getD 0 default) (returnAttested base 2 default).2.s
       ((returnAttested base 2 default).2.s.tasks.getD 0 default) := by
   obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
-  have h := control base 2 default hC hti ha himp hin hf hw
+  have h := control base 2 default hC hti ha himp hin hf (by decide +kernel) hw
   have hidx : (taskIndex base.s.tasks "a").1 = 0 := by decide +kernel
   have hmem : "a" ∈ failedFor base 2 := by decide +kernel
   have hs := h.2 "a" hmem (by rw [hidx]; decide +kernel) (by rw [hidx]; decide +kernel)

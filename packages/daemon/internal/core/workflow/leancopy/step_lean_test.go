@@ -1714,7 +1714,8 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 			}
 			c.JoinedInputs = append(c.JoinedInputs, workflow.Input{Key: id, Head: head})
 		}
-		c.Wait = g.pick("", "", "", "", "", workflow.WaitJoin, workflow.WaitAgent, workflow.WaitAttestation)
+		c.Wait = g.pick("", "", "", "", "", workflow.WaitJoin, workflow.WaitAgent, workflow.WaitAttestation,
+			workflow.WaitVerifying)
 		// A late review: the reviewer's request for changes at c1 already failed the first input and
 		// returned its work, and the reviewer has not completed yet.
 		late := phase == workflow.Reviewing && r.IntN(2) == 0
