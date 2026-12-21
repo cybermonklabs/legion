@@ -747,9 +747,17 @@ func (w *window) runRanks(i, x int) []int {
 // the run's highest effective rank counts against nothing of it.
 func (w *window) countsAgainstRun(q, i, x int) bool {
 	ranks := w.runRanks(i, x)
-	return slices.ContainsFunc(w.sources[q].holds, func(s int) bool {
-		return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[s].Rank, w.prs[r].Rank) })
+	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
+		return (s == q || w.priority[s] != rankExcluded) && w.rankCouldHold(s, ranks)
 	})
+}
+
+func (w *window) rankCouldHold(source int, ranks []int) bool {
+	return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[source].Rank, w.prs[r].Rank) })
+}
+
+func (w *window) carryFact(i int) string {
+	return fmt.Sprintf("whether the approval of #%d carries to its head", w.prs[i].Number)
 }
 
 // outranks is whether q's effective rank is above every rank of places, each read, as a hold
@@ -857,7 +865,7 @@ func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	switch {
 	case w.priority[q] == rankCarryUnread:
-		return fmt.Sprintf("whether the approval of #%d carries to its head", p.Number), ""
+		return w.carryFact(q), ""
 	case w.unread(q) && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
 	case w.botUnread(q) != "":
@@ -941,6 +949,11 @@ func (w *window) judge(i int, a Answers) judgement {
 			if q.byRank {
 				w.addUnreadRanks(&unread, ranks)
 				w.addUnreadRanks(&unread, w.sources[q.q].holds)
+				for _, lender := range w.sources[q.q].judged[1:] {
+					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
+						unread.add(w.carryFact(lender), "")
+					}
+				}
 			}
 			if w.stateUnread(q.q) {
 				unread.add(w.unreadFact(q.q))

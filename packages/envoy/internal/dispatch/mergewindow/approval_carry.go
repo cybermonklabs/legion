@@ -27,7 +27,7 @@ func (w *window) approvalRank(p PullRequest, readiness Readiness) rankEligibilit
 		return rankEligible
 	case p.IssueBacklog:
 		return rankExcluded
-	case readiness.Fact == UnreadState || !w.olderReviewOnly(p):
+	case readiness.Unread != "" || !w.olderReviewOnly(p):
 		return rankEligible
 	}
 	result := rankExcluded
@@ -88,9 +88,9 @@ func (e *Evaluator) readApprovalCarry(ctx context.Context, repo, token string, w
 		switch {
 		case i >= len(needed) || answer.Pair != needed[i] || answer.Error != "":
 			complete = false
-		case answer.BaseMergesOnly || answer.ForwardMergeOnly:
+		case answer.BaseMergesOnly || !answer.DecidesBaseMergesOnly() && answer.ForwardMergeOnly:
 			answers[answer.Pair] = rankEligible
-		case answer.ConflictMerges == nil:
+		case !answer.DecidesBaseMergesOnly():
 			// An older worker can prove a clean merge, but cannot reject other base-only merges.
 			complete = false
 		default:
