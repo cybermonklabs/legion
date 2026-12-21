@@ -1626,7 +1626,10 @@ The broker evaluates every name
   approval: an App with no installation on an account in effect, a cut that leaves no permission
   but `metadata` and a repository the installation does not reach are each refused
   `422 PROFILE_MINT_REFUSED` then, and nobody is asked (the release of a grant answers the first
-  `502 MINT_FAILED`).
+  `502 MINT_FAILED`). An ask that a request already waiting for a person will join, or refuse
+  `REQUEST_PENDING`, puts no request to a person, so it gets no check: no token is minted and none
+  of the enrollment's checks is spent; if that request is decided before the ask takes its locks,
+  the ask is checked before it goes to a person.
   Where it reaches no verdict, the request waits for its approver as before and the release makes
   the refusal. GitHub gives no verdict when it is out of reach, when it answers a 5xx or a rate
   limit, and when it refuses the App itself with a `401`, `403` or `404`. The broker reaches no
@@ -1835,15 +1838,18 @@ The broker evaluates every name
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to
-  decide. A session has at most one pending request for each secret: an identical request from the
-  same session while one is pending (the same names and the same lifetime, or none) joins it
-  rather than asking twice, and any other request naming one of its secrets, with or without
-  `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
-  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
-  waits: its decision is the command's where this machine's note of it says it asks for the same
-  names and target, made by any session of the same sign-in, and otherwise the command asks once
-  it is decided. The one exception
+  decide. A session has at most one pending request for each secret, and so has each enrollment,
+  which every session of one person's sign-in on a machine signs as. An ask a live grant answers
+  (the paragraph after this list says which) gets that grant whatever is pending. Otherwise an
+  identical request while one is pending (the same names, target and lifetime, or no lifetime in
+  both) joins it rather than asking twice, and any other request naming one of its secrets, with
+  or without `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits
+  for that request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use
+  form (`agent-secrets NAME -- <command>`) asks before it waits on any request, and on that
+  refusal does the wait itself: it asks nothing more until the named request is decided, then asks
+  for its own. Each run asks the broker first, so a session that reruns it with `--wait 0s` sends
+  one refused ask a run; the broker refuses each without a call to GitHub and without spending any
+  of the enrollment's checks. The one exception
   is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
@@ -1877,9 +1883,14 @@ not the box the request came from.
 Any other value of `default-grant` is refused
 (`default-grant-malformed`). A secret with `max-grant` requires that shorter
 lifetime and bounds it. The approver sees the lifetime the request asked for before deciding it.
-While a grant lives, a new request from the same session for exactly the same names and the same
-lifetime gets the same grant back, without asking anyone again, as long as the current policy still
-allows it.
+While a grant lives, a new request of the same enrollment (the same session, or another session of
+the same sign-in) for exactly the same names and target gets the same grant back, without asking
+anyone again and whatever request is pending, as long as the current policy still allows it. A
+request with `--ttl` gets only a grant whose request asked for exactly that lifetime; one with no
+`--ttl` gets a grant whose request asked for the default, or one that lasts at least the default
+from now. The broker looks for such a grant again once it holds the request's locks, and an
+approval takes the same locks, so an identical request approved while the ask was under way
+answers it too, rather than a second request for the person.
 `GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
 lease-outage rule as a release. One statement judges both, and checks each grant's expiry
 against the clock after the statement's snapshot, so an expired grant is not listed beside

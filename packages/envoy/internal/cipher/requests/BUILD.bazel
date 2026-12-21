@@ -139,6 +139,7 @@ go_test(
         "one_writer_test.go",
         "page_session_test.go",
         "parallel_rule_test.go",
+        "pending_ask_test.go",
         "person_pod_owner_test.go",
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
