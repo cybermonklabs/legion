@@ -115,8 +115,7 @@ test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and open
 
 // It is no stubbed row: the claim is the server's, that logout advanced alice's session
 // generation there.
-// @pr: Sign-in and tokens: the sign-out revokes the session on the server, not only in the page.
-test("signing out revokes the session on the server and returns to the sign-in page @pr", async ({
+test("signing out revokes the session on the server and returns to the sign-in page", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
@@ -151,8 +150,7 @@ test("signing out revokes the session on the server and returns to the sign-in p
 //
 // It is no stubbed row: the `firefox-download-navigation` project selects it by this file's name
 // (e2e/playwright.config.ts), and the engine it covers is the point of the row.
-// @pr: Upload and download, and the nearest the lane has to the rolling-release walk: a chunk that fails after a Download link was followed reloads the page.
-test("a chunk that fails after a Download link was followed reloads the page @pr", async ({
+test("a chunk that fails after a Download link was followed reloads the page", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

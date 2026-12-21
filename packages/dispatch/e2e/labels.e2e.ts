@@ -10,8 +10,7 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 }
 
-// @pr: A keyed write a person makes: labels edited from the multi-select, and the project list filtered by every one picked.
-test("edits issue labels from a searchable multi-select and filters project issues by every selected label @pr", async ({
+test("edits issue labels from a searchable multi-select and filters project issues by every selected label", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
