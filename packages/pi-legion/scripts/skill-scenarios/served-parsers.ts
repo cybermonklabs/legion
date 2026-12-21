@@ -30,7 +30,8 @@ if (out === undefined || served.length === 0) {
 }
 
 /** This checkout's builds under `output` (repositoryBuilds) from `module`, its envoy module: the
- *  tests' parser and the same with the document-text glue's undeclared form. */
+ *  tests' parser, the same with the document-text glue's undeclared form, and the oracle in its
+ *  `nodes` form. */
 function buildRepository(output: string, module: string): void {
   const builds = repositoryBuilds(output);
   mkdirSync(path.dirname(builds.parser), { recursive: true });
@@ -40,6 +41,7 @@ function buildRepository(output: string, module: string): void {
     ...selection,
     forms: { ...selection.forms, documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source },
   });
+  buildAskOracle(module, builds.askOracleNodes, "nodes");
   console.log("served-parsers.ts: built this checkout");
 }
 

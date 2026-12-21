@@ -435,6 +435,7 @@ bun_test(
     data = _RIG_DATA + [
         ":repository_parsers",
         ":served_parsers",
+        "//packages/envoy/internal/dispatch/docs:go_files",
     ],
     deadline = 1800,
     env = {
