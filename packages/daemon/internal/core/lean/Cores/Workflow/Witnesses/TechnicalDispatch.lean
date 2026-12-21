@@ -7,8 +7,8 @@ private def implementation : State :=
     { (default : LineStep) with phase := Implementing, role := Implementer, implements := true, claim := "worker" },
     { (default : LineStep) with phase := Testing, role := Tester, claim := "tester" }]
   let pull : PullRequest :=
-    { (default : PullRequest) with state := PullRequestOpen, head := "h1", repo := "o/r", number := 42,
-      approval := ⟨true, "h1"⟩ }
+    { (default : PullRequest) with
+      state := PullRequestOpen, head := "h1", repo := "o/r", number := 42, approval := ⟨true, "h1"⟩ }
   let task : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line }
   let run : Run := { (default : Run) with
     task := "a", place := 1, role := Implementer, claim := "worker", entry := 1, given := true }
@@ -22,8 +22,8 @@ private def held : State :=
   { implementation with rows := [row] }
 
 private def observation (cause : String) : PullRequestEvent :=
-  { (default : PullRequestEvent) with task := "a", cause, newWork := true,
-    pullRequest := { held.pullRequest with head := "h2" } }
+  { (default : PullRequestEvent) with
+    task := "a", cause, newWork := true, pullRequest := { held.pullRequest with head := "h2" } }
 
 /-- A checks observation has the identity and head needed by the old gate premise, but does not
 apply the held completion. Planting the old dispatch moves it past implementing. -/
@@ -137,5 +137,19 @@ theorem repeated_receipt_does_not_run_report_suffix :
       [(EffectRefuse, 409, "HANDOFF_ALREADY_RECORDED")] ∧
     planted.s.technicalReads = [] ∧ planted.effects.map (·.kind) = [EffectRefuse, EffectMoot] := by
   decide +kernel
+
+private def observationResult (s : State) (p : PullRequestEvent) : Int64 × String × Bool × List String :=
+  let out := step s (NewPullRequest 300 p)
+  ((out.1.tasks.headD default).«at», out.1.pullRequest.head, out.1.pullRequest.approval.yes, out.2.map (·.kind))
+
+#eval [observationResult held (observation CauseChecks), observationResult held (observation "")]
+
+#eval
+  let out := step conflictedReview (NewReport 200 conflictReport)
+  let expected := report.finishStep conflictedReview 200 conflictPrefix true conflictRow
+    conflictedReview.pullRequest Reviewer "a" 7
+  (out.2.map (·.kind), expected.2.map (·.kind),
+   out.1.rows.map (fun r => (r.place, r.completed, r.decision.deferred.episode)),
+   expected.1.rows.map (fun r => (r.place, r.completed, r.decision.deferred.episode)))
 
 end Workflow.Witnesses.TechnicalDispatch
