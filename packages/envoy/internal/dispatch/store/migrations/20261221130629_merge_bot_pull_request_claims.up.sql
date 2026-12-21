@@ -108,7 +108,10 @@ language sql stable as $$
         and not exists (select from pull_request_link_reads l where l.repo = c.repo and l.number = h.number)
 $$;
 
-create function merge_window_journal_dispatch_changes(p_claim_repos text[]) returns void language sql as $$
+-- The journal of Dispatch's recorded changes, with the pull requests of each repository in
+-- p_claim_repos taken by explicit claims. It has a name of its own, not an overload of
+-- merge_window_journal_dispatch_changes(), so each name keeps one definition.
+create function merge_window_journal_claimed_dispatch_changes(p_claim_repos text[]) returns void language sql as $$
     with taken as (
         delete from merge_window_dispatch_changes returning issue, repo, number, kind, source_id, changed_at
     ), config as (
@@ -128,5 +131,5 @@ create function merge_window_journal_dispatch_changes(p_claim_repos text[]) retu
 $$;
 
 create or replace function merge_window_journal_dispatch_changes() returns void language sql as $$
-    select merge_window_journal_dispatch_changes('{}'::text[])
+    select merge_window_journal_claimed_dispatch_changes('{}'::text[])
 $$;
