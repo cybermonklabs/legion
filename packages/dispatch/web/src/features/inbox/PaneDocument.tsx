@@ -29,10 +29,11 @@ import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser } from "../../api/types";
+import type { Artifact, Ask, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { compareTimestamps } from "../../lib/timestamps";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
 import {
@@ -45,7 +46,7 @@ import {
 import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
-import { askBlockFooterChoice, askBlockHeaderChoice, askRowAsNew } from "../doc/ask-block-footer";
+import { askBlockFooterChoice, askBlockHeaderChoice } from "../doc/ask-block-footer";
 import type { EditorHandle } from "../doc/editor";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
@@ -863,6 +864,27 @@ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
   return hand === undefined ? <DocumentPaneBody {...kept} /> : null;
 }
 
+/** The order writes move an ask's state in. An issue's reopen moves a withdrawn ask back to open,
+ *  which reads as older here, so a read that saw the withdrawal stands until its own refresh. */
+const STATE_ORDER: Record<Ask["state"], number> = { open: 0, answered: 1, resolved: 2 };
+
+/** Whether `row` is no earlier than `read`, where null, a time never written, is the oldest. */
+function noEarlier(row: string | null, read: string | null): boolean {
+  return read === null || (row !== null && compareTimestamps(row, read) >= 0);
+}
+
+/** Whether `row`, a list's row of the ask `read` also reads, is at least as new as `read` in each
+ *  field a write to the ask moves: its parts' revision, its last edit, its last hand-on and its
+ *  state. A reply moves none of them: whose turn it is comes from the reply, read with the row. */
+export function askRowAsNew(row: Ask, read: Ask): boolean {
+  return (
+    (row.revision ?? 0) >= (read.revision ?? 0) &&
+    noEarlier(row.edited_at, read.edited_at) &&
+    noEarlier(row.asked_of_at, read.asked_of_at) &&
+    STATE_ORDER[row.state] >= STATE_ORDER[read.state]
+  );
+}
+
 /**
  * The two hosts draw the same pane - a question written as a decision block
  * (`ReadingPane.tsx`) and a thread in its own document (`ThreadPane.tsx`) - and differ only in
@@ -1348,6 +1370,16 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     decisionAsk === undefined || decisionBlock === undefined
       ? undefined
       : askBlockFooterChoice({ ...decisionBlock, ask: footerAsk });
+  // The footer the selected block draws in place of its own, kept while what it is made of holds:
+  // the block's card is memoized, so a new one at each draw of the pane would draw the card again.
+  const footerMoves = keptFooter !== undefined || decisionFooter !== undefined;
+  const blockFooter = useMemo(
+    () =>
+      onPlaced === undefined || !footerMoves
+        ? undefined
+        : { host: <ThreadHost hold={holdUnderBlock} />, onPlaced },
+    [footerMoves, holdUnderBlock, onPlaced]
+  );
   const decisionHeader =
     decision === undefined ||
     decisionAsk === undefined ||
@@ -1488,11 +1520,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
                     ? undefined
                     : {
                         blockId,
-                        footer:
-                          onPlaced === undefined ||
-                          (keptFooter === undefined && decisionFooter === undefined)
-                            ? undefined
-                            : { host: <ThreadHost hold={holdUnderBlock} />, onPlaced },
+                        footer: blockFooter,
                         threadId: item,
                       }
                 }

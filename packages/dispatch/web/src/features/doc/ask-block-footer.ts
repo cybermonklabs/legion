@@ -8,7 +8,6 @@
 import type { ReactNode } from "react";
 
 import type { Ask } from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
 import type { AskBlockFacts } from "./typed-block-drawing";
 
 /** The one thing the footer draws. */
@@ -53,34 +52,14 @@ export interface AskBlockFooterHost {
 }
 
 /** Whether a placed block reads as it did: its ask row by identity, which its owner's list keeps
- *  while the row is unchanged, and the facts the card derives anew at each draw by value. */
+ *  while the row is unchanged, and its facts by identity, which the card keeps while its block's
+ *  node and served ask are unchanged. */
 export function samePlacedBlock(a: PlacedAskBlock, b: PlacedAskBlock): boolean {
   return (
     a.ask === b.ask &&
     a.readOnly === b.readOnly &&
     a.rowResolution === b.rowResolution &&
-    JSON.stringify(a.facts) === JSON.stringify(b.facts)
-  );
-}
-
-/** The order writes move an ask's state in. An issue's reopen moves a withdrawn ask back to open,
- *  which reads as older here, so a read that saw the withdrawal stands until its own refresh. */
-const STATE_ORDER: Record<Ask["state"], number> = { open: 0, answered: 1, resolved: 2 };
-
-/** Whether `row` is no earlier than `read`, where null, a time never written, is the oldest. */
-function noEarlier(row: string | null, read: string | null): boolean {
-  return read === null || (row !== null && compareTimestamps(row, read) >= 0);
-}
-
-/** Whether `row`, a list's row of the ask `read` also reads, is at least as new as `read` in each
- *  field a write to the ask moves: its parts' revision, its last edit, its last hand-on and its
- *  state. A reply moves none of them: whose turn it is comes from the reply, read with the row. */
-export function askRowAsNew(row: Ask, read: Ask): boolean {
-  return (
-    (row.revision ?? 0) >= (read.revision ?? 0) &&
-    noEarlier(row.edited_at, read.edited_at) &&
-    noEarlier(row.asked_of_at, read.asked_of_at) &&
-    STATE_ORDER[row.state] >= STATE_ORDER[read.state]
+    a.facts === b.facts
   );
 }
 

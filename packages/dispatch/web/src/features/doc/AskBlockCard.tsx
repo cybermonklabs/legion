@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useLayoutEffect } from "react";
+import { memo, type ReactNode, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 
 import type { Ask } from "../../api/types";
@@ -78,7 +78,10 @@ export const AskBlockCard = memo(function AskBlockCard({
   rowResolution,
   served,
 }: AskBlockCardProps): ReactNode {
-  const facts = askBlockFacts(host.node, served);
+  // Kept while the block's node and served ask hold: the card hands its block upward at each draw,
+  // and its host takes a block whose facts are the same object as the one it holds as unchanged
+  // (`samePlacedBlock`).
+  const facts = useMemo(() => askBlockFacts(host.node, served), [host.node, served]);
   // The frame's state stamp (`data-dispatch-ask-state`) is what the document's styles read to keep
   // the source option list folded under the caret once the decision is no longer open. The node
   // view stamps the block's own `state` at every redraw of the shell (`applyAskBlockShell`), and
