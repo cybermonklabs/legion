@@ -53,6 +53,8 @@ export interface TurnShared {
   readonly composerSending: boolean;
   readonly isClosed: boolean;
   readonly issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
+  /** Read the seed's time when an ask card draws; a fresh answer alone changes no card. */
+  readonly readAskThreadSeedTime: () => number | undefined;
   readonly viewerLogin: string;
 }
 
@@ -76,16 +78,20 @@ export interface ConversationTurnProps {
   readonly expanded: boolean;
   readonly hideReplyComposer: boolean;
   readonly pendingAction: boolean;
-  /** An ask's own: when the asks read last answered, which seeds its card's thread. */
-  readonly asksUpdatedAt: number;
   /** The issue facts selected once by the tab for ask heads. */
   readonly askHead: Pick<AskCardHead, "issue" | "priority"> | undefined;
 }
 
+interface DrawnTurnProps extends ConversationTurnProps {
+  readonly cards: NearCards;
+  readonly first: boolean;
+  readonly firstScreen: boolean;
+}
+
 /** Whether a card drawn from `next` draws what one drawn from `previous` did: every prop the same
  *  value, and the conversation the same records (`sameConversation`). */
-function sameTurn(previous: ConversationTurnProps, next: ConversationTurnProps): boolean {
-  return (Object.keys(next) as (keyof ConversationTurnProps)[]).every((key) =>
+function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
+  return (Object.keys(next) as (keyof DrawnTurnProps)[]).every((key) =>
     key === "item"
       ? sameConversation(previous.item, next.item)
       : Object.is(previous[key], next[key])
@@ -99,10 +105,20 @@ function sameTurn(previous: ConversationTurnProps, next: ConversationTurnProps):
  * every step of its draw (`DrawnTurns`), and the largest issue holds a thousand cards: a card
  * drawn on each of those renders would cost the page the square of the list.
  */
-const ConversationTurn = memo(function ConversationTurn({
+const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): ReactNode {
+  return (
+    <HeldUntilNear cards={props.cards} first={props.first} id={props.item.id}>
+      {/* The first card's byline is the tab's first screen (`lib/first-load.ts`). */}
+      <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
+        {turnBody(props)}
+      </TurnFirstScreen.Provider>
+    </HeldUntilNear>
+  );
+}, sameTurn);
+
+function turnBody({
   actionFailure,
   askHead,
-  asksUpdatedAt,
   current,
   currentReplyId,
   editingCommentId,
@@ -210,7 +226,7 @@ const ConversationTurn = memo(function ConversationTurn({
               hostTrail: { onToggle: () => actions.pin(item.id), pinned },
             }}
             initialThread={{ ask: item.ask, ...item.ask.thread, mark: item.ask.mark }}
-            initialThreadUpdatedAt={asksUpdatedAt}
+            initialThreadUpdatedAt={shared.readAskThreadSeedTime()}
             markRead
             thread="collapsed"
             variant="compact"
@@ -219,7 +235,7 @@ const ConversationTurn = memo(function ConversationTurn({
       </div>
     </li>
   );
-}, sameTurn);
+}
 
 /**
  * The cards of the list drawn so far: the first of `shown`, more in each task after
@@ -266,12 +282,13 @@ export function DrawnTurns({
     const kept = elements.get(item.id);
     if (kept !== undefined) return kept;
     const element = (
-      <HeldUntilNear cards={cards} first={index < FIRST_CARDS} id={item.id} key={item.id}>
-        {/* The first card's byline is the tab's first screen (`lib/first-load.ts`). */}
-        <TurnFirstScreen.Provider value={index === 0 ? "issue-panel-content" : undefined}>
-          <ConversationTurn {...turnProps(item)} />
-        </TurnFirstScreen.Provider>
-      </HeldUntilNear>
+      <ConversationTurn
+        {...turnProps(item)}
+        cards={cards}
+        first={index < FIRST_CARDS}
+        firstScreen={index === 0}
+        key={item.id}
+      />
     );
     elements.set(item.id, element);
     return element;
