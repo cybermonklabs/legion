@@ -343,7 +343,7 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 - `r4-native-2`: the R4 groups `refusal` and `target-read`.
   The cases of `refusal` take up to about 14 GiB, so it shares its shard with no group that needs memory of its own.
 
-- `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
+- `main-control`: the family `main-control`, the R4 group `historical`, and every unit no other rule names, such as an entry whose ID has no `rNN-` prefix.
   The family `main-control` sends every registered entry's forms to `B` alone inside a whole-schema window and holds each to the tables its request may change and to rows of the request's own, a row that carries an identifier of the request or its answer, or one whose whole primary key, as `B`'s own catalog gives it, a row of the request's own holds as resource names, while `refusal-build` compares the values of those rows with `W`'s, column by column (`TestIdentifierMainControlFormsAreComparedInRefusalBuild` holds that every such form is compared).
   One process cannot send them all inside a shard's time, so `identifierMainControlParts` (`identifier_refusals_r4_e2e_test.go`) gives the entries to the nine parts listed below.
   The family `main-control` keeps every other entry: `r01-patch-`, `r01-post-api-v2-`, the entries whose IDs have no `rNN-` prefix, and any entry under a prefix no part names.
@@ -362,6 +362,11 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
   A `delivery_changes` row names no row, so it is judged on its own table: one insert of its kind for each change the session-group or settings triggers log for the request's own rows, past the highest seq before the window (`identifierDeliveryChangesOwn`, `TestIdentifierOwnRowsJoinAsTheirWritersFormThem`, `TestIdentifierMainControlRulesJoinTheRequestsOwnRows`).
 
 - The nine parts of `main-control`, each a family that runs in the shard of its name: `r01-post-api-v1-` to `main-control-r01-post-v1`, `r01-delete-` and `r01-put-` to `main-control-r01-delete-put`, `r02-delete-` to `main-control-r02-delete`, `r02-get-` and `r02-head-` to `main-control-r02-get-head`, `r02-patch-` to `main-control-r02-patch`, `r02-post-api-v1-` to `main-control-r02-post-v1`, `r02-post-api-v2-` and `r02-put-api-v2-` to `main-control-r02-post-put-v2`, `r02-put-api-v1-` to `main-control-r02-put-v1`, and `r03-` to `r99-` to `main-control-r03-on`.
+
+- `after-w`: the families `after-w-controls`, `after-w-b-control` and `after-w-outages`, each on stacks of its own.
+  `after-w-controls` is the `W` evidence of the step, commit-set and attestation rows that `main` opened after `W` (`afterWStepsSince`): `W` must refuse the ordinary form and each lone-CR form of every credential branch, with no row, event or other effect, and a form `W` accepts or leaves unanswered fails its row.
+  `after-w-b-control` takes `B` as the control of the rows `W` refuses: on a `B` stack of its own, the lone-CR request `H` refuses must be accepted with the warning alone and stored, and `H`'s refusal and no-effect assertions must each fail against `B`'s answer and storage.
+  `after-w-outages` is the run evidence for POST `/api/v2/projects/{key}/legion-outages`, which `main` opened after `W` and whose body has neither an actor nor labels member: `W` must refuse a project daemon's first join 404 with no effect in the ordinary form and each lone-CR form of the body's `actor.id` and of a label, and `B` and `H` must accept each form as they accept the ordinary one, with the same answer, rows and actors, no CR stored and no lone-CR warning.
 
 Before the first shard starts, take the tested main from the pushed head: the main the head contains, which its last merge of `main` brought in, and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
 The proof command for one shard (complete mode with no development selector; `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` both name that main; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the tested main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
@@ -448,6 +453,7 @@ bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux \
   --input main-control-r02-post-put-v2.tar.gz=<prefix>/main-control-r02-post-put-v2.tar.gz#<generation>@<sha256> \
   --input main-control-r02-put-v1.tar.gz=<prefix>/main-control-r02-put-v1.tar.gz#<generation>@<sha256> \
   --input main-control-r03-on.tar.gz=<prefix>/main-control-r03-on.tar.gz#<generation>@<sha256> \
+  --input after-w.tar.gz=<prefix>/after-w.tar.gz#<generation>@<sha256> \
   --sh 'IDENTIFIER_REFUSALS_UNION="$RT_INPUTS" bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/union.log"
 ```

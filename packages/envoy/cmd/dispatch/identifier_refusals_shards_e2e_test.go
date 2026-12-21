@@ -171,6 +171,7 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "main-control-r02-post-put-v2", families: []string{"main-control-r02-post-put-v2"}},
 	{shard: "main-control-r02-put-v1", families: []string{"main-control-r02-put-v1"}},
 	{shard: "main-control-r03-on", families: []string{"main-control-r03-on"}},
+	{shard: "after-w", families: []string{"after-w-controls", "after-w-b-control", "after-w-outages"}},
 }
 
 // identifierShards is the fixed list of shards, in the order of their rules;
