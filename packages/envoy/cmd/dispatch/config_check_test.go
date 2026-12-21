@@ -227,6 +227,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":      {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":   {"invalid-secret", nil},
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  {"invalid-secret", nil},
