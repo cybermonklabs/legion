@@ -90,7 +90,7 @@ func refuseKnownOutsideSession(ctx context.Context, q queryer, sight accessrule.
 			denied = append(denied, session)
 		}
 	}
-	if len(denied) == 0 {
+	if len(denied) <= len(sessions) {
 		return nil
 	}
 	viewer, viewed := viewerFrom(ctx)

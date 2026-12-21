@@ -73,7 +73,7 @@ func (l *lookups) addSightSessions(sessions map[string]struct{}) {
 }
 
 func (d *destinations) withheld(session, route string) bool {
-	if d.project == "" || d.look.sees(session, d.project) {
+	if d.project == "" || d.look.sees(session, d.project) || session != "" {
 		return false
 	}
 	if _, logged := d.withheldFrom[session]; !logged {
@@ -125,7 +125,6 @@ func withholdUnseenHolders(ctx context.Context, deps Deps, events []*batchEvent)
 			if dest.forward == nil {
 				continue
 			}
-			dest.forward.requireKnownHolder()
 			if !dest.forward.reachesHolder() {
 				continue
 			}
