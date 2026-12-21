@@ -2,10 +2,12 @@ kind: Fixed
 body: |-
   The related-item check's searches no longer read every matching item's text to rank it. They
   read each chosen word's matches from a search index once per word, and read an item's text only
-  where it can change the order of the first rows: when two items tie on the words they hold. That
-  read stops at 32 rows and 1 MiB of text for each kind. Past that bound, the tied items keep their
-  order by recency, and the check's `related_checks` row records `tie_capped` true. Comments, asks and
-  messages are read from `search_items` through the new index `search_items_post_search`, which the
-  server builds in the background after the deploy. Until that index is valid, the check reads them
-  as before. A comment, ask or message written or edited in the last second or so can be missing or
-  stale in the check until the search items worker has written it.
+  where it can change the order of the first rows: when two items tie on the words they hold. In
+  the keyword search that read stops at 32 rows and 1 MiB of text for each kind. Past that bound,
+  the tied items keep their order by recency, and the check's `related_checks` row records
+  `tie_capped` true. The meaning search reads the text of every tied item, so its order is the
+  order the check gave before. Comments, asks and messages are read from `search_items` through the
+  new index `search_items_post_search`, which the server builds in the background after the deploy.
+  Until that index is valid, the check reads them as before. A comment, ask or message written or
+  edited in the last second or so can be missing or stale in the check until the search items
+  worker has written it.
