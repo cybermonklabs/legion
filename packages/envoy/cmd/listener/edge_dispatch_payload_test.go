@@ -533,6 +533,10 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			artifact := documentID
 			event.ArtifactID = &artifact
 		}, unread},
+		{"whose event names an issue by the empty string", own, "", func(event *model.Event, _, _ map[string]any) {
+			empty := ""
+			event.IssueKey = &empty
+		}, unread},
 		{"whose event is of another type", own, "", func(event *model.Event, _, _ map[string]any) { event.Type = "comment.answered" }, unread},
 		{"whose event names a project the token does not list", own, "", func(event *model.Event, _, _ map[string]any) { event.Project = "PUB" }, notHeld},
 		{"whose event names an issue of a project the token does not list", own, "", func(event *model.Event, _, _ map[string]any) {

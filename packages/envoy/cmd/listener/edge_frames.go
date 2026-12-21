@@ -502,13 +502,14 @@ var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name",
 // a post is the session's own, as a person's message in its conversation is
 // (dispatchDirectMessage), and the edge passes it on the session's own agent subject. Its frame
 // holds the post and nothing else: a comment.created event of directMessageEventKeys that names no
-// document; a payload of directPostKeys that names no issue, document or ask, names sessionID in
-// direct_session_id, a broadcast's id or none, one mention, of sessionID, and attempts, each to
-// sessionID, which a Define side question records none of; and a delivery line of the attempt, the
-// mode, the comment's own id and sessionID's target alone.
+// issue and no document; a payload of directPostKeys that names no issue, document or ask, names
+// sessionID in direct_session_id, a broadcast's id or none, one mention, of sessionID, and
+// attempts, each to sessionID, which a Define side question records none of; and a delivery line
+// of the attempt, the mode, the comment's own id and sessionID's target alone.
 func dispatchDirectPost(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
 	target := "session:" + sessionID
-	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "comment.created" || !jsonNull(event["artifact_id"]) {
+	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "comment.created" ||
+		!jsonNull(event["issue_key"]) || !jsonNull(event["artifact_id"]) {
 		return false, nil
 	}
 	line, err := exactJSONObject(delivery)
