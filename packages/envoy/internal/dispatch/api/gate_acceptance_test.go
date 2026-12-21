@@ -82,6 +82,65 @@ func requireAcceptanceReadiness(t *testing.T, r gateRig, head string, ready bool
 	}
 }
 
+func testAssigneeAcceptanceAtAHead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		number       int
+		movement     string
+		legion, pass bool
+	}{
+		{name: "at the head of a non-Legion pull request", number: 70, pass: true},
+		{name: "across a merge of the base", number: 70, movement: "base merge", pass: true},
+		{name: "before an ordinary commit", number: 70, movement: "ordinary commit"},
+		{name: "of another pull request at the same head", number: 71},
+		{name: "on a Legion pull request without daemon acceptance", number: 70, legion: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newAcceptanceGateRig(t, true)
+			accepted := h.Origin.SHA("p11")
+			head := accepted
+			switch row.movement {
+			case "base merge":
+				head = h.Origin.SHA("m_apart")
+				accepted = h.Origin.Git(t, h.Origin.Clone(t), "rev-parse", head+"^2")
+			case "ordinary commit":
+				head = h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
+			}
+			if head != h.Origin.SHA("p11") {
+				r.head(t, 70, "b70", head, nil)
+			}
+			if row.number != 70 {
+				r.head(t, row.number, "b71", accepted, nil)
+			}
+			if row.legion {
+				putStepOK(t, r.handler, r.issue, uuid.NewString(), map[string]any{
+					"actor": daemonSessionOf("GATE"), "task": "a", "step": 1, "kind": "step", "role": "implementer",
+					"generation": 1, "started_at": at(10), "repo": r.repo, "pull_request": 70,
+				})
+			}
+			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+				t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
+			}
+			id := workflowstore.AcceptanceStepID(r.issue, r.repo, row.number, accepted)
+			written := dispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
+				"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
+				"result": "passed", "ended_at": at(20), "repo": r.repo, "pull_request": row.number, "end_commit": accepted,
+			}, "alice")
+			if written.Code != http.StatusOK {
+				t.Fatalf("record assignee acceptance: status=%d body=%s", written.Code, written.Body.String())
+			}
+			results, readiness := r.readinessAt(t, head, 70)
+			if !results.AcceptanceRequired || results.AcceptancePassed != row.pass || readiness.Ready != row.pass ||
+				!row.pass && readiness.Reason != mergebot.LeftOutIssueAcceptanceNotPassed {
+				t.Fatalf("gate=%+v readiness=%+v; want required acceptance, pass=%t, and an acceptance-specific refusal when held",
+					results, readiness, row.pass)
+			}
+		})
+	}
+}
+
 func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
