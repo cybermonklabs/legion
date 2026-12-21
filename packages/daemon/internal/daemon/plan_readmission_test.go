@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -43,6 +44,7 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
 			r.waitLingerEnded(1)
+			r.waitTreeCleaned()
 
 			before := recordOf(t, r.st.Pool(), r.records, root)
 			finished := r.storedPlan(root, before.Generation)
@@ -319,6 +321,37 @@ func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 		}
 		return applied == 1
 	})
+}
+
+// waitTreeCleaned waits for the cleanup of the walk's tree, which the end of its linger began
+// (waitLingerEnded), to be confirmed (tree_lifecycles.cleanup_confirmed_at). The outbox closes the
+// tree after that end is applied: it suspends and retires every claim of the tree, each retirement
+// through the runtime's release of the claim, and the confirmation follows the last of them and
+// the runtime's release of the tree (store.CleanupReservedTree). So a test that acts at the
+// linger's end, a stop of the daemon among its acts, acts at any point of that close. Once the
+// cleanup is confirmed, each pane of the tree is gone, as the runtime's release stopped its
+// process, so a restart reconnects none of them (reboot): the daemon knows no boot token of a
+// retired claim, and would refuse the hello of its pane.
+func (r *stepRecordsRig) waitTreeCleaned() {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {
+		var cleaned bool
+		if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from tree_lifecycles
+			where project = $1 and tree = $2 and cleanup_confirmed_at is not null)`, r.project, r.key).Scan(&cleaned); err != nil {
+			r.t.Fatalf("read the lifecycle of the tree of %s: %v", r.key, err)
+		}
+		return cleaned
+	})
+	for _, c := range r.claims {
+		if c.tree != r.key {
+			continue
+		}
+		if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool { return call.Method == "Release" && call.Released.Claim == c.token }) {
+			r.t.Fatalf("the cleanup of the tree of %s was confirmed with no release of %s by the runtime", r.key, c.token)
+		}
+		c.closeConn()
+		c.exited.Store(true)
+	}
 }
 
 // todoAgain is a person setting the walk's issue todo in Dispatch, and the event Dispatch relays for
