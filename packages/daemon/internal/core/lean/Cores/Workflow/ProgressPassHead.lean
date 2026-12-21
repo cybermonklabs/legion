@@ -103,14 +103,14 @@ theorem ph_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Ph a) (hb : Ph b)
 theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
-    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {effects : List Effect} {at' : Core.Time} (h : Ph x) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
   h
@@ -138,14 +138,14 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {lingers mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
-    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {effects : List Effect} {at' : Core.Time} (h : Ph x) (ha : Good a) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
   good_put h ha
@@ -154,14 +154,14 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
 theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
-    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {effects : List Effect} {at' : Core.Time} (h : PassReadHead s0) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
   h

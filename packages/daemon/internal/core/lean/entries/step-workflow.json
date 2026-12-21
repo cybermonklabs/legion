@@ -2722,11 +2722,6 @@
       "test": "TestLean_SettleDetermined_free_lastEffect"
     },
     {
-      "name": "Workflow.SettleDetermined.free_planRoles",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_planRoles"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_ownArchitect",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_ownArchitect"

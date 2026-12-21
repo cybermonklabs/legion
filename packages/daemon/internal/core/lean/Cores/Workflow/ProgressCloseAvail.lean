@@ -114,13 +114,13 @@ theorem fields_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : Fields a x) (
 
 theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool} {receipts : List MergerReceipt}
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
-    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
-      x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
+      x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
       effects, at_⟩ :=
@@ -129,13 +129,13 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
 theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
-    {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (hr : RunsHeld x.s.runs runs)
     (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
-      x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
+      x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
       effects, at_⟩ := by

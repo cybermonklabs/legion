@@ -693,14 +693,6 @@ theorem free_lastEffect :
   settled_pair (fun A => A.s.lastEffect) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- PlanRoles: doc.go:120, the roles of the plan in force. -/
-theorem free_planRoles :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with planRoles := ["other"] }) ∧
-      soloOut.s.planRoles ≠ (soloWith fun s => { s with planRoles := ["other"] }).s.planRoles ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with planRoles := ["other"] }) :=
-  settled_pair (fun A => A.s.planRoles) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
 /-- OwnArchitect: doc.go:162-163, the claim of the issue's own architect. -/
 theorem free_ownArchitect :
     OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with ownArchitect := "other" }) ∧
@@ -1181,10 +1173,6 @@ info: 'Workflow.SettleDetermined.free_rows' depends on axioms: [propext, Classic
 info: 'Workflow.SettleDetermined.free_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_lastEffect
-/--
-info: 'Workflow.SettleDetermined.free_planRoles' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_planRoles
 /--
 info: 'Workflow.SettleDetermined.free_ownArchitect' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
