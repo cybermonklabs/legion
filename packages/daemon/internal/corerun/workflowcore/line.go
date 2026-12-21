@@ -1,6 +1,8 @@
 package workflowcore
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -21,7 +23,6 @@ type line struct {
 	phases  []phase.Phase
 }
 
-// SharedReturnReadInputs projects the plan fields needed for the core's shared-return ancestry query.
 func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task string, position int, row record.PhaseRow, role claim.Role, verdict string, failed []string) (map[string]string, bool) {
 	state := workflow.State{Attests: stored.TaskAttestations, Tasks: make([]workflow.Task, 0, len(stored.Tasks))}
 	var reporting workflow.Task
@@ -55,9 +56,9 @@ func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task 
 func (l line) inputTask(issue record.Issue) workflow.Task {
 	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue), Pass: int64(l.task.Counts.Pass)}
 	if l.planned {
-		t.Needs = l.task.Needs
+		t.Needs = slices.Clone(l.task.Needs)
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-		t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
+		t.JoinedInputs = inputsOf(l.task.JoinedInputs)
 	}
 	return t
 }

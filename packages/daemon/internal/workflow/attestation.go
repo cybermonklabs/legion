@@ -265,6 +265,12 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		joinedText = text.String()
 	}
+	reportText := func(row record.PhaseRow) string {
+		if joinedText != "" {
+			return joinedText
+		}
+		return attestationReport(s.issue, row)
+	}
 	for _, id := range failedOrder {
 		a := failed[id].evidence
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
@@ -285,11 +291,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
 			if report.row.HandoffRecord != "" {
-				text := joinedText
-				if text == "" {
-					text = attestationReport(s.issue, report.row)
-				}
-				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, text); err != nil {
+				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, reportText(report.row)); err != nil {
 					return err
 				}
 			}
@@ -325,11 +327,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
-		reportText := joinedText
-		if reportText == "" {
-			reportText = attestationReport(s.issue, report.row)
-		}
-		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText(report.row))
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
 				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {

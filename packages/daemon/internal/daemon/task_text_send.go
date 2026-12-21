@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -66,16 +67,8 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	}
 	var target *reworkDelivery
 	if d.PlanTask != "" && d.RetroRun == 0 {
-		role := d.Role
-		if role == "" {
-			role = c.Role
-		}
-		entry := d.Entry
-		if entry == 0 {
-			entry = d.PhaseAssignmentEntry
-		}
-		if entry > 0 {
-			target = &reworkDelivery{claim: c.Token, role: role, entry: entry}
+		if entry := cmp.Or(d.Entry, d.PhaseAssignmentEntry); entry > 0 {
+			target = &reworkDelivery{claim: c.Token, role: cmp.Or(d.Role, c.Role), entry: entry}
 		}
 	}
 	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, run, d.PlanTask, own, target)

@@ -53,7 +53,6 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return nil
 }
 
-// ShareReturn carries the core's decision for a rejection that arrived after the handoff.
 func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
 	l, ok := lineOf(linesOf(stored), failed.Task)
 	if !ok {
