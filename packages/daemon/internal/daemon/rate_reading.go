@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrate/quotametrics"
 	"github.com/sjawhar/envoy/tlstimeout"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -114,6 +117,71 @@ func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) 
 	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(clientBase, tlsTimeouts)))
 	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
 	return tokens, counter
+}
+
+const gitHubQuotaListenAddrVariable = "LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR"
+
+type gitHubQuotaListener struct {
+	listener net.Listener
+	server   http.Server
+}
+
+func listenGitHubQuota(address string) (*gitHubQuotaListener, error) {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("%s: listen on %s: %w", gitHubQuotaListenAddrVariable, address, err)
+	}
+	return &gitHubQuotaListener{
+		listener: listener,
+		server: http.Server{
+			ReadHeaderTimeout: 2 * time.Second,
+			ReadTimeout:       5 * time.Second,
+			WriteTimeout:      5 * time.Second,
+			IdleTimeout:       15 * time.Second,
+		},
+	}, nil
+}
+
+func (q *gitHubQuotaListener) observe(counter *githubrate.Counter) {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", quotametrics.Handler(counter.EnableQuotaObservation()))
+	q.server.Handler = mux
+}
+
+func (q *gitHubQuotaListener) close() {
+	_ = q.server.Close()
+	// Before Serve starts, the server does not own the bound listener.
+	_ = q.listener.Close()
+}
+
+func (q *gitHubQuotaListener) serveWith(ctx context.Context, s *supervision, serveAPI func(context.Context) error) error {
+	address := q.listener.Addr().String()
+	s.log.Info("github quota metrics listening", "address", address)
+	group, serving := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		err := serveAPI(serving)
+		// An API setup failure can return before the API has started its own shutdown goroutine.
+		s.halt(err)
+		return err
+	})
+	group.Go(func() error {
+		if err := q.server.Serve(q.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve GitHub quota metrics on %s: %w", address, err)
+		}
+		return nil
+	})
+	group.Go(func() error {
+		<-s.stopping.Done()
+		drain, cancel := context.WithDeadline(context.WithoutCancel(ctx), s.drainBy)
+		defer cancel()
+		err := q.server.Shutdown(drain)
+		if errors.Is(err, context.DeadlineExceeded) {
+			_ = q.server.Close()
+			return nil
+		}
+		return err
+	})
+	return group.Wait()
 }
 
 // rateApps is the installation list and read lease the rate reader needs. The daemon's Manager
