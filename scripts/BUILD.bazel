@@ -198,9 +198,10 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the guides' layout checker, the guides test and the live proofs'
-# link check (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root). Its data
-# are the files that project includes, whose two kubernetes patterns may match none.
+# Job test-arm64: the typecheck of the guides' layout checker, the guides test, the live proofs'
+# link check and the Kubernetes guide index's frozen test (`bunx tsc --noEmit -p
+# scripts/tsconfig.guide-layout.json` from the root). Its data are the files that project includes,
+# whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
