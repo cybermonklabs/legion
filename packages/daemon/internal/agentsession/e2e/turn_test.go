@@ -328,8 +328,8 @@ func (r *rig) child(parent uuid.UUID) uuid.UUID {
 	})
 }
 
-func keys[V any](m map[string]V) []string {
-	var out []string
+func keys[K ~string, V any](m map[K]V) []K {
+	var out []K
 	for k := range m {
 		out = append(out, k)
 	}

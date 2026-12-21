@@ -34,8 +34,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -2264,7 +2264,7 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	var pause sync.Once
 	r.start("driver", func(c *Config) {
 		load := c.Agents
-		c.Agents = func(name string) ([]byte, error) {
+		c.Agents = func(name string) ([]byte, string, error) {
 			if name == "worker" {
 				pause.Do(func() {
 					close(loading)

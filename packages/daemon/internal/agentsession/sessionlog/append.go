@@ -339,7 +339,7 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 				select calls.id from unnest($2::text[]) with ordinality as calls(id, position)
 				where exists (select 1 from events where session_id = $1 and kind = 'tool_started'
 					and call_id = calls.id) order by calls.position
-			)`), h.sid, h.openCalls).Scan(&h.openCalls); err != nil {
+			)`, h.sid, h.openCalls)).Scan(&h.openCalls); err != nil {
 				return 0, false, err
 			}
 		}
