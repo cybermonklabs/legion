@@ -233,13 +233,15 @@ func (r *alignRef) align(budget int) map[*Node]alignedPair {
 // content that occurs once in each tree, in their longest increasing run (alignRefIncreasing). A
 // pair of a content that occurs once in each tree stands in. Another pair of one content stands
 // in where both its blocks lie in its place, that place holds as many blocks of that content on
-// each side, where it holds more than one, all are children of one pair of parents, each live one
-// paired with the uploaded one of its rank, and no ancestor below its place is one another block
-// could be: no other live block holds its uploaded block's content, and every uploaded block of
-// its content pairs with a live block of that content. A changed pair stands in where the run
-// rule stood it in, its parent is the root or stands in, no live block holds the uploaded
-// block's content, every uploaded block of the live block's content pairs with a live block of
-// that content, and its place holds no other live block of its content.
+// each side, no ancestor below its place is one another block could be (no other live block holds
+// its uploaded block's content, and every uploaded block of its content pairs with a live block of
+// that content), and where the place holds more than one, each pairs with one of the other
+// side's in the place, and either all are children of one pair of parents, each live one paired
+// with the uploaded one of its rank, or the block is a child of its place's parent. A changed
+// pair stands in where the run rule stood it in, its parent is the root or stands in, no live
+// block holds the uploaded block's content, every uploaded block of the live block's content
+// pairs with a live block of that content, and its place holds no other live block of its
+// content.
 func (r *alignRef) standIns(pairs map[*Node]alignedPair) map[*Node]bool {
 	of := func(blocks []*Node, block *Node) []*Node {
 		return slices.DeleteFunc(slices.Clone(blocks), func(other *Node) bool { return !r.sameWritten(other, block) })
@@ -325,13 +327,25 @@ func (r *alignRef) standIns(pairs map[*Node]alignedPair) map[*Node]bool {
 				stands[held] = stands[held] && len(others) == 0 && !unpartnered(ancestor)
 			}
 			if stands[held] && len(liveCopies) > 1 {
+				paired := true
+				for _, copied := range liveCopies {
+					pair, ok := pairs[copied]
+					paired = paired && ok && slices.Contains(nextCopies, pair.next)
+				}
+				for _, uploaded := range nextCopies {
+					paired = paired && slices.ContainsFunc(liveCopies, func(copied *Node) bool {
+						pair, ok := pairs[copied]
+						return ok && pair.next == uploaded
+					})
+				}
 				liveParent, nextParent := r.parent[liveCopies[0]], r.parent[nextCopies[0]]
-				stands[held] = liveParent == r.liveRoot && nextParent == r.nextRoot ||
+				inOrder := liveParent == r.liveRoot && nextParent == r.nextRoot ||
 					liveParent != r.liveRoot && pairs[liveParent].next == nextParent
 				for rank, copied := range liveCopies {
 					uploaded := nextCopies[rank]
-					stands[held] = stands[held] && r.parent[copied] == liveParent && r.parent[uploaded] == nextParent && pairs[copied].next == uploaded
+					inOrder = inOrder && r.parent[copied] == liveParent && r.parent[uploaded] == nextParent && pairs[copied].next == uploaded
 				}
+				stands[held] = paired && (inOrder || child == held)
 			}
 			continue
 		}

@@ -239,7 +239,9 @@ func (g *alignGen) unique() int {
 // document draws a live document's markdown: top-level paragraphs, headings, bullet and ordered
 // lists, code blocks, tables, rules, callouts, plan_tasks, asks and blockquotes, some of one
 // repeated content and some unique, nested up to three containers deep, of at most 40 blocks. A
-// rule never opens it, where two of them would read as front matter.
+// blockquote or a bullet item may hold two paragraphs, so two containers that name no id can
+// share one child and differ in another. A rule never opens it, where two of them would read as
+// front matter.
 func (g *alignGen) document() string {
 	g.budget = min(g.budget, 40)
 	var blocks []string
@@ -279,6 +281,10 @@ func (g *alignGen) block(depth int) string {
 	case roll < 22:
 		return g.ask()
 	default:
+		if g.rng.IntN(2) == 0 {
+			g.budget -= 3
+			return "> " + g.line() + "\n>\n> " + g.line()
+		}
 		g.budget -= 2
 		return "> " + g.line()
 	}
@@ -308,7 +314,8 @@ func (g *alignGen) paragraph() string {
 }
 
 // list draws a bullet or an ordered list of two to four items, where a bullet item may hold a
-// list of its own while the depth allows; a third of the bullet lists are the one repeated list.
+// second paragraph, or a list of its own while the depth allows; a third of the bullet lists are
+// the one repeated list.
 func (g *alignGen) list(depth int, ordered bool) string {
 	if !ordered && g.rng.IntN(3) == 0 {
 		g.budget -= 5
@@ -323,9 +330,13 @@ func (g *alignGen) list(depth int, ordered bool) string {
 			continue
 		}
 		lines = append(lines, "- "+g.line())
-		if depth < 2 && g.rng.IntN(5) == 0 {
+		switch roll := g.rng.IntN(5); {
+		case roll == 0 && depth < 2:
 			g.budget -= 5
 			lines = append(lines, fmt.Sprintf("  - Sub item %d\n  - TBD", g.unique()))
+		case roll == 1:
+			g.budget--
+			lines = append(lines, "\n  "+g.line())
 		}
 	}
 	return strings.Join(lines, "\n")

@@ -969,7 +969,52 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 		{
 			name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
 			live: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n",
-			stands: map[string]string{"1": "1", "1/0/0": "1/0/0"},
+			stands: map[string]string{"0": "0", "1": "1", "1/0/0": "1/0/0"},
+		},
+		{
+			name: "an unchanged paragraph whose copy sits in an item whose sibling item is deleted",
+			live: "Q\n\n- Q\n- Z\n", upload: "Q\n\n- Q\n",
+			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0"},
+		},
+		{
+			name:   "an unchanged paragraph whose copy sits in an unchanged item of a changed list",
+			live:   "## Status\n\nTBD.\n\n- TBD.\n- Owner: Ann\n",
+			upload: "## Status\n\nTBD.\n\n- TBD.\n- Owner: Bob\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0", "2/1": "2/1", "2/1/0": "2/1/0"},
+		},
+		{
+			name:   "an unchanged paragraph whose copies sit in two items swapped and edited",
+			live:   "TBD\n\n- TBD\n\n  a\n- TBD\n\n  b\n",
+			upload: "TBD\n\n- TBD\n\n  b!\n- TBD\n\n  a!\n",
+			stands: map[string]string{"0": "0", "1": "1"},
+		},
+		{
+			name:   "two equal paragraphs of a changed item whose sibling item is deleted",
+			live:   "- TBD\n\n  TBD\n\n  alpha\n- Z\n",
+			upload: "- TBD\n\n  TBD\n\n  alpha!\n",
+			stands: map[string]string{"0": "0", "0/0/0": "0/0/0", "0/0/1": "0/0/1"},
+		},
+		{
+			name:   "two quotes of one paragraph swapped and edited",
+			live:   "> Q\n>\n> a\n\n> Q\n>\n> b\n",
+			upload: "> Q\n>\n> b!\n\n> Q\n>\n> a!\n",
+			stands: map[string]string{},
+		},
+		{
+			name:   "two quotes of one paragraph swapped across a unique heading and edited",
+			live:   "> Q\n>\n> a\n\n## Notes\n\n> Q\n>\n> b\n",
+			upload: "> Q\n>\n> b!\n\n## Notes\n\n> Q\n>\n> a!\n",
+			stands: map[string]string{"0": "0", "0/0": "0/0", "0/1": "0/1", "1": "1", "2": "2", "2/0": "2/0", "2/1": "2/1"},
+		},
+		{
+			name: "two repeated paragraphs that swap, each with a copy in a list",
+			live: "Q\n\nS\n\n- Q\n- S\n", upload: "S\n\nQ\n\n- Q\n- S\n",
+			stands: map[string]string{"0": "1", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0", "2/1": "2/1", "2/1/0": "2/1/0"},
+		},
+		{
+			name: "an unchanged paragraph that a unique paragraph moved past, its copy in an item",
+			live: "Q\n\nU\n\n- Q\n", upload: "U\n\nQ\n\n- Q\n",
+			stands: map[string]string{"1": "0", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0"},
 		},
 		{
 			name:   "an unchanged cell in a changed row whose sibling row is deleted",

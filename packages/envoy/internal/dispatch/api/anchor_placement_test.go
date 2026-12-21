@@ -1020,6 +1020,44 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			seed: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n", quote: "Q", occurrence: 1,
 		},
 		{
+			name: "an unchanged paragraph above a changed list item whose sibling item is deleted",
+			seed: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n", quote: "Q",
+		},
+		{
+			name: "an unchanged paragraph whose copy sits in an item whose sibling item is deleted",
+			seed: "Q\n\n- Q\n- Z\n", upload: "Q\n\n- Q\n", quote: "Q",
+		},
+		{
+			name:   "an unchanged paragraph whose copy sits in an unchanged item of a changed list",
+			seed:   "## Status\n\nTBD.\n\n- TBD.\n- Owner: Ann\n",
+			upload: "## Status\n\nTBD.\n\n- TBD.\n- Owner: Bob\n", quote: "TBD.",
+		},
+		{
+			name:   "an unchanged paragraph whose copies sit in two items swapped and edited",
+			seed:   "TBD\n\n- TBD\n\n  a\n- TBD\n\n  b\n",
+			upload: "TBD\n\n- TBD\n\n  b!\n- TBD\n\n  a!\n", quote: "TBD",
+		},
+		{
+			name:   "the first item's paragraph of two items swapped and edited beside a copy",
+			seed:   "TBD\n\n- TBD\n\n  a\n- TBD\n\n  b\n",
+			upload: "TBD\n\n- TBD\n\n  b!\n- TBD\n\n  a!\n", quote: "TBD", occurrence: 1, orphaned: true,
+		},
+		{
+			name:   "the second of two equal paragraphs of a changed item whose sibling item is deleted",
+			seed:   "- TBD\n\n  TBD\n\n  alpha\n- Z\n",
+			upload: "- TBD\n\n  TBD\n\n  alpha!\n", quote: "TBD", occurrence: 1,
+		},
+		{
+			name:   "two quotes of one paragraph swapped and edited",
+			seed:   "> Q\n>\n> a\n\n> Q\n>\n> b\n",
+			upload: "> Q\n>\n> b!\n\n> Q\n>\n> a!\n", quote: "Q", orphaned: true,
+		},
+		{
+			name:   "two quotes of one paragraph swapped across a unique heading and edited",
+			seed:   "> Q\n>\n> a\n\n## Notes\n\n> Q\n>\n> b\n",
+			upload: "> Q\n>\n> b!\n\n## Notes\n\n> Q\n>\n> a!\n", quote: "Q",
+		},
+		{
 			name:   "an unchanged cell in a changed row whose sibling row is deleted",
 			seed:   "| k | v |\n| --- | --- |\n| a | TBD |\n| c | x |\n| d | TBD |\n",
 			upload: "| k | v |\n| --- | --- |\n| a2 | TBD |\n| d | TBD |\n", quote: "TBD",

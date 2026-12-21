@@ -15,10 +15,13 @@ import "slices"
 //
 // A pair of a content that occurs once in each tree, or of an id:X key, stands in wherever it
 // stands. Another pair of one content stands in only where its two blocks lie in one place, that
-// place holds as many blocks of that content in the upload as in the live document, where it
-// holds more than one, they are all children of one pair of parents, each live one paired with
-// an uploaded one in order, and no ancestor pair below its place is one where another block could
-// be the one the upload holds (blurred): else the text cannot tell which of them is the live one.
+// place holds as many blocks of that content in the upload as in the live document, no ancestor
+// pair below its place is one where another block could be the one the upload holds (blurred),
+// and, where the place holds more than one, each of them is paired with one in the place on the
+// other side, and either they are all children of one pair of parents, each live one paired with
+// an uploaded one in order, or the block itself is a child of its place's parent. A copy at
+// another depth does not blur a block, but a container of it that does not stand in could be
+// another copy's. Where one of these fails, the text cannot tell which of them is the live one.
 // A changed pair stands in only where the run rule marked it in place (inPlace), its parent is a
 // root or stands in, no live block holds the uploaded block's content, no uploaded block without a
 // partner of its content holds the live block's content, and no other live block of its place
@@ -88,7 +91,11 @@ func (a *aligner) settleStandIns(live, next *Node) {
 		gap   int
 		key   blockKey
 	}
-	inOrder := map[placeKey]bool{}
+	// copiesOf is, for the blocks of one content in a place, whether each is paired with one in
+	// the place on the other side, and whether they are also all children of one pair of
+	// parents, paired in order.
+	type placeCopies struct{ paired, inOrder bool }
+	copiesOf := map[placeKey]placeCopies{}
 	for _, held := range liveSide.blocks {
 		parent := a.parent[held]
 		if parent == live || a.pairs[parent].standsIn {
@@ -114,12 +121,13 @@ func (a *aligner) settleStandIns(live, next *Node) {
 				(at.child == held || !blurred[parent])
 			if pair.standsIn && len(liveCopies) > 1 {
 				id := placeKey{above: at.above, gap: gap, key: key}
-				ordered, read := inOrder[id]
+				copies, read := copiesOf[id]
 				if !read {
-					ordered = a.pairedInOrder(liveSide, nextSide, liveCopies, nextCopies)
-					inOrder[id] = ordered
+					copies.paired = a.copiesPaired(liveSide, nextSide, liveCopies, nextSpan, key)
+					copies.inOrder = copies.paired && a.pairedInOrder(liveSide, nextSide, liveCopies, nextCopies)
+					copiesOf[id] = copies
 				}
-				pair.standsIn = ordered
+				pair.standsIn = copies.inOrder || copies.paired && at.child == held
 			}
 		default:
 			pair.standsIn = pair.inPlace && (parent == live || a.pairs[parent].standsIn) &&
@@ -147,6 +155,20 @@ func (a *aligner) writtenKey(block *Node) blockKey {
 		return key
 	}
 	return blockKey{class: a.written[block]}
+}
+
+// copiesPaired reports whether each live block of one content in a place, at the document
+// positions liveCopies, is paired with an uploaded block of that content inside nextSpan. With
+// as many blocks of that content in nextSpan, each of those is then paired too, since no two live
+// blocks pair with one uploaded block.
+func (a *aligner) copiesPaired(liveSide, nextSide *placeSide, liveCopies []int, nextSpan gapSpan, key blockKey) bool {
+	for _, at := range liveCopies {
+		pair, paired := a.pairs[liveSide.blocks[at]]
+		if !paired || a.writtenKey(pair.next) != key || !nextSpan.holds(nextSide.at[pair.next]) {
+			return false
+		}
+	}
+	return true
 }
 
 // pairedInOrder reports whether the blocks of one content in a place, at the document positions
