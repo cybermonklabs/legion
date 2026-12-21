@@ -359,7 +359,7 @@ func wtobBodyActor(c *identifierWToBCase) (kind, id string, ok bool) {
 }
 
 // wtobActorEmpty reports whether the body's actor id is empty after trimming, which is the one
-// actor id B refuses as ACTOR_KIND (api/server.go:2085-2087).
+// actor id B refuses as ACTOR_KIND (api/server.go:2096-2098).
 func wtobActorEmpty(c *identifierWToBCase) bool {
 	_, id, ok := wtobBodyActor(c)
 	return ok && strings.TrimSpace(id) == ""
@@ -1074,7 +1074,7 @@ func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWrite
 		if messageID, _ := ev.payload["message_id"].(string); ev.kind == "message.delivery" && broadcastMessages[messageID] {
 			continue
 		}
-		// B's capture holds only the events a handler publishes (publish, api/server.go:3081-3087 at
+		// B's capture holds only the events a handler publishes (publish, api/server.go:3092-3098 at
 		// B), and unsubscribeSession commits a removal's request event without publishing it
 		// (api/subscribers.go:695-706), so no snapshot names it.
 		if ev.kind == "subscription.remove_requested" {
@@ -2194,7 +2194,7 @@ func wtobNormalJSON(v any) (any, error) {
 
 // wtobAgentStatesPage is the page agents/states answers from the listener roster: a row per roster
 // session the query names by id or that holds a role it names, sorted by session_id, each exactly
-// the members listAgentStates writes (api/agents.go:215-283).
+// the members listAgentStates writes (api/agents.go:215-284).
 func wtobAgentStatesPage(c *identifierWToBCase) (any, error) {
 	if c.Fixture.Roster == nil {
 		return nil, errors.New("agents/states binds to the listener roster, which the case's fixture does not hold")

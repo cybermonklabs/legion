@@ -32,7 +32,7 @@ var wtobWB9dPatterns = []string{"/api/v1/me/agreements"}
 const wtobWB9dEmptyPage = `{"rows":[],"total":0,"limit":50,"offset":0}`
 
 // wtobWB9dAnswer permits B's answers of GET and HEAD /api/v1/me/agreements where W's router
-// answered 404: the empty page, or the session parameter's 403 (api/server.go:2607-2608 at B),
+// answered 404: the empty page, or the session parameter's 403 (api/server.go:2645-2646 at B),
 // with B's Vary lines, and for a broker token the request's own DPoP proof and introspection, as
 // WB-9c takes them out of WB-9a's reads.
 func wtobWB9dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -1270,7 +1270,7 @@ func wtobFxMetricShape(families []wtobFxMetricFamily) func(map[string]wtobFxMetr
 // ---- WB-40: B counts and times its calls to GitHub ----
 
 // wtobWB40Callers are the caller kinds B tags its calls to GitHub with (githubrate.WithCaller), and
-// "other" for a call no kind tagged: api and proxy (api/server.go:1537,1542 at B), results
+// "other" for a call no kind tagged: api and proxy (api/server.go:1548,1553 at B), results
 // (api/results_ci.go:121), rate_reading (cmd/dispatch/ratereading.go:26), ci_verify
 // (cireconcile/verify.go:80), webhook_intake (delivery/intake.go:67), the four leased reads
 // (githubreads/githubreads.go:38-41), merge_bot (mergebot/bot.go:119), merge_window
@@ -1319,7 +1319,7 @@ var wtobWB41Families = []wtobFxMetricFamily{
 }
 
 // wtobFxMountedRoutes are the patterns the head's router mounts (api.DeclaredRoutes), B's among
-// them, with the router's "unmatched" (routes/router.go:917 at B) and a refused request's "refused"
+// them, with the router's "unmatched" (routes/router.go:923 at B) and a refused request's "refused"
 // (accesslog/accesslog.go:116 at B).
 var wtobFxMountedRoutes = sync.OnceValue(func() map[string]bool {
 	out := map[string]bool{"unmatched": true, "refused": true}
