@@ -1,0 +1,3 @@
+# One outside TCP endpoint a line, IP:PORT, a bracketed IPv6 one as [IP]:PORT: the endpoint a
+# state-(5) target's reason names, which the drill's rules then let through. None of the five
+# targets of INFRA-8855 reads one.
