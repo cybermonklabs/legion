@@ -143,6 +143,7 @@ var errHoldBound = errors.New("pmdoc: the spelling's place reached its deadline"
 // spellings they write and take back among them, and the bytes those readings parse; excluded is
 // each block's first write and first reading in it, which seen marks.
 type spellBudget struct {
+	spellGuard
 	place    Place
 	deadline time.Time
 	// bound is the work bound, 0 for none (a render's); stopped is whether the work passed it,
@@ -159,11 +160,10 @@ type spellBudget struct {
 	// a render has no hold path to take.
 	unread, firstChoice, hold, stopsAtDeadline bool
 	// readings is every reading of a block or of the document, its blocks' first readings among
-	// them, and searches those beyond the first; guarded is whether the path-wide check recorded
-	// this search already; fitting is whether the room's fit is running, whose searches after the
-	// stop FitSearchesAfterStopForTest counts.
+	// them, and searches those beyond the first; fitting is whether the room's fit is running,
+	// whose searches after the stop FitSearchesAfterStopForTest counts.
 	readings, searches int
-	guarded, fitting   bool
+	fitting            bool
 	// tree is the document whose first choice measures the bound, while the bound is still to be
 	// measured: no check needs it while the work stands within the bound of the first choice's
 	// bytes known so far (floor), and the speller's first pass writes each block as the first choice

@@ -5,9 +5,11 @@ package pmdoc
 // The path-wide check records nothing outside the spellguard build (spell_guard_on.go): a search
 // walks no stack and keeps nothing.
 
-func (u *spellBudget) guardWithoutPlace() {}
+type spellGuard struct{}
 
-func (u *spellBudget) recordRefusal(error) {}
+func (*spellGuard) guardWithoutPlace() {}
+
+func (*spellGuard) recordRefusal(error) {}
 
 // SearchViolations returns the searches the spellguard build recorded since the last call, each
 // with the stack that started it, and forgets them: each search that ran without a place, or whose

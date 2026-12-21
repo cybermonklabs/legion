@@ -23,10 +23,16 @@ var searchViolations struct {
 // pmdocPackage is this package's import path, as a frame's function names it.
 var pmdocPackage = strings.TrimSuffix(runtime.FuncForPC(reflect.ValueOf(SearchViolations).Pointer()).Name(), ".SearchViolations")
 
+// spellGuard is a search's state in the path-wide check: guarded is whether the check recorded
+// this search already, so that it is recorded once.
+type spellGuard struct {
+	guarded bool
+}
+
 // guardWithoutPlace records a search that runs with no place, unless the nearest caller outside
 // this package's own non-test files is a test's, whose render builds its expected text (a frame in
 // a _test.go file), or the census's, which a function's name holding "Census" names.
-func (u *spellBudget) guardWithoutPlace() {
+func (u *spellGuard) guardWithoutPlace() {
 	if u.guarded {
 		return
 	}
@@ -45,7 +51,7 @@ func (u *spellBudget) guardWithoutPlace() {
 }
 
 // recordRefusal records the refusal of a search by its place's hook.
-func (u *spellBudget) recordRefusal(err error) {
+func (u *spellGuard) recordRefusal(err error) {
 	if u.guarded {
 		return
 	}
