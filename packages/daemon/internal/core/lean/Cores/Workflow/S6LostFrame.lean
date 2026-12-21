@@ -455,6 +455,11 @@ theorem Lw.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
+/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
+theorem Lw.waitVerifying {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (waitVerifying st ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' lw_step
+
 theorem Lw.rejoinAttester {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' lw_step
@@ -488,11 +493,6 @@ theorem Lw.returnInput {st : Stepping} {id : String} {place : Int64} {why : Fail
 theorem Lw.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
     (h : Lw W st) : Lw W (returnInputs st ids base c) := by
   ok_unfold [Workflow.returnInputs]
-  repeat' lw_step
-
-/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
-theorem Lw.waitVerifying {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (waitVerifying st ti) := by
-  ok_unfold [Workflow.waitVerifying]
   repeat' lw_step
 
 theorem Lw.holdInputs {st : Stepping} {ids : List String} (h : Lw W st) : Lw W (Workflow.holdInputs st ids) := by
