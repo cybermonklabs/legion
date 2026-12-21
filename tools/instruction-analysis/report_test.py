@@ -26,6 +26,18 @@ def label(e, kind):
 
 
 class ReportTest(unittest.TestCase):
+    def test_recount_refuses_duplicate_episode_identity(self):
+        from report import verify_report
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            first = episode(1)
+            duplicate = dict(episode(2), id=first['id'])
+            write_rows(path / 'episodes.jsonl', [first, duplicate])
+            write_rows(path / 'labels.jsonl', [label(first, 'failed_check')])
+            apparent_report = '## Fewer than three sessions\n| `failed_check` | 1 | 1 | — |'
+            with self.assertRaisesRegex(ValueError, 'duplicate episode ID'):
+                verify_report(apparent_report, path, START, END)
+
     def test_c_report_threshold_link_and_count_controls(self):
         from report import render_report, verify_report, write_cases
         with TemporaryDirectory() as temp:
@@ -43,6 +55,7 @@ class ReportTest(unittest.TestCase):
             report = render_report(path, book, {'start': START, 'end': END, 'commit': 'synthetic',
                 'wall_seconds': 1.25, 'started_at': START, 'models': ['model-test']},
                 {'agent_writes': 2}, audit, passages)
+            self.assertIn('Owner messages: 5. Classified: 5.', report)
             self.assertIn('| `common` | 3 | 3 |', report)
             self.assertIn('| `rare` | 2 | 2 |', report.split('## Fewer than three sessions')[1])
             self.assertIn('docs/example.md', report)
@@ -50,10 +63,72 @@ class ReportTest(unittest.TestCase):
             self.assertIn('suspect', report)
             self.assertIn('unreliable', report)
             for broken in (report.replace('| `common` | 3 | 3 |', '| `common` | 4 | 3 |'),
-                           report.replace('episodes/000001.json', 'episodes/000099.json')):
+                           report.replace('episodes/000001.json', 'episodes/000099.json'),
+                           report.replace('Owner messages: 5.', 'Owner messages: 6.'),
+                           report.replace('Classified: 5.', 'Classified: 6.')):
                 with self.subTest(broken=broken), self.assertRaises(ValueError):
                     verify_report(broken, path, START, END)
             self.assertEqual(verify_report(report, path, START, END), {'kinds': 2, 'links': 2})
+
+    def test_one_broadcast_counts_once_across_its_recipient_sessions(self):
+        from report import render_report, verify_report, write_cases
+        cases = [episode(i) for i in range(3)]
+        for e in cases[:2]:
+            e['message']['event'] = {'type': 'message.created', 'payload': {'broadcast_id': 'fixture-broadcast'}}
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', cases)
+            write_rows(path / 'labels.jsonl', [label(e, 'failed_check') for e in cases])
+            write_cases(path, cases)
+            book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+            meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                    'wall_seconds': 1.25, 'models': ['model-test']}
+            text = render_report(path, book, meta, {}, [])
+            self.assertIn('| `failed_check` | 2 | 3 |', text)
+            wrong = text.replace('| `failed_check` | 2 | 3 |', '| `failed_check` | 3 | 3 |')
+            with self.assertRaisesRegex(ValueError, 'count differs'):
+                verify_report(wrong, path, START, END)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 1, 'links': 2})
+
+    def test_outside_codebook_correction_is_reported_separately(self):
+        from report import render_report, verify_report, write_cases
+        case = episode(1)
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', [case])
+            write_rows(path / 'labels.jsonl', [dict(label(case, 'outside_codebook'), labels=[
+                {'kind': 'outside_codebook', 'reason': 'The reply used the wrong target.'}])])
+            write_cases(path, [case])
+            book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+            meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                    'wall_seconds': 1.25, 'models': ['model-test']}
+            text = render_report(path, book, meta, {}, [])
+            self.assertIn('The reply used the wrong target.', text.split('## Corrections outside the codebook')[1])
+            self.assertNotIn('| `outside_codebook` |', text)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 0, 'links': 0})
+
+    def test_episode_outputs_leave_no_recognized_credentials(self):
+        from kinds import episode_state
+        from report import write_cases
+        fixture = episode(1)
+        token = 'ghp_' + 't' * 36
+        bare = 'b' * 32
+        password = 'fixture-database-password'
+        fixture['before'][0]['raw'] = {'text': f'{token}\nBearer {bare}\n'
+                                              f'postgresql://fixture:{password}@example.invalid/test\n'
+                                              'The tool exited 1.'}
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', [fixture])
+            write_cases(path, [fixture])
+            write_rows(path / 'jev-requests.jsonl', [{'state': episode_state(fixture)}])
+            for artifact in ('episodes.jsonl', 'episodes/000001.json', 'jev-requests.jsonl'):
+                with self.subTest(artifact=artifact):
+                    text = (path / artifact).read_text()
+                    self.assertIn('The tool exited 1.', text)
+                    self.assertNotIn(token, text)
+                    self.assertNotIn(bare, text)
+                    self.assertNotIn(password, text)
 
     def test_finish_cli_reads_replayed_jev_and_runs_an_independent_audit(self):
         from classify import jev_key, questions_for
@@ -134,6 +209,11 @@ class ReportTest(unittest.TestCase):
                                          capture_output=True, text=True, timeout=60)
                 self.assertEqual(changed.returncode, 2, changed.stdout)
                 self.assertIn('cannot resume a diagnosis using another classifier', changed.stderr)
+                self.assertEqual((path / 'model-calls.jsonl').read_bytes(), before)
+                switched_provider = {**environment, 'ANALYSIS_AUDIT_MODEL': 'anthropic/audit-fixture'}
+                changed = subprocess.run(command, env=switched_provider, capture_output=True, text=True, timeout=60)
+                self.assertEqual(changed.returncode, 2, changed.stdout)
+                self.assertIn('cannot resume an audit using another model', changed.stderr)
                 self.assertEqual((path / 'model-calls.jsonl').read_bytes(), before)
             finally:
                 gateway.shutdown()

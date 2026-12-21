@@ -2,8 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
 import json
-import math
 
+from kinds import OUTSIDE_CODEBOOK as OUTSIDE_CODEBOOK
 from kinds import checked_lines, episode_state
 from sources import ContextLimit, SourceError, read_rows, write_rows
 
@@ -25,24 +25,33 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def _valid_probabilities(probabilities, questions):
+    return (isinstance(probabilities, dict) and probabilities.keys() == questions.keys()
+            and all(type(p) in (int, float) and 0 <= p <= 1 for p in probabilities.values()))
+
+
+def _checked_probabilities(classifier, state, questions):
+    model, probabilities = classifier(state, questions)
+    if not _valid_probabilities(probabilities, questions):
+        raise ValueError('The classifier must return one numeric probability from 0 to 1 for each question.')
+    return model, probabilities
+
+
 def classify_episode(episode, codebook, classify_probabilities, reader):
     state = episode_state(episode)
-    model, probabilities = classify_probabilities(state, questions_for(codebook))
-    names = {kind.id for kind in codebook.kinds}
-    if (not isinstance(probabilities, dict) or names != probabilities.keys()
-            or any(type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1
-                   for p in probabilities.values())):
-        raise ValueError('classifier returned incomplete or invalid probabilities')
+    model, probabilities = _checked_probabilities(classify_probabilities, state, questions_for(codebook))
     uncertain = sorted(name for name, p in probabilities.items() if NO < p < YES)
     yes = sorted(name for name, p in probabilities.items() if p >= YES)
     definitions = [asdict(kind) for kind in codebook.kinds if kind.id in uncertain or kind.id in yes]
     reply = reader('classify and cite',
-                   'For each uncertain kind decide whether it applies. For each already_yes kind write its '
-                   'one-sentence explanation with source line numbers. An already_yes judgment was made by '
-                   'another model; if the text does not support it, explain that caveat rather than invent evidence. '
-                   'If no kinds apply, include a one-sentence no_failure explanation citing the human message. '
+                   'Decide if each uncertain kind applies. Explain each already_yes judgment in one sentence. '
+                   'If the lines do not support an already_yes judgment, explain why. Do not invent evidence. '
+                   'If already_yes is empty and no uncertain kind applies, add one of these two judgments. '
+                   f'Use {OUTSIDE_CODEBOOK} with applies true if the human corrects a real failure. '
+                   'Use no_failure if the human does not correct a failure. '
+                   'Give a one-sentence reason and raw line numbers for every judgment except a rejected uncertain kind. '
                    'Return {"judgments": {kind_id: {"applies": boolean, "reason": string, '
-                   '"lines": [raw line numbers]}}}. For rejected uncertain kinds no reason or lines are needed.',
+                   '"lines": [raw line numbers]}}}. For rejected uncertain kinds, return only applies false.',
                    {'episode': state, 'kinds': definitions, 'uncertain': uncertain, 'already_yes': yes})
     judgments = reply['judgments']
     if not isinstance(judgments, dict) or any(not isinstance(value, dict) for value in judgments.values()):
@@ -50,16 +59,23 @@ def classify_episode(episode, codebook, classify_probabilities, reader):
     if any(name not in judgments or type(judgments[name].get('applies')) is not bool for name in uncertain):
         raise ValueError('reader did not decide all ambiguous probabilities')
     accepted = yes + [name for name in uncertain if judgments[name]['applies']]
+    if not accepted:
+        outside = judgments.get(OUTSIDE_CODEBOOK)
+        if outside is not None and type(outside.get('applies')) is not bool:
+            raise ValueError('The reader did not decide if the correction is outside the codebook.')
+        accepted = [OUTSIDE_CODEBOOK if outside and outside['applies'] else 'no_failure']
     content_hash = _digest(episode)
     labels = []
-    for name in accepted or ['no_failure']:
+    for name in accepted:
         judgment = judgments[name]
         reason = judgment['reason']
         if not isinstance(reason, str) or not reason.strip() or '\n' in reason:
             raise ValueError('reader did not provide a one-sentence explanation')
         lines = checked_lines(episode, judgment['lines'])
+        reader_judged = (name in uncertain or name == OUTSIDE_CODEBOOK
+                         or (name == 'no_failure' and uncertain))
         label = {'kind': name, 'probability': probabilities.get(name), 'reason': reason, 'lines': lines,
-                 'judge': reply['_model'] if name in uncertain or (name == 'no_failure' and uncertain) else model,
+                 'judge': reply['_model'] if reader_judged else model,
                  'classifier_model': model, 'reader': reply['_model'], 'codebook': codebook.version}
         labels.append({**label, 'case_id': _digest([episode['id'], name]),
                        'sample_commit': _digest([content_hash, label])})
@@ -84,7 +100,7 @@ def classify_all(episodes, book, jev, reader, out_dir, workers):
         def get_jev(state, questions):
             nonlocal cached
             if cached is None:
-                cached = jev(state, questions)
+                cached = _checked_probabilities(jev, state, questions)
             return cached
 
         for _ in range(3):
@@ -109,10 +125,12 @@ def solve_requests(requests, jev, workers, previous=None):
     previous = previous or {}
 
     def solve(r):
-        if r['key'] in previous:
-            return previous[r['key']]
+        saved = previous.get(r['key'])
+        if saved is not None and (saved.get('context_limit')
+                                  or _valid_probabilities(saved.get('probabilities'), r['questions'])):
+            return saved
         try:
-            version, probabilities = jev(r['state'], r['questions'])
+            version, probabilities = _checked_probabilities(jev, r['state'], r['questions'])
             return {'key': r['key'], 'model': version, 'probabilities': probabilities}
         except ContextLimit:
             return {'key': r['key'], 'context_limit': True}

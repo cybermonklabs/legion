@@ -3,11 +3,31 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import NamedTemporaryFile
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+_SECRET_TEXT = re.compile(
+    r'(?i)\b(?:bearer|basic)[ \t]+[a-z0-9_.=+/\-]{16,}|'
+    r'\b(?:gh[pousr]_[a-z0-9]{25,}|github_pat_[a-z0-9_]{25,}|sk-[a-z0-9_\-]{25,}|'
+    r'xox[baprs]-[a-z0-9-]{15,}|AKIA[A-Z0-9]{16})\b|'
+    r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----')
+_PG_PASSWORD = re.compile(r'(?i)\b(postgres(?:ql)?://[^/\s:@]+:)[^/\s@]+(@)')
+
+
+def redact_credentials(value):
+    if isinstance(value, str):
+        value = _SECRET_TEXT.sub(lambda match: '[redacted credential]' + '\n' * match[0].count('\n'), value)
+        return _PG_PASSWORD.sub(r'\1[redacted credential]\2', value)
+    if isinstance(value, (list, tuple)):
+        return [redact_credentials(item) for item in value]
+    if isinstance(value, dict):
+        return {key: redact_credentials(item) for key, item in value.items()}
+    return value
 
 
 class SourceError(RuntimeError):
@@ -90,12 +110,12 @@ def artifact_writer(path, *, replace=False):
 def write_rows(path, rows, *, replace=False):
     with artifact_writer(path, replace=replace) as stream:
         for row in rows:
-            stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+            stream.write(json.dumps(redact_credentials(row), ensure_ascii=False) + '\n')
 
 
 def write_json(path, data, *, replace=False):
     with artifact_writer(path, replace=replace) as stream:
-        json.dump(data, stream, indent=2, ensure_ascii=False)
+        json.dump(redact_credentials(data), stream, indent=2, ensure_ascii=False)
         stream.write('\n')
 
 

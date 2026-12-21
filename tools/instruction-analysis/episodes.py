@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 
-from pull import SCHEDULER, agent_written, direct_target, transcript_loads
+from pull import SCHEDULER, agent_written, direct_target, sender_needle, transcript_loads
 
 from sources import (SourceError, ch_string, ch_window, days, instant,
                      stream_rows, tq_stream, write_json, write_rows)
@@ -23,10 +23,39 @@ def _session(row):
     return row['host'], row['session_id'], row['raw_file']
 
 
-def _card_id(row):
-    if row['role'] in CARD_ROLE and (match := CARD.match(row['text'])):
+def _card_id(role, text):
+    if role in CARD_ROLE and (match := CARD.match(text)):
         return f'dispatch:{match[1]}'
     return None
+
+
+def _raw_text(content):
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    # Envoy cards can carry an image after the text that names the delivery.
+    parts = [part['text'] for part in content if isinstance(part, dict)
+             and part.get('type') == 'text' and isinstance(part.get('text'), str)]
+    return '\n'.join(parts) if parts else None
+
+
+def _matches_raw_anchor(entry, role, expected):
+    if not isinstance(entry, dict):
+        return False
+    if role == 'custom:envoy-message':
+        if entry.get('type') != 'custom_message' or entry.get('customType') != 'envoy-message':
+            return False
+        content = entry.get('content')
+    else:
+        if entry.get('type') != 'message':
+            return False
+        message = entry.get('message')
+        if not isinstance(message, dict) or message.get('role') not in ('user', role):
+            return False
+        content = message.get('content')
+    text = _raw_text(content)
+    return text is not None and (text if role == 'user' else _card_id(role, text)) == expected
 
 
 def transcript_deliveries(start, end, query=tq_stream):
@@ -105,7 +134,8 @@ def _raw_rows(entries, key):
             message = entry['message']
             role = message['role']
             kind = {'toolResult': 'tool_result'}.get(role, role)
-        elif entry.get('type') == 'async-result':
+        elif entry.get('type') == 'async-result' or (
+                entry.get('type') == 'custom_message' and entry.get('customType') == 'async-result'):
             message, role, kind = entry, 'async-result', 'async_result'
         else:
             continue
@@ -155,18 +185,18 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
     prior_direct = defaultdict(list)
     for identity, position in delivery_records.get('linked', {}).items():
         if identity in past:
-            prior_direct[_session(position)].append(position['raw_line'])
+            prior_direct[_session(position)].append((position['raw_line'], ('user', position['text'])))
     delivered_positions = {(_session(row), row['raw_line']) for row in delivery_records.get('rendered', [])}
     if typed_host is None:
         typed_host = os.environ.get('ANALYSIS_TYPED_HOST')
     dispatch = {w.id for w in words if w.source == 'dispatch'}
     seen = defaultdict(dict)
     for row in deliveries:
-        if (identity := _card_id(row)) in dispatch:
+        if (identity := _card_id(row['role'], row['text'])) in dispatch:
             key = _session(row)
             if key not in seen[identity] or row['raw_line'] < seen[identity][key]['raw_line']:
                 seen[identity][key] = row
-    boundaries = defaultdict(set)
+    boundaries = defaultdict(dict)
     groups = defaultdict(list)
     unlinked = []
     counts = dict(unlinked_messages=0, multiple_delivery_messages=0, postgres_sessions_missing=0,
@@ -174,7 +204,7 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
     for word in words:
         if word.raw_line is not None:
             key = word.host, word.session_id, word.raw_file
-            boundaries[key].add(word.raw_line)
+            boundaries[key][word.raw_line] = ('user', word.text)
             groups[key].append((word, word.raw_line, []))
             continue
         matches = seen[word.id]
@@ -191,7 +221,8 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
             preferred.add(author.get('id'))
         keys = sorted(matches, key=lambda key: (key[1] not in preferred, instant(matches[key]['ts']), key))
         for key in keys:
-            boundaries[key].add(matches[key]['raw_line'])
+            delivery = matches[key]
+            boundaries[key][delivery['raw_line']] = (delivery['role'], word.id)
         key = keys[0]
         others = [dict(host=other[0], session_id=other[1], raw_file=other[2],
                        raw_line=matches[other]['raw_line']) for other in keys[1:]]
@@ -216,21 +247,23 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
             earlier_typed = []
             for key, rows in normalized.items():
                 first = min(boundaries[key])
-                prior = [r['raw_line'] for r in rows if r['raw_line'] < first and _card_id(r) in past]
-                prior.extend(line for line in prior_direct[key] if line < first)
-                last = max(prior, default=0)
+                prior = [(r['raw_line'], (r['role'], identity)) for r in rows
+                         if r['raw_line'] < first and (identity := _card_id(r['role'], r['text'])) in past]
+                prior.extend((line, anchor) for line, anchor in prior_direct[key] if line < first)
+                last, anchor = max(prior, key=lambda item: item[0], default=(0, None))
                 if last:
-                    boundaries[key].add(last)
+                    boundaries[key][last] = anchor
                 if key[0] == typed_host:
                     earlier_typed.extend(r for r in rows if last < r['raw_line'] < first
                                          and r['kind'] == r['role'] == 'user' and r['ts']
-                                         and r['text'].strip() and not r['text'].startswith('[shaken')
+                                         and sender_needle(r['text']) is not None
+                                         and not r['text'].startswith('[shaken')
                                          and (key, r['raw_line']) not in delivered_positions
                                          and not SCHEDULER.match(r['text']))
             automated = agent_written(earlier_typed, query)
             for i, earlier in enumerate(earlier_typed):
                 if i not in automated:
-                    boundaries[_session(earlier)].add(earlier['raw_line'])
+                    boundaries[_session(earlier)][earlier['raw_line']] = ('user', earlier['text'])
             for key in batch:
                 rows = normalized[key]
                 source = 'transcript-store'
@@ -238,12 +271,15 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
                     raw = raw_session(*key)
                     if raw is None:
                         counts['postgres_sessions_missing'] += 1
-                    elif all(0 < index <= len(raw) for index in boundaries[key]):
+                    else:
+                        for index, (role, expected) in boundaries[key].items():
+                            if not 0 < index <= len(raw):
+                                raise SourceError('Legion Postgres: source is shorter than the imported message position')
+                            if not _matches_raw_anchor(raw[index - 1], role, expected):
+                                raise SourceError(f'Legion Postgres: source does not match the imported message at line {index}')
                         rows = list(_raw_rows(raw, key))
                         source = 'legion-postgres'
                         counts['postgres_sessions_read'] += 1
-                    else:
-                        raise SourceError('Legion Postgres: source is shorter than the imported message position')
                 positions = [0] + sorted(boundaries[key]) + [float('inf')]
                 neighbors = dict(zip(positions[1:-1], zip(positions, positions[2:])))
                 available = {r['raw_line'] for r in rows}

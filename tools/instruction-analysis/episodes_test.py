@@ -11,6 +11,11 @@ def row(line, kind, text='', *, file='x.jsonl', host='example-box', session='s1'
                 ts=f'2026-01-01T00:00:{line:02d}Z', kind=kind, role=kind, text=text)
 
 
+def raw_message(line, role, text):
+    return dict(type='message', timestamp=f'2026-01-01T00:00:{line:02d}Z',
+                message=dict(role=role, content=[dict(type='text', text=text)]))
+
+
 class EpisodesTest(unittest.TestCase):
     def test_keeps_the_tool_result_and_only_one_next_agent_turn(self):
         from episodes import build_episodes
@@ -34,6 +39,92 @@ class EpisodesTest(unittest.TestCase):
             self.assertEqual(second['before'][1]['text'], 'exit: 1')
             self.assertEqual(second['message']['raw_line'], 5)
             self.assertEqual(second['source'], 'transcript-store')
+
+    def test_raw_async_result_stays_at_its_line_in_the_next_turn(self):
+        from episodes import build_episodes
+        rows = [row(2, 'user', 'Check the lock', host='legion-example'),
+                row(3, 'assistant', 'Inspect the result', host='legion-example'),
+                row(5, 'assistant', 'Start another turn', host='legion-example')]
+        typed = Word('typed-1', rows[0]['ts'], 'Check the lock', 'typed',
+                     'legion-example', 's1', 'x.jsonl', 2)
+        raw = [
+            dict(type='session', id='s1'),
+            raw_message(2, 'user', 'Check the lock'),
+            raw_message(3, 'assistant', 'Inspect the result'),
+            dict(type='custom_message', customType='async-result', id='result-1',
+                 timestamp='2026-01-01T00:00:04Z', display=True, content='Lock check exited 1'),
+            raw_message(5, 'assistant', 'Start another turn'),
+        ]
+        with TemporaryDirectory() as d:
+            build_episodes([typed], Path(d), deliveries=[], session_rows=lambda _: rows,
+                           raw_session=lambda *_: raw)
+            [episode] = read_rows(Path(d) / 'episodes.jsonl')
+            self.assertEqual(episode['source'], 'legion-postgres')
+            self.assertEqual([(r['raw_line'], r['kind'], r['turn']) for r in episode['after']],
+                             [(3, 'assistant', 1), (4, 'async_result', 1)])
+            self.assertEqual(episode['after'][1]['raw']['content'], 'Lock check exited 1')
+
+    def test_rejects_same_length_raw_session_with_a_different_user_turn(self):
+        from episodes import build_episodes
+        from sources import SourceError
+        rows = [row(2, 'user', 'Check the lock', host='legion-example'),
+                row(3, 'assistant', 'Inspect the result', host='legion-example')]
+        raw = [
+            dict(type='session', id='s1'),
+            raw_message(2, 'user', 'Check the lock'),
+            raw_message(3, 'assistant', 'Inspect the result'),
+        ]
+        for identity, source in [('typed-1', 'typed'), ('dispatch:17', 'dispatch')]:
+            word = Word(identity, rows[0]['ts'], 'Check the lock', source,
+                        'legion-example', 's1', 'x.jsonl', 2)
+            with self.subTest(source=source), TemporaryDirectory() as d:
+                build_episodes([word], Path(d), deliveries=[], session_rows=lambda _: rows,
+                               raw_session=lambda *_: raw)
+                [episode] = read_rows(Path(d) / 'episodes.jsonl')
+                self.assertEqual(episode['source'], 'legion-postgres')
+            wrong = [raw[0], raw_message(2, 'user', 'Check the cache'), raw[2]]
+            with self.subTest(source=source), TemporaryDirectory() as d, self.assertRaises(SourceError):
+                build_episodes([word], Path(d), deliveries=[], session_rows=lambda _: rows,
+                               raw_session=lambda *_: wrong)
+
+    def test_rejects_same_length_raw_session_with_a_different_dispatch_card(self):
+        from episodes import build_episodes
+        from sources import SourceError
+        card = row(2, 'system', 'envoy:\n  id: dispatch-17\n  dispatch:\n    type: comment.created',
+                   host='legion-example')
+        card['role'] = 'custom:envoy-message'
+        answer = Word('dispatch:17', card['ts'], 'Correct the result', 'dispatch')
+        rows = [card, row(3, 'assistant', 'I will correct it', host='legion-example')]
+        raw = [
+            dict(type='session', id='s1'),
+            dict(type='custom_message', customType='envoy-message', id='card-1',
+                 timestamp=card['ts'], display=True, content=[dict(type='text', text=card['text'])]),
+            raw_message(3, 'assistant', 'I will correct it'),
+        ]
+        with TemporaryDirectory() as d:
+            build_episodes([answer], Path(d), deliveries=[card], session_rows=lambda _: rows,
+                           raw_session=lambda *_: raw)
+            [episode] = read_rows(Path(d) / 'episodes.jsonl')
+            self.assertEqual(episode['source'], 'legion-postgres')
+        wrong_card = 'envoy:\n  id: dispatch-18\n  dispatch:\n    type: comment.created'
+        wrong = [raw[0], dict(raw[1], content=[dict(type='text', text=wrong_card)]), raw[2]]
+        with TemporaryDirectory() as d, self.assertRaises(SourceError):
+            build_episodes([answer], Path(d), deliveries=[card], session_rows=lambda _: rows,
+                           raw_session=lambda *_: wrong)
+
+    def test_uses_normalized_episode_when_raw_session_is_missing(self):
+        from episodes import build_episodes
+        rows = [row(2, 'user', 'Check the lock', host='legion-example'),
+                row(3, 'assistant', 'Inspect the result', host='legion-example')]
+        typed = Word('typed-1', rows[0]['ts'], 'Check the lock', 'typed',
+                     'legion-example', 's1', 'x.jsonl', 2)
+        with TemporaryDirectory() as d:
+            counts = build_episodes([typed], Path(d), deliveries=[], session_rows=lambda _: rows,
+                                    raw_session=lambda *_: None)
+            [episode] = read_rows(Path(d) / 'episodes.jsonl')
+            self.assertEqual(counts['postgres_sessions_missing'], 1)
+            self.assertEqual(episode['source'], 'transcript-store')
+            self.assertEqual([r['text'] for r in episode['after']], ['Inspect the result'])
 
     def test_raw_parts_require_contiguous_offsets(self):
         from episodes import join_parts
@@ -67,6 +158,22 @@ class EpisodesTest(unittest.TestCase):
                            raw_session=lambda *_: None, prior_dispatch={'dispatch:12'})
             [item] = read_rows(Path(d) / 'episodes.jsonl')
             self.assertEqual([r['raw_line'] for r in item['before']], [3])
+
+    def test_unattributable_earlier_user_row_does_not_bound_context(self):
+        from episodes import build_episodes
+        typed = Word('typed-1', '2026-01-01T00:00:06Z', 'Check the revised result', 'typed',
+                     'example-box', 's1', 'x.jsonl', 6)
+        rows = [row(1, 'assistant', 'Outside the episode'),
+                row(2, 'user', 'Check the original result'),
+                row(3, 'assistant', 'Keep this evidence'),
+                row(4, 'user', 'OK'),
+                row(5, 'assistant', 'Keep this evidence too'),
+                row(6, 'user', 'Check the revised result')]
+        with TemporaryDirectory() as d:
+            build_episodes([typed], Path(d), deliveries=[], session_rows=lambda _: rows,
+                           raw_session=lambda *_: None, typed_host='example-box', query=lambda _: [])
+            [episode] = read_rows(Path(d) / 'episodes.jsonl')
+            self.assertEqual([r['raw_line'] for r in episode['before']], [3, 5])
 
     def test_named_ask_author_wins_over_earlier_delivery_to_bystander(self):
         from episodes import build_episodes

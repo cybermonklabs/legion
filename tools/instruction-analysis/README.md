@@ -42,10 +42,17 @@ gateway and still uses the configured independent audit reader. It needs neither
 credential nor Jev result files. The report identifies the substitute; its probabilities
 are model estimates, not Jev probabilities.
 
-The output records the authorship exclusions, raw episodes, versioned codebook, classifier probabilities, reader reasons, held-out judgments, and `diagnosis-v0.md`.
+The output records the authorship exclusions, episodes with recognized credential values redacted,
+versioned codebook, classifier probabilities, reader reasons, held-out judgments, and `diagnosis-v0.md`.
 Dispatch direct deliveries stay Dispatch messages even when the session represents them as user turns.
+Typed message identifiers include the transcript file as well as the session and line.
+The report refuses duplicate episode identifiers instead of silently combining cases.
+The sender check searches the first line of each typed message that has at least 16 characters.
+If there is no such line, the pull counts its authorship as unchecked and does not use it.
 The pull receipt also records typed rows that were their session's only prompt; that is not evidence that an agent wrote them.
 A transcript host whose last import predates the window end leaves coverage unknown, not clean.
+The report lists corrections that do not match a frozen kind apart from named kinds.
+Within a kind, one broadcast counts as one correction even when several sessions received it.
 Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.
 Publish the report only after the run exits successfully and the episode links open from the private result directory.
 The first diagnosis does not attribute causes to instruction passages.

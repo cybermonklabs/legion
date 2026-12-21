@@ -18,6 +18,51 @@ def event(number, *, kind='comment.created', act=None, actor=OWNER, at=AT):
 
 
 class PullTest(unittest.TestCase):
+    def test_typed_positions_in_different_files_have_distinct_ids(self):
+        from pull import collect_words
+        first = dict(host='example-box', session_id='same-session', raw_file='before.jsonl',
+                     raw_line=5, ts=AT, text='The first example is wrong.')
+        second = dict(first, raw_file='after.jsonl', text='This next example is wrong too.')
+        copy = dict(first, raw_file='before-copy.jsonl')
+        words, counts = collect_words([], [first, second, copy], {}, START, END, OWNER, 'example-box')
+        self.assertEqual({word.raw_file for word in words}, {'before.jsonl', 'after.jsonl'})
+        self.assertEqual(counts['restart_copies'], 1)
+        self.assertEqual(len({word.id for word in words}), 2)
+
+    def test_equal_typed_messages_in_distinct_sessions_are_not_restart_copies(self):
+        from pull import collect_words
+        first = dict(host='example-box', session_id='session-a', raw_file='before.jsonl',
+                     raw_line=5, ts=AT, text='The example is still wrong.')
+        second = dict(first, session_id='session-b', raw_file='after.jsonl')
+        words, counts = collect_words([], [first, second], {}, START, END, OWNER, 'example-box')
+        self.assertEqual({word.session_id for word in words}, {'session-a', 'session-b'})
+        self.assertEqual(counts['restart_copies'], 0)
+
+    def test_does_not_assert_authorship_of_unchecked_short_typed_messages(self):
+        from pull import collect_words
+        typed = [dict(host='example-box', session_id='s3', raw_file='example.jsonl',
+                      raw_line=9, ts=AT, text='Fix the test.')]
+        words, counts = collect_words([], typed, {}, START, END, OWNER, 'example-box')
+        self.assertEqual(words, [])
+        self.assertEqual(counts['typed_authorship_unchecked'], 1)
+
+    def test_personal_token_act_without_a_session_has_unknown_authorship(self):
+        from pull import collect_words
+        events = [event(1, kind='ask.answered', act={'token_id': 'personal-token'}), event(2)]
+        words, counts = collect_words(events, [], {}, START, END, OWNER, 'example-box')
+        self.assertEqual([word.id for word in words], ['dispatch:2'])
+        self.assertEqual(counts['personal_token_authorship_unchecked'], 1)
+        self.assertEqual(counts['agent_writes'], 0)
+
+    def test_sender_scan_uses_a_long_line_after_a_short_heading(self):
+        from pull import agent_written
+        text = '# Goal\nRerun the example benchmark before you answer.'
+        rows = [{'text': text, 'ts': AT}]
+        def query(sql):
+            self.assertIn('Rerun the example benchmark before you answer.', sql)
+            return [{'needle': 1, 'at': '2026-01-01T09:59:00Z', 'call_id': 'sent'}]
+        self.assertEqual({i: call['call_id'] for i, call in agent_written(rows, query).items()}, {0: 'sent'})
+
     def test_c_exclusions_and_account_only_negative_control(self):
         from pull import collect_words
         from labels import read_labels, owner_labels
@@ -104,6 +149,50 @@ class PullTest(unittest.TestCase):
             self.assertEqual([w['id'] for w in words], ['dispatch:1', 'dispatch:2', 'dispatch:3'])
             self.assertEqual(words[-1]['raw_line'], 1)
             self.assertEqual(receipt.exclusions['dispatch_rendered_rows'], 2)
+
+    def test_reads_truncated_dispatch_words_and_does_not_keep_the_rendered_copy(self):
+        from urllib.parse import parse_qs, urlsplit
+        from pull import pull_words
+        from sources import SourceError, read_rows
+        direct = event(1, kind='message.created')
+        direct['payload'].update(target='session:target', body='Example direct correction', body_truncated=True)
+        comment = event(2)
+        comment['payload'].update(body='Example comment correction', body_truncated=True)
+        missing = event(3)
+        missing['payload'].update(body='Example unread correction', body_truncated=True)
+        direct_text = 'Example direct correction, with enough detail to use.'
+        comment_text = 'Example comment correction, with additional evidence.'
+        typed = dict(host='example-box', session_id='target', raw_file='example.jsonl',
+                     raw_line=9, ts='2026-01-01T10:00:01Z', text=direct_text)
+
+        def get(path):
+            if path.startswith('/api/v1/events/log?'):
+                return [direct, comment, missing]
+            target = urlsplit(path)
+            self.assertEqual(parse_qs(target.query), {'as_of': [AT]})
+            if target.path == '/api/v1/comments/example-2':
+                return {'comment': {'id': 'example-2', 'body': comment_text}, 'replies': []}
+            if target.path == '/api/v1/comments/example-3':
+                raise SourceError('fixture source denied this comment')
+            self.fail(f'unexpected read: {path}')
+
+        def query(sql):
+            if 'FROM loads' in sql:
+                return [{'host': 'example-box', 'at': END}]
+            if 'session_id, raw_file, raw_line' in sql:
+                return [typed]
+            return []
+
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            receipt = pull_words(START, END, path, owner=OWNER, host='example-box', get=get, query=query)
+            words = list(read_rows(path / 'words.jsonl'))
+            self.assertEqual([(row['id'], row['text']) for row in words],
+                             [('dispatch:1', direct_text), ('dispatch:2', comment_text)])
+            self.assertEqual(receipt.exclusions['dispatch_rendered_rows'], 1)
+            self.assertEqual(receipt.exclusions['dispatch_body_unknown'], 1)
+            [error] = read_rows(path / 'dispatch-body-errors.jsonl')
+            self.assertEqual(error['error'], 'fixture source denied this comment')
 
     def test_production_pull_counts_notices_and_single_prompts_and_marks_stale_load(self):
         from pull import pull_words

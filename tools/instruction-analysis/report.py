@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from classify import classify_all, jev_key, questions_for, replay_jev, solve_requests
 from episodes import build_episodes
-from kinds import Codebook, Kind, closed_read, episode_state, freeze_codebook
+from kinds import OUTSIDE_CODEBOOK, Codebook, Kind, closed_read, episode_state, freeze_codebook
 from labels import owner_labels, read_labels
 from models import Gateway, JEV, OPUS, SOL, gateway_opus_classifier, typesafe_jev
 from pull import Word, pull_words
@@ -23,6 +23,17 @@ AUDIT_SEED = 60417
 PHASES = ('full', 'prepare', 'jev', 'finish')
 CASE_LINK = re.compile(r'\[episode\]\(([^()\s]+)\)')
 CLASSIFIERS = {'jev': 'Jev', 'gateway-opus': 'Claude Opus 5.5 (gateway fallback; model-estimated probabilities)'}
+NOT_A_KIND = {'no_failure', OUTSIDE_CODEBOOK}
+
+
+def episode_index(out_dir):
+    episodes = {}
+    for episode in read_rows(out_dir / 'episodes.jsonl'):
+        identity = episode['id']
+        if identity in episodes:
+            raise ValueError(f'duplicate episode ID: {identity}')
+        episodes[identity] = episode
+    return episodes
 
 
 def write_cases(output, episodes):
@@ -30,6 +41,12 @@ def write_cases(output, episodes):
     cases.mkdir(mode=0o700)
     for i, episode in enumerate(episodes, 1):
         write_json(cases / f'{i:06d}.json', episode)
+
+
+def _correction_key(episode):
+    event = episode['message'].get('event') or {}
+    broadcast = (event.get('payload') or {}).get('broadcast_id')
+    return ('broadcast', broadcast) if broadcast else ('episode', episode['id'])
 
 
 def _rows(episodes, results, start, end):
@@ -41,7 +58,7 @@ def _rows(episodes, results, start, end):
             continue
         episode = in_window[result['episode_id']]
         for label in result['labels']:
-            if label['kind'] != 'no_failure':
+            if label['kind'] not in NOT_A_KIND:
                 by_kind[label['kind']].append(episode)
     return by_kind
 
@@ -66,11 +83,16 @@ def _cell(value):
 
 
 def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
-    episodes = list(read_rows(out_dir / 'episodes.jsonl'))
-    results = list(read_rows(out_dir / 'labels.jsonl'))
+    episodes = list(episode_index(out_dir).values())
+    start, end = map(instant, (metadata['start'], metadata['end']))
+    in_window = {e['id'] for e in episodes if start <= instant(e['message']['ts']) < end}
+    results = [r for r in read_rows(out_dir / 'labels.jsonl') if r['episode_id'] in in_window]
     grouped = _rows(episodes, results, metadata['start'], metadata['end'])
+    outside = {r['episode_id']: label['reason'] for r in results if r['status'] == 'classified'
+               for label in r['labels'] if label['kind'] == OUTSIDE_CODEBOOK}
     definitions = {kind.id: kind for kind in book.kinds}
     links = {e['id']: f'episodes/{i:06d}.json' for i, e in enumerate(episodes, 1)}
+    audit = [r for r in audit if r['episode_id'] in in_window]
     agreement, compared, contested = _audit(results, audit)
     started = metadata['started_at']
     model_names = ', '.join(f'`{_cell(model)}`' for model in metadata['models'])
@@ -79,8 +101,11 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
             f'Source commit: `{metadata["commit"]}`.', f'Codebook: `{book.version}`.',
             f'Model versions: {model_names}.', f'Run started: `{started}`.',
             f'Elapsed: {metadata["wall_seconds"]:.2f} seconds.', '', '## Coverage', '',
-            f'Owner messages: {len(episodes)}. Classified: {sum(r["status"] == "classified" for r in results)}.',
-            'Counts describe the messages read in this window, not a causal comparison.', '',
+            f'Owner messages: {len(in_window)}. Classified: {sum(r["status"] == "classified" for r in results)}.',
+            'Counts describe the messages read in this window, not a causal comparison.',
+            'For each kind, a broadcast sent to several sessions counts as one correction.',
+            f'Eligible for independent reading: {sum(e["status"] == "linked" and e["id"] in in_window for e in episodes)} linked messages.',
+            '',
             '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
     if 'classifier' in metadata:
         text.insert(6, f'Classifier: {CLASSIFIERS[metadata["classifier"]]}.')
@@ -94,7 +119,8 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
         sessions = {}
         for e in distinct.values():
             sessions.setdefault(e['session_id'], e['id'])
-        prefix = f'| `{name}` | {len(distinct)} | {len(sessions)} |'
+        corrections = len({_correction_key(e) for e in distinct.values()})
+        prefix = f'| `{name}` | {corrections} | {len(sessions)} |'
         definition = _cell(definitions[name].definition)
         if len(sessions) < 3:
             rare.append(f'{prefix} — | Not attributed | {definition} |')
@@ -110,6 +136,12 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
                                  f'{_cell(p["version"])}, {_cell(p["evidence"])})' for p in candidates)
         text.append(f'{prefix} {examples} | {evidence} | {definition} |')
     text += ['', '## Fewer than three sessions'] + header + rare
+    if outside:
+        text += ['', '## Corrections outside the codebook', '',
+                 'These corrections did not match a frozen kind. They are listed separately, without attribution.', '',
+                 '| Case | Reviewer’s reason |', '| --- | --- |']
+        for identity, reason in outside.items():
+            text.append(f'| `{links[identity]}` | {_cell(reason)} |')
     unfrozen = [kind for kind in metadata.get('assessed_kinds', []) if kind['id'] not in definitions]
     if unfrozen:
         text += ['', '## Observed in discovery, not frozen', '',
@@ -125,6 +157,9 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
              f'({len(audit)} sampled before codebook discovery).',
              'Per-kind denominators count messages where either reader applied that kind.', '',
              '| Kind | Disagreements | Compared | Result |', '| --- | ---: | ---: | --- |']
+    if contested[OUTSIDE_CODEBOOK]['either']:
+        text.insert(-4, f'Outside the codebook: {contested[OUTSIDE_CODEBOOK]["disagree"]} disagreements '
+                        f'of {contested[OUTSIDE_CODEBOOK]["either"]} cases identified by either reader.')
     for name in sorted(definitions):
         counts = contested[name]
         outcome = ('unknown' if not counts['either'] else 'unreliable' if 2 * counts['disagree'] > counts['either']
@@ -135,17 +170,25 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
 
 def verify_report(text, out_dir, start, end, *, link_base=''):
     expected = defaultdict(dict)
-    episodes = {e['id']: e for e in read_rows(out_dir / 'episodes.jsonl')}
+    episodes = episode_index(out_dir)
+    lo, hi = instant(start), instant(end)
+    in_window = {e['id'] for e in episodes.values() if lo <= instant(e['message']['ts']) < hi}
+    classified = 0
     for result in read_rows(out_dir / 'labels.jsonl'):
         e = episodes[result['episode_id']]
-        if (result['status'] == 'classified' and e['status'] == 'linked'
-                and instant(start) <= instant(e['message']['ts']) < instant(end)):
+        if result['status'] == 'classified' and e['status'] == 'linked' and e['id'] in in_window:
+            classified += 1
             for label in result['labels']:
-                if label['kind'] != 'no_failure':
+                if label['kind'] not in NOT_A_KIND:
                     expected[label['kind']][e['id']] = e['session_id']
+    lines = text.splitlines()
+    if [line for line in lines if line.startswith('Owner messages:')] != [
+        f'Owner messages: {len(in_window)}. Classified: {classified}.',
+    ]:
+        raise ValueError('report coverage differs from episodes and labels')
     found, links = set(), 0
     section = None
-    for line in text.splitlines():
+    for line in lines:
         if line.startswith('## '):
             section = line[3:]
         if section not in {'Recurring in three or more sessions', 'Fewer than three sessions'}:
@@ -158,7 +201,8 @@ def verify_report(text, out_dir, start, end, *, link_base=''):
         found.add(name)
         record = expected[name]
         n = len(set(record.values()))
-        if (int(corrections), int(sessions)) != (len(record), n):
+        corrections_count = len({_correction_key(episodes[identity]) for identity in record})
+        if (int(corrections), int(sessions)) != (corrections_count, n):
             raise ValueError(f'report count differs from labels: {name}')
         running = section == 'Recurring in three or more sessions'
         examples = CASE_LINK.findall(line)
@@ -230,7 +274,7 @@ def _prepare(args, output, gateway, third):
     deliveries = json.loads((output / 'direct-deliveries.json').read_text())
     episodes = build_episodes([Word(**w) for w in read_rows(output / 'words.jsonl')], output,
                               start=args.start, end=args.end, prior_dispatch=prior, direct_deliveries=deliveries)
-    records = list(read_rows(output / 'episodes.jsonl'))
+    records = list(episode_index(output).values())
     write_cases(output, records)
     if episodes['postgres_sessions_read'] == 0:
         raise SourceError('UNKNOWN: no linked episode was read from Legion Postgres')
@@ -255,7 +299,7 @@ def _prepare(args, output, gateway, third):
 
 
 def _finish(args, output, reader, third_version, audit_version, auditor, jev):
-    records = list(read_rows(output / 'episodes.jsonl'))
+    records = list(episode_index(output).values())
     data = json.loads((output / 'codebook.json').read_text())
     book = Codebook(data['version'], tuple(Kind(**kind) for kind in data['kinds']))
     inputs = json.loads((output / 'run-inputs.json').read_text())
@@ -277,11 +321,12 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
     built_models.update(r['classifier_model'] for r in results if r['status'] == 'classified')
     held_out = set(json.loads((output / 'held-out.json').read_text()))
     audit_path = output / 'audit.jsonl'
+    audit_route = os.environ['ANALYSIS_AUDIT_MODEL']
     audited = {r['episode_id']: r for r in read_rows(audit_path) if r['status'] == 'read'} if audit_path.exists() else {}
 
     def audit(e):
         if e['id'] in audited:
-            if audited[e['id']].get('requested_model') != audit_version:
+            if audited[e['id']].get('requested_route') != audit_route:
                 raise SourceError('cannot resume an audit using another model')
             if not audited[e['id']].get('served_model') or audited[e['id']]['served_model'] in built_models:
                 raise SourceError('saved audit has no independent served model')
@@ -298,9 +343,9 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
 
         for _ in range(3):
             try:
-                kinds = sorted(closed_read(read, e, book.kinds, audit_purpose))
+                kinds = sorted(closed_read(read, e, book.kinds, audit_purpose, allow_outside=True))
                 return {'episode_id': e['id'], 'status': 'read', 'requested_model': audit_version,
-                        'served_model': served, 'kinds': kinds}
+                        'requested_route': audit_route, 'served_model': served, 'kinds': kinds}
             except SourceError as exc:
                 error = str(exc)
                 break

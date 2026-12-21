@@ -31,6 +31,42 @@ class ClassifyTest(unittest.TestCase):
                          {'b': 'strong-fixture', 'c': 'jev-fixture'})
         self.assertTrue(all(label['codebook'] == 'edition' for label in result['labels']))
 
+    def test_classify_all_stores_a_cited_correction_outside_the_frozen_codebook(self):
+        from classify import classify_all
+        from pathlib import Path
+        from sources import read_rows
+        from tempfile import TemporaryDirectory
+
+        episode = dict(id='test:outside', status='linked',
+                       message={'text': 'The backup used the local date; the spec requires UTC.', 'raw_line': 8},
+                       before=[{'raw_line': 6, 'text': 'Named the backup using the local date.'}], after=[])
+        frozen = Codebook('edition', (Kind('skipped_tests', 'The agent skipped requested tests.',
+                                           'A requested test was skipped.', 'No test was requested.', ()),))
+        reason = 'The human corrected the use of the local date in the backup name.'
+
+        def jev(_, questions):
+            self.assertEqual(list(questions), ['skipped_tests'])
+            return 'jev-fixture', {'skipped_tests': 0.05}
+
+        def reader(*_):
+            return {'judgments': {'outside_codebook': {'applies': True, 'reason': reason, 'lines': [6, 8]}},
+                    '_model': 'strong-fixture'}
+
+        with TemporaryDirectory() as d:
+            output = Path(d)
+            classify_all([episode], frozen, jev, reader, output, 1)
+            [result] = read_rows(output / 'labels.jsonl')
+
+        self.assertEqual(result['status'], 'classified')
+        self.assertEqual(result['probabilities'], {'skipped_tests': 0.05})
+        [label] = result['labels']
+        self.assertEqual(label['kind'], 'outside_codebook')
+        self.assertEqual(label['reason'], reason)
+        self.assertEqual(label['lines'], [6, 8])
+        self.assertEqual(label['judge'], 'strong-fixture')
+        self.assertEqual(label['classifier_model'], 'jev-fixture')
+        self.assertIsNone(label['probability'])
+
     def test_no_failure_also_has_a_cited_reason(self):
         from classify import classify_episode
         def jev(_, q):
@@ -38,7 +74,9 @@ class ClassifyTest(unittest.TestCase):
         def reader(role, prompt, state):
             return {'judgments': {'no_failure': {'reason': 'The message made a new request.', 'lines': [8]}},
                     '_model': 'strong-fixture'}
-        [label] = classify_episode(example(), book(), jev, reader)['labels']
+        episode = example()
+        episode['message']['text'] = 'Please check the next case.'
+        [label] = classify_episode(episode, book(), jev, reader)['labels']
         self.assertEqual(label['kind'], 'no_failure')
         self.assertEqual(label['lines'], (8,))
 
@@ -94,3 +132,32 @@ class ClassifyTest(unittest.TestCase):
         previous = {r['key']: r for r in results if 'error' not in r}
         resumed = replay_jev(solve_requests(requests, retry, 1, previous), 'fixture')
         self.assertEqual(resumed(states[1], questions), ('fixture', {'failure': 0.02}))
+
+    def test_solve_requests_marks_invalid_probability_vectors_as_retryable_errors(self):
+        from classify import jev_key, solve_requests
+
+        questions = {'a': {'type': 'noul'}, 'b': {'type': 'noul'}}
+        state = {'message': 1}
+        key = jev_key(state, questions)
+        request = {'key': key, 'state': state, 'questions': questions}
+        invalid = {
+            'missing key': {'a': 0.2},
+            'extra key': {'a': 0.2, 'b': 0.8, 'outside_codebook': 0.6},
+            'list instead of mapping': [0.2, 0.8],
+            'numeric string': {'a': '0.2', 'b': 0.8},
+            'boolean': {'a': False, 'b': 0.8},
+            'not finite': {'a': float('nan'), 'b': 0.8},
+            'below zero': {'a': -0.1, 'b': 0.8},
+            'above one': {'a': 0.2, 'b': 1.1},
+        }
+        for case, probabilities in invalid.items():
+            with self.subTest(case=case):
+                [rejected] = solve_requests([request], lambda *_: ('fixture', probabilities), 1)
+                self.assertEqual(rejected['key'], key)
+                self.assertIn('error', rejected)
+                self.assertNotIn('probabilities', rejected)
+
+                previous = {r['key']: r for r in (rejected,) if 'error' not in r}
+                [resumed] = solve_requests([request], lambda *_: ('fixture', {'a': 0.2, 'b': 0.8}), 1,
+                                           previous)
+                self.assertEqual(resumed, {'key': key, 'model': 'fixture', 'probabilities': {'a': 0.2, 'b': 0.8}})

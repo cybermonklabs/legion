@@ -1,17 +1,20 @@
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
 from datetime import timedelta
+from hashlib import sha256
+from itertools import chain
 import os
 import re
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from sources import (SourceError, ch_string, ch_window, credential, days, instant,
                      request_json, tq_stream, utc, write_json, write_rows)
 
 EXCLUSIONS = ('agent_writes', 'agent_written_answers', 'agent_written_comments',
-              'daemon_notices', 'agent_written_prompts', 'other_people',
+              'daemon_notices', 'agent_written_prompts', 'typed_authorship_unchecked', 'other_people',
               'other_actors', 'other_hosts', 'legion_host_other_typed_rows', 'dispatch_rendered_rows',
-              'ambiguous_dispatch_rows', 'kept_single_prompt_rows',
+              'ambiguous_dispatch_rows', 'personal_token_authorship_unchecked', 'dispatch_body_unknown',
+              'kept_single_prompt_rows',
               'outside_window', 'no_words', 'restart_copies', 'pruned_rows', 'scheduler_prompts')
 EVENT_KINDS = {'comment.created', 'comment.answered', 'ask.answered', 'message.created', 'message.answered'}
 DAEMON_NOTICE = r'(?m)^Continue [^\n]+\. Issue: [A-Z0-9]+-[0-9]+\. Phase: [a-z_]+\.'
@@ -58,16 +61,15 @@ def dispatch_events(get, end, *, limit=1000, after=0):
             break
 
 
-def _needle(text):
-    return next((line.strip() for line in text.splitlines() if line.strip()), '')[:48]
+def sender_needle(text):
+    return next((line[:48] for line in map(str.strip, text.splitlines()) if len(line) >= 16), None)
 
 
 def agent_written(typed, query):
     by_day = defaultdict(lambda: defaultdict(list))
     times = [instant(row['ts']) for row in typed]
     for i, row in enumerate(typed):
-        needle = _needle(row['text'])
-        if len(needle) >= 16:
+        if needle := sender_needle(row['text']):
             day = times[i].replace(hour=0, minute=0, second=0, microsecond=0)
             by_day[day][needle].append(i)
     matched = {}
@@ -107,6 +109,25 @@ def _event_words(event):
             else payload.get('body'))
 
 
+def _historical_body(word, get):
+    event = word.event
+    identity = event['payload'].get('id')
+    kind = event['type'].split('.', 1)[0]
+    if not isinstance(identity, str) or not identity or kind not in {'comment', 'message'}:
+        raise SourceError('no post ID for the truncated Dispatch body')
+    path = f'/api/v1/{kind}s/{quote(identity, safe="")}?'
+    reply = get(path + urlencode({'as_of': word.ts}))
+    if isinstance(reply, dict):
+        posts = chain((reply.get(kind),), reply.get('replies') or ())
+        for post in posts:
+            if not isinstance(post, dict) or post.get('id') != identity:
+                continue
+            body = post.get('body')
+            if isinstance(body, str) and body.startswith(word.text) and len(body) > len(word.text):
+                return body
+    raise SourceError('historical Dispatch body does not match its event preview')
+
+
 def direct_target(event):
     if event.get('type') not in {'message.created', 'message.answered'}:
         return None
@@ -120,13 +141,20 @@ def direct_target(event):
 
 def _direct_rows(events, typed):
     by_content = defaultdict(list)
+    by_prefix = defaultdict(list)
     for event in events:
-        by_content[direct_target(event), _event_words(event)].append(event)
+        target, text = direct_target(event), _event_words(event)
+        if event['payload'].get('body_truncated'):
+            by_prefix[target].append((text, event))
+        else:
+            by_content[target, text].append(event)
     linked, rendered = {}, set()
     by_event = defaultdict(list)
     for i, row in enumerate(typed):
         at = instant(row['ts'])
-        for event in by_content[row['session_id'], row['text']]:
+        text, session = row['text'], row['session_id']
+        prefix_matches = (event for prefix, event in by_prefix[session] if text.startswith(prefix))
+        for event in chain(by_content[session, text], prefix_matches):
             elapsed = at - instant(event['created_at'])
             if timedelta() <= elapsed < timedelta(days=1):
                 by_event[event['id']].append(i)
@@ -180,6 +208,8 @@ def collect_words(dispatch, typed, sent, start, end, owner, host, exclusions=Non
                 counts['agent_written_answers'] += 1
             elif e['type'].startswith('comment.'):
                 counts['agent_written_comments'] += 1
+        elif actor.get('act') is not None:
+            counts['personal_token_authorship_unchecked'] += 1
         else:
             text = _event_words(e)
             if not text or not text.strip():
@@ -189,7 +219,7 @@ def collect_words(dispatch, typed, sent, start, end, owner, host, exclusions=Non
     seen = set()
     for i, r in sorted(enumerate(typed), key=lambda item: (item[1]['session_id'], item[1]['raw_line'])):
         ts, text = utc(r['ts']), r['text']
-        key = ts, text
+        key = r['session_id'], ts, text
         if not lo <= instant(ts) < hi:
             counts['outside_window'] += 1
         elif r['host'].startswith('legion-') and r['host'] != host:
@@ -206,9 +236,12 @@ def collect_words(dispatch, typed, sent, start, end, owner, host, exclusions=Non
             counts['scheduler_prompts'] += 1
         elif i in sent:
             counts['agent_written_prompts'] += 1
+        elif sender_needle(text) is None:
+            counts['typed_authorship_unchecked'] += 1
         else:
-            words.append(Word(f'typed:{host}:{r["session_id"]}:{r["raw_line"]}', ts, text, 'typed',
-                              host, r['session_id'], r['raw_file'], r['raw_line']))
+            file_id = sha256(r['raw_file'].encode()).hexdigest()
+            word_id = f'typed:{host}:{r["session_id"]}:{file_id}:{r["raw_line"]}'
+            words.append(Word(word_id, ts, text, 'typed', host, r['session_id'], r['raw_file'], r['raw_line']))
         if r['host'] == host:
             seen.add(key)
     return sorted(words, key=lambda w: (instant(w.ts), w.id)), counts
@@ -227,6 +260,7 @@ def pull_words(start, end, out_dir, *, owner=None, host=None, get=None, query=tq
     scanned = dict.fromkeys(sources, 0)
     words = []
     direct = []
+    linked = {}
     loaded_at = {}
     prior_dispatch = []
     lower = instant(start)
@@ -239,7 +273,7 @@ def pull_words(start, end, out_dir, *, owner=None, host=None, get=None, query=tq
                 if instant(e['created_at']) >= lower:
                     scanned['dispatch'] += 1
                 elif (e['type'] in EVENT_KINDS and _owner(e['actor'], owner)
-                      and not _agent_act(e['actor']) and (_event_words(e) or '').strip()):
+                      and e['actor'].get('act') is None and (_event_words(e) or '').strip()):
                     prior_dispatch.append(f'dispatch:{e["id"]}')
                 yield e
         own_events, counts = collect_words(events(), [], {}, start, end, owner, host, counts)
@@ -264,7 +298,8 @@ def pull_words(start, end, out_dir, *, owner=None, host=None, get=None, query=tq
                 else:
                     off_host['other_hosts'] += int(r['n'])
         scanned['transcripts'] = len(typed) + off_host.total()
-        target_ids = sorted({direct_target(e) for e in direct if _owner(e['actor'], owner) and not _agent_act(e['actor'])})
+        target_ids = sorted({direct_target(e) for e in direct
+                             if _owner(e['actor'], owner) and e['actor'].get('act') is None})
         candidates = list(typed)
         for offset in range(0, len(target_ids), 64):
             ids = ', '.join(map(ch_string, target_ids[offset:offset + 64]))
@@ -290,9 +325,6 @@ def pull_words(start, end, out_dir, *, owner=None, host=None, get=None, query=tq
             is_single = word.session_id in singles
             counts['kept_single_prompt_rows'] += is_single
             words.append(replace(word, single_prompt=is_single))
-        message_positions = ('host', 'session_id', 'raw_file', 'raw_line')
-        words = [replace(w, **{key: linked[w.id][key] for key in message_positions})
-                 if w.id in linked else w for w in words]
         write_json(out_dir / 'direct-deliveries.json',
                    {'linked': linked, 'rendered': [candidates[i] for i in sorted(rendered)]})
         loaded_at = transcript_loads({host}, query)
@@ -305,6 +337,23 @@ def pull_words(start, end, out_dir, *, owner=None, host=None, get=None, query=tq
         write_rows(out_dir / 'agent-written.jsonl', ({'message': typed[i], 'call': c} for i, c in sent.items()))
     except SourceError as exc:
         sources['transcripts'] = f'UNKNOWN: {exc}'
+    complete, body_errors = [], []
+    for word in words:
+        row = linked.get(word.id)
+        if row is not None:
+            word = replace(word, **{key: row[key] for key in ('host', 'session_id', 'raw_file', 'raw_line')})
+        if word.event and word.event['payload'].get('body_truncated'):
+            try:
+                body = (row['text'] if row is not None and len(row['text']) > len(word.text)
+                        else _historical_body(word, get))
+            except SourceError as exc:
+                counts['dispatch_body_unknown'] += 1
+                body_errors.append({'event_id': word.id, 'error': str(exc)})
+                continue
+            word = replace(word, text=body)
+        complete.append(word)
+    words = complete
+    write_rows(out_dir / 'dispatch-body-errors.jsonl', body_errors)
     write_rows(out_dir / 'words.jsonl', (asdict(w) for w in sorted(words, key=lambda w: (instant(w.ts), w.id))))
     write_json(out_dir / 'prior-dispatch.json', prior_dispatch)
     receipt = PullReceipt(sources, dict(counts), len(words), scanned, loaded_at)
