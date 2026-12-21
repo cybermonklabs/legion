@@ -34,7 +34,11 @@ function chip(ref: string, name = ""): NodeChip {
 /** The chip the tree draws for one `needs` pointer of a task's block (`tree-drafts.ts`'s
  *  `placeBlocks`): the target's name under the attribute's own word. */
 function need(blockId: string): NodeChip {
-  return { ...chip(taskRef(blockId), blockId), label: BLOCK_ATTRIBUTE_LABELS.needs };
+  return { ...unboundNeed(taskRef(blockId), blockId), localNeedId: blockNodeId(PLAN, blockId) };
+}
+
+function unboundNeed(reference: string, name = "build"): NodeChip {
+  return { ...chip(reference, name), label: BLOCK_ATTRIBUTE_LABELS.needs };
 }
 
 /** One plan task, by its block id, with the block ids of the tasks it needs. */
@@ -159,7 +163,7 @@ test("a task whose needs names a task the plan does not hold waits on nothing", 
 });
 
 test("a foreign need does not order the task after a local task with the same block id", () => {
-  const foreign = { ...need("build"), ref: "dispatch://CORE-2/artifact/plan-md#b-build" };
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
   const consumer: TreeNode = { ...task("consume"), chips: [foreign] };
   const entries = planOrder([consumer, task("build")]);
   expect(drawn(entries)).toEqual(["consume", "build"]);
@@ -170,12 +174,12 @@ test("a foreign need does not order the task after a local task with the same bl
 });
 
 test("a task can need a foreign task with the same block id without cycling", () => {
-  const foreign = { ...need("build"), ref: "dispatch://CORE-2/artifact/plan-md#b-build" };
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
   expect(drawn(planOrder([{ ...task("build"), chips: [foreign] }]))).toEqual(["build"]);
 });
 
 test("a need into another document of the issue does not point to a local task", () => {
-  const other = { ...need("build"), ref: "dispatch://CORE-1/artifact/notes-md#b-build" };
+  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
   const consumer: TreeNode = { ...task("consume"), chips: [other] };
   const entries = planOrder([consumer, task("build")]);
   expect(drawn(entries)).toEqual(["consume", "build"]);
@@ -193,28 +197,29 @@ test("a spec pointer names its primary document, not a plan task in another docu
     id: blockNodeId(specSlug, id),
     reference: `dispatch://CORE-1/spec#b-${id}`,
   });
-  const specNeed = { ...need("build"), ref: "dispatch://CORE-1/spec#b-build" };
+  const specNeed = unboundNeed("dispatch://CORE-1/spec#b-build");
   const localTarget = task("build");
   const specTarget = primaryTask("build");
   const localTask = { ...task("consume"), chips: [specNeed] };
-  const specTask = { ...primaryTask("consume"), chips: [specNeed] };
-  expect(drawn(planOrder([localTask, localTarget], specSlug))).toEqual(["consume", "build"]);
-  const ordered = planOrder([specTask, specTarget], specSlug);
+  const resolved = { ...specNeed, localNeedId: specTarget.id };
+  const specTask = { ...primaryTask("consume"), chips: [resolved] };
+  expect(drawn(planOrder([localTask, localTarget]))).toEqual(["consume", "build"]);
+  const ordered = planOrder([specTask, specTarget]);
   expect(drawn(ordered)).toEqual(["build", "consume"]);
-  expect(planChart(ordered, specSlug).rows.at(-1)).toEqual({
+  expect(planChart(ordered).rows.at(-1)).toEqual({
     kind: "bar",
     needs: [specTarget],
     start: 1,
     task: specTask,
   });
-  expect(needsChip(specTask, specTarget, specSlug)).toBe(specNeed);
+  expect(needsChip(specTask, specTarget)).toBe(resolved);
 });
 
 test("a need chip names only a task in its own issue and document", () => {
   const needed = task("build");
   const local = need("build");
-  const other = { ...local, ref: "dispatch://CORE-1/artifact/notes-md#b-build" };
-  const foreign = { ...local, ref: "dispatch://CORE-2/artifact/plan-md#b-build" };
+  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
   const consumer: TreeNode = { ...task("consume"), chips: [foreign, other] };
   expect(needsChip(consumer, needed)).toBeUndefined();
   expect(needsChip({ ...consumer, chips: [foreign, other, local] }, needed)).toBe(local);

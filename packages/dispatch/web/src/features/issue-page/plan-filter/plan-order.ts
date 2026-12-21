@@ -1,9 +1,6 @@
 import type { Artifact } from "../../../api/types";
-import { parseNodeReference } from "../../refs/routes";
 import { documentOfNode } from "../issue-artifacts";
 import type { NodeChip, TreeNode } from "../issue-tree";
-import { BLOCK_ATTRIBUTE_LABELS } from "../page-words";
-import { blockNodeId } from "../statement-rules";
 
 /**
  * The plan's tasks as ordered steps.
@@ -43,54 +40,16 @@ export interface PlanCycle {
 /** One place in the plan's order: a step, or a cycle the page draws as one line. */
 export type PlanEntry = PlanCycle | PlanStep;
 
-/** The document part of a block node's id, `<slug>#b-<block id>` (`statement-rules.ts`'s
- *  `blockNodeId`), and `""` for a node that is no block of a document. */
-function documentOf(id: string): string {
-  const at = id.lastIndexOf("#b-");
-  return at === -1 ? "" : id.slice(0, at);
-}
-
-/**
- * The chart follows only pointers in the task's own document. The primary document may be
- * spelled `spec` or addressed by its artifact slug. A pin does not change the node's identity.
- */
-function neededIds(task: TreeNode, specSlug: string): readonly string[] {
-  const issue = planTaskIssue(task);
-  if (issue === undefined) return [];
-  const document = documentOf(task.id);
-  const ids = new Set<string>();
-  for (const chip of task.chips) {
-    const id = neededId(chip, issue, document, specSlug);
-    if (id !== undefined) ids.add(id);
+/** The edges the tree already resolved to tasks in this document, in need order. */
+function neededIds(task: TreeNode): readonly string[] {
+  if (task.type !== "plan_task") return [];
+  let ids: Set<string> | undefined;
+  for (const { localNeedId } of task.chips) {
+    if (localNeedId === undefined) continue;
+    ids ??= new Set();
+    ids.add(localNeedId);
   }
-  return [...ids];
-}
-
-function planTaskIssue(task: TreeNode): string | undefined {
-  if (task.type !== "plan_task" || task.reference === undefined || task.chips.length === 0)
-    return undefined;
-  const route = parseNodeReference(task.reference);
-  return route !== undefined && "key" in route ? route.key : undefined;
-}
-
-function neededId(
-  chip: NodeChip,
-  issue: string,
-  document: string,
-  specSlug: string
-): string | undefined {
-  if (chip.label !== BLOCK_ATTRIBUTE_LABELS.needs) return undefined;
-  const route = parseNodeReference(chip.ref);
-  if (
-    route === undefined ||
-    (route.kind !== "spec" && route.kind !== "artifact") ||
-    route.key !== issue
-  )
-    return undefined;
-  const targetDocument = route.kind === "spec" ? specSlug : route.slug;
-  if (targetDocument === "" || targetDocument !== document || route.block === undefined)
-    return undefined;
-  return blockNodeId(document, route.block.id);
+  return ids === undefined ? [] : [...ids];
 }
 
 /**
@@ -163,7 +122,7 @@ export function writtenOrder(
  * its first place: a plan holds each task once, and its second statement is its "Also under" chip,
  * so the task is not drawn twice.
  */
-export function planOrder(drawn: readonly TreeNode[], specSlug = ""): readonly PlanEntry[] {
+export function planOrder(drawn: readonly TreeNode[]): readonly PlanEntry[] {
   const seen = new Set<string>();
   const nodes = drawn.filter((node) => {
     if (seen.has(node.id)) return false;
@@ -174,7 +133,7 @@ export function planOrder(drawn: readonly TreeNode[], specSlug = ""): readonly P
   // What each node needs, by index. A need naming a task this plan does not hold is no edge,
   // and puts the task under no order.
   const needs = nodes.map((node) =>
-    neededIds(node, specSlug).flatMap((needed) => {
+    neededIds(node).flatMap((needed) => {
       const index = at.get(needed);
       return index === undefined || nodes[index]?.type !== "plan_task" ? [] : [index];
     })
@@ -283,7 +242,7 @@ export interface PlanChart {
  * after whatever its tasks need from outside it, since the order cannot say more of tasks that
  * need each other.
  */
-export function planChart(entries: readonly PlanEntry[], specSlug = ""): PlanChart {
+export function planChart(entries: readonly PlanEntry[]): PlanChart {
   const ends = new Map<string, number>();
   const tasks = new Map<string, TreeNode>();
   const endOf = (ids: readonly string[]): number =>
@@ -292,7 +251,7 @@ export function planChart(entries: readonly PlanEntry[], specSlug = ""): PlanCha
     if (entry.kind === "cycle") {
       const inside = new Set(entry.tasks.map((task) => task.id));
       const start = endOf(
-        entry.tasks.flatMap((task) => neededIds(task, specSlug).filter((id) => !inside.has(id)))
+        entry.tasks.flatMap((task) => neededIds(task).filter((id) => !inside.has(id)))
       );
       for (const task of entry.tasks) {
         ends.set(task.id, start + 1);
@@ -300,7 +259,7 @@ export function planChart(entries: readonly PlanEntry[], specSlug = ""): PlanCha
       }
       return entry;
     }
-    const needs = neededIds(entry.task, specSlug).flatMap((id) => {
+    const needs = neededIds(entry.task).flatMap((id) => {
       const needed = tasks.get(id);
       return needed === undefined ? [] : [needed];
     });
@@ -313,8 +272,7 @@ export function planChart(entries: readonly PlanEntry[], specSlug = ""): PlanCha
 }
 
 /**
- * The chip of `task` that names `needed` as a need: the first `needs` pointer of `task` that
- * names it (`neededId`), or undefined where no chip of `task` points at `needed`.
+ * The first chip of `task` whose resolved local need names `needed`, or undefined if none does.
  *
  * The chart names each need by this chip's own name, as the tree names it (`buildIssueTree`):
  * the needed task's first line, and the page's word for its kind where that task holds no
@@ -323,9 +281,7 @@ export function planChart(entries: readonly PlanEntry[], specSlug = ""): PlanCha
  * renamed by the chart's line for the task, which would be a second naming of what the tree
  * already names.
  */
-export function needsChip(task: TreeNode, needed: TreeNode, specSlug = ""): NodeChip | undefined {
-  const issue = planTaskIssue(task);
-  if (issue === undefined) return undefined;
-  const document = documentOf(task.id);
-  return task.chips.find((chip) => neededId(chip, issue, document, specSlug) === needed.id);
+export function needsChip(task: TreeNode, needed: TreeNode): NodeChip | undefined {
+  if (task.type !== "plan_task") return undefined;
+  return task.chips.find((chip) => chip.localNeedId === needed.id);
 }
