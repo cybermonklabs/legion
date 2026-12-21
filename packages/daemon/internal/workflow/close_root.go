@@ -87,15 +87,21 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 
 // CloseRootRefusal is the refusal the root architect's close_root fact meets as the daemon records
 // its root now, nil where the close is taken, and nil for an issue it does not record: the fences
-// every architect's request meets (requestRefusal), then every refusal of closeRoot, read and
-// never written, so the close_root route judges a close in a read-only transaction before it
-// writes anything in Dispatch, and the fact judges it again in its own.
+// every architect's request meets (requestRefusal), then the hold of a root for its plan's tasks
+// that no task needs (sinksHeldCall), as the fact meets them in the same order (Engine.apply), then
+// every refusal of closeRoot, read and never written, so the close_root route judges a close in a
+// read-only transaction before it writes anything in Dispatch, and the fact judges it again in its
+// own. So a root so held is answered PLAN_SINKS_HELD before its branches are read (api's
+// refusedBeforeRead) and never a refusal of its open worker or pull request.
 func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error) {
 	root, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || root == nil {
 		return nil, err
 	}
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
+		return refusal, err
+	}
+	if refusal, err := e.sinksHeldCall(ctx, tx, fact); err != nil || refusal != nil {
 		return refusal, err
 	}
 	return e.closeRootRefusal(ctx, tx, *root, fact.Held)

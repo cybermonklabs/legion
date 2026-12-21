@@ -964,3 +964,105 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 		t.Fatalf("the record of LEGION-208 = %s, %s at %d (%v), want todo, todo at 7 as it was", status, shown, seq, err)
 	}
 }
+
+// seedSinksPlan replaces the plan rows of LEGION-208 at treeGeneration with tasks a and b, each
+// waiting at no act, and, for oneSink, a third task z that needs both, so the plan has one task
+// that no task needs; without it a and b are two such tasks, which holds the issue
+// (record.SinksHold). The rows are written directly, since no writer of a plan stores two such
+// tasks.
+func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
+	t.Helper()
+	const key = "LEGION-208"
+	version := record.PlanVersion{Issue: key, Generation: treeGeneration, Version: 5, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: rootArchitect208, GivenAt: time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: treeGeneration, Task: "a", PlanVersion: 5, BlockText: "Task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: treeGeneration, Task: "b", PlanVersion: 5, BlockText: "Task b.", State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: treeGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-a"},
+		{Issue: key, Generation: treeGeneration, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-b"},
+	}
+	if oneSink {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: treeGeneration, Task: "z", PlanVersion: 5, BlockText: "Task z.",
+			Needs: []string{"a", "b"}, State: record.TaskWaiting})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: treeGeneration, Task: "z", Position: 1, Role: "implementer",
+			Type: "implementation", Agent: "implementer-z"})
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "delete from plan_tasks where issue = $1 and generation = $2", key, int64(treeGeneration)); err != nil {
+			return err
+		}
+		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+}
+
+// The two routes whose judgement runs before the fact (SignOffRefusal, CloseRootRefusal) answer
+// the hold of an issue for its plan's tasks that no task needs right after the request's fences,
+// as the fact does (Engine.apply), so the owning architect's sign_off and close_root of a held
+// issue are answered 409 PLAN_SINKS_HELD with the words that name the version that ends the hold,
+// and nothing is written in Dispatch or the outbox. Before, each route's judgement went on past
+// the fences to its own refusals, which read the plan's tasks without the hold: a sign-off chose a
+// task to accept, and the close of a held root was answered CLOSE_AFTER_PHASE_STARTED for its open
+// pull request. The control of each is the same call on a plan of one such task, which the hold
+// does not answer.
+func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		oneSink bool
+	}{
+		{name: "held"},
+		{name: "control: one sink", oneSink: true},
+	} {
+		t.Run("sign_off: "+tc.name, func(t *testing.T) {
+			h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
+			seedSinksPlan(t, h, tc.oneSink)
+			rows := outboxRowsOf(t, h, "LEGION-208")
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+			heldAnswer := answer.Code == http.StatusConflict && strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD")
+			switch {
+			case !tc.oneSink && (!heldAnswer || !strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)")):
+				t.Fatalf("the owning architect's sign_off of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
+					answer.Code, answer.Body)
+			case tc.oneSink && heldAnswer:
+				t.Fatalf("the sign_off of the one-sink LEGION-208 = %d %s, want no answer of the hold", answer.Code, answer.Body)
+			}
+			if !tc.oneSink && (len(statuses.writes) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows) {
+				t.Fatalf("Dispatch writes %+v and %d outbox rows (%d before), want none written: the hold is answered before anything is written",
+					statuses.writes, outboxRowsOf(t, h, "LEGION-208"), rows)
+			}
+		})
+		t.Run("close_root: "+tc.name, func(t *testing.T) {
+			h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
+			setIssue(t, h, "LEGION-208", func(issue *record.Issue) {
+				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
+			})
+			seedSinksPlan(t, h, tc.oneSink)
+			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
+					Repo: "acme/widgets", Number: 7, Branch: "legion/LEGION-208", HeadSHA: "head-7", Failing: []string{}})
+			}); err != nil {
+				t.Fatalf("seed the open pull request of LEGION-208: %v", err)
+			}
+			rows := outboxRowsOf(t, h, "LEGION-208")
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "The person answered: close it.",
+			}, nil)
+			if tc.oneSink {
+				refused(t, answer, http.StatusConflict, "CLOSE_AFTER_PHASE_STARTED")
+			} else if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD") ||
+				!strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)") {
+				t.Fatalf("the owning architect's close_root of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
+					answer.Code, answer.Body)
+			}
+			if len(statuses.writes) != 0 || len(statuses.acceptances) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows {
+				t.Fatalf("Dispatch writes %+v, acceptances %q and %d outbox rows (%d before), want none written", statuses.writes, statuses.acceptances,
+					outboxRowsOf(t, h, "LEGION-208"), rows)
+			}
+		})
+	}
+}

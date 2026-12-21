@@ -199,8 +199,8 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 // The same requests on an issue held for its plan's tasks that no task needs (record.HoldPlanSinks),
 // whose answer names the plan's tasks and their needs: the record judges each request before the
 // hold does (Engine.apply: requestRefusal, then sinksHeldCall). LEGION-211 is the target above, at
-// implementing, with a second task z that no task needs beside its default task, as a plan stored
-// before intake recorded needs holds, so the boot holds it. An adoption that took the
+// implementing, with a second task z that no task needs beside its task a, written to its rows
+// directly, since no writer of a plan stores such a plan, so the boot holds it. An adoption that took the
 // sub-architect's own issue out of the tree answers ISSUE_OUTSIDE_TREE, and a fact of the
 // generation before the one the issue stands at answers the request's own STALE_GENERATION, each
 // unspent with nothing changed and none of the hold's words; the control, the owning architect's
@@ -226,7 +226,7 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 			return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}
 		}},
 		{"stop_task", func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
-			return intake.TaskStopped{Issue: read.Key, Task: "default", By: by, Generation: read.Generation}
+			return intake.TaskStopped{Issue: read.Key, Task: "a", By: by, Generation: read.Generation}
 		}},
 	}
 	windows := []struct {
@@ -256,7 +256,7 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 						select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
-						where issue = $1 and generation = $2 and task = 'default'`, target.Key, int64(target.Generation)); err != nil {
+						where issue = $1 and generation = $2 and task = 'a'`, target.Key, int64(target.Generation)); err != nil {
 						return err
 					}
 					_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
