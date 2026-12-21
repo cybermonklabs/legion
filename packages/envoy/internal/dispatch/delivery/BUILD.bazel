@@ -274,6 +274,7 @@ go_test(
         "window_queue_reconcile_test.go",
         "window_reconcile_every_test.go",
         "window_reconcile_test.go",
+        "window_read_retry_test.go",
         "window_refresh_test.go",
         "window_reread_test.go",
         "window_reviews_test.go",

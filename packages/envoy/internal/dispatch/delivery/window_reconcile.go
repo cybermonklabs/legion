@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -974,6 +976,25 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
+// windowQueryRetriable reports whether a failed query should be retried, by the same rule as
+// retryGitHubPage: a network timeout, or GitHub's own gateway timeout (502 or 504). Everything
+// else -- a GraphQL refusal, a rate limit, a context cancellation -- is the answer, not a reason
+// to ask again. The error is one query returned, which wraps a *githubapp.StatusError for a
+// non-200 status.
+func windowQueryRetriable(ctx context.Context, attempt int, err error) bool {
+	if attempt >= githubPageAttempts || ctx.Err() != nil {
+		return false
+	}
+	if nettimeout.InChain(err) {
+		return true
+	}
+	var status *githubapp.StatusError
+	if errors.As(err, &status) {
+		return status.Status == http.StatusBadGateway || status.Status == http.StatusGatewayTimeout
+	}
+	return false
+}
+
 // windowRulesRead is a read of a repository's rules on branch: the names they require, the Apps
 // each required status check is pinned to, whether a merge_queue rule applies, and what their
 // pull_request rules require of reviews (githubapp.BranchRuleResult).
@@ -1498,8 +1519,23 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, r.selection)
 			vars["n"+strconv.Itoa(i)] = number
 		}
+		q := `query($owner:String!,$name:String!` + declared.String() + `){repository(owner:$owner,name:$name){nameWithOwner` + fields.String() + `}rateLimit{cost}}`
 		var data windowDirectRead
-		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
+		var started time.Time
+		var err error
+		for attempt := 1; ; attempt++ {
+			data = windowDirectRead{}
+			started, err = r.query(ctx, repo, q, vars, &data, cost)
+			if err == nil {
+				break
+			}
+			if !windowQueryRetriable(ctx, attempt, err) {
+				break
+			}
+			if r.clock.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) != nil {
+				break
+			}
+		}
 		var answered windowRepo
 		switch {
 		case err != nil:
@@ -1695,19 +1731,36 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 
 // nextWindowReviewPage reads the page after cursor of pull request number's opinionated reviews,
 // writers only (windowReviewArgs). It answers the pull request as GitHub answered it, holding
-// that page alone, or nil where GitHub answered no pull request.
+// that page alone, or nil where GitHub answered no pull request. A timeout or GitHub's own
+// gateway timeout (502 or 504) is retried up to githubPageAttempts times with githubPageBackoff,
+// as retryGitHubPage does for every other page read.
 func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
+	q := `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(` + windowReviewArgs + `,after:$cursor){` + windowReviewNodes + `}}}rateLimit{cost}}`
+	vars := map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}
 	var data struct {
 		Repository *struct {
 			Pull *windowGitHubPull `json:"pullRequest"`
 		} `json:"repository"`
 	}
-	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
-		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
+	var lastErr error
+	for attempt := 1; ; attempt++ {
+		data.Repository = nil
+		_, lastErr = r.query(ctx, repo, q, vars, &data, cost)
+		if lastErr == nil {
+			break
 		}
-		return nil, err
+		if !windowQueryRetriable(ctx, attempt, lastErr) {
+			break
+		}
+		if r.clock.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) != nil {
+			break
+		}
+	}
+	if lastErr != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("read reviews of #%d: %w", number, lastErr)
+		}
+		return nil, lastErr
 	}
 	if data.Repository == nil {
 		return nil, nil

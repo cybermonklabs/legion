@@ -106,6 +106,7 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 type windowTestGitHub struct {
 	mu            sync.Mutex
 	requests      atomic.Int64
+	reply         func(http.ResponseWriter, string, string) bool // path and GraphQL query, if any
 	rulesETag     string
 	restRetry     bool             // answer 502 once per pull request, then serve its payload
 	pulls         []map[string]any // The repository's open pull requests, in list order.
@@ -171,6 +172,9 @@ type windowTestGitHub struct {
 	reviewsPastBound bool
 	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
 	reviewsRefused bool
+	// reviewsBadGatewayCount, when >0, answers that many further page reads of a pull request's
+	// reviews with HTTP 502, then answers normally. Each refused read decrements it.
+	reviewsBadGatewayCount int
 	// reviewsGone answers every further page of a pull request's reviews with no pull request.
 	reviewsGone bool
 	reviewPages int
@@ -321,6 +325,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
+		if state.reply != nil && state.reply(w, req.URL.Path, body.Query) {
+			return
+		}
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		var errs []any
 		if state.limitedInstallation != 0 && !state.limitRules && installationIDFromToken(req) == state.limitedInstallation {
@@ -348,6 +355,13 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
+			return
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsBadGatewayCount > 0:
+			state.reviewsBadGatewayCount--
+			state.reviewPages++
+			state.mu.Unlock()
+			w.WriteHeader(http.StatusBadGateway)
+			mustEncode(t, w, map[string]any{"message": "Bad Gateway"})
 			return
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsGone:
 			state.reviewPages++
@@ -516,7 +530,17 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		mustEncode(t, w, []any{})
 	})
 	client := newAppClient(t, githubtest.Spec{
-		Handle: fake.mux.ServeHTTP,
+		Handle: func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/graphql" {
+				state.mu.Lock()
+				answered := state.reply != nil && state.reply(w, req.URL.Path, "")
+				state.mu.Unlock()
+				if answered {
+					return
+				}
+			}
+			fake.mux.ServeHTTP(w, req)
+		},
 		Record: func(*http.Request) { state.requests.Add(1) },
 	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
@@ -524,27 +548,37 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	return r, state
 }
 
-// callPastPageRetries runs call, a Pass or a Refresh of r, on a goroutine of its own, and moves
-// r's fake clock (newWindowTestReconcile) past each wait a page read of the call makes before it
-// asks GitHub again (githubPageBackoff), in order: spans are those waits, each githubPageRetryWait
-// times the try it follows. It moves the fake past a wait only once the read has armed it, and
-// returns what call returned; with no spans it only waits for call. A read that arms no such wait,
-// or a call that never returns, fails the row at the shared wait's give-up, naming what it waited
-// for.
+// callPastPageRetries moves the fake clock only after call arms each listed wait. A call that
+// returns before a wait can report its actual error rather than hanging a regression test.
 func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, spans ...time.Duration) error {
 	t.Helper()
 	waits, ok := r.clock.(*clocktest.Fake)
 	if !ok {
 		t.Fatalf("the reconcile's clock is %T, want the fake newWindowTestReconcile gives it", r.clock)
 	}
-	done := make(chan error, 1)
-	go func() { done <- call() }()
+	done := make(chan struct{})
+	var err error
+	go func() {
+		err = call()
+		close(done)
+	}()
 	for i, span := range spans {
 		at := waits.Now().Add(span)
-		waits.AwaitArmedAt(t, fmt.Sprintf("the page read's wait %d of %d, %s, before it asks GitHub again", i+1, len(spans), span), at)
+		finished := testwait.Until(t, fmt.Sprintf("the call to return or arm page retry wait %d of %d, %s", i+1, len(spans), span), func() (bool, bool) {
+			select {
+			case <-done:
+				return true, true
+			default:
+				return false, slices.ContainsFunc(waits.Armed(), at.Equal)
+			}
+		})
+		if finished {
+			return err
+		}
 		waits.Set(at)
 	}
-	return testwait.Receive(t, "the call past its page reads' waits", done)
+	testwait.Receive(t, "the call past its page reads' waits", done)
+	return err
 }
 
 // seedWindowHead writes an open pull request's head row, head-<n> on branch-<n>, as its events
