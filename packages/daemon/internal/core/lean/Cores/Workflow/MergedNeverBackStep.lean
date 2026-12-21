@@ -142,6 +142,8 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   · exact mout_settleStart s e.«at» e.starting hc.1
   split
   · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
+  split
+  · exact mout_signOff s e.«at» e.signOffTask hc
   · exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by

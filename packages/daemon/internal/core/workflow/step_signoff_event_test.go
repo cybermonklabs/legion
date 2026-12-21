@@ -1,0 +1,267 @@
+package workflow
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The owner's sign-off as an event of the core (EventSignOff), each case matched to the engine's
+// test of the same case and to CHECK's SignOffEventCases.lean.
+
+// accepting is atSignOff before the sign-off: the acceptance's row holds no completion.
+func accepting() State {
+	return with(atSignOff(), func(s *State) { s.Rows = s.Rows[:1] })
+}
+
+// signedMoved is accepting once a sign-off at 300 moved task a to its retro: the acceptance's row
+// completed at 300, the retro owed to the implementer at entry 1.
+func signedMoved() State {
+	return with(accepting(), func(s *State) {
+		s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
+		s.Tasks[0].At = 4
+		s.Runs = append(s.Runs, run(4, Implementer, cImplementer, 1))
+		s.Owed = []Owed{{Effect: 5, Claim: cImplementer, Task: "a", Place: 4, Role: Implementer, Entry: 1}}
+		s.LastEffect = 7
+	})
+}
+
+func signedMovedEffects() []Effect {
+	return []Effect{
+		// The sign-off's start names the place of the step it accepted, the reviewer's at 2 (Owe.Accepted, S4).
+		{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
+			Report: reviewHandoff(), Accepted: 2}},
+		openStep(6, "LEG-7/a/4/implementer/1", 5),
+		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed}),
+	}
+}
+
+// signOffRefused is s once a sign-off was refused with code and words: the effect counter raised and
+// the one 409 refusal.
+func signOffRefused(s State, code, words string) (State, []Effect) {
+	s.LastEffect++
+	return s, []Effect{{ID: s.LastEffect, Kind: EffectRefuse, Refuse: Refusal{Status: 409, Code: code, Words: words}}}
+}
+
+func TestStepSignOffEvent(t *testing.T) {
+	t.Parallel()
+	moved := signedMoved()
+	outside := "LEG-7 is in phase retro, not accepting; this sign-off changed nothing"
+	for _, c := range []sequence{
+		{
+			name: "a sign-off at the acceptance moves the task to its retro, owed with the reviewer's report, writes the acceptance's " +
+				"row completed at the event's time, ends the acceptance's run passed and tells nothing; a second is refused outside accepting",
+			control: "the core takes no sign-off event; or the move carries no report; or it tells phase-finished; or the row is not " +
+				"written; or the second sign-off moves the task again or changes more than the effect counter",
+			start: accepting(),
+			steps: []step{
+				{NewSignOff(300, ""), moved, signedMovedEffects()},
+				func() step {
+					s, e := signOffRefused(moved, "SIGNOFF_OUTSIDE_ACCEPTING", outside)
+					return step{NewSignOff(400, ""), s, e}
+				}(),
+			},
+		},
+		{
+			name:    "a sign-off naming the task at the acceptance moves it as a sign-off naming none",
+			control: "a named task is judged apart from the one at the acceptance",
+			start:   accepting(),
+			steps:   []step{{NewSignOff(300, "a"), moved, signedMovedEffects()}},
+		},
+		{
+			name:    "a sign-off of a task at its reviewer's step is refused outside accepting, naming the issue's phase",
+			control: "the refusal names no phase, or another than where the issue stands",
+			start:   with(accepting(), func(s *State) { s.Tasks[0].At = 2 }),
+			steps: []step{func() step {
+				s := with(accepting(), func(s *State) { s.Tasks[0].At = 2 })
+				next, e := signOffRefused(s, "SIGNOFF_OUTSIDE_ACCEPTING", "LEG-7 is in phase reviewing, not accepting; this sign-off changed nothing")
+				return step{NewSignOff(300, ""), next, e}
+			}()},
+		},
+		{
+			name:    "in a tree that lingers the sign-off writes the acceptance's row and moves nothing",
+			control: "the sign-off moves the task in a lingering tree, or writes no row",
+			start:   with(accepting(), func(s *State) { s.Lingers = true }),
+			steps: []step{{NewSignOff(300, ""), with(accepting(), func(s *State) {
+				s.Lingers = true
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
+			}), nil}},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := c.start
+			for i, st := range c.steps {
+				got, effects := Step(s, st.event)
+				if !reflect.DeepEqual(got, st.state) {
+					t.Errorf("after event %d the state is\n%s\nwant\n%s\nthis case catches: %s", i+1, encoded(got), encoded(st.state), c.control)
+				}
+				if !reflect.DeepEqual(effects, st.effects) {
+					t.Errorf("event %d emitted\n%s\nwant\n%s\nthis case catches: %s", i+1, encoded(effects), encoded(st.effects), c.control)
+				}
+				s = st.state
+			}
+		})
+	}
+}
+
+// Each refusal of the sign-off, in the engine's order: the issue's wait on its open children, then
+// the task, then the first hold on the acceptance. A refusal changes nothing but the effect
+// counter, and emits the one refusal, 409.
+func TestStepSignOffEventRefusals(t *testing.T) {
+	t.Parallel()
+	acceptTester := []LineStep{
+		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+		{Phase: Accepting, Role: Architect, Claim: owner, Owner: true},
+		{Phase: Testing, Role: Tester, Claim: cTester},
+	}
+	twoAt := with(accepting(), func(s *State) {
+		s.Tasks = []Task{{ID: "a", At: 2, State: TaskRunning, Line: acceptTester}, {ID: "b", At: 2, State: TaskRunning, Line: acceptTester},
+			{ID: "c", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "LEG-7/i3", Implements: true}}},
+			{ID: "d", State: TaskRunning, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, Needs: []string{"a", "b", "c"}}}
+		s.Runs, s.Rows = nil, nil
+	})
+	shortLine := []LineStep{signOffLine()[0], signOffLine()[2], signOffLine()[3], signOffLine()[4]}
+	todaysLine := []LineStep{signOffLine()[0], {Phase: Testing, Role: Tester, Claim: cTester}, signOffLine()[1], signOffLine()[2],
+		signOffLine()[3], signOffLine()[4]}
+	child := OpenChild{Key: "LEG-8", Status: "todo"}
+	for _, c := range []struct {
+		name, task, code string
+		s                State
+		words            func(string) bool
+	}{
+		{"an issue beneath the issue still in the workflow", "", signOffChildInWorkflow,
+			with(accepting(), func(s *State) { s.Beneath = []string{"LEG-9", "LEG-10"} }),
+			func(w string) bool {
+				return strings.HasPrefix(w, "LEG-7 is not accepted while these issues beneath it are still in the workflow: LEG-9, LEG-10. ") &&
+					strings.Contains(w, "Sign off again once that work finishes.")
+			}},
+		{"a root resting on the issue's approval", "", signOffRestingRoot,
+			with(accepting(), func(s *State) {
+				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
+			}),
+			func(w string) bool {
+				return w == "LEG-7 is not accepted while these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing). "+
+					"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. "+
+					"Sign off again once each one is done or out of the workflow"
+			}},
+		{"an open Dispatch child of the default task", "", signOffChildOpen,
+			with(accepting(), openChildren(child)),
+			func(w string) bool {
+				return strings.HasPrefix(w, "LEG-7 is not accepted while these Dispatch children of it are open: LEG-8 (todo). ") &&
+					strings.Contains(w, "Sign off again once they finish.")
+			}},
+		{"an open Dispatch child at the default task's acceptance with no intervening step", "", signOffChildOpen,
+			with(accepting(), func(s *State) {
+				s.OpenChildren = []OpenChild{child}
+				s.Tasks[0].Line, s.Tasks[0].At = shortLine, 2
+			}),
+			func(w string) bool {
+				return strings.Contains(w, "Sign off again once they finish.")
+			}},
+		{"an open Dispatch child while the default task is at acceptance", "", signOffChildOpen,
+			with(accepting(), func(s *State) {
+				s.OpenChildren = []OpenChild{child}
+				s.Tasks[0].Line, s.Tasks[0].At = todaysLine, 4
+			}),
+			func(w string) bool {
+				return strings.Contains(w, "Sign off again once they finish.")
+			}},
+		{"the issue waits in awaiting_children on an open child", "", waitingOnChildren,
+			with(accepting(), func(s *State) {
+				s.OpenChildren = []OpenChild{child}
+				s.Tasks[0].At, s.Tasks[0].State = 2, TaskAwaitingChildren
+			}),
+			func(w string) bool {
+				return strings.HasPrefix(w, "LEG-7 waits in awaiting_children on these open Dispatch children of it: LEG-8 (todo). It stands in no phase that sign_off acts on")
+			}},
+		{"two tasks at their acceptance and no task named", "", "TASK_REQUIRED", twoAt,
+			func(w string) bool {
+				return w == "tasks a, b of LEG-7 each stand at accepting: name the task with task."
+			}},
+		{"a named task that stands elsewhere", "c", "TASK_NOT_AT_PHASE", twoAt,
+			func(w string) bool { return w == "task c of LEG-7 stands at implementing, not at accepting." }},
+		{"a named task the plan does not hold", "z", "TASK_NOT_AT_PHASE", twoAt,
+			func(w string) bool { return w == "the plan of LEG-7 holds no task z, so it stands at no accepting." }},
+		{"a named task of a run with no plan rows", "a", "TASK_NOT_AT_PHASE",
+			with(accepting(), func(s *State) { s.Tasks[0].ID = "" }),
+			func(w string) bool {
+				return w == "LEG-7 has no plan of tasks in Legion's record, so it has no task a; a call that names no task acts on LEG-7 itself. This call changed nothing."
+			}},
+		{"an issue whose root waits on a person, its task at no place", "", "SIGNOFF_OUTSIDE_ACCEPTING",
+			with(accepting(), func(s *State) { s.Tasks[0].At, s.AwaitingPerson = 0, true }),
+			func(w string) bool {
+				return w == "LEG-7 is in phase awaiting_person, not accepting; this sign-off changed nothing"
+			}},
+		{"an issue whose own state is verifying over its done task", "", "SIGNOFF_OUTSIDE_ACCEPTING",
+			with(accepting(), func(s *State) { s.Tasks[0].State, s.OwnState = TaskDone, "verifying" }),
+			func(w string) bool {
+				return w == "LEG-7 is in phase verifying, not accepting; this sign-off changed nothing"
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			next, effects := Step(c.s, NewSignOff(300, c.task))
+			want := with(c.s, func(s *State) { s.LastEffect++ })
+			if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != c.code ||
+				!c.words(effects[0].Refuse.Words) || !reflect.DeepEqual(next, want) {
+				t.Fatalf("the sign-off answered %s and left\n%s\nwant one 409 refusal %s with its words, and only the effect counter raised",
+					encoded(effects), encoded(next), c.code)
+			}
+		})
+	}
+}
+
+// A sign-off moves the task it accepts and leaves every other: of two tasks at their acceptance the
+// one it names moves to its tester; of one at its acceptance and one at its implementer the one at
+// the acceptance moves; an acceptance before a reviewer moves the task to its reviewer. On an
+// attesting plan it writes the row and moves nothing, and the next settle moves the task, telling no
+// notice of the sign-off.
+func TestStepSignOffEventMoves(t *testing.T) {
+	t.Parallel()
+	acceptTester := []LineStep{
+		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+		{Phase: Accepting, Role: Architect, Claim: owner, Owner: true},
+		{Phase: Testing, Role: Tester, Claim: cTester},
+	}
+	places := func(s State) []int64 {
+		var at []int64
+		for _, t := range s.Tasks {
+			at = append(at, t.At)
+		}
+		return at
+	}
+	two := with(accepting(), func(s *State) {
+		s.Tasks = []Task{{ID: "a", At: 2, State: TaskRunning, Line: acceptTester}, {ID: "b", At: 2, State: TaskRunning, Line: acceptTester}}
+		s.Runs, s.Rows = nil, nil
+	})
+	if next, _ := Step(two, NewSignOff(300, "a")); !slices.Equal(places(next), []int64{3, 2}) {
+		t.Errorf("the sign-off of a left the tasks at %v, want a at its tester, 3, and b at its acceptance, 2", places(next))
+	}
+	oneOfTwo := with(two, func(s *State) { s.Tasks[1].At = 1 })
+	if next, _ := Step(oneOfTwo, NewSignOff(300, "")); !slices.Equal(places(next), []int64{3, 1}) {
+		t.Errorf("the sign-off naming no task left the tasks at %v, want a at its tester, 3, and b at its implementer, 1", places(next))
+	}
+	beforeReviewer := with(accepting(), func(s *State) {
+		s.Tasks[0].Line, s.Tasks[0].At = []LineStep{acceptTester[0], acceptTester[1], {Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, 2
+		s.Runs, s.Rows = nil, nil
+	})
+	if next, effects := Step(beforeReviewer, NewSignOff(300, "")); next.Tasks[0].At != 3 || len(effects) == 0 || effects[0].Owe.Role != Reviewer {
+		t.Errorf("the sign-off of an acceptance before a reviewer left the task at %d and answered %s, want it owed to its reviewer at 3",
+			next.Tasks[0].At, encoded(effects))
+	}
+	attesting := with(accepting(), func(s *State) {
+		s.Attests = true
+		s.Tasks[0].Line, s.Tasks[0].Wait = signOffLine()[:4], WaitAttestation
+	})
+	written, effects := Step(attesting, NewSignOff(300, ""))
+	if want := with(attesting, func(s *State) {
+		s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
+	}); len(effects) != 0 || !reflect.DeepEqual(written, want) {
+		t.Fatalf("the sign-off on an attesting plan answered %s and left\n%s\nwant the row written and nothing moved", encoded(effects), encoded(written))
+	}
+	settled, effects := Step(written, NewSettle(400))
+	if settled.Tasks[0].At != 4 || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectNotice }) {
+		t.Errorf("the settle after the attesting sign-off left the task at %d and answered %s, want it at its retro, 4, telling no notice",
+			settled.Tasks[0].At, encoded(effects))
+	}
+}

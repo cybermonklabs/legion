@@ -1137,10 +1137,11 @@ export function createLegionTool(deps: {
         "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
-        "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
+        "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +
+        "the join of its needs (SIGNOFF_JOIN_WAITING: sign it off once that join lands), and one on an issue in awaiting_children " +
         "(WAITING_ON_CHILDREN, naming the default task's held start and its open children). " +
-        "Only the default task waits on an unbound child. A child opening does not stop a running step. " +
-        "When sign-off of the default task is refused for open child work, sign off again after that work finishes. " +
+        "Only the default task waits on an unbound child. Filing a child does not stop a running step. " +
+        "If sign-off of the default task is refused for open child work, sign off again after that work finishes. " +
         "Parent acceptance requires its own qualifying evidence, with a tested base commit " +
         "proven to contain every needed child's merge. Follow the architect prompt's acceptance procedure for insufficient " +
         "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +

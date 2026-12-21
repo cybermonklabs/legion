@@ -32,6 +32,8 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventSignOff:
+		return signOff(s, e.At, e.SignOffTask)
 	}
 	return s, nil
 }

@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneKept
+import Cores.Workflow.SignOffRest
 
 /-!
 # The walk for 7a(3): a task is made done only past its last step, or by the settle of a plan that attests
@@ -237,6 +238,14 @@ theorem KeepsPast.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {wh
 theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
     (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsPast.mk h rfl rfl
+
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsPast.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsPast a x) :
+    KeepsPast a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsPast.mk h rfl rfl
+  · exact h
 
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators (`DoneOnlyWalk.lean`), for `KeepsPast` -/
 
@@ -840,11 +849,16 @@ theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a 
   repeat' kp_step
   all_goals exact attests_of_guard (by assumption)
 
-/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+/-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
+task's done reads. -/
+theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_of (KeepsPast a)
+    (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
+
+/-- The settle of the attestations: its round (the pass, then the sign-off pass), again until a round is quiet. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx) x h
-
+  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settleSignOffs (KeepsPast.settlePass hx)) x h
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by
   ok_unfold [Workflow.tellLateReview]

@@ -1,6 +1,7 @@
 import Cores.Workflow.StartOneDecider
 import Cores.Workflow.SettleRules
 import Cores.Workflow.C5Settle
+import Cores.Workflow.SignOffRest
 
 /-!
 # The workflow core opens no run: at most one open run per task, place and role over every step
@@ -86,12 +87,14 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at' : Core.Time}
+    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
+    {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, awaitingPerson,
+      ownState⟩, effects, at'⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -508,6 +511,12 @@ theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' rf_step
 
+theorem Rf.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Rf X G st) :
+    Rf X G (acceptedMove p t n st) := by
+  unfold Rf
+  rw [acceptedMove_s]
+  exact h
+
 theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Rf X G st) : Rf X G (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
@@ -548,10 +557,14 @@ theorem Rf.settlePass {st : Stepping} (h : Rf X G st) : Rf X G (settlePass st) :
   ok_unfold [Workflow.settlePass]
   repeat' rf_step
 
-/-- The settle of the attestations, its pass repeated until a pass changes nothing, opens no run, as each pass. -/
-theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
-  SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settlePass hx) st h
+/-- The owner's sign-offs move tasks on through `moveOn` and write no open run (INFRA-6532 S4). -/
+theorem Rf.settleSignOffs {st : Stepping} (h : Rf X G st) : Rf X G (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_of (Rf X G) (fun _ _ _ _ _ _ _ _ hK => Rf.acceptedMove (Rf.moveOn hK)) st h
 
+/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated until a round changes
+nothing, opens no run, as each round. -/
+theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
+  SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settleSignOffs (Rf.settlePass hx)) st h
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
   have hB := SettleRules.runsEnded_endOverRuns st p
@@ -715,10 +728,18 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
   runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (rf_init s t))))))
+    (Rf.settleSignOffsToRest (Rf.settleAttestations (rf_init s t)))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
+
+/-- The owner's sign-off writes no open run: a refusal writes nothing, and otherwise the acceptance's row is written and the settle's sign-off pass runs. -/
+theorem signOff_runsKept (s : State) (t : Core.Time) (task : String) : RunsKept s (signOff s t task) := by
+  unfold signOff
+  dsimp only
+  split
+  · exact runsKept_refuse (rf_init s t)
+  · exact runsKept_of (Rf.settleSignOffsToRest ⟨List.Sublist.refl _, rfl⟩)
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/
@@ -749,6 +770,9 @@ theorem step_runs_sublist (s : State) (e : Event) :
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventSignOff) = true
+  · rw [if_pos h9]; exact signOff_runsKept s e.«at» e.signOffTask
+  rw [if_neg h9]
   exact runsKept_same s
 
 /-- At most one open run per task, place and role after every event of `stepFn`, from every state that meets it. -/

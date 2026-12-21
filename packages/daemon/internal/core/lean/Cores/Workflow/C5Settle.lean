@@ -1,4 +1,5 @@
 import Cores.Workflow.C5
+import Cores.Workflow.SignOffRest
 
 /-!
 # C5 at a run's end, over a whole `Settle`
@@ -500,15 +501,39 @@ theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {
   ok_unfold [Workflow.moveOn]
   repeat' adds_step
 
+/-- The sign-off's move (`acceptedMove`) of `y`, a move from `x`, marking from `x`'s effects on: the owed tasks stay,
+and each marked effect is of the same kind and owes the same run. -/
+theorem AddsOwes.acceptedMove {a x y : Stepping} {p : Phase} {t : Task} (hx : AddsOwes a x) (h : AddsOwes a y) :
+    AddsOwes a (Workflow.acceptedMove p t x.effects.length y) := by
+  obtain ⟨l0, e0, -, -⟩ := hx
+  have hn : a.effects.length ≤ x.effects.length := by rw [e0, List.length_append]; exact Nat.le_add_right _ _
+  obtain ⟨l, el, nl, ol⟩ := h
+  obtain ⟨m', em, hm⟩ := acceptedMove_append (p := p) (t := t) el hn
+  have hs : m'.map strip = l.map strip := strip_of_unaccepted hm
+  refine ⟨m', em, fun f hf hr => ?_, fun o ho => ?_⟩
+  · obtain ⟨g, hg, he⟩ := mem_of_unaccepted hm.symm hf
+    have h1 : RunEndEffect (unaccepted f) := hr
+    rw [← he] at h1
+    exact nl g hg h1
+  · rw [acceptedMove_s] at ho
+    rcases ol o ho with h1 | h1
+    · exact Or.inl h1
+    · exact Or.inr (OwedBy.strip hs.symm h1)
+
 /-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
   repeat' adds_step
 
-/-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
+/-- The sign-off pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_concrete (AddsOwes a)
+    (fun _ _ _ hK _ => AddsOwes.acceptedMove hK (AddsOwes.moveOn (endingOf_not_stopped _ _ _ _ _) hK)) x h
 
+/-- The attestation settle of a `Settle`, its round repeated (the pass, then the sign-off pass), emits no run-end effect
+and owes a task only by an owe. -/
+theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
+  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settleSignOffs (AddsOwes.settlePass hx)) x h
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
@@ -622,15 +647,16 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-/-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
-`stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+/-- C5 at a run's end over a whole `Settle`: the attestation pass, the sign-off pass and the join pass emit no run-end
+effect, so a `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and
+the release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
   simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
-  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
+  have hA := AddsOwes.settleSignOffsToRest
+    (AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» }))
+  generalize settleSignOffsToRest (settleAttestations { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
   have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
@@ -673,6 +699,8 @@ theorem settle_run_end_coverage :
 
 /-- info: 'Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.settleAttestations
+/-- info: 'Workflow.AddsOwes.settleSignOffsToRest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AddsOwes.settleSignOffsToRest
 /-- info: 'Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.releaseHeldRetro
 /-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/

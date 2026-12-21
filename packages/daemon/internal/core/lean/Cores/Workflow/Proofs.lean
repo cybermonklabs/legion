@@ -4856,11 +4856,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -4898,11 +4894,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -4914,7 +4906,7 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
   unfold recordThen passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 theorem passAttested_eq (st : Stepping) (ti : Nat) :
@@ -4927,7 +4919,7 @@ theorem passRecorded_at (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 -- The gate's result stays named: unfolding it would reduce its ancestry read on free tasks.
@@ -4952,7 +4944,7 @@ theorem passRecorded_id (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- A pass the merge's gate holds (doc.go "To record a pass"): the gate's part keeps every task's place, owes and runs
@@ -5471,6 +5463,20 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
+/-- The sign-off's move (`acceptedMove`), marking from `a`'s effects on, keeps `KeepsAt`: it writes no task, and its
+effects after `a`'s are as many as the move's. -/
+theorem KeepsAt.acceptedMove {i : Nat} {a b : Stepping} (h : KeepsAt i a b) (p : Phase) (t : Task) :
+    KeepsAt i a (Workflow.acceptedMove p t a.effects.length b) := by
+  obtain ⟨m, hm, hk⟩ := h
+  obtain ⟨m', em, hmu⟩ := acceptedMove_append (p := p) (t := t) hm (Nat.le_refl _)
+  refine ⟨m', em, fun h0 hK => ?_⟩
+  have hm0 : m = [] := by
+    have := congrArg List.length hmu
+    simp only [List.length_map, h0, List.length_nil] at this
+    exact List.eq_nil_of_length_eq_zero this.symm
+  rw [acceptedMove_s]
+  exact hk hm0 hK
+
 theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
   obtain ⟨m, hm, -⟩ := h
   exact ⟨m, hm⟩
@@ -5488,11 +5494,26 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans ((keeps_moveOn 0 _ _ _ _ _).acceptedMove _ _).grows⟩
 
-/-- The settle of the attestations only appends effects. -/
+/-- The owner's sign-off pass only appends effects: each of its moves is a move on, then the mark of the accepted
+place. -/
+theorem signOffs_grows (st : Stepping) : Grows st (settleSignOffs st) := by
+  unfold settleSignOffs
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    refine forIn_yields (Grows st) _ ?_ _ _ (Grows.refl _)
+    intro _ x hx
+    split
+    · exact ⟨_, rfl, hx⟩
+    · exact ⟨_, rfl, hx.trans ((keeps_moveOn 0 _ _ _ _ _).acceptedMove _ _).grows⟩
+
+/-- The settle of the attestations only appends effects: each round is a pass, then the sign-off pass. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
-    (fun x _ => pass_grows x) st trivial
+    (fun x _ => (pass_grows x).trans (signOffs_grows _)) st trivial
 
 /-- One pass of the settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle")
 keeps a task waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
@@ -5510,30 +5531,53 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i defau
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+      | exact ⟨_, rfl, hx.step ((keeps_moveOn i _ _ _ _ _).acceptedMove _ _)⟩
 
-/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
-done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
-theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
-    SoFar i st (settleAttestations st) := by
-  refine SettleRepeat.settle_inv (SoFar i st) (fun x hx => ?_) st ⟨[], by simp, Or.inr hK⟩
+/-- The owner's sign-off pass keeps a task waiting for its attestation, or makes it done, unless it emits: each move it
+makes is a move on, then the mark of the accepted place, and ends a run. -/
+theorem signOffs_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settleSignOffs st) := by
+  have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
+  unfold settleSignOffs
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h00
+  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    refine forIn_yields (SoFar i st) _ ?_ _ _ h00
+    intro _ x hx
+    split
+    · exact ⟨_, rfl, hx⟩
+    · exact ⟨_, rfl, hx.step ((keeps_moveOn i _ _ _ _ _).acceptedMove _ _)⟩
+
+/-- A step `f` that only appends effects and keeps a task as `SoFar` says, from a stepping that kept it so, keeps it so
+from the stepping before. -/
+theorem SoFar.after {i : Nat} {st x : Stepping} (f : Stepping → Stepping) (hg : ∀ y, Grows y (f y))
+    (hf : ∀ y, Kept (y.s.tasks.getD i default) → SoFar i y (f y)) (hx : SoFar i st x) : SoFar i st (f x) := by
   obtain ⟨m1, e1, h1⟩ := hx
   rcases h1 with h1 | h1
-  · obtain ⟨m2, e2⟩ := pass_grows x
+  · obtain ⟨m2, e2⟩ := hg x
     exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
-  · obtain ⟨m2, e2, h2⟩ := pass_soFar i x h1
+  · obtain ⟨m2, e2, h2⟩ := hf x h1
     refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
     rcases h2 with h2 | h2
     · exact Or.inl (by simp [h2])
     · exact Or.inr h2
 
-
+/-- The settle, its round (the pass, then the sign-off pass) repeated until a round changes nothing, keeps a task waiting
+for its attestation, or makes it done, unless it emits: a round that emitted nothing kept it so, and the next round
+starts from it so. -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settleAttestations st) :=
+  SettleRepeat.settle_inv (SoFar i st)
+    (fun x hx => (hx.after settlePass pass_grows (pass_soFar i)).after settleSignOffs signOffs_grows (signOffs_soFar i))
+    st ⟨[], by simp, Or.inr hK⟩
 
 theorem passRecorded_line (st : Stepping) (ti : Nat) :
     (passRecorded st ti).1.line = (st.s.tasks.getD ti default).line := by
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- doc.go "To record a pass" (lines 562-566): the stepping `st` with the pass of the task at `ti` recorded, its
@@ -5798,12 +5842,12 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {childrenWaitedAt : Core.Time} {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
-    {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
     {at' : Core.Time} (h : Al L x) :
     Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState⟩,
       x.effects, at'⟩ :=
   h
 
@@ -5928,6 +5972,14 @@ theorem al_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : Fa
     simpa [List.map_map, Function.comp_def, strip] using this
   unfold Al at h ⊢
   rw [chainOk_ids _ _ _ _ hi]
+  exact h
+
+/-- The sign-off's move (`acceptedMove`) keeps every effect's id and the allocator. -/
+theorem Al.acceptedMove {x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Al L x) :
+    Al L (acceptedMove p t n x) := by
+  have hi := acceptedMove_map (·.id) (fun _ => rfl) p t n x
+  unfold Al at h ⊢
+  rw [chainOk_ids _ _ _ _ hi, acceptedMove_s]
   exact h
 
 open Lean Elab Tactic Meta in
@@ -6334,7 +6386,7 @@ theorem passRecorded_unchanged (st : Stepping) (ti : Nat) (h : (passRecorded st 
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
   · intro h
     refine ⟨rfl, ?_⟩
     simpa using h

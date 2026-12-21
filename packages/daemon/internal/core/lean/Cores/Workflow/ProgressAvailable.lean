@@ -320,7 +320,7 @@ theorem step_workPoint {s : State} {e : Event} (hk : e.kind = EventWorkPoint) :
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
       EventSettle, EventSettleStart, EventWorkPoint]
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-      EventSettle, EventSettleStart, EventWorkPoint]
+      EventSettle, EventSettleStart, EventWorkPoint, EventSignOff]
 
 /-- The release where nothing holds the start keeps the invariant, for every list of starts still owed. -/
 def ReleasesKeep : Prop :=

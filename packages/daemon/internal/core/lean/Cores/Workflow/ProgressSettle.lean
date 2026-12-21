@@ -404,11 +404,13 @@ theorem returnLacking_keeps_of
 theorem step_settle {s : State} {e : Event} (hk : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, hk, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle]
 
-/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, an entry's effects, a
-return and a rejoin keep. -/
+/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, its sign-off pass run to
+rest, an entry's effects, a return and a rejoin keep. -/
 theorem eventKeeps_settle_of
     (hSA : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
       ProgressEntry.Keeps Q (settleAttestations st))
+    (hSO : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
+      ProgressEntry.Keeps Q (settleSignOffsToRest st))
     (hE : ∀ (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice),
       ProgressEntry.Grows st (enter st t mb c reason n))
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →
@@ -424,7 +426,7 @@ theorem eventKeeps_settle_of
   rw [hpend]
   unfold settle at hid ⊢
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
-  have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
+  have h1 := endOverRuns_keeps (starting := none) (hSO P _ (hSA P _ h0)) (fun x hx => hx) (fun p hp => by cases hp)
   exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
