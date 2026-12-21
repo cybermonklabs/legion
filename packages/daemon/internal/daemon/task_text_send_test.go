@@ -54,7 +54,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	if !workflow.HoldsTaskText(held) {
 		t.Fatalf("premise: the task of b's step %q holds no owner's text the send rewrites", held)
 	}
-	version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock.UTC()}
 	tasks := []record.PlanTask{
 		{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: aText, Needs: []string{"b"}, State: record.TaskWaiting},

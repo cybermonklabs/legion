@@ -169,7 +169,7 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(_ context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		version := record.PlanVersion{Issue: startedParent, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		version := record.PlanVersion{Issue: startedParent, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, startedParent, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
 		task := record.PlanTask{Issue: startedParent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
 			State: record.TaskWaiting}

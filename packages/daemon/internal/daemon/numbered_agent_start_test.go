@@ -56,7 +56,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: numberedIssue, Generation: 1, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: numberedIssue, Generation: 1, Version: 2, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: numberedIssue, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build it.",
 			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it"}}
@@ -182,7 +182,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: crossRoleIssue, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: crossRoleIssue, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: crossRoleIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build it.",
 			State: record.TaskWaiting}}
@@ -259,7 +259,7 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: carriedIssue, Generation: 1, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: carriedIssue, Generation: 1, Version: 2, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: carriedIssue, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build it.",
 			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it"}}
@@ -328,7 +328,7 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: ownStepIssue, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: ownStepIssue, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: ownStepIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build it.",
 			State: record.TaskWaiting}}

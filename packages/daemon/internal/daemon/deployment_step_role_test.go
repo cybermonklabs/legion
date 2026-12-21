@@ -38,7 +38,7 @@ func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key s
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{

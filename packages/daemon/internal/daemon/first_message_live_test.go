@@ -191,7 +191,7 @@ func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token)
 		{Issue: issue, Generation: 1, Task: "p", Position: 2, Role: "tester", Type: roles["tester"].Type, Agent: "tester"},
 		{Issue: issue, Generation: 1, Task: "p", Position: 3, Role: "reviewer", Type: roles["reviewer"].Type, Agent: "reviewer"},
 	}
-	version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+	version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: now}
 	tasks := []record.PlanTask{{Issue: issue, Generation: 1, Task: "p", PlanVersion: 1,
 		BlockText: "Prove the first message.", State: record.TaskWaiting}}

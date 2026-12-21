@@ -257,16 +257,16 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		if rs, err = e.retroScope(ctx, tx, stood); err != nil {
 			return err
 		}
-		if plan.kind == retroCloseOwed && rs.walk.Stored {
-			provenance = rs.stepPlan()
-		} else if plan.kind == retroCloseOwed {
-			// This default walk lets the retro start; it is not evidence of the run's plan.
+		if plan.kind == retroCloseOwed && !rs.walk.Stored {
 			if err := e.takeFirstPlan(ctx, tx, stood, nil, nil); err != nil {
 				return err
 			}
 			if rs, err = e.retroScope(ctx, tx, stood); err != nil {
 				return err
 			}
+		}
+		if plan.kind == retroCloseOwed {
+			provenance = rs.stepPlan()
 		}
 	}
 	return e.openRetroOn(ctx, tx, issue, plan, rs, pr, provenance)

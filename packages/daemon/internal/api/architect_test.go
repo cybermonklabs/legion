@@ -2158,7 +2158,7 @@ type ownerActTaskSeed struct {
 func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTaskSeed) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
-	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactFor(key), Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
 	var tasks []record.PlanTask
 	var steps []record.PlanStep

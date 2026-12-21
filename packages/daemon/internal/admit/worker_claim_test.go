@@ -529,7 +529,7 @@ func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim
 	t.Helper()
 	implA, implB := agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")
 	inTx(t, pool, func(tx pgx.Tx) {
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 			Source: record.PlanSourceOwner, GivenBy: agentToken(t, key, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
@@ -742,7 +742,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 			Source: record.PlanSourceOwner, GivenBy: agentToken(t, member, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep

@@ -46,7 +46,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		{Issue: key, Generation: 1, Task: "p", Position: 2, Role: "reviewer", Type: roles["reviewer"].Type},
 		{Issue: key, Generation: 1, Task: "p", Position: 3, Role: "tester", Type: roles["tester"].Type},
 	})
-	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
+	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: testOwnerPlanArtifactID,
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 	task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

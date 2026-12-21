@@ -40,7 +40,7 @@ func TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone(t *t
 			{Issue: issue, Generation: 1, Task: "p", Position: 1, Role: "implementer", Type: stepplan.TypeImplementation, AgentKey: "k"},
 			{Issue: issue, Generation: 1, Task: "p", Position: 2, Role: "reviewer", Type: stepplan.TypeReview},
 		})
-		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 			Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 		task := record.PlanTask{Issue: issue, Generation: 1, Task: "p", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)

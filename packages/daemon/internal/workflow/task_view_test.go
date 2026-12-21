@@ -37,7 +37,7 @@ type planTask struct {
 // place, then updates the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	roles := plan.BuiltinRoles()
 	var rows []record.PlanTask

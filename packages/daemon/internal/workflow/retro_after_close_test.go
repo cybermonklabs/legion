@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -538,11 +539,7 @@ func stopsOf(requests []record.SuperviseRequest, role claim.Role) []record.Super
 // starts, the ends, and every write carrying a rating of the plan, each in the order written.
 func retroStepsSince(t *testing.T, pool *pgxpool.Pool, issue string, mark int64) (starts, ends, rated []record.StepRecord) {
 	t.Helper()
-	for _, row := range rowsSince(t, pool, issue, string(record.OutboxKindStepRecord), mark) {
-		var write record.StepRecord
-		if err := json.Unmarshal(row.payload, &write); err != nil {
-			t.Fatalf("decode step record row %d of %s: %v", row.id, issue, err)
-		}
+	for _, write := range stepWritesSince(t, pool, issue, mark) {
 		switch {
 		case write.PlanRating != nil:
 			rated = append(rated, write)
@@ -554,6 +551,18 @@ func retroStepsSince(t *testing.T, pool *pgxpool.Pool, issue string, mark int64)
 		}
 	}
 	return starts, ends, rated
+}
+
+func assertRetroStartPlan(t *testing.T, pool *pgxpool.Pool, key string, mark int64, want record.StepPlan) {
+	t.Helper()
+	starts, _, _ := retroStepsSince(t, pool, key, mark)
+	if len(starts) != 1 {
+		t.Fatalf("queued retro starts of %s after %d = %+v; want one", key, mark, starts)
+	}
+	start := starts[0]
+	if start.PlanID != want.PlanID || !reflect.DeepEqual(start.PlanDocument, want.PlanDocument) {
+		t.Fatalf("retro start of %s recorded plan %q, document %+v; want %q, %+v", key, start.PlanID, start.PlanDocument, want.PlanID, want.PlanDocument)
+	}
 }
 
 // retroStartedAt is when the newest start of key's retro step row started, from the step records
@@ -966,6 +975,10 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-208", "done")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
+			assertRetroStartPlan(t, r.pool, "LEGION-208", mark, record.StepPlan{
+				PlanID:       PlanID("LEGION-208", 1),
+				PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 2},
+			})
 		}},
 		row{"c9 a parent that never started a phase of its own, whose child started, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
@@ -982,9 +995,13 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				treeRoleToken(t, "LEGION-209", claim.RoleImplementer)).Scan(&claims); err != nil || claims != 0 {
 				t.Fatalf("claims of the parent's implementer = %d, %v; want none", claims, err)
 			}
+			if w := readOnlyWalk(t, r.pool, r.engine, "LEGION-209"); w.Stored {
+				t.Fatal("the parent's walk before its close is stored; want no plan before its own first step")
+			}
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
 			assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
+			assertRetroStartPlan(t, r.pool, "LEGION-209", mark, record.StepPlan{PlanID: PlanID("LEGION-209", 3)})
 		}},
 		row{"c10 close_root on a root in admitted whose child started and closed", func(t *testing.T) {
 			r := newRetroRig(t)

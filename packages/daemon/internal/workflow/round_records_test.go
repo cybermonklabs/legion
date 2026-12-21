@@ -92,7 +92,7 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := record.PlanVersion{Issue: kept.Key, Generation: kept.Generation, Version: 1, ArtifactID: "round-plan",
+	version := record.PlanVersion{Issue: kept.Key, Generation: kept.Generation, Version: 1, ArtifactID: planArtifact,
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: stepClock}
 	if err := records.PutPlan(t.Context(), tx, version, tasks, flat); err != nil {
 		t.Fatal(err)

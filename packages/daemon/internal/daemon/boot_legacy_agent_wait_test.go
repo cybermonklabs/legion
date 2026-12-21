@@ -85,7 +85,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		t.Fatal(err)
 	}
 	waited := time.Now().Add(-time.Hour).UTC()
-	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
 	running := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	tasks := []record.PlanTask{
@@ -204,7 +204,7 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 		t.Fatal(err)
 	}
 	waited := time.Now().Add(-time.Hour).UTC()
-	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, Task: "r", PlanVersion: 1, BlockText: "Do r.", Needs: []string{"x"}, Merges: true, State: record.TaskRunning,

@@ -288,7 +288,7 @@ func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t 
 	apply := applyFacts(t, pool, engine)
 	steps := taskOf(t, pool, engine, root.Key)
 
-	result := apply("plan:LEGION-208:1:plan-artifact:3", laterVersion(t, root.Key, root.Generation, 3,
+	result := apply(planID(root.Key, root.Generation, 3), laterVersion(t, root.Key, root.Generation, 3,
 		givenTask(t, "Build the widget.", "implementer", "reviewer")))
 
 	if want := runningRefusal(); !reflect.DeepEqual(result.Refusal, want) {

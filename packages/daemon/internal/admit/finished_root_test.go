@@ -375,7 +375,7 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 			until, parent := fixedNow.Add(-time.Hour), root
 			inTx(t, pool, func(tx pgx.Tx) {
-				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "carried-plan",
+				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 					Source: record.PlanSourceOwner, GivenBy: architectToken(t, root), GivenAt: fixedNow.Add(-time.Hour)}
 				tasks := []record.PlanTask{
 					{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work a.", State: record.TaskRunning,

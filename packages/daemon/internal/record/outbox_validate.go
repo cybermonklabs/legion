@@ -658,6 +658,24 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a step record carries the experiment of its issue with its variant or neither; it carries the experiment %q with the variant %q",
 				value.StepExperiment.Experiment, value.StepExperiment.Variant)
 		}
+		// Dispatch refuses the whole write on bad plan provenance, including the start itself.
+		// An empty PlanID with no document means the daemon did not name a plan.
+		if value.PlanID != "" {
+			if _, err := uuid.Parse(value.PlanID); err != nil {
+				return fmt.Errorf("plan_id %q is not a UUID: it names the plan the run took", value.PlanID)
+			}
+		}
+		if document := value.PlanDocument; document != nil {
+			if value.PlanID == "" {
+				return fmt.Errorf("plan_document requires plan_id: it names the document version of the plan the run took")
+			}
+			if _, err := uuid.Parse(document.ArtifactID); err != nil {
+				return fmt.Errorf("plan_document.artifact_id %q is not a UUID: it names the plan's document", document.ArtifactID)
+			}
+			if document.Version < 1 {
+				return fmt.Errorf("plan_document.version %d is not a document version: versions count from 1", document.Version)
+			}
+		}
 		// Dispatch refuses a whole write whose set model or answers break its rules (400
 		// STEP_INPUT), which ends the row, and the step's end would never land. The workflow
 		// builds both within those rules, so a write outside them is a defect of the daemon. A set

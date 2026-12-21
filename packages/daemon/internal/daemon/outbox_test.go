@@ -50,6 +50,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+const testOwnerPlanArtifactID = "73d6f542-2d79-4aad-a3c7-8b4d5861e923"
+
 func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4179,7 +4181,7 @@ func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 		}
 	}
 	steps = record.NameAgents(nil, nil, nil, steps)
-	version := record.PlanVersion{Issue: planned, Generation: 2, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: planned, Generation: 2, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(t, planned, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
 	// Each task's implementer runs on the claim its start chooses (record.StepRunClaim), and its
 	// run raises the task's entry: a phases row names no step's worker and raises no worker's entry

@@ -52,7 +52,7 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	seedIssueAt(t, h, key, phase.Implementing)
 	keyed := newLiveClaim(t, h, key, claim.RoleTester)
 	ctx, records := context.Background(), record.NewStore()
-	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactFor(key), Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},

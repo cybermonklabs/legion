@@ -350,7 +350,7 @@ func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build and probe the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
@@ -540,7 +540,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 						return err
 					}
 					version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
-						ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+						ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 						GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock}
 					task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
 						BlockText: "Check the widget.", State: record.TaskWaiting}

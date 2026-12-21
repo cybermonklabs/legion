@@ -85,7 +85,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, key, key, phase.Admitted))
 			}
 			given := intake.PlanGiven{Issue: key, Generation: 1, GivenBy: owner,
-				Plan: planmodel.Plan{ArtifactID: "plan-artifact", Version: 1, Tasks: []planmodel.Task{{ID: tc.task, Text: "Document the widget.",
+				Plan: planmodel.Plan{ArtifactID: testOwnerPlanArtifactID, Version: 1, Tasks: []planmodel.Task{{ID: tc.task, Text: "Document the widget.",
 					Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}}}
 			applyFact(t, pool, "api", "old-plan:"+key, given, engine)
 			readmit := func(generation uint64) {

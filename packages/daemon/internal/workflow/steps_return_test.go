@@ -64,7 +64,7 @@ func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generat
 // seedPlanSteps writes one task and its steps, optionally with plan role definitions.
 func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep, definedRows ...record.PlanRole) {
 	t.Helper()
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -632,7 +632,7 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 		t.Fatalf("the owner's stop of task a in testing was refused: %+v", result.Refusal)
 	}
 	later := intake.PlanGiven{Issue: root.Key, Generation: root.Generation, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)),
-		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 3, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
+		Plan: plan.Plan{ArtifactID: planArtifact, Version: 3, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
 			Text: "Build the widget."}}}}
 	if result := apply("version 3", later); result.Refusal != nil {
 		t.Fatalf("version 3 of the plan, over the stopped task, was refused: %+v", result.Refusal)
@@ -694,7 +694,7 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 	second := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "b", PlanVersion: 3, BlockText: "Document the widget.", State: record.TaskWaiting,
 		Needs: []string{"a"}}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 3, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 3, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
 			GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
 		steps := []record.PlanStep{
 			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},

@@ -35,7 +35,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	holdSlot(t, pool, issue.Key)
 	engine := entryEngine(t)
 	owner := mustClaimToken(t, issue.Key, claim.RoleArchitect)
-	const document = "plan-artifact"
+	const document = testOwnerPlanArtifactID
 	const oldText, newText = "stale-task-original-marker", "stale-task-replacement-marker"
 	const oldSteps = " Steps: 1 implementer, 2 reviewer then"
 	const newSteps = " Steps: 1 implementer, 2 reviewer, 3 acceptance:owner then"

@@ -35,7 +35,7 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
+		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
 		task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},

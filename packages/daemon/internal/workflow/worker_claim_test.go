@@ -29,7 +29,7 @@ import (
 func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, line []claim.Role, place int, token claim.Token) {
 	t.Helper()
 	at := stepClock
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: at}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
 		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}

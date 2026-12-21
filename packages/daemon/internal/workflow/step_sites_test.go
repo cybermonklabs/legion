@@ -201,7 +201,13 @@ func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger 
 // stepWrites is every step record row issue's outbox holds, in the order they were written.
 func stepWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StepRecord {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select id, payload, step_plan from outbox where issue = $1 and kind = $2 order by id`, issue, record.OutboxKindStepRecord)
+	return stepWritesSince(t, pool, issue, 0)
+}
+
+// stepWritesSince decodes each step record queued after mark, including its separately stored plan.
+func stepWritesSince(t *testing.T, pool *pgxpool.Pool, issue string, mark int64) []record.StepRecord {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select id, payload, step_plan from outbox where issue = $1 and kind = $2 and id > $3 order by id`, issue, record.OutboxKindStepRecord, mark)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,6 +804,9 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 		start := writes[1]
 		if !isStart(start) || start.Step != 5 || start.Role != "acceptance" || start.Type != "review" || start.Agent != treeRoleToken(t, "LEGION-208", claim.RoleArchitect) {
 			t.Fatalf("the start of accepting = %+v, want step 5, acceptance, review, the root's architect", start)
+		}
+		if planID := PlanID("LEGION-208", 1); start.PlanID != planID || start.PlanDocument != nil {
+			t.Fatalf("accepting start recorded plan %q, document %+v; want default plan %s with no document", start.PlanID, start.PlanDocument, planID)
 		}
 	})
 	t.Run("a merge GitHub made", func(t *testing.T) {

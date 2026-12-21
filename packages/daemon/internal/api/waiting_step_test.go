@@ -26,7 +26,7 @@ import (
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
-	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactFor(key), Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	task := func(id string, needs ...string) record.PlanTask {
 		return record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".", Needs: needs, State: record.TaskWaiting}

@@ -883,7 +883,7 @@ func seedStartFenceTasks(t *testing.T, rig oneStartRig, bPosition int, bRole cla
 				return err
 			}
 		}
-		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "start-fence-plan",
+		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue, claim.RoleArchitect), GivenAt: time.Now()}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep

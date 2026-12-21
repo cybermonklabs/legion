@@ -119,12 +119,12 @@ func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	})
 }
 
-// laterVersion is register_plan's fact for key at its generation: version of the document the
-// plan seedTasks writes ("plan-artifact"), holding tasks, given by the architect of LEGION-208.
+// laterVersion is register_plan's fact for key at its generation: version of the document
+// seedTasks writes, holding tasks, given by the architect of LEGION-208.
 func laterVersion(t *testing.T, key string, generation uint64, version int, tasks ...plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: key, Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
-		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: version, Tasks: tasks}}
+		Plan: plan.Plan{ArtifactID: planArtifact, Version: version, Tasks: tasks}}
 }
 
 // block is the plan_task block of task id as a version gives it: "Do <id>." with text added, the

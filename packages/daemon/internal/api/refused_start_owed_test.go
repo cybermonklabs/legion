@@ -43,7 +43,7 @@ func returnedToARefusedStart(t *testing.T, defined bool) (*harness, liveClaim) {
 		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: roles}})
 	ctx := t.Context()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)}
 		// A plan of two tasks: the seed of the issue places the one task of a plan of one itself, and
 		// opens its runs (recordtest.SeedAt), where a plan of several stands as the test wrote it.

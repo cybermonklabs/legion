@@ -28,7 +28,7 @@ type taskStanding struct {
 func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
-	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactFor(key), Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: s.task, PlanVersion: 1, BlockText: "Task " + s.task + ".", State: record.TaskWaiting}}
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{

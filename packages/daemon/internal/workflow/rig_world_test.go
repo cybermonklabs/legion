@@ -590,7 +590,7 @@ func (w rigWalk) givePlan(subject record.Issue) {
 		w.t.Fatalf("the world request's steps %q: %v", w.req.Plan.Steps, err)
 	}
 	w.apply("rig-plan", intake.PlanGiven{Issue: subject.Key, Generation: subject.Generation, GivenBy: w.token(subject.Tree, claim.RoleArchitect),
-		Plan: plan.Plan{ArtifactID: "rig-plan-" + subject.Key, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
+		Plan: plan.Plan{ArtifactID: planArtifact, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
 }
 
 // pass passes earlier step position by its facts: every step's completion with its record, version

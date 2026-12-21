@@ -343,7 +343,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
 	// The issue's seed places the plan's task at its first step, the first critic's.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Review the widget twice.", State: record.TaskWaiting}
 		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)

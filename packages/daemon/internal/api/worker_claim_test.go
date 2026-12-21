@@ -31,7 +31,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: token, GivenAt: at}
 		planned := record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.",
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}

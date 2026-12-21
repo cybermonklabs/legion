@@ -34,7 +34,7 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Hour)
 	parent := root
-	version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
 	task := record.PlanTask{Issue: child, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
 		Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 2},

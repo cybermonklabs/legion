@@ -70,7 +70,7 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
@@ -277,7 +277,7 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep

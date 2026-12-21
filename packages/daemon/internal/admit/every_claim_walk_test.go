@@ -141,7 +141,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 	// in the task default it writes for a generation with no plan rows.
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
-		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: fixedNow}
 		tasks := []record.PlanTask{{Issue: member, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.",
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
@@ -195,7 +195,7 @@ func entryRepairStartsSecondClaim(t *testing.T) {
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
 	own, second := agentToken(t, key, claim.Agent(claim.RoleImplementer)), agentToken(t, key, agent)
 	inTx(t, pool, func(tx pgx.Tx) {
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 			Source: record.PlanSourceOwner, GivenBy: agentToken(t, key, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep

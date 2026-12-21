@@ -218,7 +218,7 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	firstStep(t, pool, engine, root.Key)
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of " + root.Key +
-		" took no plan: version 2 of document plan-artifact, given by " + treeRoleToken(t, root.Key, claim.RoleArchitect) +
+		" took no plan: version 2 of document " + planArtifact + ", given by " + treeRoleToken(t, root.Key, claim.RoleArchitect) +
 		". " + inPlanningB(root.Key)}}
 	if got := noticesOf(t, pool, root.Key, "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices of two runs = %+v, want the one notice of the first run, naming the version once", got)

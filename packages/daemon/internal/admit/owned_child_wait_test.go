@@ -20,7 +20,7 @@ import (
 
 // owArtifact is the plan document of the owned-wait cases' parent, spParent, whose versions its
 // architect gives.
-const owArtifact = "plan-artifact-300"
+const owArtifact = "c9d1274c-130e-4256-b4d6-03001ce2a2a9"
 
 // owReason is the reason of the wait the owned-wait cases seed, as the admission pass's stop of a
 // parent's implementing writes it.
@@ -466,7 +466,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		// it (workflow's lingerExpired).
 		until, waited := fixedNow.Add(-time.Minute), fixedNow.Add(-2*time.Hour)
 		parent := root
-		version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
+		version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-3 * time.Hour)}
 		task := record.PlanTask{Issue: child, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}

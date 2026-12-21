@@ -171,6 +171,16 @@ func TestStepPlanStaysOutsideTheLegacyOutboxPayload(t *testing.T) {
 		PlanDocument: &PlanDocument{ArtifactID: "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 3}}
 	row, err := NewOutboxRow("LEG-1", step, started)
 	must(t, err)
+	defaultStep := step
+	defaultStep.PlanID = planRecordID
+	defaultStep.PlanDocument = nil
+	defaultRow, err := NewOutboxRow("LEG-1", defaultStep, started)
+	must(t, err)
+	for _, newRow := range []OutboxRow{row, defaultRow} {
+		if !bytes.Equal(newRow.Payload, olderPayload) {
+			t.Fatalf("payload with provenance = %s, want the old payload %s", newRow.Payload, olderPayload)
+		}
+	}
 	st := migratedStore(t)
 	ctx := t.Context()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -182,19 +192,20 @@ func TestStepPlanStaysOutsideTheLegacyOutboxPayload(t *testing.T) {
 		if got, err := decodeLegacy(payload); err != nil || got != legacy {
 			t.Fatalf("legacy decode of the stored payload = %+v, %v; want %+v", got, err, legacy)
 		}
+		defaultID, err := records.EnqueueID(ctx, tx, defaultRow)
+		must(t, err)
 		// Use the old INSERT's column list, which has no step_plan.
 		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('step_record', 'LEG-1', $1, 0, $2, '')`, olderPayload, started)
 		must(t, err)
 		rows, err := records.DueRows(ctx, tx, "LEG", "LEG-1", []OutboxKind{OutboxKindStepRecord}, started)
 		must(t, err)
-		if len(rows) != 2 || rows[0].ID != id {
-			t.Fatalf("due rows = %+v, want new row %d followed by the legacy row", rows, id)
+		if len(rows) != 3 || rows[0].ID != id || rows[1].ID != defaultID {
+			t.Fatalf("due rows = %+v, want owner row %d, default row %d, then the legacy row", rows, id, defaultID)
 		}
-		for i, want := range []StepRecord{step, {
-			ID: legacy.ID, Task: legacy.Task, Step: legacy.Step, Kind: legacy.Kind, Role: legacy.Role, Type: legacy.Type,
-			Agent: legacy.Agent, Generation: legacy.Generation, StartedAt: &started,
-		}} {
+		history := step
+		history.PlanID, history.PlanDocument = "", nil
+		for i, want := range []StepRecord{step, defaultStep, history} {
 			got, err := DecodeOutboxPayload(rows[i])
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("decode row %d = %+v, %v; want %+v", i, got, err, want)
@@ -208,6 +219,50 @@ func TestStepPlanStaysOutsideTheLegacyOutboxPayload(t *testing.T) {
 			t.Errorf("decode claimed row %d = %+v, %v; want %+v", id, got, err, step)
 		}
 	})
+}
+
+func TestStepOutboxRefusesInvalidPlanProvenance(t *testing.T) {
+	const artifactID = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
+	started := time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
+	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
+		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1, StartedAt: &started}
+	base, err := NewOutboxRow("LEG-1", start, started)
+	must(t, err)
+	base.ID = 80
+	for _, tc := range []struct {
+		name   string
+		plan   StepPlan
+		reason string
+	}{
+		{name: "invalid_plan_id", plan: StepPlan{PlanID: "not-a-uuid"}, reason: `plan_id "not-a-uuid" is not a UUID`},
+		{name: "document_without_plan_id", plan: StepPlan{PlanDocument: &PlanDocument{ArtifactID: artifactID, Version: 1}},
+			reason: "plan_document requires plan_id"},
+		{name: "invalid_artifact_id", plan: StepPlan{PlanID: planRecordID, PlanDocument: &PlanDocument{ArtifactID: "not-a-uuid", Version: 1}},
+			reason: `plan_document.artifact_id "not-a-uuid" is not a UUID`},
+		{name: "empty_artifact_id", plan: StepPlan{PlanID: planRecordID, PlanDocument: &PlanDocument{Version: 1}},
+			reason: `plan_document.artifact_id "" is not a UUID`},
+		{name: "zero_document_version", plan: StepPlan{PlanID: planRecordID, PlanDocument: &PlanDocument{ArtifactID: artifactID}},
+			reason: "plan_document.version 0 is not a document version"},
+		{name: "negative_document_version", plan: StepPlan{PlanID: planRecordID, PlanDocument: &PlanDocument{ArtifactID: artifactID, Version: -1}},
+			reason: "plan_document.version -1 is not a document version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := start
+			record.PlanID, record.PlanDocument = tc.plan.PlanID, tc.plan.PlanDocument
+			row, err := NewOutboxRow("LEG-1", record, started)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) || row.Payload != nil {
+				t.Errorf("NewOutboxRow = %+v, %v; want no payload and an error containing %q", row, err, tc.reason)
+			}
+
+			stored := base
+			stored.StepPlan = &tc.plan
+			decoded, err := DecodeOutboxPayload(stored)
+			want := "decode outbox row 80: " + tc.reason
+			if err == nil || !strings.Contains(err.Error(), want) || decoded != nil {
+				t.Errorf("DecodeOutboxPayload = %+v, %v; want no decoded record and an error containing %q", decoded, err, want)
+			}
+		})
+	}
 }
 
 // stepRecordFields is a record with each pointer read through, nil written as <absent>, so two

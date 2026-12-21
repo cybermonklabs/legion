@@ -177,7 +177,7 @@ func (r *todoMoveRig) plannedAndStopped() {
 	key, generation := r.root.Key, r.root.Generation
 	architect := mustClaimToken(r.t, key, claim.RoleArchitect)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact",
+		return r.records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: testOwnerPlanArtifactID,
 			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()},
 			[]record.PlanTask{{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}},
 			[]record.PlanStep{{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},

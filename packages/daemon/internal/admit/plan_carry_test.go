@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+const testOwnerPlanArtifactID = "3bce164e-d753-4fb6-9eed-de394e942a15"
+
 // planRecordsOf is every plan record the outbox holds for issue, in the order queued.
 func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRecord {
 	t.Helper()
@@ -63,7 +65,7 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 		{name: "the default steps", want: record.PlanRecord{ID: workflow.PlanID(root, 2), Generation: 2, Source: "default",
 			Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
 		{name: "the owner's plan", owners: true, want: record.PlanRecord{ID: workflow.PlanID(root, 2), Generation: 2, Source: "owner",
-			PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: 2},
+			PlanDocument: &record.PlanDocument{ArtifactID: testOwnerPlanArtifactID, Version: 2},
 			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,12 +104,12 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 }
 
 // seedOwnersPlanAtAcceptance writes the plan key's owner, givenBy, gave for its run at generation
-// 1: version 2 of plan-artifact, one task a whose steps are `implementer reviewer
+// 1: version 2 of testOwnerPlanArtifactID, one task a whose steps are `implementer reviewer
 // acceptance:owner`, running at its acceptance, step 3, where an issue in accepting stands.
 func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy claim.Token) {
 	t.Helper()
 	ctx := context.Background()
-	v := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: givenBy, GivenAt: fixedNow}
 	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := plan.BuiltinRoles()

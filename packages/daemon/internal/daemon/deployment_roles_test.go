@@ -884,7 +884,7 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 		values ($1, $2, $3, $4, $5, now() - interval '3 hours', '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '')`,
 		key, liveRepo, r.number, claim.IssueBranch(key), stepRecordsHead)
 	exec("the plan of "+key, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 1, 'owner', $2, $3, now() - interval '5 hours')`, key, "plan-"+key, string(r.token(claim.RoleArchitect)))
+		values ($1, 1, 1, 'owner', $2, $3, now() - interval '5 hours')`, key, docID("plan-"+key), string(r.token(claim.RoleArchitect)))
 	exec("the task a of "+key, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
 		values ($1, 1, 'a', 1, $2, 'running', 'step', 2)`, key, deploymentTaskText)
 	exec("the steps of task a of "+key, `insert into plan_steps (issue, generation, task, position, role, type)

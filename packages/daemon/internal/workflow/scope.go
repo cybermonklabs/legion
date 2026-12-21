@@ -222,7 +222,7 @@ func (s *TaskScope) stepPlan() record.StepPlan {
 		return record.StepPlan{}
 	}
 	p := record.StepPlan{PlanID: PlanID(s.issue.Key, s.issue.Generation)}
-	if version.ArtifactID != "" && version.Version > 0 {
+	if version.Source == record.PlanSourceOwner {
 		p.PlanDocument = &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
 	return p

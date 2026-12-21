@@ -22,10 +22,10 @@ func nodeTask(id string, steps []string, needs ...string) record.PlanRecordTask 
 }
 
 // seededNode is the plan node of the run of key at generation on version of the owner's plan that
-// seedTasks and laterVersion write ("plan-artifact"), holding tasks.
+// seedTasks and laterVersion write, holding tasks.
 func seededNode(key string, generation uint64, version int, tasks ...record.PlanRecordTask) record.PlanRecord {
 	return record.PlanRecord{ID: PlanID(key, generation), Generation: generation, Source: record.PlanSourceOwner,
-		PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: version}, Tasks: tasks}
+		PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: version}, Tasks: tasks}
 }
 
 // The plan node of a run of several tasks holds each task of the plan, in task id order, with its

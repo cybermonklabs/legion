@@ -30,7 +30,7 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 	// (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Minute)
 	parent := root
-	version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
 	tasks := []record.PlanTask{
 		{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting},

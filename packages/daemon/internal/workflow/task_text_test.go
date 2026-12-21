@@ -186,7 +186,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 // so the rows are written through the record.
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	roles := plan.BuiltinRoles()
 	var tasks []record.PlanTask
@@ -902,6 +902,18 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 		if write.PlanID != wantPlan || write.PlanDocument == nil || *write.PlanDocument != wantDocument {
 			t.Errorf("run write %+v, want plan %s, document %+v from the original start", write, wantPlan, wantDocument)
 		}
+	}
+
+	// A different step really starts after version 2 was selected, unlike the split
+	// of step 1. It records the plan as it stood when this new work was handed out.
+	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	tester := writesAt(stepWrites(t, pool, key), record.PlaceStep, 2)
+	if len(tester) != 1 || !isStart(tester[0]) || tester[0].Role != string(claim.RoleTester) {
+		t.Fatalf("step 2 writes = %+v, want the tester's new start", tester)
+	}
+	wantDocument.Version = 2
+	if start := tester[0]; start.PlanID != wantPlan || start.PlanDocument == nil || *start.PlanDocument != wantDocument {
+		t.Fatalf("tester start recorded plan %q, document %+v; want %s, %+v", start.PlanID, start.PlanDocument, wantPlan, wantDocument)
 	}
 }
 

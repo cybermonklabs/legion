@@ -140,6 +140,7 @@ func TestSignOffStartsTheMergerAndTheRetro(t *testing.T) {
 
 	assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	assertMergerBesideTheRetro(t, r.pool, "LEGION-208", 1, mark)
+	assertRetroStartPlan(t, r.pool, "LEGION-208", mark, record.StepPlan{PlanID: PlanID("LEGION-208", 1)})
 }
 
 // A task whose last step is not the owner's acceptance, `implementer tester`, moves from testing

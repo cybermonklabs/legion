@@ -250,7 +250,7 @@ func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 			return err
 		}
 		return records.PutPlan(ctx, tx, record.PlanVersion{Issue: worker.issue, Generation: 1, Version: 2,
-			ArtifactID: "replacement-plan", Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: retroStepStartedAt},
+			ArtifactID: fixturePlanArtifactFor("replacement:" + worker.issue), Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: retroStepStartedAt},
 			[]record.PlanTask{{Issue: worker.issue, Generation: 1, Task: "b", PlanVersion: 2, State: record.TaskRunning,
 				Place: record.TaskPlace{Kind: record.PlaceMerge}}},
 			[]record.PlanStep{{Issue: worker.issue, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"}})

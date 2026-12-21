@@ -178,7 +178,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	head, number := fmt.Sprintf("%040d", r.issue), 100+r.issue
 	holdSlot(r.t, r.pool, key)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: docID("plan-" + key), Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(r.t, key, claim.RoleArchitect), GivenAt: r.clock.Now()}
 		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
 			State: record.TaskWaiting}

@@ -46,7 +46,8 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	records := record.NewStore()
 	ctx := context.Background()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactFor(key),
+			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
 		for _, id := range []string{"a", "b"} {

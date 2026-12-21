@@ -22,6 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+const fixturePlanArtifactID = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
+
+func fixturePlanArtifactFor(key string) string {
+	return workflow.PlanID("fixture-artifact:"+key, 1)
+}
+
 // checkerDeployment is Legion's own roles of a step and checker, a role of the deployment of the
 // type testing.
 func checkerDeployment() plan.Deployment {
@@ -36,7 +42,7 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: fixturePlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-" + claim.Token(key) + "-architect"}
 		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
@@ -180,7 +186,7 @@ func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) 
 		t.Run(string(kind), func(t *testing.T) {
 			h, _, facts := newEntryHarness(t)
 			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: "owner"}
+				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactID, Source: record.PlanSourceOwner, GivenBy: "owner"}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 				steps := []record.PlanStep{
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "work", Agent: "implementer"},

@@ -295,7 +295,7 @@ func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status str
 // standing in state at place, whose steps are the implementer's and the reviewer's, on c's own issue
 // branch.
 func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMergeChild, state record.TaskState, place record.TaskPlace) error {
-	version := record.PlanVersion{Issue: c.key, Generation: 1, Version: 1, ArtifactID: "plan-" + c.key, Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: c.key, Generation: 1, Version: 1, ArtifactID: docID("plan-" + c.key), Source: record.PlanSourceOwner,
 		GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now()}
 	task := record.PlanTask{Issue: c.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: state, Place: place}
 	steps := []record.PlanStep{

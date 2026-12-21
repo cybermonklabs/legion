@@ -24,7 +24,7 @@ func seedProberStep(t *testing.T, h *harness) {
 	t.Helper()
 	const key = "LEGION-208"
 	ctx, records := context.Background(), record.NewStore()
-	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactFor(key), Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)}
 	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build and probe the widget.", State: record.TaskWaiting}
 	steps := []record.PlanStep{

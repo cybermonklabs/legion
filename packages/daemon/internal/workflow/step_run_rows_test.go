@@ -152,7 +152,7 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 		token := treeRoleToken(t, root.Key, start.runs)
 		want := runRow{issue: root.Key, generation: 1, task: "a", kind: start.kind, place: start.place, starts: start.starts,
 			role: string(start.runs), claim: token, run: string(record.RunOpen), entry: start.entry, entryFrom: string(start.from),
-			movedBack: start.movedBack, artifact: "plan-artifact", version: 2, branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion",
+			movedBack: start.movedBack, artifact: planArtifact, version: 2, branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion",
 			number: 42, agent: token}
 		if start.entered != "" {
 			// The text sent and the task composed are the run's alone: each stands on the run, and
@@ -333,7 +333,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 				state = record.TaskHeld
 			}
 			execSQL(t, pool, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-				values ($1, 1, 2, 'owner', 'plan-artifact', $2, $3)`, issue.key, treeRoleToken(t, issue.key, claim.RoleArchitect), stepClock)
+				values ($1, 1, 2, 'owner', $2, $3, $4)`, issue.key, planArtifact, treeRoleToken(t, issue.key, claim.RoleArchitect), stepClock)
 			execSQL(t, pool, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
 				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, string(state), issue.place.Kind, issue.place.Position)
 			execSQL(t, pool, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)

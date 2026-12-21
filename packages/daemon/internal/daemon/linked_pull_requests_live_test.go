@@ -294,7 +294,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				version := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+				version := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 					Source: record.PlanSourceOwner, GivenAt: time.Now()}
 				tasks := []record.PlanTask{{Issue: r.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.",
 					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}

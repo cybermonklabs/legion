@@ -44,7 +44,7 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 		if err != nil || stored == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		v := record.PlanVersion{Issue: key, Generation: stored.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: key, Generation: stored.Generation, Version: 2, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: ownersArchitect(t, key), GivenAt: fixedNow}
 		task := record.PlanTask{Issue: key, Generation: stored.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -260,6 +261,47 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	if run.Entry.Entry != seededEntry+1 || run.Entry.Task != want || !run.StartedAt.Equal(engine.now()) || run.Entry.MovedBack {
 		t.Fatalf("the implementer's entry after the promotion = entry %d, task %q, raised at %s, moved back %t; want entry %d, the task the start carries, raised at %s and moved back false: the promotion hands back the phase the issue stands in",
 			run.Entry.Entry, run.Entry.Task, run.StartedAt, run.Entry.MovedBack, seededEntry+1, engine.now())
+	}
+}
+
+func TestAPromotedWorkerRecordsTheSelectedVersion(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRootAt(t, pool, entryIssue, phase.Admitted, 2)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "implementer", "tester")
+	engine := stepEngine(nil)
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		workers, err := OpenStepWorkers(issue, stored, nil, nil)
+		if err != nil {
+			return err
+		}
+		if len(workers) != 1 || workers[0].Step.Role != claim.RoleImplementer {
+			return fmt.Errorf("promotion has workers %+v, want the task's implementer", workers)
+		}
+		worker := workers[0]
+		held, err := engine.StartPromotedWorker(ctx, tx, worker.Scope, worker.Step.Role, false, nil)
+		if held {
+			return fmt.Errorf("the promotion held the implementer before starting the step")
+		}
+		return err
+	})
+
+	writes := writesAt(stepWrites(t, pool, root.Key), record.PlaceStep, 1)
+	if len(writes) != 2 || !isEnd(writes[0]) || !isStart(writes[1]) || writes[1].Role != string(claim.RoleImplementer) {
+		t.Fatalf("promotion step writes = %+v, want an old uncounted end and a new implementer start", writes)
+	}
+	// The ended run was not recorded when it started; the promotion must not name a plan for it.
+	if end := writes[0]; end.PlanID != "" || end.PlanDocument != nil {
+		t.Fatalf("uncounted end recorded plan %q, document %+v; want neither", end.PlanID, end.PlanDocument)
+	}
+	id := PlanID(root.Key, root.Generation)
+	document := record.PlanDocument{ArtifactID: planArtifact, Version: 2}
+	if start := writes[1]; start.PlanID != id || start.PlanDocument == nil || *start.PlanDocument != document {
+		t.Fatalf("promoted start recorded plan %q, document %+v; want %s, %+v", start.PlanID, start.PlanDocument, id, document)
 	}
 }
 

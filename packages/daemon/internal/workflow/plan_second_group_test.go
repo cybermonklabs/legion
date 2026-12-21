@@ -80,6 +80,15 @@ func TestTheGroupDefaultTakesAChangeOfTheTextOfItsRunningTaskAlone(t *testing.T)
 		if again := planStandingOf(t, pool, engine, key, gen); !reflect.DeepEqual(again.plan, after.plan) {
 			t.Fatalf("the plan after version 1 given again = %+v, want it as version 1 left it, %+v", again.plan, after.plan)
 		}
+
+		move(t, pool, engine, key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+		starts := writesAt(stepWrites(t, pool, key), record.PlaceStep, 2)
+		if len(starts) != 1 || !isStart(starts[0]) || starts[0].Role != string(claim.RoleImplementer) {
+			t.Fatalf("writes at the second default step after version 1 = %+v, want one implementer start", starts)
+		}
+		if start, id := starts[0], PlanID(key, gen); start.PlanID != id || start.PlanDocument != nil {
+			t.Fatalf("implementer start recorded plan %q, document %+v; want default plan %s with no document", start.PlanID, start.PlanDocument, id)
+		}
 	})
 
 	for _, tc := range []struct {

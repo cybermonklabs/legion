@@ -170,7 +170,7 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 				if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge); err != nil {
 					return err
 				}
-				version := record.PlanVersion{Issue: issue.Key, Generation: 4, Version: 1, ArtifactID: "plan-208",
+				version := record.PlanVersion{Issue: issue.Key, Generation: 4, Version: 1, ArtifactID: testOwnerPlanArtifactID,
 					Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: since}
 				tasks := []record.PlanTask{{Issue: issue.Key, Generation: 4, Task: "a", PlanVersion: 1, BlockText: "Fix the widget.",
 					State: record.TaskWaiting}}

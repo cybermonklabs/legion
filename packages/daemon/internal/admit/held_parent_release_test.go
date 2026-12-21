@@ -102,7 +102,7 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 		until := fixedNow.Add(-time.Hour)
 		rootKey, parentKey := root, parent
-		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
+		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
 		task := record.PlanTask{Issue: parent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceRetro}}

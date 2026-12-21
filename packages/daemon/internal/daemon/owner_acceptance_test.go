@@ -70,7 +70,7 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 // issue's seed (seedIssueAt) to place it at its acceptance, step 5.
 func (r *acceptanceRig) seedPlan() {
 	r.t.Helper()
-	v := record.PlanVersion{Issue: r.issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+	v := record.PlanVersion{Issue: r.issue.Key, Generation: 1, Version: 1, ArtifactID: testOwnerPlanArtifactID, Source: record.PlanSourceOwner,
 		GivenBy: r.token, GivenAt: time.Now().UTC()}
 	task := record.PlanTask{Issue: r.issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := planwords.BuiltinRoles()

@@ -89,7 +89,7 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 	f := &routeFlow{t: t, h: h, key: key, claims: map[string]liveClaim{}, roles: map[string]string{}}
 	ctx := t.Context()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: fixturePlanArtifactID, Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 12, 20, 7, 0, 0, 0, time.UTC)}
 		var planned []record.PlanTask
 		var steps []record.PlanStep

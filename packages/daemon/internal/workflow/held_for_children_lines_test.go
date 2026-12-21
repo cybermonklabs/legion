@@ -339,8 +339,8 @@ func comparedRow(queued heldRow) string {
 func laterPlan(t *testing.T, generation uint64, task plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: "LEGION-208", Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
-		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 3, Tasks: []plan.Task{task}},
-		Held: intake.HeldPlan{ArtifactID: "plan-artifact", Version: 2}}
+		Plan: plan.Plan{ArtifactID: planArtifact, Version: 3, Tasks: []plan.Task{task}},
+		Held: intake.HeldPlan{ArtifactID: planArtifact, Version: 2}}
 }
 
 // heldParentAsks are the three kinds of merge-forward ask the record can hold of #42's head while

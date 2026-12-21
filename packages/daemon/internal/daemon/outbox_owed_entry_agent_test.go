@@ -84,7 +84,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 						Type: roles[string(stepRole)].Type, Together: i+1 == line.together})
 				}
 				steps := record.NameAgents(nil, nil, nil, planSteps)
-				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: testOwnerPlanArtifactID,
 					Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",
 					State: record.TaskWaiting}
