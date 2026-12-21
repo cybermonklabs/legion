@@ -917,6 +917,13 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	if points, priced := githubrate.GraphQLCost(body); priced {
 		cost.points += points
 	}
+	if waitErr := r.clock.Sleep(ctx, githubapp.GraphQLWait(r.clock.Now().Sub(begin), 20*time.Second)); waitErr != nil {
+		waitErr = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
+		if err != nil {
+			return started, errors.Join(fmt.Errorf("POST /graphql: %w", err), waitErr)
+		}
+		return started, waitErr
+	}
 	if err != nil {
 		return started, fmt.Errorf("POST /graphql: %w", err)
 	}
