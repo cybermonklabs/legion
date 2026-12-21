@@ -1172,15 +1172,20 @@ theorem handler_approval_on_main :
 #guard_msgs in #print axioms handler_approval_on_main
 
 /-- **The control and the guard's reading of the completion.** `m`'s work not on main: GitHub decides its step, and the
-same approval moves `m` on to its merge, on a plan that does not attest and on one that does, where it writes the pass
-of `a` by `m`. `m`'s own work on main and its reviewer's row completed (`reportedRow`): the guard reads the completion
-first (Go `!row.Completed()`), so the approval moves `m` on as before. -/
+same approval passes `m`'s review. On a plan that does not attest `m` moves on to its merge. On one that does, the
+approval writes the pass of `a` by `m`, and the transition reaches the merge's gate (`engineMergeAttested`: the review
+is `m`'s last step before its merge), which holds `m` waiting for its attestation or lets it on to its merge. `m`'s own
+work on main and its reviewer's row completed (`reportedRow`): the guard reads the completion first (Go
+`!row.Completed()`), so the approval passes the review as before. -/
 theorem handler_approval_off_main :
     ((reviewHandler { approvalOffBase with attests := false } 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
-    ((reviewHandler approvalOffBase 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
+    (((reviewHandler approvalOffBase 200 approves).1.tasks.getD 1 default).wait = WaitAttestation ∨
+      ((reviewHandler approvalOffBase 200 approves).1.tasks.getD 1 default).«at» = 2) ∧
     (evidenceOf (reviewHandler approvalOffBase 200 approves).1.evidence "a" "m" 1).1.verdict = VerdictPass ∧
     ((reviewHandler { approvalReported with attests := false } 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
-    ((reviewHandler approvalReported 200 approves).1.tasks.getD 1 default).«at» = 2 := by
+    (((reviewHandler approvalReported 200 approves).1.tasks.getD 1 default).wait = WaitAttestation ∨
+      ((reviewHandler approvalReported 200 approves).1.tasks.getD 1 default).«at» = 2) ∧
+    (evidenceOf (reviewHandler approvalReported 200 approves).1.evidence "a" "m" 1).1.verdict = VerdictPass := by
   decide +kernel
 
 /-- info: 'Workflow.ReviewHandler.handler_approval_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1255,12 +1260,14 @@ theorem handler_inputs_on_main :
 #guard_msgs in #print axioms handler_inputs_on_main
 
 /-- **The control and the guard's reading of the completion.** `a` on main and `m`'s reviewer's row completed: the
-approval writes the pass of `a` by `m` and moves `m` on. `b` off main: GitHub decides `m`'s step, and the request,
-naming neither input of the two, records nothing and tells nothing of main (Go asks the reviewer to name the failed
-inputs, `clarifyAttestationFailure`, a prompt of a kind the core does not load, which the copy does not hold). `a` off
-main: the request of `m0` tells nothing. -/
+approval writes the pass of `a` by `m` and passes `m`'s review, to the merge's gate, which holds `m` waiting for its
+attestation or lets it on to its merge. `b` off main: GitHub decides `m`'s step, and the request, naming neither input
+of the two, records nothing and tells nothing of main (Go asks the reviewer to name the failed inputs,
+`clarifyAttestationFailure`, a prompt of a kind the core does not load, which the copy does not hold). `a` off main:
+the request of `m0` tells nothing. -/
 theorem handler_inputs_off_main :
-    ((reviewHandler inputOnBaseReported 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
+    (((reviewHandler inputOnBaseReported 200 approves).1.tasks.getD 1 default).wait = WaitAttestation ∨
+      ((reviewHandler inputOnBaseReported 200 approves).1.tasks.getD 1 default).«at» = 2) ∧
     (evidenceOf (reviewHandler inputOnBaseReported 200 approves).1.evidence "a" "m" 1).1.verdict = VerdictPass ∧
     (reviewHandler inputsOffBase 200 maintainerRequest).1.evidence = [] ∧
     (reviewHandler inputsOffBase 200 maintainerRequest).1.tasks = inputsOffBase.tasks ∧
