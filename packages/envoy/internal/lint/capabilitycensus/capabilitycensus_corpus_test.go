@@ -1094,7 +1094,6 @@ var corpusTables = map[string]corpusTable{
 				"Known false and refuses nothing; only main wires the field in, through DepsInput",
 		},
 		sites: map[string]map[string]corpusCount{
-			"api.server.handleFuncFromMap":       {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 			"api.server.handleWaitGroup":         {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 			"api.server.handleGoroutineChannel":  {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 			"api.server.handleChannelFunc":       {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},

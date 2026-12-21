@@ -194,6 +194,8 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_sinkstore_range":             {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/range"}},
 	"dispatch_sinkstore_decode":            {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/decode"}},
 	"dispatch_sinkstore_retry":             {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/retry"}},
+	"dispatch_sinkstore_retry_fallback":    {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/retry-fallback"}},
+	"dispatch_sinkstore_retry_relay":       {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/retry-relay"}},
 	"dispatch_sinkstore_spread":            {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/spread"}},
 	"dispatch_sinkstore_kept":              {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/kept"}},
 	"dispatch_sinkstore_kept_pinned":       {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/kept-pinned"}},
