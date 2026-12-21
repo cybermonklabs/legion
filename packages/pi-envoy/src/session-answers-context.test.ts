@@ -2259,6 +2259,83 @@ test("a targeted message below the full-list cap becomes a delta only after its 
   expect(taken?.at(-1)).toEqual(deltaOf(listText(held)));
 });
 
+test.each([false, true])(
+  "Stop filtering an empty delta preserves earlier answers (cut read: %s)",
+  async (cut) => {
+    const session = {};
+    const complete = answeredWith(threadComment);
+    const options = { now: TAKE_NOW, total: 2 };
+    const rendered = renderSessionAnswers([takenSend], options);
+    const update = cut
+      ? {
+          ...answeredWith(takenSend),
+          text: rendered.text,
+          snapshot: { items: [takenSend], options, shown: rendered.shown },
+        }
+      : answeredWith(takenSend, threadComment);
+    const read = readingEach(complete, update, complete);
+    const request = {
+      ...requestOf(read, noBranch, session),
+      takes: () => takesOf(takenSend.id),
+    };
+    await withSessionAnswers([skill, ask], request);
+    const turn = [skill, ask, readCall, readResult];
+    const shown = await withSessionAnswers(turn, request);
+    expect(shown?.at(-1)).toEqual(deltaOf(cut ? defined(rendered.text) : listText(takenSend)));
+    const stop = {
+      type: "custom",
+      customType: STOP_WITHDRAWN_ENTRY,
+      data: { messageIds: [takenSend.id] },
+    };
+    const after = await withSessionAnswers([...turn, grepCall, grepResult], {
+      ...requestOf(read, branchOf(stop), session),
+      takes: request.takes,
+    });
+    expect(after?.[2]).toEqual(listOf(listText(threadComment)));
+    expect(JSON.stringify(after)).not.toContain(takenSend.text);
+    expect(JSON.stringify(after)).not.toContain("every item an earlier list showed was withdrawn");
+    expect(after?.at(-1)).toBe(grepResult);
+  }
+);
+
+test("Stop filtering a stored delta does not repeat its earlier invalidation", async () => {
+  const session = {};
+  const original = { ...threadComment, ref: "dispatch://CORE-7/comment/c-1" };
+  const edit = { ...original, text: "Do not ship.".padEnd(9_000, "x") };
+  const newer = {
+    ...threadComment,
+    id: "next-comment",
+    at: "2026-10-27T11:45:00.000Z",
+    text: "Review the release notes.",
+  };
+  const read = readingEach(
+    answeredWith(original),
+    answeredWith(takenSend, edit),
+    answeredWith(newer, takenSend, edit)
+  );
+  const request = {
+    ...requestOf(read, noBranch, session),
+    takes: () => takesOf(takenSend.id),
+  };
+  await withSessionAnswers([skill, ask], request);
+  const turn = [skill, ask, readCall, readResult];
+  const shown = await withSessionAnswers(turn, request);
+  expect(JSON.stringify(shown?.at(-1))).toContain(takenSend.text);
+  expect(JSON.stringify(shown?.at(-1))).toContain(original.ref);
+  const stop = {
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: [takenSend.id] },
+  };
+  const after = await withSessionAnswers([...turn, grepCall, grepResult], {
+    ...requestOf(read, branchOf(stop), session),
+    takes: request.takes,
+  });
+  expect(JSON.stringify(after)).not.toContain(takenSend.text);
+  expect(JSON.stringify(after?.slice(3, -1))).toContain(original.ref);
+  expect(after?.at(-1)).toEqual(deltaOf(listText(newer, edit)));
+});
+
 test("a targeted message the session has not taken leaves the list; the request that carries its turn as new input leaves it out too; the request after the reply appends one that holds it", async () => {
   const session = {};
   const all = [waitingSend, takenSend, threadComment];

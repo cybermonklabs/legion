@@ -16,6 +16,11 @@ export function wasReadCut(snapshot: SessionAnswersSnapshot): boolean {
   return (snapshot.options.total ?? snapshot.items.length) > snapshot.items.length;
 }
 
+export function emptyAnswersUpdate(previousText: string | undefined): string {
+  const header = previousText?.split("\n\n", 1)[0] ?? SESSION_ANSWERS_MARKER;
+  return `${header}\n\nNo new or changed items were shown.`;
+}
+
 /** Render unseen versions and identify earlier versions the reader must stop using. */
 export function answersDelta(
   present: readonly AnswersSent[],
@@ -53,7 +58,10 @@ export function answersDelta(
           known.set(id, {
             word,
             at: Date.parse(item.at),
-            label: item.ref ?? `Direct message ${item.id}`,
+            label:
+              item.command_outcome === undefined
+                ? (item.ref ?? `Direct message ${item.id}`)
+                : `Command history ${item.id}`,
           });
         }
       }
@@ -61,8 +69,7 @@ export function answersDelta(
       for (const word of sent.words) {
         const item = decodeSessionAnswerWord(word);
         if (item?.kind !== undefined && item.id !== undefined) {
-          const label =
-            item.kind === "message" ? `Direct message ${item.id}` : `${item.kind} ${item.id}`;
+          const label = `${item.kind} ${item.id}`;
           known.set(identity({ kind: item.kind, id: item.id }), { word, at: item.at, label });
         }
       }
@@ -125,8 +132,7 @@ export function answersDelta(
   ) {
     return null;
   }
-  const header = current.text?.split("\n\n", 1)[0] ?? SESSION_ANSWERS_MARKER;
-  const text = rendered.text ?? `${header}\n\nNo new or changed items were shown.`;
+  const text = rendered.text ?? emptyAnswersUpdate(current.text);
   const status =
     current.reason === undefined
       ? "This read succeeded; it replaces earlier read-failure lines."

@@ -31,7 +31,7 @@ import {
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
-import { answersDelta, wasReadCut } from "./session-answers-delta";
+import { answersDelta, emptyAnswersUpdate, wasReadCut } from "./session-answers-delta";
 import { withdrawnMessages } from "./stop-withdrawn";
 import { newInputMessages, type SessionTakes } from "./untaken-messages";
 
@@ -479,13 +479,14 @@ function standIn(sent: AnswersSent, carried: CarriedAnswers | undefined): Answer
   };
 }
 
-/** `sent` rebuilt from `filtered`, its own list read again without some of its message items:
- *  the list `filtered` renders as its first block, or the "no item" list where it renders none,
- *  its other blocks as they were, and `filtered`'s words and snapshot. */
+/** A filtered update keeps its scope and invalidations even if it can no longer show any items. */
 function resent(sent: AnswersSent, filtered: CarriedAnswers | undefined): AnswersSent {
+  const text =
+    filtered?.text ??
+    (sent.invalidated === undefined ? SESSION_ANSWERS_NO_ITEM : emptyAnswersUpdate(sent.blocks[0]));
   return {
-    after: sent.after,
-    blocks: [filtered?.text ?? SESSION_ANSWERS_NO_ITEM, ...sent.blocks.slice(1)],
+    ...sent,
+    blocks: [text, ...sent.blocks.slice(1)],
     words: filtered?.words,
     snapshot: filtered?.snapshot,
   };
