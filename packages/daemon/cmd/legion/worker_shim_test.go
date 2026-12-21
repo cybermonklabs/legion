@@ -146,7 +146,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	if code != 7 {
 		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
 	}
-	// The daemon side's report is waited for with no span of its own (testwait.Receive).
+	// The daemon side's report is waited for under testwait.DefaultSpan (testwait.Receive).
 	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
@@ -350,7 +350,7 @@ esac
 
 	var stdout, stderr bytes.Buffer
 	started := time.Now()
-	// The shim's return is waited for with no span of its own: the wait for the warm-up must be
+	// The shim's return is waited for under testwait.DefaultSpan: the wait for the warm-up must be
 	// bounded, so a shim that waited on it for ever fails here by name before the test binary's
 	// deadline (testwait.Receive), and a shim a loaded machine makes slow passes.
 	returned := make(chan int, 1)

@@ -315,8 +315,10 @@ func (r sharedReviewRun) ok(t *testing.T, what string) sharedReviewRun {
 	return r
 }
 
-// sharedReviewCommand runs argv in dir under env alone, in a process group killed at the test's
-// deadline. In particular, it never substitutes the test harness environment for the agent's.
+// sharedReviewCommand runs argv in dir under env alone, in a process group killed at the end of
+// testwait.DefaultSpan or at the test binary's deadline less testwait's margin, whichever is sooner
+// (testwait.Context). In particular, it never substitutes the test harness environment for the
+// agent's.
 func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string) sharedReviewRun {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -329,7 +331,7 @@ func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%q in %s did not return before the test's deadline: %s", argv, dir, stderr.String())
+		t.Fatalf("%q in %s did not return by the end of its testwait bound (testwait.DefaultSpan, or 30s before the test binary's deadline when that is sooner): %s", argv, dir, stderr.String())
 	}
 	code := 0
 	if err != nil {

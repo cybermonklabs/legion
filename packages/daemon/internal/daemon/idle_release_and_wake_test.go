@@ -1024,7 +1024,7 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	// A woken pod that goes quiet is released afresh within the rig's idle period, so the
 	// session may have gone again since the message reached it. Such a send is stored and
 	// answered stopped, and raises the wake its pod comes back for, so its record waits for a
-	// pod as well as for the delivery: the wait sets no span of its own (idleRigWaiting). The
+	// pod as well as for the delivery: the wait is under testwait.DefaultSpan (idleRigWaiting). The
 	// send's answer is still read, so an answer that does not decode fails the row.
 	idleRigSendAnswerOf(t, body)
 	idleRigEventually(t, "the message sent to "+issue.key+" after the one its wake was for", func() bool {
@@ -1037,8 +1037,9 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 }
 
 // idleRigUntil is idleRigEventually at a sender's pace: a second between attempts, so a retry
-// loop that is itself a wake does not send a hundred of them a second. Its one bound is the test
-// binary's deadline, as idleRigEventually's is (idleRigWaiting).
+// loop that is itself a wake does not send a hundred of them a second. Its bound is
+// testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner,
+// as idleRigEventually's is (idleRigWaiting).
 func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, time.Second, attempt)
@@ -1054,12 +1055,12 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 
 // idleRigSettle runs check now and again for the whole of within, so a test that must see
 // nothing happen watches for it rather than reading once and moving on. Its span is the watch
-// itself, where every other wait of the row has no span of its own: it has one caller, the
+// itself, where every other wait of the row is under testwait.DefaultSpan: it has one caller, the
 // backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
 // wake tick of the span reads that backstop due and passes over it, and a pass that wakes
 // nothing leaves nothing positive to wait for. Every other wait of the row is for something that
-// does happen, and gives up only at the test binary's deadline less testwait's margin
-// (idleRigWaiting).
+// does happen, and gives up at the end of testwait.DefaultSpan or at the test binary's deadline
+// less testwait's margin, whichever is sooner (idleRigWaiting).
 func idleRigSettle(t *testing.T, within time.Duration, check func()) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -1385,7 +1386,8 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 // claimReady), and a notice still queued for a root architect its own exit suspended resumes it at
 // the notice's next attempt (the outbox's exitWake). An exit posted before that attempt can be
 // followed by the resume before the exit's answer reaches the rig, so that no read finds the claim
-// suspended and the wait for it runs to the test binary's deadline.
+// suspended and the wait for it runs to the end of testwait.DefaultSpan, or to the test binary's
+// deadline less testwait's margin when that is sooner.
 func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigExitedArchitect)

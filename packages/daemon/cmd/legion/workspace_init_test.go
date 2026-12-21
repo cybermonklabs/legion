@@ -495,9 +495,9 @@ func (v *issueVolume) runContext(ctx context.Context, args []string, stdout, std
 	return runIn(ctx, append([]string{"legion", "workspace-init"}, args...), stdout, stderr, v.process())
 }
 
-// answered is run waited for with the test binary's deadline as its only bound (testwait.Receive):
-// a run whose stand-in never answers fails the case by name, where the call alone would hang the
-// package to its -timeout.
+// answered is run waited for under testwait.DefaultSpan, or the test binary's deadline less
+// testwait's margin when that is sooner (testwait.Receive): a run whose stand-in never answers
+// fails the case by name, where the call alone would hang the package to its -timeout.
 func (v *issueVolume) answered(t *testing.T, what string, args []string) (code int, stdout, stderr string) {
 	t.Helper()
 	type answer struct {
@@ -1249,9 +1249,9 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	t.Cleanup(func() {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		if !p.waited {
-			// The kill closes the process's stdout. The drain waits for that with the test binary's
-			// deadline as its only bound, so a stdout that never closes fails the test by name
-			// rather than hanging it to its -timeout.
+			// The kill closes the process's stdout. The drain waits for that under
+			// testwait.DefaultSpan (testwait.Receive), so a stdout that never closes fails the test
+			// by name rather than hanging it to its -timeout.
 			drained := make(chan struct{})
 			go func() {
 				for range p.lines {
@@ -1265,8 +1265,9 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	return p
 }
 
-// wait is the process's exit status and the rest of its stdout, once it exits, waited for with the
-// test binary's deadline as its only bound (testwait.Receive).
+// wait is the process's exit status and the rest of its stdout, once it exits, waited for under
+// testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner
+// (testwait.Receive).
 func (p *initProcess) wait(t *testing.T) (code int, rest []string) {
 	t.Helper()
 	closed := make(chan []string, 1)

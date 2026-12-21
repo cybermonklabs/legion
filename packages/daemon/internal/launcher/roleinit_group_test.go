@@ -48,8 +48,9 @@ func init() {
 // reads it for the rows it runs), which ends before the stage's own -test.timeout (reentry), so a
 // wait spent to it still leaves the stage its time to print what it read. The stand-in shim is
 // re-entered under a -test.timeout that ends reentryMargin before the stage's own, and its waits
-// give up at its own beforeDeadline, before Deadline, so what a stand-in that gave up says comes
-// while the stage still waits for it. Stop says the stage stops the generation as the launcher
+// give up at its own beforeDeadline, before Deadline where the test binary's deadline, not
+// testwait.DefaultSpan, sets Deadline, so what a stand-in that gave up says comes while the stage
+// still waits for it. Stop says the stage stops the generation as the launcher
 // does (signalChild: SIGTERM to role-init alone), once the stand-in says it is ready, and kills
 // role-init as endGeneration does at the end of the stop grace only at Deadline: how long the
 // grace is is no part of the stop row's claim, which is that role-init ends with no kill at all.
@@ -421,7 +422,8 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	const role = "group"
 	// The stand-in is re-entered as role-init is (roleInitHelperLaunch), under a -test.timeout that
 	// ends reentryMargin before the stage's own (reentry): its waits give up at its own
-	// beforeDeadline, before the plan's Deadline, and the hang stand-in, which waits for nothing,
+	// beforeDeadline, before the plan's Deadline where the test binary's deadline, not
+	// testwait.DefaultSpan, sets that Deadline, and the hang stand-in, which waits for nothing,
 	// ends at that timeout at the latest, after every wait of the case has given up.
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,

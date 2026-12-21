@@ -369,11 +369,12 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 
 // hangGuardAckWait is the AckWait of a test's intake consumers whose preparation reads the store:
 // a hang guard that only a hung read reaches. It is all that is left of the test binary's
-// deadline, and under -timeout 0, which sets none, testwait.Remaining's span no wait reaches, so
-// it is always longer than a row's own wait for the event's effect, testwait.Eventually, which
-// gives up 30 s before that deadline: a read that hangs fails the row by the row's own line,
-// naming what it waited for, while the read is still held, and never by the guard cutting the
-// read and a nak bringing the event back.
+// deadline, so it is longer than a row's own wait for the event's effect, testwait.Eventually,
+// which gives up no later than 30 s before that deadline: a read that hangs fails the row by the
+// row's own line, naming what it waited for, while the read is still held, and never by the guard
+// cutting the read and a nak bringing the event back. Under -timeout 0, which sets no deadline, it
+// is testwait.DefaultSpan (testwait.Remaining), the span of the row's own wait too, so there a read
+// that hangs that long can be cut before the row's wait gives up.
 func hangGuardAckWait(t *testing.T) time.Duration {
 	deadline, bounded := t.Deadline()
 	if !bounded {

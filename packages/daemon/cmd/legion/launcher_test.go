@@ -46,9 +46,11 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	// Each wait below for what the launcher does has no span of its own: its one bound is what is
-	// left of the test binary's deadline less 30 s (testwait), so a launcher a loaded machine makes
-	// slow passes, and one that never dials, never logs its connection or never leaves fails by name.
+	// Each wait below for what the launcher does but its exit has no span of its own: its one
+	// bound is what is left of the test binary's deadline less 30 s (testwait.Bounded). The wait
+	// for its exit ends at testwait.DefaultSpan, or at that bound when it is sooner
+	// (testwait.Receive). So a launcher a loaded machine makes slow passes, and one that never
+	// dials, never logs its connection or never leaves fails by name.
 	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(testwait.Bounded(t, 1<<60, 30*time.Second))); err != nil {
 		t.Fatal(err)
 	}
@@ -721,9 +723,9 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 			go func() {
 				exited <- run(ctx, append([]string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s"}, tc.args...), &stdout, &stderr)
 			}()
-			// The log and the exit are each waited for with no span of their own (testwait), so a
-			// launcher a loaded machine makes slow passes and one that never gets there fails by
-			// name before the test binary's deadline.
+			// The log is waited for with no span of its own (testwait.Bounded) and the exit under
+			// testwait.DefaultSpan (testwait.Receive), so a launcher a loaded machine makes slow
+			// passes and one that never gets there fails by name before the test binary's deadline.
 			if tc.until != "" {
 				if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
 					t.Fatalf("the launcher logged %q, want %q", stderr.String(), tc.until)
@@ -772,9 +774,9 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 		exited <- run(ctx, []string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s",
 			"--connect", connect, "--token-file", token, "--role", "controller", "--private-dir", t.TempDir()}, &stdout, &stderr)
 	}()
-	// The log and the exit are each waited for with no span of their own (testwait), so a launcher
-	// a loaded machine makes slow passes and one that never gets there fails by name before the
-	// test binary's deadline.
+	// The log is waited for with no span of its own (testwait.Bounded) and the exit under
+	// testwait.DefaultSpan (testwait.Receive), so a launcher a loaded machine makes slow passes and
+	// one that never gets there fails by name before the test binary's deadline.
 	if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "launcher: daemon connection:")
 	}) {

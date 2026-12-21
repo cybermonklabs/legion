@@ -847,10 +847,10 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 
 // refusesFifo makes a fifo at path and fails the test unless call, the keeper's step that opens
 // path (what names it in the failures), refuses it in words naming it and leaves it a fifo. The
-// verdict is that refusal, and its wait has no span of its own (testwait.Receive): a call that
-// waits on the fifo, as a plain open of one waits for a writer (a write-only one for a reader),
-// fails the test by name before the test binary's deadline, left blocked in that open, where it
-// touches nothing a later row uses.
+// verdict is that refusal, and its wait is under testwait.DefaultSpan (testwait.Receive): a call
+// that waits on the fifo, as a plain open of one waits for a writer (a write-only one for a
+// reader), fails the test by name before the test binary's deadline, left blocked in that open,
+// where it touches nothing a later row uses.
 func refusesFifo(t *testing.T, path, what string, call func() error) {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {

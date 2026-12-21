@@ -831,7 +831,8 @@ func (r *rig) request() Request {
 	}
 }
 
-// answer runs the engine on req within the test binary's deadline (testwait.Context).
+// answer runs the engine on req within testwait.DefaultSpan, or the test binary's deadline less
+// testwait's margin when that is sooner (testwait.Context).
 func (r *rig) answer(req Request) Reply {
 	r.t.Helper()
 	reply, err := r.engine.Answer(testwait.Context(r.t), req)

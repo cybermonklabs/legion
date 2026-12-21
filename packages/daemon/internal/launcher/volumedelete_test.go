@@ -544,7 +544,7 @@ func TestAShardSwappedForARelativeLinkCrossingAnAbsoluteOneIsSkipped(t *testing.
 // (volumedir.go). The open answers at once instead, the fstat refuses what it opened, and the
 // root is skipped with a line while the rest of the volume is swept.
 //
-// The sweep runs in a goroutine and its answer is waited for with no span of its own
+// The sweep runs in a goroutine and its answer is waited for under testwait.DefaultSpan
 // (testwait.Receive), so a trimmer which blocks again fails here by name before the test binary's
 // deadline, and a sweep that a loaded host makes slow passes.
 func TestAFifoWhereACacheRootBelongsIsSkippedAndDoesNotBlockTheSweep(t *testing.T) {

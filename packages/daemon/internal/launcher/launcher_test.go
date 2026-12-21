@@ -217,10 +217,10 @@ func (g *roleConn) acknowledgeWith(ack shimwire.LauncherHelloAck) shimwire.Launc
 }
 
 // next is the launcher's next frame on the connection. Its read waits through the shared wait
-// (testwait.Receive), so the test binary's deadline is its one bound. A generation that runs a
-// while sends no frame until it ends, and a deadline of a fixed few seconds failed such a case on
-// a loaded machine with nothing wrong. A read the wait gave up on stays blocked until the case's
-// cleanup closes the connection.
+// (testwait.Receive), so its bound is testwait.DefaultSpan, or the test binary's deadline less
+// testwait's margin when that is sooner. A generation that runs a while sends no frame until it
+// ends, and a deadline of a fixed few seconds failed such a case on a loaded machine with nothing
+// wrong. A read the wait gave up on stays blocked until the case's cleanup closes the connection.
 func (g *roleConn) next() shimwire.Frame {
 	g.t.Helper()
 	type read struct {
@@ -774,7 +774,7 @@ func (f *fleet) stop() error {
 		f.result <- err
 		return err
 	case <-time.After(beforeDeadline(f.t)):
-		f.t.Fatalf("the launcher did not leave after its context ended, to 30 s before the test binary's deadline; its log: %s", f.stderr.String())
+		f.t.Fatalf("the launcher did not leave after its context ended, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner); its log: %s", f.stderr.String())
 		return nil
 	}
 }
@@ -1231,7 +1231,7 @@ func TestAStopOfAReapedGenerationSignalsNothing(t *testing.T) {
 			}
 			return line
 		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the process holding the reaped generation's number never wrote %s, to 30 s before the test binary's deadline", what)
+			t.Fatalf("the process holding the reaped generation's number never wrote %s, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner)", what)
 		}
 		return ""
 	}
@@ -1992,7 +1992,7 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 				t.Fatalf("Run = %v, want the container's shutdown", err)
 			}
 		case <-time.After(beforeDeadline(t)):
-			t.Fatal("Run did not return after the generation's child ended, to 30 s before the test binary's deadline")
+			t.Fatal("Run did not return after the generation's child ended, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner)")
 		}
 		if conn, err := net.Dial("unix", socket); err == nil {
 			_ = conn.Close()
@@ -2038,7 +2038,7 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 				t.Fatalf("Run = %v, want the container's shutdown", err)
 			}
 		case <-time.After(beforeDeadline(t)):
-			t.Fatal("Run did not return after the wedged child's stop grace, to 30 s before the test binary's deadline")
+			t.Fatal("Run did not return after the wedged child's stop grace, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner)")
 		}
 		if waited := time.Since(stopped); waited < grace {
 			t.Fatalf("Run returned %s after the shutdown, inside the %s grace a child ignoring SIGTERM is owed", waited, grace)
@@ -2192,7 +2192,7 @@ func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdow
 			t.Fatalf("Run = %v, want the container's shutdown", err)
 		}
 	case <-time.After(beforeDeadline(t)):
-		t.Fatal("Run did not return while a holder outside the generation kept its session socket open, to 30 s before the test binary's deadline")
+		t.Fatal("Run did not return while a holder outside the generation kept its session socket open, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner)")
 	}
 	if conn, err := net.Dial("unix", socket); err == nil {
 		_ = conn.Close()

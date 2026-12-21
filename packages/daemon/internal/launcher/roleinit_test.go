@@ -1014,8 +1014,9 @@ func takeDetached(who, token string, hold roleHold) detachedReading {
 // for only once every other process of the namespace is gone (kernel/pid_namespace.c,
 // zap_pid_ns_processes), so there the first reading is the answer. gVisor's init sends each of
 // them SIGKILL and exits without that wait (pkg/sentry/kernel/task_exit.go, exitChildrenLocked),
-// so a process can still be ending: the reading waits for it until deadline, the test binary's
-// own less beforeDeadline's margin, and a process still there then is one the namespace's end
+// so a process can still be ending: the reading waits for it until deadline, the test's
+// beforeDeadline (testwait.DefaultSpan, or the test binary's own deadline less beforeDeadline's
+// margin when that is sooner), and a process still there then is one the namespace's end
 // left alive. It reads every generation's at once, after the last generation: a wait spent to
 // the deadline then leaves no generation still to run, so the row fails by name rather than at
 // the binary's own deadline. A scan reads every process of the machine, which on a loaded

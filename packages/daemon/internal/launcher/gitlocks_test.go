@@ -323,15 +323,16 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 }
 
 // beforeDeadline is how long a wait that begins now may last: testwait.Remaining (#4792), until
-// 30 s before the test binary's deadline, which leaves a failing row's cleanups and its failure
-// time to run (cleanupBeforeDeadline gives the cleanups their part of it), and 1<<60 ns, about 36
-// years, under -timeout 0. Each wait for something the sweep or the launcher will do is bounded by
-// it rather than by a fixed span, so a pass or a goroutine that is merely slow on a loaded machine
-// still passes its row, and one that never comes still fails it, naming what it waited for. One
-// that never comes thus costs the rest of the binary's -timeout. With 30 s or less left there is no
-// span a wait could run on, so it fails t there, on one line naming the deadline and the margin,
-// rather than handing back a bound that asks the fact once and blames it. It calls t.Fatalf, so it
-// is called on the goroutine running the test.
+// the end of testwait.DefaultSpan or 30 s before the test binary's deadline, whichever is sooner,
+// which leaves a failing row's cleanups and its failure time to run (cleanupBeforeDeadline gives
+// the cleanups their part of it), and testwait.DefaultSpan under -timeout 0. Each wait for
+// something the sweep or the launcher will do is bounded by it rather than by a span of the row's
+// own, so a pass or a goroutine that is merely slow on a loaded machine still passes its row, and
+// one that never comes still fails it, naming what it waited for. One that never comes thus costs
+// testwait.DefaultSpan, or the rest of the binary's -timeout when that is sooner. With 30 s or less
+// left there is no span a wait could run on, so it fails t there, on one line naming the deadline
+// and the margin, rather than handing back a bound that asks the fact once and blames it. It calls
+// t.Fatalf, so it is called on the goroutine running the test.
 //
 // Every wait of the package's tests for a fact whose span is not the claim is bounded by it, or by
 // cleanupBeforeDeadline in a cleanup, in the test process and in every process the test binary
@@ -340,14 +341,15 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 // testwait.Bounded of three years and a margin of their own, 30 s at reaperBound (the waits on PID
 // 1's reaper), at pidNamespace's probe, at runAsPIDOne's wait for sudo and at the put-back case's
 // checks of the restored workspaces, and 15 s at the put-back helper's wait for a put-back, which
-// must give up after the waits on the reaper. Each is the same bound as beforeDeadline's, or
-// ordered against it, but hands back a bound already spent where beforeDeadline fails t; each site
-// names its margin in its own failure. A re-entered process is given a -test.timeout that ends
-// reentryMargin before its starter's own deadline (reentry), or
+// must give up after the waits on the reaper. Each has beforeDeadline's latest end and no
+// testwait.DefaultSpan, or is ordered against that end, but hands back a bound already spent where
+// beforeDeadline fails t; each site names its margin in its own failure. A re-entered process is
+// given a -test.timeout that ends reentryMargin before its starter's own deadline (reentry), or
 // helperDeadlineGap before it for runAsPIDOne's helpers, so beforeDeadline there ends before the
-// starter's own beforeDeadline. A starter's wait for a child's end ends no sooner than the child's
-// own deadline, so the child's failure, its cleanups and its alarm all come while the starter still
-// waits (reentry). A child started with too little time for a wait of its own fails at that wait,
+// starter's own beforeDeadline where the starter's deadline, not testwait.DefaultSpan, sets that
+// end. A starter's wait for a child's end ends no sooner than the child's own deadline, so the
+// child's failure, its cleanups and its alarm all come while the starter still waits (reentry). A
+// child started with too little time for a wait of its own fails at that wait,
 // on the line above, which its starter prints with the rest of what it said. The re-entries whose
 // argv the test does not write wait on nothing of their own: the session peer's shim (roleShim's
 // `worker-shim`) hands its agent the deadline its plan carries (peerPlan.End), and mainHelpers,
@@ -398,7 +400,7 @@ func (g *gatedProc) through(t *testing.T, which string) {
 				t.Fatal(err)
 			}
 		case <-time.After(bound):
-			t.Fatalf("the sweep's %s holder read never reached %s in %s, to 30 s before the test binary's deadline", which, gate, bound.Round(time.Second))
+			t.Fatalf("the sweep's %s holder read never reached %s in %s, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner)", which, gate, bound.Round(time.Second))
 		}
 		g.renew(t, gate)
 	}
@@ -479,7 +481,7 @@ func awaitPass(t *testing.T, done <-chan struct{}, log *lockedBuffer) {
 	select {
 	case <-done:
 	case <-time.After(bound):
-		t.Fatalf("the pass did not return in %s, to 30 s before the test binary's deadline; its log:\n%s", bound.Round(time.Second), log.String())
+		t.Fatalf("the pass did not return in %s, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner); its log:\n%s", bound.Round(time.Second), log.String())
 	}
 }
 
@@ -798,7 +800,7 @@ func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
 				t.Fatalf("the pass held at the removal of %s, not of %s; the launcher's log:\n%s", path, lock, f.stderr.String())
 			}
 		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the launcher's pass never reached the removal of %s before 30 s ahead of the test binary's deadline; its log:\n%s", lock, f.stderr.String())
+			t.Fatalf("the launcher's pass never reached the removal of %s by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner); its log:\n%s", lock, f.stderr.String())
 		}
 		answersNothingFor(t, conn, 300*time.Millisecond)
 		if swept(lock) {
@@ -959,7 +961,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the sweep's ticker outlived the container's context to 30 s before the test binary's deadline; its log:\n%s", log.String())
+			t.Fatalf("the sweep's ticker outlived the container's context to the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner); its log:\n%s", log.String())
 		}
 	})
 
@@ -987,7 +989,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 			// Put it back: newFleet's own cleanup waits for this same send.
 			f.result <- err
 		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("Run did not return after its context ended, to 30 s before the test binary's deadline; the launcher's log:\n%s", f.stderr.String())
+			t.Fatalf("Run did not return after its context ended, by the end of its testwait bound (testwait.DefaultSpan, or 30 s before the test binary's deadline when that is sooner); the launcher's log:\n%s", f.stderr.String())
 		}
 		var ticker <-chan struct{}
 		select {
@@ -1293,11 +1295,10 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		// An hour's recheck this pass must never reach: a lock the first read found a holder
 		// for is decided there and never read again. A lock that reached the second read would
 		// hold the pass for that hour, which fails the row at the hang guard awaitPass waits
-		// under only when that guard ends inside the hour: when the binary's -timeout is under
-		// about an hour, as CI's 30 minutes is. Under a longer -timeout, or none, such a pass
-		// returns after the hour with the same keep line, and the row passes it. A row that gave
-		// the sweep its usual millisecond would read the same keep line whichever of the two
-		// reads wrote it, under any -timeout.
+		// under (beforeDeadline) whenever that guard ends inside the hour: under any -timeout
+		// while testwait.DefaultSpan is shorter than an hour. A row that gave the sweep its usual
+		// millisecond would read the same keep line whichever of the two reads wrote it, under
+		// any -timeout.
 		s.recheck = time.Hour
 		// The pass runs under a context of its own, which the row's end cancels before it waits for
 		// the pass, as startPass's cleanup waits: a row that fails while the pass still runs, in its
@@ -2386,11 +2387,12 @@ func (c *lockClone) breakPointer(t *testing.T, plant func(*testing.T, *lockClone
 	return plant(t, c, pointer)
 }
 
-// withinBound runs fn in a goroutine of its own and fails the row unless it returns before the
-// test binary's deadline (testwait.Receive), the only bound on the wait, or if a read of
-// /dev/zero, or of watched past a mebibyte, had to be ended (endRunawayReads). unstick runs once
-// as the row ends and lets go one read it can; a second read can then wait on until the binary
-// ends. fn calls nothing that fails the row.
+// withinBound runs fn in a goroutine of its own and fails the row unless it returns within
+// testwait.DefaultSpan, or before the test binary's deadline less testwait's margin when that is
+// sooner (testwait.Receive), the only bound on the wait, or if a read of /dev/zero, or of watched
+// past a mebibyte, had to be ended (endRunawayReads). unstick runs once as the row ends and lets
+// go one read it can; a second read can then wait on until the binary ends. fn calls nothing that
+// fails the row.
 func withinBound(t *testing.T, log *lockedBuffer, watched string, unstick func(), fn func()) {
 	t.Helper()
 	stop := make(chan struct{})

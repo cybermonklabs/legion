@@ -27,15 +27,16 @@ func recordsChild(pidFile, seconds string) string {
 // group of its own, the way a shell's job control starts a command, waits for the stand-in that
 // holds its work (ghroutetest.HoldsStandIn, under pidFile and seconds) to be running, and sends sig
 // to that group, as a terminal does. It fails the test unless command ends with 128+sig, having
-// printed nothing, and the stand-in is gone after it; what names the held work in a failure. Each
-// of its waits, for the stand-in, the command's end and the stand-in's, has the test binary's
-// deadline less testBoundMargin as its only bound, so a step a loaded machine makes slow passes,
-// and a stop that never comes fails the row by name. The command itself gets a deadline two days
-// off (testDeadlineEnv), so the bounds of the work it holds, its help read's and its guard's
-// reads, outlast every wait here: only the signal can end the held work before the row gives up,
-// and a command whose signal path let the held work run on to its own bound fails the row. A
-// stand-in or a command still running when the test ends is killed, so a failure leaves nothing
-// behind.
+// printed nothing, and the stand-in is gone after it; what names the held work in a failure. Its
+// waits for the stand-in and for the stand-in's end have the test binary's deadline less
+// testBoundMargin as their only bound, and its wait for the command's end has testwait.DefaultSpan,
+// or that deadline less testwait's margin when that is sooner (testwait.Receive), so a step a
+// loaded machine makes slow passes, and a stop that never comes fails the row by name. The command
+// itself gets a deadline two days off (testDeadlineEnv), so the bounds of the work it holds, its
+// help read's and its guard's reads, outlast every wait here: only the signal can end the held
+// work before the row gives up, and a command whose signal path let the held work run on to its
+// own bound fails the row. A stand-in or a command still running when the test ends is killed, so
+// a failure leaves nothing behind.
 func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, what string, sig syscall.Signal) {
 	t.Helper()
 	ghroutetest.KillRecordedHelper(t, pidFile, seconds)

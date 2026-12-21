@@ -239,7 +239,7 @@ func (w lockWaiter) awaitWaitEnd(t *testing.T, pool *store.Pool, until time.Time
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			t.Fatalf("the statement %q still waited on the lock on %s at the test binary's deadline", w.query, w.lock.what)
+			t.Fatalf("the statement %q still waited on the lock on %s at the end of its testwait bound (testwait.DefaultSpan, or 30s before the test binary's deadline when that is sooner)", w.query, w.lock.what)
 		}
 	}
 }
@@ -253,7 +253,8 @@ func (l *testLock) rollback(t *testing.T) {
 }
 
 // receiveBeforeReturn is one receive from ch, what the test waits for. A daemon that returns first
-// fails the test with the error run returned, and so does the test binary's deadline.
+// fails the test with the error run returned, and so does the end of testwait.Context
+// (testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner).
 func receiveBeforeReturn[T any](t *testing.T, what string, ch <-chan T, done <-chan error, logs *syncBuffer) T {
 	t.Helper()
 	var v T
@@ -654,7 +655,8 @@ func (l *lockOnCall) take() {
 
 // hold waits for the daemon's call to ask for the lock, takes the lock statement takes on what
 // (holdLock) and lets the call go on. A daemon that returns first fails the test with the error
-// run returned, and so does the test binary's deadline.
+// run returned, and so does the end of testwait.Context (testwait.DefaultSpan, or the test
+// binary's deadline less testwait's margin when that is sooner).
 func (l *lockOnCall) hold(t *testing.T, poolConfig *pgxpool.Config, done <-chan error, logs *syncBuffer, what, statement string, args ...any) *testLock {
 	t.Helper()
 	receiveBeforeReturn(t, "the boot's ask for the lock on "+what, l.asked, done, logs)

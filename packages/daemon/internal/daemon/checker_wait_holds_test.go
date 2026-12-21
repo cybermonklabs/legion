@@ -29,8 +29,9 @@ import (
 // checkerWaitRedelivery). The listener holds such a copy for idleRigCopyHold and then reads
 // whether the session's consumer took it, so the report comes about that long after the copy's
 // first delivery; a minute keeps a slow runner from failing the row, and a copy the listener
-// acknowledged with no report fails at this bound rather than at the test binary's deadline, so
-// the later cases still run.
+// acknowledged with no report fails at this bound rather than at the end of testwait.Remaining
+// (testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is
+// sooner), so the later cases still run.
 const idleRigHoldBound = time.Minute
 
 // TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon drives on the real

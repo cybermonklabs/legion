@@ -142,8 +142,9 @@ func (w lockWaiter) stillWaits(ctx context.Context, pool *store.Pool) (bool, err
 
 // awaitWaiter waits, asking every lockPoll, for a statement of the daemon's whose text is like like
 // to wait on one of locks, and answers it. what names that statement in the test's failure. A
-// daemon that returns first fails the test with the error run returned, and so does the test
-// binary's deadline (testwait.Context).
+// daemon that returns first fails the test with the error run returned, and so does the end of
+// testwait.Context (testwait.DefaultSpan, or the test binary's deadline less testwait's margin
+// when that is sooner).
 func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, what, like string, locks ...*testLock) lockWaiter {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -231,7 +232,8 @@ func requireBeganAfterLetGo(t *testing.T, first, second letGoWrite) {
 }
 
 // awaitStarted waits for the daemon to log `legion daemon started`. A daemon that returns first
-// fails the test with the error run returned, and so does the test binary's deadline.
+// fails the test with the error run returned, and so does the end of testwait.Context
+// (testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner).
 func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
 	t.Helper()
 	ctx := testwait.Context(t)

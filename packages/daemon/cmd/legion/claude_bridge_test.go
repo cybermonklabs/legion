@@ -104,7 +104,7 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 }
 
 // The real child reports the grace it used after SIGTERM. A finite budget below the product grace
-// takes programbound's margin back as the budget startClaudeBridge gives from the test's deadline
+// takes programbound's margin back as the budget startClaudeBridge gives from testwait.Remaining
 // does, so the grace is that budget less the time the bridge took to arm its kill wait.
 func TestClaudeBridgeChildBudgetUsesProgramboundMargin(t *testing.T) {
 	t.Parallel()

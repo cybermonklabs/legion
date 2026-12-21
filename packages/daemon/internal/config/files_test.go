@@ -51,7 +51,7 @@ func TestReadSecretPointer(t *testing.T) {
 // The operator bearer buys a controller capability and opens every operator route, so the file
 // holding it is held to what the open file is: a regular file only its owner can read, with a
 // token in it. A group- or other-readable copy is refused naming the path and the mode, and a FIFO
-// is refused rather than waited on: each refusal is waited for with no span of its own
+// is refused rather than waited on: each refusal is waited for under testwait.DefaultSpan
 // (testwait.Receive), so a read that waits on the FIFO fails by name before the test binary's
 // deadline.
 func TestReadPrivateSecretPointer(t *testing.T) {

@@ -688,8 +688,8 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	spec.ReadDispatchEvent = feed.read
 	// Three times the acknowledgement window, so the redelivery this row measures cannot be read
 	// as the window's own, and a small fraction of the row's patience (testwait.Eventually waits
-	// until 30 s before the test binary's deadline), so a limit that never cuts fails the row
-	// instead of holding it.
+	// for testwait.DefaultSpan, or until 30 s before the test binary's deadline when that is
+	// sooner), so a limit that never cuts fails the row instead of holding it.
 	spec.HandlerLimit = 600 * time.Millisecond
 	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {

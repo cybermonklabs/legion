@@ -176,7 +176,8 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 			}
 			bound := gate.launchProbeBound()
 			// A run that waits on the helper past its own bound waits the gate op's hour, past the
-			// test binary's deadline, which catches it (Ended).
+			// end of Ended's wait (testwait.DefaultSpan, or the test binary's deadline less its
+			// margin when that is sooner), which catches it.
 			err = paneusertest.Ended(t, paneuser.OpGate, func() error { return gate.verifyBeforeLaunch(context.Background()) })
 
 			var ended *paneuser.BoundError

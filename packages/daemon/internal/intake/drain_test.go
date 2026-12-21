@@ -115,9 +115,10 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	// requests bounds the row's own NATS requests (publishes, consumer info) and OpenConsumers'
-	// by the row's deadline, the test binary's deadline less 30 s (testwait.Context), in place
-	// of the five seconds the client gives a request whose context has no deadline
-	// (nats.go's defaultAPITimeout), so a NATS server the machine holds is waited out.
+	// by the row's deadline, the end of testwait.DefaultSpan or the test binary's deadline less
+	// 30 s, whichever is sooner (testwait.Context), in place of the five seconds the client gives a
+	// request whose context has no deadline (nats.go's defaultAPITimeout), so a NATS server the
+	// machine holds is waited out.
 	requests := testwait.Context(t)
 	dsn := testpg.Clone(t, "legion_intake_drain_test")
 	direct := drainPool(t, dsn)
@@ -177,9 +178,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// pending afterwards, in a goroutine of its own (nats-server's signalConsumersLoop, which
 	// processStreamSignal's npc++ runs under), so a read right after the last ack can trail it by
 	// a message: CI read 5049 of 5050 once, when this backlog was 5,050 events. The count must
-	// reach the backlog, not be read once, and the wait for it is bounded by the test binary's
-	// deadline less 30 s (testwait.Remaining) rather than by a span of its own, which a loaded
-	// server could outrun.
+	// reach the backlog, not be read once, and the wait for it is bounded by testwait.DefaultSpan,
+	// or by the test binary's deadline less 30 s when that is sooner (testwait.Remaining), rather
+	// than by a short span of its own, which a loaded server could outrun.
 	// A read that fails, the server held past the row's deadline among them, makes the next poll
 	// read again, and the wait's own message names the last count read and the last failure.
 	var waiting uint64
@@ -208,8 +209,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	})
 	defer stop()
 
-	// The wait is a hang guard, bounded by the test binary's deadline less 30 s
-	// (testwait.Remaining) and not by a span the handlers' store work must finish inside.
+	// The wait is a hang guard, bounded by testwait.DefaultSpan or by the test binary's deadline
+	// less 30 s, whichever is sooner (testwait.Remaining), and not by a span fitted to the
+	// handlers' store work.
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		count, err := intake.ConsumerWaiting(requests, github)
 		if unread = err; err != nil {
@@ -241,10 +243,10 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// and for a Legion event one transaction, and a redelivery the count would see needs the whole
 	// window to pass before that handling's acknowledgement reaches the server. A fixed window let
 	// the machine decide that count: a store read of 61 s was cut at the 30 s this row used to set,
-	// and its message naked and delivered again. The window is what is left of the test binary's
-	// deadline less 30 s (testwait.Remaining), so a read however slow is waited out. This consumer is
-	// intake.OpenConsumers' own (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in
-	// consume.go).
+	// and its message naked and delivered again. The window is testwait.DefaultSpan, or what is left
+	// of the test binary's deadline less 30 s when that is sooner (testwait.Remaining), so a read a
+	// loaded machine makes slow is waited out. This consumer is intake.OpenConsumers' own (the
+	// delivery mechanism: ConsumerSpec.HandlerLimit's comment in consume.go).
 	info, err := github.Info(requests)
 	if err != nil {
 		t.Fatalf("read the GitHub consumer's info: %v", err)

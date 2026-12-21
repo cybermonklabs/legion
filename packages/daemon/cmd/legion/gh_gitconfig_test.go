@@ -30,9 +30,10 @@ import (
 // deadline passes by hand once that pid is recorded and is the child's, a running `sleep`
 // (ghroutetest.RecordedHelper): a fixed bound of a second could stop the stand-in's shell before a
 // loaded machine had let it record anything, and a recorded pid that were not the child's would
-// let the last check pass with no child seen. The read must end, refused, with the test binary's
-// deadline as the only bound on the wait, and the child must be gone with it. The remotes read is
-// ghroute.ReadGitRemotes, whose first git is `git remote -v`.
+// let the last check pass with no child seen. The read must end, refused, with
+// testwait.DefaultSpan, or the test binary's deadline less testwait's margin when that is sooner,
+// as the bound on the wait (testwait.Receive), and the child must be gone with it. The remotes
+// read is ghroute.ReadGitRemotes, whose first git is `git remote -v`.
 func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
