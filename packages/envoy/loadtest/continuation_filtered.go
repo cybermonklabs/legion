@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -278,10 +279,11 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 // addFilteredGroups adds to v a group of lines, by its form, for each filtered group of the run,
 // taking its lines from those counted outside the groups. A group whose list holds more keys than
 // a page is held to the read limits and fails for each first page that did not answer and for each
-// that made no continuation; any other is shown and judged by nothing but its total. A group of a
-// time window fails where the same request without continuation=true gave no total or another one
-// than its first pages, whatever its list's size. v then passes only where every group it holds
-// does.
+// that made no continuation; any other is shown and judged by its total alone. A group with a first
+// page answered another status than 200 fails, naming each status's count, whatever its list's
+// size: a group refused whole reads no key, so its size would leave it unjudged. A group of a time
+// window fails where the same request without continuation=true gave no total or another one than
+// its first pages, whatever its list's size. v then passes only where every group it holds does.
 func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []continuationFilteredGroup) {
 	byForm := map[string][]accessLine{}
 	for _, l := range lines {
@@ -302,6 +304,9 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 				g.Failures = append(g.Failures, fmt.Sprintf("%d of its %d answered first pages made a continuation", fg.Continuations, made))
 			}
 		}
+		if refused := refusedAnswers(byForm[fg.Form]); refused != "" {
+			g.Failures = append(g.Failures, refused)
+		}
 		switch {
 		case fg.PlainUnread != "":
 			g.Failures = append(g.Failures, "its request without continuation=true gave no total: "+fg.PlainUnread)
@@ -311,6 +316,27 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 		v.Groups = append(v.Groups, g)
 	}
 	v.settle()
+}
+
+// refusedAnswers names how many of a group's lines answered another status than 200, with the
+// count of each status they answered, or "" where every one answered 200.
+func refusedAnswers(lines []accessLine) string {
+	counts := map[int]int{}
+	refused := 0
+	for _, l := range lines {
+		if l.Status != http.StatusOK {
+			counts[l.Status]++
+			refused++
+		}
+	}
+	if refused == 0 {
+		return ""
+	}
+	var each []string
+	for _, status := range slices.Sorted(maps.Keys(counts)) {
+		each = append(each, fmt.Sprintf("%d of status %d", counts[status], status))
+	}
+	return fmt.Sprintf("%d of its %d first pages answered a status other than 200: %s", refused, len(lines), strings.Join(each, ", "))
 }
 
 // continuationPlainTotalPrefix begins the form of a window group's read of its request without

@@ -1,13 +1,14 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # the script that sources this file sets each variable it reads (below)
 # run-common.sh: the Job's side that issue-list-run.sh and continuation-run.sh share: the run's
-# end, its logs and its bucket, the container's cgroup, the Job's own Postgres and a test's
-# verdict. Each script sources it as `. run-common.sh NAME PREFIX [EXCLUDE...]`: NAME is the
-# script's own name, which begins each line it prints; PREFIX the prefix of its Job's environment
-# (ISSUE_LIST or CONTINUATION); each EXCLUDE a path under $work that logs.tgz leaves out beside the
-# data directory and the archives. The script defines stop_started (what the run started and stops
-# at its end before its logs are copied), and the functions read its mode, work, out, bucket, src,
-# pg_bin and cpus as it sets them.
+# end, its logs and its bucket, the container's cgroup, the stack's PostgreSQL (its WAL's writes,
+# its data directory's disk and its collation), the Job's own Postgres and a test's verdict. Each
+# script sources it as `. run-common.sh NAME PREFIX [EXCLUDE...]`: NAME is the script's own name,
+# which begins each line it prints; PREFIX the prefix of its Job's environment (ISSUE_LIST or
+# CONTINUATION); each EXCLUDE a path under $work that logs.tgz leaves out beside the data directory
+# and the archives. The script defines stop_started (what the run started and stops at its end
+# before its logs are copied), and the functions read its mode, work, out, bucket, src, pg_bin,
+# cpus and LOADTEST_ROOT as it sets them.
 
 job_name=$1 env_prefix=$2
 logs_exclude=("${@:3}")
@@ -137,6 +138,83 @@ cgroup_reading() {
   printf 'at=%s cpu_requested=%s cpu_limit=%s memory_limit_bytes=%s cgroup_cpu="%s" cgroup_memory_limit=%s cgroup_memory_peak=%s nproc=%s mem_total="%s" dev_shm_bytes=%s\n' \
     "$(date -u +%FT%TZ)" "${!requested:-?}" "$cpus" "${!memory:-?}" "$cpu" "$mem" "$peak" \
     "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)" "$(df -B1 --output=size /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ' || echo -)"
+}
+
+# ---- the stack's PostgreSQL --------------------------------------------------------------------
+
+wal_io_sampler=""
+
+# wal_io_start PORT, wal_io_stop: pg_stat_io's WAL rows of the stack's PostgreSQL at PORT every 15 s
+# into $out/wal-io.tsv (stack.sh turns track_wal_io_timing on), so the WAL's writes and fsyncs, each
+# with its time, sit beside the run's latencies; wal_io_stop stops the sampler, where one runs.
+wal_io_start() {
+  local sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
+  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
+  from pg_stat_io where object = 'wal'"
+  printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
+  (
+    trap - EXIT ERR
+    while :; do
+      "$pg_bin/psql" -X -q -A -t -F $'\t' -d "postgres://postgres@127.0.0.1:$1/postgres?sslmode=disable" -c "$sql" >>"$out/wal-io.tsv" 2>/dev/null || true
+      sleep 15
+    done
+  ) &
+  wal_io_sampler=$!
+}
+wal_io_stop() {
+  [ -n "$wal_io_sampler" ] || return 0
+  kill "$wal_io_sampler" 2>/dev/null || true
+  wait "$wal_io_sampler" 2>/dev/null || true
+  wal_io_sampler=""
+}
+
+# disk_reading CHECK [LINE...]: the stack's data directory before the seed, into disk.txt and
+# pg_test_fsync.txt (in the bucket): the directory, the device and filesystem under it and their
+# use, each LINE (what the script knows of the volume), the node's block devices, the machine's
+# CPU, and pg_test_fsync there. Then CHECK, the script's own check, runs with the device under the
+# data directory and ends the run where it is not the disk the check names, so no phase is timed on
+# another disk.
+disk_reading() {
+  local check=$1 pgdata=$LOADTEST_ROOT/pg/data dev
+  shift
+  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
+  {
+    printf 'data directory: %s\n' "$(readlink -f -- "$pgdata")"
+    findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
+    df -h "$pgdata" || true
+    (($# == 0)) || printf '%s\n' "$@"
+    lsblk -o NAME,MODEL,SIZE,ROTA,MOUNTPOINTS || true
+    printf 'cpu: %s, %s vCPUs on the node\n' "$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)" "$(grep -c '^processor' /proc/cpuinfo)"
+  } >"$out/disk.txt" 2>&1
+  "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
+    note "pg_test_fsync failed (pg_test_fsync.txt)"
+  rm -f -- "$pgdata/../pg_test_fsync.out"
+  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
+  note "the data directory's disk: $(sed -n 2p "$out/disk.txt"); pg_test_fsync, one 8 kB write: $(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
+  "$check" "$dev"
+}
+
+# check_stack_collation PORT DB: DB's datcollate, datctype and datlocprovider on the stack's
+# Postgres at PORT, to collation-DB.tsv and the bucket, and as "datlocprovider=P datcollate=C
+# datctype=T" into stack_locale; anything but en_US.UTF-8 for both, in either spelling of its
+# encoding, with the libc provider, production's collation, ends the run with 4. A root reused from
+# another run can hold a cluster or a seed made in another locale, which setup does not rewrite, so
+# each database a phase reads is checked, not the request.
+check_stack_collation() {
+  local port=$1 db=$2 collation collate ctype provider file=$out/collation-$2.tsv
+  collation=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -At -F $'\t' \
+    -d "postgres://postgres@127.0.0.1:$port/$db?sslmode=disable" \
+    -c 'select datcollate, datctype, datlocprovider from pg_database where datname = current_database()') ||
+    fail "could not read the collation of $db"
+  IFS=$'\t' read -r collate ctype provider <<<"$collation"
+  printf 'database\tdatcollate\tdatctype\tdatlocprovider\n%s\t%s\n' "$db" "$collation" >"$file"
+  upload "$file"
+  # shellcheck disable=SC2034 # issue-list-run.sh reads stack_locale
+  stack_locale="datlocprovider=$provider datcollate=$collate datctype=$ctype"
+  collate=${collate//-/}
+  ctype=${ctype//-/}
+  [[ ${collate,,} = en_us.utf8 && ${ctype,,} = en_us.utf8 && $provider = c ]] ||
+    fail "$db must use en_US.UTF-8 for collation and ctype with the libc provider (collation-$db.tsv); use a fresh LOADTEST_ROOT and reseed; existing databases are not changed"
 }
 
 test_pg_port=5432

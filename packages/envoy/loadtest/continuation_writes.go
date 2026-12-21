@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,19 +28,9 @@ import (
 )
 
 const (
-	writesWarmup = 10
-	// A backend that goes idle flushes its table counters to the statistics within 10 s
-	// (PGSTAT_IDLE_INTERVAL), so Dispatch's backends are read only after 12 s without a request.
-	writesFlushWait   = 12 * time.Second
-	writesStableEvery = 5 * time.Second
-	writesStableLimit = 60 * time.Second
+	writesWarmup      = 10
 	writesQuietWindow = 60 * time.Second
-	// WAL records a second that a quiet database may still write: the checkpointer's and the
-	// server's own background.
-	writesQuietBound  = 10.0
 	writesQuietTries  = 5
-	writesGateEvery   = 10 * time.Second
-	writesGateLimit   = time.Hour
 	writesHTTPTimeout = 60 * time.Second
 	// The inspection of a phase of 1,000 creates decodes every block reference of its WAL, which
 	// can outlast the 60 s every other statement of the run is held to.
@@ -50,6 +39,15 @@ const (
 	writesTenTimes = 10
 	writesGiB      = 1 << 30
 )
+
+// writesGate is the quiet gate before the first phase and after a quiet window a background write
+// disturbed. Its bound, which each quiet window is held to too, is the WAL records a second that a
+// quiet database may still write: the checkpointer's and the server's own background.
+var writesGate = walGate{Every: 10 * time.Second, Span: 30 * time.Second, Bound: 10, Limit: time.Hour}
+
+// writesSettle reads Dispatch's backends only once they have flushed their table counters: 12 s
+// after the last request, then 5 s apart until two readings agree, for at most 60 s more.
+var writesSettle = flushSettle{Flush: 12 * time.Second, Every: 5 * time.Second, Limit: 60 * time.Second}
 
 var writesKinds = []string{"append", "status", "close", "rank", "create"}
 
@@ -79,7 +77,6 @@ var writesTableFields = [8]string{"n_tup_ins", "n_tup_upd", "n_tup_hot_upd", "n_
 var writesCheckpointFields = []string{"num_timed", "num_requested", "num_done", "checkpoints_timed", "checkpoints_req"}
 
 var (
-	writesCreatedKey   = regexp.MustCompile(`^P01-[0-9]+$`)
 	writesKeyIndex     = regexp.MustCompile(`USING btree \(key\)$`)
 	writesPostgresURL  = regexp.MustCompile(`postgres(?:ql)?://[^\s"']+`)
 	writesPasswordText = regexp.MustCompile(`(?i)(password\s*=\s*)(?:'[^']*'|\S+)`)
@@ -133,72 +130,26 @@ select json_build_object(
                from pg_stat_user_tables s join pg_class c on c.oid = s.relid
               where s.relid in ('public.issues'::regclass, 'public.issue_list_times'::regclass, 'public.events'::regclass)))`
 
-// Each relation carries the table that owns it, so an index's records and a TOAST table's or
-// TOAST index's count to their table.
-const writesInspectStatement = `
+// writesRecordsStatement is a WAL range's records from pg_walinspect's schema %[1]s, in all and by
+// record type; each relation's are readWALRelations'.
+const writesRecordsStatement = `
 with records as materialized (
   select * from %[1]s.pg_get_wal_records_info($1::text::pg_lsn, $2::text::pg_lsn)
-), blocks as materialized (
-  select * from %[1]s.pg_get_wal_block_info($1::text::pg_lsn, $2::text::pg_lsn, false)
 ), typed as (
   select resource_manager, record_type, count(*) as records,
          sum(record_length)::bigint as bytes, sum(fpi_length)::bigint as fpi_bytes,
          count(*) filter (where fpi_length > 0) as fpi_records
     from records group by 1, 2
-), relation_records as (
-  select reltablespace, reldatabase, relfilenode, resource_manager, record_type, start_lsn,
-         max(record_length) as bytes, count(*) as block_refs,
-         sum(block_fpi_length)::bigint as fpi_bytes,
-         count(*) filter (where block_fpi_length > 0) as fpi_images
-    from blocks group by 1, 2, 3, 4, 5, 6
-), relation_totals as (
-  select reltablespace, reldatabase, relfilenode, resource_manager, record_type,
-         count(*) as records, sum(bytes)::bigint as bytes, sum(block_refs)::bigint as block_refs,
-         sum(fpi_bytes)::bigint as fpi_bytes, sum(fpi_images)::bigint as fpi_images
-    from relation_records group by 1, 2, 3, 4, 5
-), resolved as (
-  select r.*, case when reldatabase in (0, (select oid from pg_database where datname = current_database()))
-                   then pg_filenode_relation(reltablespace, relfilenode) end as relid
-    from relation_totals r
-), related as (
-  select r.reltablespace, r.reldatabase, r.relfilenode, d.datname as database,
-         c.oid::regclass::text as relation, c.relkind,
-         coalesce(owner.oid, tab.oid)::regclass::text as owning_table,
-         r.resource_manager, r.record_type, r.records, r.bytes, r.block_refs, r.fpi_bytes, r.fpi_images
-    from resolved r
-    left join pg_database d on d.oid = r.reldatabase
-    left join pg_class c on c.oid = r.relid
-    left join pg_index ix on ix.indexrelid = c.oid
-    left join pg_class tab on tab.oid = coalesce(ix.indrelid, c.oid)
-    left join pg_class owner on owner.reltoastrelid = tab.oid
 )
 select json_build_object(
   'totals', (select json_build_object('records', count(*), 'bytes', coalesce(sum(record_length), 0),
-               'fpi_bytes', coalesce(sum(fpi_length), 0), 'fpi_records', count(*) filter (where fpi_length > 0),
-               'fpi_images', (select count(*) from blocks where block_fpi_length > 0)) from records),
-  'by_record_type', (select coalesce(json_agg(t order by resource_manager, record_type), '[]'::json) from typed t),
-  'by_relation', (select coalesce(json_agg(r order by reltablespace, reldatabase, relfilenode, resource_manager, record_type), '[]'::json)
-                    from related r))`
-
-const writesPickStatement = `
-with eligible as materialized (
-  select key, number, status from public.issues
-   where project_key = 'P01' and status <> 'done' and not ('legion' = any(labels))
-), status_issue as (
-  select e.* from eligible e join public.issues i using (key)
-   where e.status in ('todo', 'backlog') and i.parent_key is null
-     and not exists (select 1 from public.issues c where c.parent_key = i.key and c.status <> 'done')
-   order by e.number limit 1
-), others as (
-  select e.* from eligible e where e.key <> (select key from status_issue) order by e.number limit 3
-)
-select json_build_object('status', (select row_to_json(s) from status_issue s),
-                         'others', (select json_agg(o order by number) from others o))`
+               'fpi_bytes', coalesce(sum(fpi_length), 0), 'fpi_records', count(*) filter (where fpi_length > 0)) from records),
+  'by_record_type', (select coalesce(json_agg(t order by resource_manager, record_type), '[]'::json) from typed t))`
 
 const writesClosePoolStatement = `
 select coalesce(json_agg(key order by number), '[]'::json) from (
   select i.key, i.number from public.issues i
-   where i.project_key = 'P01' and i.status <> 'done' and i.closed_at is null and not ('legion' = any(i.labels))
+   where i.project_key = $3 and i.status <> 'done' and i.closed_at is null and not ('legion' = any(i.labels))
      and i.key <> all($1::text[])
      and not exists (select 1 from public.issues c where c.parent_key = i.key and c.status <> 'done')
    order by i.number limit $2::int) p`
@@ -248,6 +199,7 @@ type writesSummary struct {
 	RunNonce                        string                       `json:"run_nonce"`
 	Node                            string                       `json:"node,omitempty"`
 	BaseURL                         string                       `json:"base_url"`
+	Project                         string                       `json:"project"`
 	Triggers                        []string                     `json:"triggers"`
 	CheckpointBeforeEachQuietWindow bool                         `json:"checkpoint_before_each_quiet_window"`
 	CountPerKindPerState            int                          `json:"count_per_kind_per_state"`
@@ -373,12 +325,12 @@ func (d writesWALDelta) metrics() map[string]float64 {
 }
 
 type writesInspection struct {
-	Totals       writesWALTotals     `json:"totals"`
-	ByRecordType []writesRecordType  `json:"by_record_type"`
-	ByRelation   []writesRelationWAL `json:"by_relation"`
-	FromLSN      string              `json:"from_lsn"`
-	ToLSN        string              `json:"to_lsn"`
-	SpanSeconds  float64             `json:"span_seconds"`
+	Totals       writesWALTotals    `json:"totals"`
+	ByRecordType []writesRecordType `json:"by_record_type"`
+	ByRelation   []walRelation      `json:"by_relation"`
+	FromLSN      string             `json:"from_lsn"`
+	ToLSN        string             `json:"to_lsn"`
+	SpanSeconds  float64            `json:"span_seconds"`
 }
 
 type writesWALTotals struct {
@@ -401,38 +353,6 @@ type writesRecordType struct {
 	Bytes           int64  `json:"bytes"`
 	FPIBytes        int64  `json:"fpi_bytes"`
 	FPIRecords      int64  `json:"fpi_records"`
-}
-
-// writesRelationWAL is one relation's records of one record type. Bytes counts each record whole
-// once for each relation it references, so two relations' rows can count one record twice.
-// PostgreSQL writes an oid in JSON as a string.
-type writesRelationWAL struct {
-	Reltablespace   int64   `json:"reltablespace,string"`
-	Reldatabase     int64   `json:"reldatabase,string"`
-	Relfilenode     int64   `json:"relfilenode,string"`
-	Database        *string `json:"database"`
-	Relation        *string `json:"relation"`
-	Relkind         *string `json:"relkind"`
-	OwningTable     *string `json:"owning_table"`
-	ResourceManager string  `json:"resource_manager"`
-	RecordType      string  `json:"record_type"`
-	Records         int64   `json:"records"`
-	Bytes           int64   `json:"bytes"`
-	BlockRefs       int64   `json:"block_refs"`
-	FPIBytes        int64   `json:"fpi_bytes"`
-	FPIImages       int64   `json:"fpi_images"`
-}
-
-// writesSideTableWAL sums the records and bytes of the rows whose owning table is side: its heap,
-// its indexes, its TOAST table and the TOAST table's index.
-func writesSideTableWAL(rows []writesRelationWAL, side string) (records, bytes int64) {
-	for _, r := range rows {
-		if r.OwningTable != nil && *r.OwningTable == side {
-			records += r.Records
-			bytes += r.Bytes
-		}
-	}
-	return records, bytes
 }
 
 // writesSnapshot keeps the statistics rows whole as evidence; numbers in them are json.Number.
@@ -684,7 +604,7 @@ func (s *writesMetaSide) options() map[string]string {
 // refusal is the first reason the database cannot be measured: the side table, its triggers and
 // pg_walinspect must be those the report reads.
 func (m *writesMeta) refusal() error {
-	if m.LCCollate != "en_US.UTF-8" || m.LCCtype != "en_US.UTF-8" || m.LocaleProvider != "c" {
+	if !writesProductionLocale(m.LCCollate) || !writesProductionLocale(m.LCCtype) || m.LocaleProvider != "c" {
 		return errors.New("measurement requires libc en_US.UTF-8 collation and character classification")
 	}
 	if m.Side == nil || m.Side.Kind != "r" || m.Side.Persistence != "p" {
@@ -716,6 +636,12 @@ func (m *writesMeta) refusal() error {
 	return nil
 }
 
+// writesProductionLocale says whether name is production's locale, en_US.UTF-8, in any spelling of
+// its encoding (en_US.UTF8, en_US.utf8): a copy keeps the name the server that made it wrote.
+func writesProductionLocale(name string) bool {
+	return strings.EqualFold(strings.ReplaceAll(name, "-", ""), "en_US.utf8")
+}
+
 // writesPhaseFigures is one phase's figures; p50, p95 and p99 are nearest-rank over its measured
 // writes.
 type writesPhaseFigures struct {
@@ -731,16 +657,12 @@ type writesPhaseFigures struct {
 }
 
 func writesLatencies(phase string, latencies []time.Duration) writesPhaseFigures {
-	f := writesPhaseFigures{Phase: phase, Writes: len(latencies)}
-	if len(latencies) == 0 {
-		return f
-	}
-	sorted := make([]int64, len(latencies))
+	ns := make([]int64, len(latencies))
 	for i, d := range latencies {
-		sorted[i] = int64(d)
+		ns[i] = int64(d)
 	}
-	slices.Sort(sorted)
-	f.p50, f.p95, f.p99 = time.Duration(nearestRank(sorted, 50)), time.Duration(nearestRank(sorted, 95)), time.Duration(nearestRank(sorted, 99))
+	p := percentilesOf(ns)
+	f := writesPhaseFigures{Phase: phase, Writes: len(latencies), p50: time.Duration(p.P50), p95: time.Duration(p.P95), p99: time.Duration(p.P99)}
 	f.P50Ms, f.P95Ms, f.P99Ms = writesMs(f.p50), writesMs(f.p95), writesMs(f.p99)
 	return f
 }
@@ -816,15 +738,17 @@ func writeWritesReport(w io.Writer, r writesReport) error {
 }
 
 type continuationWrites struct {
-	base    string
-	dsn     string
-	out     string
-	count   int
-	client  *http.Client
-	conn    *pgx.Conn
-	nonce   string
-	slot    string
-	secrets []string
+	base       string
+	dsn        string
+	out        string
+	count      int
+	project    string
+	createdKey *regexp.Regexp
+	api        *api
+	conn       *pgx.Conn
+	nonce      string
+	slot       string
+	secrets    []string
 
 	sqlNumber  int
 	httpNumber int
@@ -852,17 +776,19 @@ type continuationWrites struct {
 }
 
 // runContinuationWrites is `loadgen continuation-writes`: 1,000 writes of each kind (an event
-// append, a status change that does not close, a close, a rank change, a create) as person-0, one
-// at a time, in three phases each, without the triggers of issue_list_times, with them, and without
-// them again, each after a CHECKPOINT and a quiet window; the WAL of each phase by relation from
-// pg_walinspect; and the report of each kind's latencies and of the side table's WAL, which judges
-// nothing. It exits with an error only on a harness failure, and prints `continuation-writes: done`
-// last on success. It puts the triggers, the side table's rows and its autovacuum back and drops
-// its replication slot on every way out, a TERM or an INT among them.
+// append, a status change that does not close, a close, a rank change, a create) as person-0 on
+// issues of one project, one at a time, in three phases each, without the triggers of
+// issue_list_times, with them, and without them again, each after a CHECKPOINT and a quiet window;
+// the WAL of each phase by relation from pg_walinspect; and the report of each kind's latencies and
+// of the side table's WAL, which judges nothing. It exits with an error only on a harness failure,
+// and prints `continuation-writes: done` last on success. It puts the triggers, the side table's
+// rows and its autovacuum back and drops its replication slot on every way out, a TERM or an INT
+// among them.
 func runContinuationWrites(args []string) error {
 	fs := flag.NewFlagSet("continuation-writes", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback, written to as person-0 (X-Dispatch-User)")
 	pgFile := fs.String("pg-file", "", "file holding the postgres:// URL of the database Dispatch serves, as a role that may alter issues and issue_list_times, run CHECKPOINT, make a replication slot and execute pg_walinspect's functions")
+	project := fs.String("project", "", "the project whose issues the writes go to and in which they create issues: the largest, whose list the cost run timed")
 	out := fs.String("out", "", "an empty directory, made where missing, for summary.json, report.md, http.jsonl, snapshots.jsonl, sequence.jsonl, sql.jsonl, meta.json and each window's <phase>-wal.json")
 	count := fs.Int("count", 1000, "the measured writes of each kind in each of its three phases")
 	node := fs.String("node", "", "the node the run's pod runs on (the Job's spec.nodeName), which summary.json and report.md name")
@@ -872,8 +798,8 @@ func runContinuationWrites(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *out == "" {
-		return errors.New("continuation-writes takes -url, -pg-file and -out")
+	if *out == "" || *project == "" {
+		return errors.New("continuation-writes takes -url, -pg-file, -project and -out")
 	}
 	if *count <= 0 {
 		return fmt.Errorf("-count %d is not positive", *count)
@@ -905,23 +831,21 @@ func runContinuationWrites(args []string) error {
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
 	w := &continuationWrites{
-		base: baseURL, dsn: dsn, out: *out, count: *count, secrets: secrets,
-		nonce: hex.EncodeToString(nonce),
-		client: &http.Client{
-			Transport:     &http.Transport{Proxy: nil},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			Timeout:       writesHTTPTimeout,
-		},
+		base: baseURL, dsn: dsn, out: *out, count: *count, project: *project, secrets: secrets,
+		createdKey: regexp.MustCompile("^" + regexp.QuoteMeta(*project) + "-[0-9]+$"),
+		nonce:      hex.EncodeToString(nonce),
+		api:        newAPI(baseURL, "", 1),
 		closedKeys: map[string]bool{}, createdKeys: map[string]bool{}, commentIDs: map[string]bool{},
 		lastPatch: map[string]map[string]any{},
 	}
+	w.api.client.Timeout = writesHTTPTimeout
 	w.slot = "zz_continuation_writes_" + w.nonce[:20]
 	w.summary = writesSummary{
-		SchemaVersion: 1, Status: "running", RunNonce: w.nonce, Node: *node, BaseURL: baseURL,
+		SchemaVersion: 1, Status: "running", RunNonce: w.nonce, Node: *node, BaseURL: baseURL, Project: *project,
 		Triggers: writesTriggers, CheckpointBeforeEachQuietWindow: true, CountPerKindPerState: *count,
 		Phases: []*writesPhase{}, Comparisons: map[string]*writesComparison{}, Cleanup: []writesCleanup{},
 		Limitations: []string{
-			"One database and the same four P01 keys; no database restore between arms.",
+			"One database and the same four keys of the project; no database restore between arms.",
 			"Status and rank are normalized before each arm; append history, creates, caches, heap layout and FPI history accumulate.",
 			"Arm order is counterbalanced by kind, not a repeated randomized experiment.",
 			"WAL ranges and pg_stat_wal are cluster-wide, not proof of the emitting process or HTTP transaction.",
@@ -937,34 +861,16 @@ func runContinuationWrites(args []string) error {
 	return w.run(ctx)
 }
 
-// writesURLSecrets is dsn and each password it holds, raw and decoded, which nothing the run
-// writes may hold.
+// writesURLSecrets is dsn and the password it gives, decoded and escaped as a URL's user
+// information or query holds it, which nothing the run writes may hold.
 func writesURLSecrets(dsn string) ([]string, error) {
-	rest, ok := strings.CutPrefix(dsn, "postgres://")
-	if !ok {
-		rest, ok = strings.CutPrefix(dsn, "postgresql://")
-	}
+	config, ok := parsePG(dsn)
 	if !ok || strings.ContainsAny(dsn, "\r\n") {
 		return nil, errors.New("-pg-file must hold one postgres:// or postgresql:// URL")
 	}
 	secrets := []string{dsn}
-	authority, _, _ := strings.Cut(rest, "/")
-	authority, _, _ = strings.Cut(authority, "?")
-	authority, _, _ = strings.Cut(authority, "#")
-	if at := strings.LastIndex(authority, "@"); at >= 0 {
-		if _, password, ok := strings.Cut(authority[:at], ":"); ok && password != "" {
-			secrets = append(secrets, password)
-			if decoded, err := url.PathUnescape(password); err == nil {
-				secrets = append(secrets, decoded)
-			}
-		}
-	}
-	if _, query, ok := strings.Cut(dsn, "?"); ok {
-		query, _, _ = strings.Cut(query, "#")
-		if values, err := url.ParseQuery(query); err == nil {
-			secrets = append(secrets, values["password"]...)
-			secrets = append(secrets, values["sslpassword"]...)
-		}
+	if pw := config.Password; pw != "" {
+		secrets = append(secrets, pw, strings.TrimPrefix(url.UserPassword("", pw).String(), ":"), url.QueryEscape(pw))
 	}
 	return secrets, nil
 }
@@ -1268,29 +1174,26 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	}
 	w.summary.OwnedReplicationSlot = w.slot
 	w.summary.WALSource = "pg_walinspect exact before-to-stable LSN ranges, retained by one own physical slot"
-	var picked struct {
-		Status *writesPickedIssue  `json:"status"`
-		Others []writesPickedIssue `json:"others"`
-	}
-	if err := w.sqlJSON(ctx, "pick-issues", writesPickStatement, &picked); err != nil {
+	var pick kindsPick
+	if _, err := w.sql(ctx, "pick-issues", func(ctx context.Context) ([]byte, error) {
+		var err error
+		if pick, err = pickKindsIssues(ctx, w.conn, w.project, nil); err != nil {
+			return nil, err
+		}
+		return json.Marshal(pick)
+	}); err != nil {
 		return err
 	}
-	if picked.Status == nil || len(picked.Others) != 3 {
-		return errors.New("P01 must have four eligible issues, including a todo/backlog root with no open child")
-	}
-	w.originalStatus = picked.Status.Status
-	other := "todo"
-	if w.originalStatus == "todo" {
-		other = "backlog"
-	}
-	w.keys = map[string]string{"append": picked.Others[0].Key, "rank": picked.Others[1].Key, "anchor": picked.Others[2].Key, "status": picked.Status.Key}
+	w.originalStatus = pick.Status.Status
+	other := pick.OtherStatus()
+	w.keys = map[string]string{"append": pick.Append.Key, "rank": pick.Rank.Key, "anchor": pick.Anchor.Key, "status": pick.Status.Key}
 	need := 3*(w.count+writesWarmup) + 50
 	picks := []string{w.keys["append"], w.keys["rank"], w.keys["anchor"], w.keys["status"]}
-	if err := w.sqlJSON(ctx, "pick-close-pool", writesClosePoolStatement, &w.closePool, picks, need); err != nil {
+	if err := w.sqlJSON(ctx, "pick-close-pool", writesClosePoolStatement, &w.closePool, picks, need, w.project); err != nil {
 		return err
 	}
 	if len(w.closePool) < need {
-		return fmt.Errorf("P01 holds %d open leaf issues to close, fewer than %d", len(w.closePool), need)
+		return fmt.Errorf("%s holds %d open leaf issues to close, fewer than %d", w.project, len(w.closePool), need)
 	}
 	w.summary.Keys, w.summary.Statuses = w.keys, []string{w.originalStatus, other}
 	w.summary.WarmupRequestsPerArm, w.summary.ClosePool = writesWarmup, len(w.closePool)
@@ -1302,12 +1205,6 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 		return err
 	}
 	return w.walQuiet(ctx)
-}
-
-type writesPickedIssue struct {
-	Key    string `json:"key"`
-	Number int64  `json:"number"`
-	Status string `json:"status"`
 }
 
 func (w *continuationWrites) snapshot(ctx context.Context, label string) (*writesSnapshot, error) {
@@ -1325,81 +1222,67 @@ func (w *continuationWrites) snapshot(ctx context.Context, label string) (*write
 	return s, nil
 }
 
-// settled waits until Dispatch's backends have flushed their table counters: 12 s idle, then reads
-// 5 s apart until two agree, at most 60 s more.
+// settled waits until Dispatch's backends have flushed their table counters (writesSettle).
 func (w *continuationWrites) settled(ctx context.Context, label string) (*writesSnapshot, *writesStable, error) {
 	stopped := time.Now()
-	w.event("idle_for_http_backend_statistics", map[string]any{"label": label, "minimum_seconds": writesFlushWait.Seconds()})
-	if err := w.sleep(ctx, writesFlushWait); err != nil {
-		return nil, nil, err
+	w.event("idle_for_http_backend_statistics", map[string]any{"label": label, "minimum_seconds": writesSettle.Flush.Seconds()})
+	suffix := "-idle"
+	previous, last, err := settle(ctx, writesSettle, realKindsClock(), func(ctx context.Context) (*writesSnapshot, error) {
+		s, err := w.snapshot(ctx, label+suffix)
+		suffix = "-stable"
+		return s, err
+	}, func(a, b *writesSnapshot) (bool, error) {
+		moved, err := writesCountersMoved(a, b)
+		return !moved, err
+	})
+	if errors.Is(err, errUnsettled) {
+		return nil, nil, fmt.Errorf("table counters did not stabilize after HTTP idle: %s: %w", label, err)
 	}
-	previous, err := w.snapshot(ctx, label+"-idle")
 	if err != nil {
 		return nil, nil, err
 	}
-	for time.Since(stopped) < writesFlushWait+writesStableLimit {
-		if err := w.sleep(ctx, writesStableEvery); err != nil {
-			return nil, nil, err
-		}
-		current, err := w.snapshot(ctx, label+"-stable")
-		if err != nil {
-			return nil, nil, err
-		}
-		moved, err := writesCountersMoved(previous, current)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !moved {
-			return current, &writesStable{IdleSeconds: time.Since(stopped).Seconds(), LastTwo: [2]*writesSnapshot{previous, current}}, nil
-		}
-		previous = current
-	}
-	return nil, nil, fmt.Errorf("table counters did not stabilize after HTTP idle: %s", label)
+	return last, &writesStable{IdleSeconds: time.Since(stopped).Seconds(), LastTwo: [2]*writesSnapshot{previous, last}}, nil
 }
 
-// walQuiet waits until the cluster writes at most writesQuietBound WAL records a second over 30 s,
-// read every 10 s, at most an hour.
+// walQuiet waits for writesGate.
 func (w *continuationWrites) walQuiet(ctx context.Context) error {
-	var readings []*writesSnapshot
-	start := time.Now()
-	for {
-		current, err := w.snapshot(ctx, "quiet-gate")
+	span, waited, err := writesGate.wait(ctx, realKindsClock(), func(ctx context.Context) (walCount, error) {
+		s, err := w.snapshot(ctx, "quiet-gate")
 		if err != nil {
-			return err
+			return walCount{}, err
 		}
-		readings = append(readings, current)
-		if len(readings) >= 4 {
-			readings = readings[len(readings)-4:]
-			delta, err := writesWALDeltaOf(readings[0], current)
-			if err != nil {
-				return err
-			}
-			rate := float64(delta.Records) / delta.SpanSeconds
-			w.event("quiet_gate_reading", map[string]any{"records_per_second": rate, "delta": delta})
-			if rate <= writesQuietBound {
-				return nil
-			}
+		records, ok := writesInteger(s.WAL["wal_records"])
+		if !ok {
+			return walCount{}, fmt.Errorf("quiet-gate: pg_stat_wal's wal_records is %v, not an integer", s.WAL["wal_records"])
 		}
-		if time.Since(start) >= writesGateLimit {
-			return fmt.Errorf("WAL did not settle below %g records per second within %s", writesQuietBound, writesGateLimit)
-		}
-		if err := w.sleep(ctx, writesGateEvery); err != nil {
-			return err
-		}
+		return walCount{Records: records, Epoch: s.Epoch}, nil
+	})
+	if err != nil {
+		return err
 	}
+	w.event("quiet_gate", map[string]any{"records": span.Records, "span_seconds": span.Seconds, "records_per_second": span.rate(), "waited_seconds": waited.Seconds()})
+	return nil
 }
 
+// inspect reads the WAL from before to after with pg_walinspect: its records in all and by record
+// type, and by relation (readWALRelations), in one transaction under writesInspectTimeout.
 func (w *continuationWrites) inspect(ctx context.Context, label string, before, after *writesSnapshot) (*writesInspection, error) {
-	data := &writesInspection{ByRecordType: []writesRecordType{}, ByRelation: []writesRelationWAL{}}
+	data := &writesInspection{ByRecordType: []writesRecordType{}, ByRelation: []walRelation{}}
 	if before.LSN != after.LSN {
-		statement := fmt.Sprintf(writesInspectStatement, pgx.Identifier{w.inspectSchema}.Sanitize())
+		statement := fmt.Sprintf(writesRecordsStatement, pgx.Identifier{w.inspectSchema}.Sanitize())
+		var relations []walRelation
 		raw, err := w.sql(ctx, label+"-walinspect", func(ctx context.Context) ([]byte, error) {
 			var raw []byte
 			err := pgx.BeginFunc(ctx, w.conn, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, "set local statement_timeout = '"+writesInspectTimeout+"'"); err != nil {
 					return err
 				}
-				return tx.QueryRow(ctx, statement, before.LSN, after.LSN).Scan(&raw)
+				if err := tx.QueryRow(ctx, statement, before.LSN, after.LSN).Scan(&raw); err != nil {
+					return err
+				}
+				var err error
+				relations, err = readWALRelations(ctx, tx, w.inspectSchema, before.LSN, after.LSN)
+				return err
 			})
 			return raw, err
 		})
@@ -1408,6 +1291,10 @@ func (w *continuationWrites) inspect(ctx context.Context, label string, before, 
 		}
 		if err := writesDecodeJSON(raw, data); err != nil {
 			return nil, fmt.Errorf("%s-walinspect: invalid JSON result: %w", label, err)
+		}
+		data.ByRelation = relations
+		for _, r := range relations {
+			data.Totals.FPIImages += r.FPIImages
 		}
 	}
 	data.FromLSN, data.ToLSN, data.SpanSeconds = before.LSN, after.LSN, after.Epoch-before.Epoch
@@ -1424,20 +1311,6 @@ func (w *continuationWrites) selectedState(ctx context.Context, label string) (*
 	return &s, nil
 }
 
-// writesCreateWord is a title word of letters alone, so no two creates share a title.
-func writesCreateWord(seed string) string {
-	sum := sha256.Sum256([]byte(seed))
-	word := []byte(hex.EncodeToString(sum[:])[:24])
-	for i, c := range word {
-		if c <= '9' {
-			word[i] = 'a' + (c - '0')
-		} else {
-			word[i] = 'k' + (c - 'a')
-		}
-	}
-	return string(word)
-}
-
 func (w *continuationWrites) writeKind(ctx context.Context, phase, stage, kind string, index int) (*writesHTTPEntry, error) {
 	method, path := http.MethodPatch, ""
 	var payload map[string]any
@@ -1449,7 +1322,7 @@ func (w *continuationWrites) writeKind(ctx context.Context, phase, stage, kind s
 			fmt.Sprintf("Measurement %s %s-%s %d.", w.nonce, phase, stage, index)}
 	case "create":
 		method, path = http.MethodPost, "/api/v1/issues"
-		payload = map[string]any{"project": "P01", "title": "Kinds create " + writesCreateWord(w.nonce+phase+stage+strconv.Itoa(index))}
+		payload = map[string]any{"project": w.project, "title": "Kinds create " + kindsWord(w.nonce+phase+stage+strconv.Itoa(index), 24)}
 	case "close":
 		if w.closeNext >= len(w.closePool) {
 			return nil, errors.New("the pool of open issues to close is spent")
@@ -1486,7 +1359,7 @@ func (w *continuationWrites) send(ctx context.Context, phase, stage, kind string
 	entry := &writesHTTPEntry{RequestNumber: w.httpNumber, Phase: phase, Stage: stage, Kind: kind, Index: index,
 		Method: method, Path: path, Request: payload, StartedEpoch: writesEpoch(time.Now())}
 	started := time.Now()
-	err := w.exchange(ctx, entry, started)
+	err := w.exchange(ctx, entry)
 	if entry.latency == 0 {
 		entry.latency = time.Since(started)
 	}
@@ -1507,38 +1380,22 @@ func (w *continuationWrites) send(ctx context.Context, phase, stage, kind string
 	return entry, nil
 }
 
-func (w *continuationWrites) exchange(ctx context.Context, entry *writesHTTPEntry, started time.Time) error {
-	body, err := json.Marshal(entry.Request)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, entry.Method, w.base+entry.Path, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("X-Dispatch-User", "person-0")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "loadgen-continuation-writes/"+entry.Kind)
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return err
-	}
-	raw, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	entry.latency = time.Since(started)
-	entry.Status = resp.StatusCode
-	if err != nil {
-		return err
+// exchange sends entry's request as person-0 (api.call) and keeps its status, its latency from the
+// request to the answer's last byte, and its answer.
+func (w *continuationWrites) exchange(ctx context.Context, entry *writesHTTPEntry) error {
+	res := w.api.call(ctx, entry.Method, entry.Path, who{person: "person-0"}, entry.Request)
+	entry.latency, entry.Status = time.Duration(res.end-res.start), res.status
+	if res.err != nil {
+		return res.err
 	}
 	var answer any
-	if writesDecodeJSON(raw, &answer) == nil {
+	if writesDecodeJSON(res.body, &answer) == nil {
 		entry.Response = answer
 	} else {
-		text := string(raw)
+		text := string(res.body)
 		entry.ResponseBody = &text
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !res.ok() {
 		return fmt.Errorf("HTTP refusal, request %d", entry.RequestNumber)
 	}
 	object, ok := answer.(map[string]any)
@@ -1549,8 +1406,8 @@ func (w *continuationWrites) exchange(ctx context.Context, entry *writesHTTPEntr
 	return nil
 }
 
-// checkAnswer refuses an answer that does not prove the write it answers: a new comment, a new P01
-// issue, a newly closed issue, or a change of the target issue's status or rank.
+// checkAnswer refuses an answer that does not prove the write it answers: a new comment, a new
+// issue of the project, a newly closed issue, or a change of the target issue's status or rank.
 func (w *continuationWrites) checkAnswer(kind, stage, path string, payload, answer map[string]any) error {
 	same := reflect.DeepEqual
 	switch kind {
@@ -1562,8 +1419,8 @@ func (w *continuationWrites) checkAnswer(kind, stage, path string, payload, answ
 		w.commentIDs[id] = true
 	case "create":
 		key, _ := answer["key"].(string)
-		if !writesCreatedKey.MatchString(key) || w.createdKeys[key] || !same(answer["title"], payload["title"]) || !same(answer["project"], "P01") {
-			return errors.New("create response did not prove a new matching P01 issue")
+		if !w.createdKey.MatchString(key) || w.createdKeys[key] || !same(answer["title"], payload["title"]) || !same(answer["project"], w.project) {
+			return errors.New("create response did not prove a new matching issue of the project")
 		}
 		w.createdKeys[key] = true
 	case "close":
@@ -1675,7 +1532,7 @@ func (w *continuationWrites) prepare(ctx context.Context, phase, kind string, en
 }
 
 // quietWindow checkpoints and then watches the database for writesQuietWindow, until a window
-// writes at most writesQuietBound WAL records a second and moves no table counter.
+// writes at most writesGate's bound of WAL records a second and moves no table counter.
 func (w *continuationWrites) quietWindow(ctx context.Context, p *writesPhase) error {
 	for attempt := 1; ; attempt++ {
 		if err := w.exec(ctx, fmt.Sprintf("%s-checkpoint-%d", p.Phase, attempt), "checkpoint"); err != nil {
@@ -1707,7 +1564,7 @@ func (w *continuationWrites) quietWindow(ctx context.Context, p *writesPhase) er
 		}
 		rate := float64(quiet.Records) / quiet.SpanSeconds
 		p.QuietAttempts = append(p.QuietAttempts, writesQuietAttempt{Attempt: attempt, PgStatWAL: quiet, Exact: exact, CountersMoved: moved, RecordsPerSecond: rate})
-		if !moved && rate <= writesQuietBound {
+		if !moved && rate <= writesGate.Bound {
 			p.Quiet = &writesQuiet{PgStatWAL: quiet, Exact: exact}
 			return nil
 		}
@@ -1791,7 +1648,7 @@ func (w *continuationWrites) measure(ctx context.Context, ordinal int, kind stri
 	}
 	w.recordLatencies(p, successes)
 	p.WAL = &writesPhaseWAL{Method: "pg_walinspect", PgStatWALRaw: stats, Exact: exact, SideTable: writesSideWAL{Table: w.sideName}}
-	p.WAL.SideTable.Records, p.WAL.SideTable.Bytes = writesSideTableWAL(exact.ByRelation, w.sideName)
+	p.WAL.SideTable.Records, p.WAL.SideTable.Bytes = walOfTable(exact.ByRelation, w.sideName)
 	if n := len(successes); n > 0 && failure == nil {
 		p.WAL.PgStatWALPerWrite, p.WAL.PgStatWALQuietCorrected = writesWALPerWrite(stats.metrics(), p.Quiet.PgStatWAL.metrics(), stats.SpanSeconds, p.Quiet.PgStatWAL.SpanSeconds, n)
 		p.WAL.ExactPerWrite, p.WAL.ExactQuietCorrected = writesWALPerWrite(exact.Totals.metrics(), p.Quiet.Exact.Totals.metrics(), exact.SpanSeconds, p.Quiet.Exact.SpanSeconds, n)

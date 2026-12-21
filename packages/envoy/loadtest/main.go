@@ -62,6 +62,9 @@ commands:
                    against a Dispatch on loopback, without the triggers, with them and without them
                    again, each kind's latency and WAL by relation reported in summary.json and
                    report.md, judged by nothing; exit 1 only where the harness could not run it
+  heap-only-kinds  c-heap-only's kinds phase of dispatch://INFRA-7548 (job/issue-list-run.sh): each
+                   kind of write alone against a Dispatch on loopback at rest, between readings of
+                   its WAL and row counts, into the files the script's kinds_summary reads
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -170,6 +173,8 @@ func main() {
 		err = runContinuationCost(os.Args[2:])
 	case "continuation-writes":
 		err = runContinuationWrites(os.Args[2:])
+	case "heap-only-kinds":
+		err = runHeapOnlyKinds(os.Args[2:])
 	case "continuation-judge":
 		err = runContinuationJudge(os.Args[2:])
 	case "refs-shape":

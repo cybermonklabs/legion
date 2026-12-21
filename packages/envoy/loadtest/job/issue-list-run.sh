@@ -1584,7 +1584,7 @@ load_setup() {
   [ "$built" = "$dispatch_commit" ] || fail "stack.sh built Dispatch at '$built', not $dispatch_commit (bin/envoy-dispatch.json)"
   cp -- "$LOADTEST_ROOT/bin/envoy-dispatch.json" "$out/envoy-dispatch.json"
   upload "$out/setup.log" "$out/envoy-dispatch.json"
-  case $mode in load | v2-tenfold) disk_reading ;; esac
+  case $mode in load | v2-tenfold) disk_reading disk_on_local_ssd ;; esac
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
@@ -1599,12 +1599,11 @@ load_setup() {
   cp -- "$LOADTEST_ROOT/issue-list-corpus.json" "$out/issue-list-corpus.json"
   cp -- "$LOADTEST_ROOT/logs/seed-issue-lists.log" "$out/seed-issue-lists.log"
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
-  pg_locale=$(stack_psql postgres -c "select 'datlocprovider=' || datlocprovider::text || ' datcollate=' || datcollate || ' datctype=' || datctype from pg_database where datname = 'dispatch_seed'") ||
-    fail "the stack's Postgres names no locale of the seeded template dispatch_seed"
+  check_stack_collation "$pg_port" dispatch_seed
+  # shellcheck disable=SC2154 # check_stack_collation (run-common.sh) sets stack_locale
+  pg_locale=$stack_locale
   printf '%s\n%s\n' "$pg_locale" "'a' < 'B' in its collation: $(stack_psql dispatch_seed -c "select 'a' < 'B'")" >"$out/locale.txt"
   upload "$out/locale.txt"
-  [ "$pg_locale" = "datlocprovider=c datcollate=en_US.UTF-8 datctype=en_US.UTF-8" ] ||
-    fail "the seeded template is in $pg_locale, not libc en_US.UTF-8 (locale.txt)"
 
   # The step's request rate is the mix's rates summed (each form's weight is its rate a second),
   # which its header names as --requests, both to two decimals.
@@ -1692,57 +1691,41 @@ load_step() {
   upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
 }
 
-# disk_reading: load's and v2-tenfold's data volume before the seed, into disk.txt and
-# pg_test_fsync.txt (in the bucket): the stack's data directory, the device and filesystem under
-# it, and pg_test_fsync there. render puts these modes' scratch on an emptyDir of the node's local
-# SSD array (render_mode's disk), and build-nosandbox may place the pod on a machine without local
-# SSD, whose emptyDir is its boot disk, so a data directory on any device but an md array fails
-# here rather than measure a disk slower than production's SSD persistent disk.
-disk_reading() {
-  local pgdata=$LOADTEST_ROOT/pg/data dev
-  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
-  {
-    printf 'data directory: %s\n' "$pgdata"
-    findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
-    df -h "$pgdata" || true
-  } >"$out/disk.txt" 2>&1
-  "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
-    note "pg_test_fsync failed (pg_test_fsync.txt)"
-  rm -f -- "$pgdata/../pg_test_fsync.out"
-  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
-  [[ $dev == /dev/md* ]] ||
-    fail "the stack's data directory is on '$dev', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
+# disk_on_local_ssd DEVICE: load's and v2-tenfold's check of their data volume (disk_reading,
+# run-common.sh) before the seed. render puts these modes' scratch on an emptyDir of the node's
+# local SSD array (render_mode's disk), and build-nosandbox may place the pod on a machine without
+# local SSD, whose emptyDir is its boot disk, so a data directory on any device but an md array
+# fails here rather than measure a disk slower than production's SSD persistent disk.
+disk_on_local_ssd() {
+  [[ $1 == /dev/md* ]] ||
+    fail "the stack's data directory is on '$1', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
 }
 
 # disk_watch_start, disk_watch_stop: through load's and v2-tenfold's step, pg_stat_io's WAL rows
-# every 15 s (stack.sh turns track_wal_io_timing on) into wal-io.tsv, and each second every backend
-# that holds or waits for PostgreSQL's NOTIFY commit lock, with its wait event, into
-# notify-lock.tsv. Every event write notifies, and that lock is held through each such commit's WAL
-# flush, so a slow flush stalls every writer behind it (disk_report counts it).
-notify_sampler="" wal_sampler=""
+# every 15 s into wal-io.tsv (wal_io_start, run-common.sh), and each second every backend that holds
+# or waits for PostgreSQL's NOTIFY commit lock, with its wait event, into notify-lock.tsv. Every
+# event write notifies, and that lock is held through each such commit's WAL flush, so a slow flush
+# stalls every writer behind it (disk_report counts it).
+notify_sampler=""
 disk_watch_start() {
-  local notify_sql wal_sql
+  local notify_sql
   notify_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), l.pid, l.granted,
   coalesce(a.state, ''), coalesce(a.wait_event_type, ''), coalesce(a.wait_event, ''),
   coalesce(extract(epoch from now() - a.xact_start)::numeric(10, 3)::text, ''),
   left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 60)
   from pg_locks l left join pg_stat_activity a using (pid)
   where l.locktype = 'object' and l.classid = 'pg_database'::regclass and l.objid = 0"
-  wal_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
-  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
-  from pg_stat_io where object = 'wal'"
   printf 'at\tpid\tgranted\tstate\twait_event_type\twait_event\txact_s\tquery\n' >"$out/notify-lock.tsv"
-  printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
   (while :; do stack_psql postgres -F $'\t' -c "$notify_sql" >>"$out/notify-lock.tsv" 2>/dev/null || true; sleep 1; done) &
   notify_sampler=$!
-  (while :; do stack_psql postgres -F $'\t' -c "$wal_sql" >>"$out/wal-io.tsv" 2>/dev/null || true; sleep 15; done) &
-  wal_sampler=$!
+  wal_io_start "$pg_port"
 }
 disk_watch_stop() {
   [ -n "$notify_sampler" ] || return 0
-  kill "$notify_sampler" "$wal_sampler" 2>/dev/null || true
-  wait "$notify_sampler" "$wal_sampler" 2>/dev/null || true
-  notify_sampler="" wal_sampler=""
+  kill "$notify_sampler" 2>/dev/null || true
+  wait "$notify_sampler" 2>/dev/null || true
+  notify_sampler=""
+  wal_io_stop
   upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
 }
 
@@ -2625,17 +2608,16 @@ heap_only_added_indexes="issues_list_order issues_project_list_order"
 
 # The kinds phase (the header, heap-only): with no load, each kind of write alone through
 # Dispatch's HTTP API, one kind after another, so that c-heap-only's judge tells their rows apart
-# and its report their WAL. kind_writes is each kind's count, ISSUE_LIST_KIND_WRITES, default 200:
-# the judge allows each kind 0.5 of a row a write more than the base, so a kind's mean must
-# resolve less than one row a write, and any row a loop of Dispatch writes in a kind's range is
-# shared among the kind's writes; 200 writes keep it a small part of one a write, and four kinds of
-# them take a few minutes (render_mode's heap-only row).
+# and its report their WAL. loadgen heap-only-kinds (heaponly_kinds.go) runs it with the bounds
+# below, by the kinds protocol it shares with the continuation run's write phases (kinds.go), and
+# writes the files kinds_summary reads. kind_writes is each kind's count, ISSUE_LIST_KIND_WRITES,
+# default 200: the judge allows each kind 0.5 of a row a write more than the base, so a kind's mean
+# must resolve less than one row a write, and any row a loop of Dispatch writes in a kind's range
+# is shared among the kind's writes; 200 writes keep it a small part of one a write, and four kinds
+# of them take a few minutes (render_mode's heap-only row).
 kinds=(append create status rank)
-# kinds_person is the person each write names in Dispatch's identity header, as the mix's writes
-# by a person do (events.go, writer.do: X-Dispatch-User, person-N), with no idempotency key, as
-# they send none; kinds_text is an append's comment, of about the length of the mix's (30 words).
+# kinds_person is the person each write names in Dispatch's identity header.
 kinds_person=person-0
-kinds_text="The kinds phase writes this comment to read the write-ahead log of one event append and of its update of the issue row, alone, while Dispatch and Postgres carry no other load at all."
 # The quiet gate, before the quiet window: pg_stat_wal's wal_records read every kinds_gate_every_s
 # (10 s) from stack.sh start-dispatch's /healthz on, until the last kinds_gate_span_s (30 s) of
 # readings hold at most kinds_gate_bound WAL records a second, for at most kinds_gate_limit_s
@@ -2657,7 +2639,7 @@ kinds_text="The kinds phase writes this comment to read the write-ahead log of o
 # statistics, at most once a second while it works and within 10 s once it is idle (PostgreSQL's
 # PGSTAT_IDLE_INTERVAL), so a reading 12 s after the last write holds every write's records and
 # rows; c-heap-only reads the row counts at least 10 s after the kind's driver stops, which 12 s
-# holds, and again, and takes them only where the two readings are equal: kind_after reads again
+# holds, and again, and takes them only where the two readings are equal: the phase reads again
 # every kinds_rows_every_s until two readings in a row hold the same row counts, for at most
 # kinds_rows_limit_s, past which the run fails, naming the counts that moved. The kind's span runs
 # to its last reading, and the quiet window's rate is taken off over the whole of it.
@@ -2670,227 +2652,22 @@ kinds_flush_s=12
 kinds_rows_every_s=5
 kinds_rows_limit_s=60
 # kinds_slot is the physical replication slot that keeps the kinds phase's WAL from its quiet
-# gate's start until kinds_wal_stats has read each phase's records with pg_get_wal_stats and
+# gate's start until the phase has read each phase's records with pg_get_wal_stats and
 # pg_get_wal_block_info, so that no checkpoint recycles a segment of a phase before it is read.
 kinds_slot=heap_only_kinds
 
-# kind_reading FILE PHASE WHEN: one reading, appended to FILE: pg_stat_wal and the WAL location;
-# the rows inserted, updated and HOT-updated (n_tup_ins, n_tup_upd, n_tup_hot_upd) and the
-# autovacuum and autoanalyze counts and time of issues and of issue_last_event (null for a build
-# without it); and the rows inserted into events. Maintenance counters on either table do not
-# identify the process that emitted WAL.
-kind_reading() {
-  stack_psql dispatch -c "select json_build_object('phase', '$2', 'when', '$3', 'at', c.t, 'epoch', extract(epoch from c.t),
-      'lsn', pg_current_wal_lsn()::text, 'records', w.wal_records, 'fpi', w.wal_fpi, 'bytes', w.wal_bytes,
-      'n_tup_ins', s.n_tup_ins, 'n_tup_upd', s.n_tup_upd, 'n_tup_hot_upd', s.n_tup_hot_upd,
-      'autovacuum_count', s.autovacuum_count, 'autoanalyze_count', s.autoanalyze_count,
-      'total_autovacuum_time', s.total_autovacuum_time, 'total_autoanalyze_time', s.total_autoanalyze_time,
-      'issue_last_event', (select json_build_object('n_tup_ins', e.n_tup_ins, 'n_tup_upd', e.n_tup_upd,
-        'n_tup_hot_upd', e.n_tup_hot_upd, 'autovacuum_count', e.autovacuum_count,
-        'autoanalyze_count', e.autoanalyze_count, 'total_autovacuum_time', e.total_autovacuum_time,
-        'total_autoanalyze_time', e.total_autoanalyze_time)
-        from pg_stat_user_tables e where e.relid = to_regclass('public.issue_last_event')),
-      'events_n_tup_ins', (select v.n_tup_ins from pg_stat_user_tables v where v.relid = 'public.events'::regclass))
-    from (select clock_timestamp() as t) c, pg_stat_wal w, pg_stat_user_tables s
-    where s.relid = 'public.issues'::regclass" >>"$1" || fail "could not read pg_stat_wal $3 the kinds phase's $2"
-}
-
-# kind_write DIR KIND I: the I-th write (from 0) of KIND through Dispatch's HTTP API, on the issues
-# kinds_pick chose, as kinds_person. It appends "KIND<TAB>I<TAB>STATUS<TAB>SECONDS" to
-# DIR/writes.tsv, and a write not answered 2xx with the start of its body to DIR/refused.txt. The
-# requests, as D/api's routes take them (route_api_v1_issues+post.go,
-# route_api_v1_issues_{key}+patch.go, route_api_v1_issues_{key}_comments+post.go):
-#   append  POST /api/v1/issues/{key}/comments {body}, a comment on kinds_append_key: an event
-#           append and its update of issues.
-#   create  POST /api/v1/issues {project, title}, an issue of kinds_project titled "Kinds create"
-#           and a word of letters of its own, so that the near-copy gate finds no issue it copies
-#           (api/duplicates.go: a text with fewer than three terms another issue holds is not
-#           scored, and no issue holds the same words).
-#   status  PATCH /api/v1/issues/{key} {status}, kinds_status_key from its status to the other of
-#           todo and backlog and back, so each write changes it: two statuses of one group, of a
-#           root with no open child, which no rule of a parent's status refuses.
-#   rank    PATCH /api/v1/issues/{key} {rank: {after}} and then {rank: {before}}, kinds_rank_key
-#           after kinds_rank_anchor and then before it, the request the web app's board sends for a
-#           move (packages/dispatch/web, board-model.ts, moveIssue).
-kind_write() {
-  local dir=$1 kind=$2 i=$3 method=POST side=before path body status seconds
-  case $kind in
-    append)
-      path=/api/v1/issues/$kinds_append_key/comments
-      body=$(jq -n -c --arg b "kinds append $((i + 1)) of $kind_writes: $kinds_text" '{body: $b}')
-      ;;
-    create)
-      path=/api/v1/issues
-      body=$(jq -n -c --arg p "$kinds_project" --arg t "Kinds create $(printf 'kinds %s' "$i" | sha256sum | cut -c1-16 | tr 0-9a-f a-p)" \
-        '{project: $p, title: $t}')
-      ;;
-    status)
-      method=PATCH path=/api/v1/issues/$kinds_status_key
-      body=$(jq -n -c --arg s "${kinds_statuses[$(((i + 1) % 2))]}" '{status: $s}')
-      ;;
-    rank)
-      ((i % 2)) || side=after
-      method=PATCH path=/api/v1/issues/$kinds_rank_key
-      body=$(jq -n -c --arg side "$side" --arg k "$kinds_rank_anchor" '{rank: {($side): $k}}')
-      ;;
-  esac
-  read -r status seconds < <(curl -sS --max-time 60 -X "$method" -H 'Accept: application/json' -H 'Content-Type: application/json' \
-    -H "X-Dispatch-User: $kinds_person" -A "issue-list-run/kinds-$kind" --data-binary "$body" -o "$dir/body" \
-    -w '%{http_code} %{time_total}\n' "http://127.0.0.1:$dispatch_port$path" </dev/null 2>>"$dir/curl.err" || true)
-  printf '%s\t%s\t%s\t%s\n' "$kind" "$i" "${status:-000}" "${seconds:-0}" >>"$dir/writes.tsv"
-  [[ ${status:-000} =~ ^2[0-9][0-9]$ ]] ||
-    printf '%s write %s: %s %s\n' "$kind" "$((i + 1))" "${status:-000}" "$(head -c 300 "$dir/body" 2>/dev/null | tr '\n' ' ')" >>"$dir/refused.txt"
-}
-
-# kinds_pick CORPUS: the issues the kinds phase writes on, from the corpus that CORPUS
-# (issue-list-corpus.json) names: kinds_project, its largest project, where every kind writes; and
-# of that project's open issues without the label legion, the keys the corpus lists first and then
-# the rest by number: kinds_status_key, the first that is todo or backlog, a root and with no open
-# child, with kinds_statuses its status and the other of the two; then kinds_append_key,
-# kinds_rank_key and kinds_rank_anchor, the next three. Each kind has issues of its own, so a kind
-# finds its issue as the seed left it. A corpus or a project that holds none of them ends the run.
-kinds_pick() {
-  local keys picked from=""
-  kinds_project=$(jq -r '.largest_project // ""' "$1")
-  keys=$(jq -r '.keys // [] | join(",")' "$1")
-  [[ $kinds_project =~ ^[A-Z][A-Z0-9]*$ ]] || fail "$1 names no largest project of the form [A-Z][A-Z0-9]*: '$kinds_project'"
-  [[ $keys =~ ^[A-Z][A-Z0-9]*-[0-9]+(,[A-Z][A-Z0-9]*-[0-9]+)*$ ]] || fail "$1 lists no issue keys of the form <project>-<number>"
-  picked=$(stack_psql dispatch -F ' ' -c "select key, status, parent_key is null and not exists (
-        select 1 from issues c where c.parent_key = i.key and c.status <> 'done')
-      from issues i where project_key = '$kinds_project' and status <> 'done' and not ('legion' = any(labels))
-      order by key = any('{$keys}'::text[]) desc, number limit 1000") || fail "could not read the open issues of $kinds_project"
-  kinds_status_key="" kinds_append_key="" kinds_rank_key="" kinds_rank_anchor=""
-  read -r kinds_status_key from < <(awk '$3 == "t" && ($2 == "todo" || $2 == "backlog") { print $1, $2; exit }' <<<"$picked") || true
-  case $from in
-    todo) kinds_statuses=(todo backlog) ;;
-    backlog) kinds_statuses=(backlog todo) ;;
-    *) fail "of the open issues of $kinds_project, none is todo or backlog, a root and with no open child, whose status the kinds phase changes" ;;
-  esac
-  read -r kinds_append_key kinds_rank_key kinds_rank_anchor < <(awk -v s="$kinds_status_key" '$1 != s { k[n++] = $1 } n == 3 { print k[0], k[1], k[2]; exit }' <<<"$picked") || true
-  [ -n "$kinds_rank_anchor" ] || fail "$kinds_project holds fewer than four open issues without the label legion, which the kinds phase writes on"
-}
-
-# kinds_wait_quiet DIR: the quiet gate (kinds_gate_*, above): a reading of pg_stat_wal
-# (kind_reading) every kinds_gate_every_s, appended to DIR/settle.jsonl, until the readings of the
-# last kinds_gate_span_s hold at most kinds_gate_bound records a second; past kinds_gate_limit_s
-# the run fails, naming the rate the last span read.
-kinds_wait_quiet() {
-  local dir=$1 back=$((kinds_gate_span_s / kinds_gate_every_s)) started=$SECONDS state rate records seconds
-  while :; do
-    kind_reading "$dir/settle.jsonl" settle reading
-    state="" rate="" records="" seconds=""
-    read -r state rate records seconds < <(jq -s -r --argjson back "$back" '
-      if length > $back then .[-1] as $a | .[-1 - $back] as $b | "\($a.records - $b.records) \($a.epoch - $b.epoch)" else empty end' "$dir/settle.jsonl" |
-      awk -v b="$kinds_gate_bound" '{ r = $1 / $2; printf "%s %.1f %d %.1f\n", (r <= b ? "quiet" : "busy"), r, $1, $2 }') || true
-    if [ "$state" = quiet ]; then
-      note "kinds: quiet after $((SECONDS - started)) s: $records WAL records in the last $seconds s, $rate a second, at most $kinds_gate_bound"
-      return 0
-    fi
-    if [ -n "$state" ] && ((SECONDS - started >= kinds_gate_limit_s)); then
-      fail "the kinds phase: the stack's WAL never fell to $kinds_gate_bound records a second over $kinds_gate_span_s s in $((SECONDS - started)) s of waiting; its last span read $records records in $seconds s, $rate a second (kinds/settle.jsonl in logs.tgz)"
-    fi
-    sleep "$kinds_gate_every_s"
-  done
-}
-
-# kinds_row_counts: the jq definition row_counts, the row counts of a reading (kind_reading) that
-# c-heap-only judges: the inserts, updates and HOT updates of issues and of issue_last_event (null
-# for a build without it) and the inserts of events. kind_after compares two readings by them, and
-# kinds_summary gives each kind's last two beside the time since its driver stopped.
+# kinds_row_counts: the jq definition row_counts, the row counts of a reading that c-heap-only
+# judges: the inserts, updates and HOT updates of issues and of issue_last_event (null for a build
+# without it) and the inserts of events, which loadgen heap-only-kinds settles each kind's readings
+# after on. kinds_summary gives each kind's last two beside the time since its driver stopped.
 kinds_row_counts='
   def row_counts: {issues: [.n_tup_ins, .n_tup_upd, .n_tup_hot_upd], events: .events_n_tup_ins,
     issue_last_event: (.issue_last_event | if . == null then null else [.n_tup_ins, .n_tup_upd, .n_tup_hot_upd] end)};'
 
-# kind_after DIR KIND: KIND's second reading, kinds_flush_s after its last write and then once its
-# row counts no longer move (kinds_rows_*, above). It notes when the kind's driver stopped, and
-# then appends a reading (kind_reading) to DIR/after.jsonl every kinds_rows_every_s until two in a
-# row hold the same row counts (kinds_row_counts); the second of them goes to DIR/readings.jsonl
-# as the kind's reading after.
-kind_after() {
-  local dir=$1 kind=$2 started moved
-  printf '{"phase": "%s", "when": "stopped", "epoch": %s}\n' "$kind" "$(date +%s.%N)" >>"$dir/after.jsonl"
-  sleep "$kinds_flush_s"
-  started=$SECONDS
-  kind_reading "$dir/after.jsonl" "$kind" after
-  while :; do
-    sleep "$kinds_rows_every_s"
-    kind_reading "$dir/after.jsonl" "$kind" after
-    moved=$(jq -s -r --arg k "$kind" "$kinds_row_counts"'[.[] | select(.phase == $k and .when == "after")][-2:] | map(row_counts)
-      | if .[0] == .[1] then "" else "\(.[0] | tojson) and then \(.[1] | tojson)" end' "$dir/after.jsonl") ||
-      fail "could not read the row counts after the kinds phase's $kind (kinds/after.jsonl)"
-    [ -n "$moved" ] || break
-    ((SECONDS - started < kinds_rows_limit_s)) ||
-      fail "the kinds phase: the row counts after its $kind still moved $((SECONDS - started)) s after its flush pause, $moved (kinds/after.jsonl in logs.tgz)"
-  done
-  tail -n 1 "$dir/after.jsonl" >>"$dir/readings.jsonl"
-}
-
-# kinds_measure DIR: the quiet gate (kinds_wait_quiet), the quiet window and then each kind alone
-# (kind_write, kind_writes times), each between two readings (kind_reading) appended to
-# DIR/readings.jsonl: the quiet window kinds_quiet_s long with no request; each kind's first
-# reading just before its first write and its second once its row counts settle (kind_after).
-kinds_measure() {
-  local dir=$1 kind i
-  kinds_wait_quiet "$dir"
-  kind_reading "$dir/readings.jsonl" quiet before
-  sleep "$kinds_quiet_s"
-  kind_reading "$dir/readings.jsonl" quiet after
-  for kind in "${kinds[@]}"; do
-    kind_reading "$dir/readings.jsonl" "$kind" before
-    for ((i = 0; i < kind_writes; i++)); do kind_write "$dir" "$kind" "$i"; done
-    kind_after "$dir" "$kind"
-  done
-}
-
-# kinds_wal_stats DIR: with pg_walinspect, each phase's records over its LSN range, appended to
-# DIR/walstats.jsonl while kinds_slot still keeps its WAL: by resource manager and by record type
-# (pg_get_wal_stats), and by relation and record type (pg_get_wal_block_info). The latter gives a
-# row for each block a record holds, so a relation's records of a type are their distinct
-# start_lsn: a record on two blocks of a relation counts once, a record on two relations counts on
-# each, and a record that holds no block (a commit) is on none, which the record-type counts alone
-# hold. A relation is its tablespace, database and relfilenode, resolved (pg_filenode_relation)
-# now, while the measured database still has it, and only for that database or the shared
-# catalogs (database 0); one of another database, or one the database no longer has, keeps those
-# three numbers and no name. No breakdown identifies the emitting process or the API operation.
-kinds_wal_stats() {
-  local dir=$1 phase from to typed related
-  $kinds_walinspect || return 0
-  for phase in quiet "${kinds[@]}"; do
-    read -r from to < <(jq -rs --arg p "$phase" '[.[] | select(.phase == $p)] as $r
-      | "\([$r[] | select(.when == "before")][0].lsn) \([$r[] | select(.when == "after")][0].lsn)"' "$dir/readings.jsonl") || true
-    [[ $from =~ ^[0-9A-F]+/[0-9A-F]+$ && $to =~ ^[0-9A-F]+/[0-9A-F]+$ ]] ||
-      fail "the kinds phase's readings name no LSNs before and after its $phase (kinds/readings.jsonl): '$from' and '$to'"
-    typed="(select coalesce(json_agg(json_build_object('record_type', \"resource_manager/record_type\", 'count', count,
-        'record_size', record_size, 'fpi_size', fpi_size, 'combined_size', combined_size)
-        order by \"resource_manager/record_type\"), '[]'::json) from pg_get_wal_stats('$from', '$to', true))"
-    related="(select coalesce(json_agg(json_build_object('reltablespace', g.reltablespace::bigint,
-        'reldatabase', g.reldatabase::bigint, 'relfilenode', g.relfilenode::bigint, 'database', d.datname,
-        'relation', c.oid::regclass::text, 'relkind', c.relkind, 'table', coalesce(o.oid, t.oid)::regclass::text,
-        'record_type', g.record_type, 'records', g.records, 'block_refs', g.block_refs)
-        order by g.reltablespace, g.reldatabase, g.relfilenode, g.record_type), '[]'::json)
-      from (select b.*, case when b.reldatabase in (0, (select oid from pg_database where datname = current_database()))
-            then pg_filenode_relation(b.reltablespace, b.relfilenode) end as relid
-          from (select reltablespace, reldatabase, relfilenode, resource_manager || '/' || record_type as record_type,
-              count(distinct start_lsn) as records, count(*) as block_refs
-            from pg_get_wal_block_info('$from', '$to', false) group by 1, 2, 3, 4) b) g
-        left join pg_database d on d.oid = g.reldatabase
-        left join pg_class c on c.oid = g.relid
-        left join pg_index x on x.indexrelid = c.oid
-        left join pg_class t on t.oid = coalesce(x.indrelid, c.oid)
-        left join pg_class o on o.reltoastrelid = t.oid)"
-    stack_psql dispatch -c "select json_build_object('phase', '$phase', 'from_lsn', '$from', 'to_lsn', '$to',
-        'by_record_type', $typed, 'by_relation', $related, 'rows', coalesce(json_agg(json_build_object(
-        'resource_manager', \"resource_manager/record_type\", 'count', count, 'record_size', record_size,
-        'fpi_size', fpi_size, 'combined_size', combined_size) order by \"resource_manager/record_type\"), '[]'::json))
-      from pg_get_wal_stats('$from', '$to')" >>"$dir/walstats.jsonl" ||
-      fail "pg_get_wal_stats or pg_get_wal_block_info over the kinds phase's $phase ($from to $to) failed"
-  done
-}
-
 # The quiet-window correction uses the same resource-manager population as the kind. Raw WAL
 # rows, LSN bounds and measured maintenance counters remain available independently of it. Each
 # phase's row counts are its two readings' difference, null for a table the build has not; each
-# kind's row_readings are the row counts of its last two readings after (kind_after), each with
+# kind's row_readings are the row counts of its last two readings after, each with
 # the seconds since its driver stopped, which c-heap-only's judge holds equal.
 kinds_summary() {
   jq -n --slurpfile meta "$1/meta.json" --slurpfile settle "$1/settle.jsonl" --slurpfile readings "$1/readings.jsonl" \
@@ -2951,27 +2728,22 @@ kinds_summary() {
 # the first 70 s, inside the quiet window, which read about 1,000 WAL records a second
 # (heap-base-1's kinds-dispatch.log, "reconciled issue task progress"). The step's own Dispatch
 # has stated them already. With pg_walinspect, which run-step.sh created in the step's database
-# where the stack's PostgreSQL has it, kinds_slot keeps the phase's WAL until kinds_wal_stats has
-# read each phase's records by resource manager, by record type and by relation, which the report
-# gives and no term judges, while autovacuum keeps running as the build sets it. No manager is an
-# emitting-process label. Without pg_walinspect the phase turns autovacuum off on issues and on
-# issue_last_event (where the build has that table) before Dispatch starts, so that the whole
-# records the report then gives for each kind hold no autovacuum or analyze (c-heap-only). The
-# terms are row counts of pg_stat_user_tables, read the same way either way. kinds_pick picks the
-# issues, and kinds_measure waits for the quiet gate and measures each
-# kind alone; stack.sh stops Dispatch; and kinds.json (kinds_summary) and kinds.tgz (each reading,
-# each phase's records by resource manager and by relation, each write's answer and each refusal)
-# go to the bucket. A write not answered 2xx then fails the run, naming its kind and its first
-# such write in the log.
+# where the stack's PostgreSQL has it, kinds_slot keeps the phase's WAL until loadgen
+# heap-only-kinds has read each phase's records by resource manager, by record type and by
+# relation, which the report gives and no term judges, while autovacuum keeps running as the build
+# sets it. No manager is an emitting-process label. Without pg_walinspect the phase turns autovacuum
+# off on issues and on issue_last_event (where the build has that table) before Dispatch starts, so
+# that the whole records the report then gives for each kind hold no autovacuum or analyze
+# (c-heap-only). The terms are row counts of pg_stat_user_tables, read the same way either way.
+# loadgen heap-only-kinds picks the issues, waits for the quiet gate and measures each kind alone
+# (its log kinds-measure.log); stack.sh stops Dispatch; and kinds.json (kinds_summary) and
+# kinds.tgz (each reading, each phase's records by resource manager and by relation, each write's
+# answer and each refusal) go to the bucket. A write not answered 2xx then fails the run, naming
+# its kind and its first such write in the log.
 heap_only_kinds() {
-  local dir=$out/kinds kind n refused=() walinspect table exists
+  local dir=$out/kinds pgfile=$work/secrets/kinds-pg-url kind n refused=() walinspect table exists
   local -a autovacuum_off=()
-  mkdir -p -- "$dir"
-  : >"$dir/settle.jsonl"
-  : >"$dir/readings.jsonl"
-  : >"$dir/writes.tsv"
-  : >"$dir/after.jsonl"
-  : >"$dir/walstats.jsonl"
+  mkdir -p -- "$dir" "$work/secrets"
   walinspect=$(stack_psql dispatch -c "select count(*) from pg_extension where extname = 'pg_walinspect'") ||
     fail "could not read whether the step's database has pg_walinspect"
   if [ "$walinspect" = 1 ]; then
@@ -2991,28 +2763,20 @@ heap_only_kinds() {
   fi
   logged kinds-start "$lt/stack.sh" start-dispatch "$out/kinds-dispatch.log" ||
     fail "stack.sh start-dispatch before the kinds phase failed (kinds-start.log)"
-  kinds_pick "$LOADTEST_ROOT/issue-list-corpus.json"
-  jq -n --arg person "$kinds_person" --argjson writes "$kind_writes" --argjson every "$kinds_gate_every_s" --argjson span "$kinds_gate_span_s" \
-    --argjson bound "$kinds_gate_bound" --argjson limit "$kinds_gate_limit_s" --argjson quiet "$kinds_quiet_s" --argjson flush "$kinds_flush_s" \
-    --argjson walinspect "$kinds_walinspect" --arg off "${autovacuum_off[*]}" \
-    --arg project "$kinds_project" --arg append "$kinds_append_key" --arg status "$kinds_status_key" \
-    --arg from "${kinds_statuses[0]}" --arg to "${kinds_statuses[1]}" --arg rank "$kinds_rank_key" --arg anchor "$kinds_rank_anchor" '
-    {person: $person, writes: $writes, gate: {every_s: $every, span_s: $span, bound_per_s: $bound, limit_s: $limit}, quiet_s: $quiet, flush_s: $flush,
-     walinspect: $walinspect, autovacuum_off: ($off | split(" ") | map(select(. != ""))),
-     kinds: {append: {request: "POST /api/v1/issues/\($append)/comments", issue: $append},
-             create: {request: "POST /api/v1/issues", project: $project},
-             status: {request: "PATCH /api/v1/issues/\($status)", issue: $status, statuses: [$from, $to]},
-             rank: {request: "PATCH /api/v1/issues/\($rank)", issue: $rank, after_and_before: $anchor}}}' >"$dir/meta.json"
-  note "kinds: $kind_writes writes of each kind as $kinds_person: append on $kinds_append_key, create in $kinds_project, status of $kinds_status_key (${kinds_statuses[*]}), rank of $kinds_rank_key after and before $kinds_rank_anchor; $(if $kinds_walinspect; then echo "pg_walinspect reads each kind's records by resource manager and by relation"; else echo "no pg_walinspect, so autovacuum is off on ${autovacuum_off[*]}"; fi)"
-  kinds_measure "$dir"
+  printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$pg_port" >"$pgfile"
+  logged kinds-measure "$lt/stack.sh" loadgen heap-only-kinds -url "http://127.0.0.1:$dispatch_port" -pg-file "$pgfile" \
+    -corpus "$LOADTEST_ROOT/issue-list-corpus.json" -writes "$kind_writes" -person "$kinds_person" \
+    -walinspect="$kinds_walinspect" -autovacuum-off "${autovacuum_off[*]}" \
+    -gate-every-s "$kinds_gate_every_s" -gate-span-s "$kinds_gate_span_s" -gate-bound "$kinds_gate_bound" -gate-limit-s "$kinds_gate_limit_s" \
+    -quiet-s "$kinds_quiet_s" -flush-s "$kinds_flush_s" -rows-every-s "$kinds_rows_every_s" -rows-limit-s "$kinds_rows_limit_s" -out "$dir" ||
+    fail "loadgen heap-only-kinds: $(grep -v '^[[:space:]]*$' "$out/kinds-measure.log" | tail -n 1) (kinds-measure.log)"
   logged kinds-stop "$lt/stack.sh" stop dispatch || fail "stack.sh stop dispatch after the kinds phase failed (kinds-stop.log)"
-  kinds_wal_stats "$dir"
   if $kinds_walinspect; then
     stack_psql dispatch -c "select pg_drop_replication_slot('$kinds_slot')" >/dev/null || fail "could not drop the replication slot $kinds_slot"
   fi
   kinds_summary "$dir" >"$out/kinds.json" || fail "could not compute kinds.json from the kinds phase's readings (kinds.tgz)"
   tar -C "$out" -czf "$out/kinds.tgz" kinds
-  upload "$out/kinds.json" "$out/kinds.tgz" "$out/kinds-start.log" "$out/kinds-dispatch.log"
+  upload "$out/kinds.json" "$out/kinds.tgz" "$out/kinds-start.log" "$out/kinds-measure.log" "$out/kinds-dispatch.log"
   for kind in "${kinds[@]}"; do
     n=$(awk -F '\t' -v k="$kind" '$1 == k && $3 !~ /^2[0-9][0-9]$/ { n++ } END { print n + 0 }' "$dir/writes.tsv")
     ((n == 0)) && continue

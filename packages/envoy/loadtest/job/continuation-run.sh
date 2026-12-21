@@ -55,14 +55,15 @@
 #                     it goes into cost/ (summary.json, report.md, table-counters.tsv,
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
 #                     each write; pg_stat_io's WAL rows, read every 15 s while continuation-cost
-#                     runs, go to wal-io.tsv (wal_watch_start). Then the run's updates of issues on
+#                     runs, go to wal-io.tsv (wal_io_start). Then the run's updates of issues on
 #                     dispatch and how many of them were heap-only, to issues-updates.tsv
 #                     (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
 #                     dispatch (the SQL hooks, below). Then, where the judge gave a verdict, once the
 #                     reads' continuations are truncated and issues vacuumed, loadgen
-#                     continuation-writes on dispatch: each kind's 1,000 writes without the triggers
-#                     of issue_list_times, with them and without them again, into writes/
-#                     (measure_writes), whose figures no term judges. The
+#                     continuation-writes on dispatch: each kind's 1,000 writes on issues of P01
+#                     without the triggers of issue_list_times, with them and without them again,
+#                     into writes/, with checkpoint_timeout and max_wal_size put back as they were
+#                     after it (measure_writes), whose figures no term judges. The
 #                     stack's PostgreSQL log, whose checkpoints the judge names on each group they
 #                     fell in, then goes to pg-log.tar.gz, before the verdict.
 #   negative-control  the same as cost, its SQL hooks among it, without the built-server test and the
@@ -97,12 +98,20 @@
 #                     migrations on it; no seed. The caller the copy's instructions name
 #                     (CONTINUATION_COPY_CALLER, one that reads every project) gets a personal agent
 #                     token through POST /api/v1/me/agent-tokens, sent as that person in the identity
-#                     header, as seed-tokens mints the seed's. Then the same loadgen continuation-cost
-#                     on the same database: its preflight holds each list's first-page total to the
-#                     copy's own SQL count under the caller's access, the project's list is the
-#                     copy's largest project, and it measures the copy's own largest list and last
-#                     page, whose place and chunk summary.json names. Only the data's source and the
-#                     preflight's expectations differ from cost.
+#                     header, as seed-tokens mints the seed's; so does continuation-limited, a login
+#                     the run then makes a restricted member on the access list of the copy's largest
+#                     project alone (copy_limited_caller), the limited caller. Then the same loadgen
+#                     continuation-cost on the same database, the project's list the copy's largest
+#                     project, with the limited caller's filtered groups: its preflight holds each
+#                     list's first-page total to the copy's own SQL count under the caller's
+#                     access, and it measures the copy's own largest list and last page, whose place
+#                     and chunk summary.json names. Then, where the judge gave a verdict, the write
+#                     phases on the copy as cost runs them (measure_writes), on issues of its largest
+#                     project. Only the data's source, the preflight's expectations and the limited
+#                     caller differ from cost.
+#   bed JOB           the submitter's, in its own pod, once the Job JOB's pod has a node: the bed the
+#                     run measures on, which the Job cannot read from inside its pod, to bed.json and
+#                     bed.txt in the run's prefix of the bucket (bed, below). Touches no Job.
 #   render MODE       the submitter's, in its own pod: prints the Job of MODE (below). Touches no
 #                     cluster.
 #   help              prints this header.
@@ -190,6 +199,8 @@
 #     bash continuation-run.sh render tests >"$TMPDIR/infra-7641-tests-1.yaml"
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
+#   # once job-where names the worker that runs the Job and its pod has a node:
+#   CONTINUATION_RUN=<run> KUBECONFIG=<that worker's kubeconfig> bash continuation-run.sh bed <the Job's name>
 #
 # and the copy's, from the names the copy's instructions on dispatch://INFRA-7159 give:
 #
@@ -197,10 +208,12 @@
 #     CONTINUATION_COPY_CALLER=<its caller's login> bash continuation-run.sh render copy >"$TMPDIR/infra-7641-copy-1.yaml"
 #   kubectl -n dispatch-scratch create --dry-run=server -f "$TMPDIR/infra-7641-copy-1.yaml"   # INFRA's controller, on cluster dispatch
 #   kubectl -n dispatch-scratch create -f "$TMPDIR/infra-7641-copy-1.yaml"
+#   CONTINUATION_RUN=copy-1 KUBECONFIG=<cluster dispatch's kubeconfig> bash continuation-run.sh bed <the Job's name> dispatch-scratch
 #
 # Create a builds Job only after the dry run prints kueue.x-k8s.io/multikueue, and follow the Job as
 # the deployment's heavy-work page says: the worker deletes the pod and its log seconds after the
-# Job ends, so the bucket and Cloud Logging keep what it said.
+# Job ends, so the bucket and Cloud Logging keep what it said. Run bed once the Job's pod has a
+# node and before the Job ends: the claims it reads go with the pod.
 set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -240,7 +253,7 @@ render_mode() {
       # a node-local SSD (pg_test_fsync's one 8 kB fdatasync 25 us) would hide it. The builds
       # namespace admits an ephemeral claim of the build-scratch classes alone, so no pd-ssd
       # claim: build-scratch's disk is Hyperdisk Balanced on a machine that attaches it, which
-      # every C4D machine does. disk_reading refuses a data directory on any other device.
+      # every C4D machine does. disk_on_data_volume refuses a data directory on any other device.
       # deadline: 5 h for negative-control and 8 h for cost, under the class's 86,400 s, for the
       # builds (envoy-dispatch, the listener,
       # loadgen, nats-server; [placeholder] about 10 min, estimated from INFRA-7548's load runs);
@@ -270,9 +283,10 @@ render_mode() {
       ;;
     copy)
       # class, cpu and memory: as cost, a timed run on the same builds; the database is the copy's.
-      # deadline: [placeholder] as cost without the seed, with the head's migrations on the copy and
-      # its largest list of up to about 178,000 issues read by the same phases: 4 h.
-      class=default disk=claim deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi
+      # deadline: [placeholder] as cost without the seed and the built-server test, with the head's
+      # migrations on the copy and its largest list of up to about 178,000 issues read by the same
+      # phases, and with cost's write phases, [measured] about 95 minutes (cost's row): 6 h.
+      class=default disk=claim deadline=21600 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     tests)
       # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
@@ -391,6 +405,127 @@ render() {
   printf '%s\n' "$rendered"
 }
 
+# bed JOB [NAMESPACE]: the bed of the run of the Job JOB in NAMESPACE (default builds), read in the
+# submitter's pod once JOB's pod has a node, with kubectl on the cluster that runs that pod
+# (KUBECONFIG naming the worker that job-where names for a Job of builds, or cluster dispatch for
+# the copy's Job in dispatch-scratch) and the dispatch command: the part of the bed the Job cannot
+# read from inside its pod, which holds no Kubernetes credential and whose metadata server names no
+# machine type. It writes bed.json and bed.txt and copies both to the run's prefix,
+# CONTINUATION_BUCKET/CONTINUATION_RUN/, with the submitter's own Google identity:
+#   - when it read them, the pod and when it started, and the node it runs on with its instance
+#     type, machine family, zone and compute class (the node's labels);
+#   - each claim the pod mounts (the data volume pgdata of cost and negative-control, and the
+#     scratch claim): its PersistentVolume, the PV's CSI driver and volume handle, its storage
+#     class and that class's parameter type, and, for a zonal Compute Engine disk, the disk's own
+#     type, size, provisioned IOPS and throughput: a class whose type is dynamic, as build-scratch
+#     is, leaves the disk's type to the machine the pod lands on;
+#   - the cluster's storage classes, as `kubectl get storageclass` prints them, and each one's
+#     provisioner and parameters;
+#   - whether dispatch://INFRA-7159 records a copy of production's data, the check's first branch:
+#     its check c-copy as `dispatch results --issue INFRA-7159` gives it at the reading, and
+#     whether a pass of it stands.
+# The Job records the rest of the bed itself: the data directory's device and pg_test_fsync on it
+# (disk.txt, pg_test_fsync.txt), the node's name and the container's CPUs and cgroup (run.txt). A
+# refused input, or a pod with no node yet, ends with 2 and a read that fails with 1, each writing
+# nothing to the bucket; run it again once the pod is scheduled and its claims are bound.
+bed() {
+  local job=${1:-} namespace=${2:-builds} dir pod node volume claim pv class handle copy_check stands tool file
+  local -a refused=()
+  [[ $job =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refused+=("'$job' is not the name of a Job")
+  [[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refused+=("'$namespace' is not the name of a namespace")
+  [[ ${CONTINUATION_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]] || refused+=("CONTINUATION_BUCKET='${CONTINUATION_BUCKET:-}' is not a gs://<bucket>/<prefix>")
+  [[ ${CONTINUATION_RUN:-} =~ ^[A-Za-z0-9._-]+$ ]] || refused+=("CONTINUATION_RUN='${CONTINUATION_RUN:-}' may hold only letters, digits, '.', '_' and '-'")
+  for tool in kubectl jq gcloud dispatch; do
+    command -v "$tool" >/dev/null || refused+=("no $tool on PATH")
+  done
+  if ((${#refused[@]} > 0)); then
+    printf 'continuation-run: bed: %s\n' "${refused[@]}" >&2
+    return 2
+  fi
+  bed_dir=$(mktemp -d)
+  trap 'rm -rf -- "$bed_dir"' EXIT
+  dir=$bed_dir
+  kubectl -n "$namespace" get pods -l "batch.kubernetes.io/job-name=$job" -o json >"$dir/pods.json" ||
+    bed_failed "kubectl could not list the pods of the Job $namespace/$job"
+  pod=$(jq -r '[.items[] | select(.spec.nodeName != null)] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // ""' "$dir/pods.json")
+  if [ -z "$pod" ]; then
+    printf 'continuation-run: bed: no pod of the Job %s/%s has a node yet; run bed again once it is scheduled\n' "$namespace" "$job" >&2
+    return 2
+  fi
+  jq --arg pod "$pod" '.items[] | select(.metadata.name == $pod)' "$dir/pods.json" >"$dir/pod.json"
+  node=$(jq -r .spec.nodeName "$dir/pod.json")
+  kubectl get node "$node" -o json >"$dir/node.json" || bed_failed "kubectl could not read the node $node"
+  : >"$dir/volumes.jsonl"
+  while IFS=$'\t' read -r volume claim; do
+    kubectl -n "$namespace" get pvc "$claim" -o json >"$dir/pvc.json" || bed_failed "kubectl could not read the claim $namespace/$claim"
+    pv=$(jq -r '.spec.volumeName // ""' "$dir/pvc.json")
+    [ -n "$pv" ] || bed_failed "the claim $namespace/$claim has no volume yet; run bed again once it is bound"
+    kubectl get pv "$pv" -o json >"$dir/pv.json" || bed_failed "kubectl could not read the volume $pv"
+    class=$(jq -r '.spec.storageClassName // ""' "$dir/pv.json")
+    kubectl get storageclass "$class" -o json >"$dir/class.json" || bed_failed "kubectl could not read the storage class '$class'"
+    handle=$(jq -r '.spec.csi.volumeHandle // ""' "$dir/pv.json")
+    if [[ $handle =~ ^projects/([^/]+)/zones/([^/]+)/disks/([^/]+)$ ]]; then
+      # disks list, not describe: a submitter's account may list a project's disks without the
+      # compute.disks.get that describe needs.
+      gcloud compute disks list --project "${BASH_REMATCH[1]}" --filter="name=${BASH_REMATCH[3]} AND zone:${BASH_REMATCH[2]}" --format=json >"$dir/disks.json" ||
+        bed_failed "gcloud could not list the disk $handle"
+      jq -e 'if length == 1 then .[0] else error("not one disk") end' "$dir/disks.json" >"$dir/disk.json" 2>/dev/null ||
+        bed_failed "gcloud listed no one disk $handle"
+    else
+      echo null >"$dir/disk.json"
+    fi
+    jq -n -c --arg volume "$volume" --arg claim "$claim" --slurpfile pvc "$dir/pvc.json" --slurpfile pv "$dir/pv.json" --slurpfile class "$dir/class.json" \
+      --slurpfile disk "$dir/disk.json" '
+      {volume: $volume, claim: $claim, capacity: ($pvc[0].status.capacity.storage // null), persistent_volume: $pv[0].metadata.name,
+       csi_driver: ($pv[0].spec.csi.driver // null), volume_handle: ($pv[0].spec.csi.volumeHandle // null),
+       storage_class: $class[0].metadata.name, provisioner: $class[0].provisioner, class_type: ($class[0].parameters.type // null),
+       disk: (if $disk[0] == null then null else {type: ($disk[0].type | split("/") | last), size_gb: ($disk[0].sizeGb | tonumber),
+         provisioned_iops: ($disk[0].provisionedIops // null | if . == null then null else tonumber end),
+         provisioned_throughput: ($disk[0].provisionedThroughput // null | if . == null then null else tonumber end)} end)}' >>"$dir/volumes.jsonl"
+  done < <(jq -r --arg pod "$pod" '.spec.volumes[] | if .ephemeral then [.name, ($pod + "-" + .name)] elif .persistentVolumeClaim then [.name, .persistentVolumeClaim.claimName] else empty end | @tsv' "$dir/pod.json")
+  kubectl get storageclass >"$dir/storageclass.txt" || bed_failed "kubectl get storageclass failed"
+  kubectl get storageclass -o json >"$dir/storageclasses.json" || bed_failed "kubectl get storageclass -o json failed"
+  dispatch results --issue INFRA-7159 >"$dir/infra-7159.txt" || bed_failed "dispatch results --issue INFRA-7159 failed"
+  copy_check=$(awk '/^- c-copy[ (]/ { on = 1; print; next } on && /^($|- )/ { exit } on' "$dir/infra-7159.txt")
+  [ -n "$copy_check" ] || bed_failed "dispatch results --issue INFRA-7159 names no check c-copy"
+  stands=$(grep -o -m 1 'A pass stands: [a-z]*' <<<"$copy_check" | sed 's/^A pass stands: //' || true)
+  jq -n --arg read_at "$(date -u +%FT%TZ)" --arg run "$CONTINUATION_RUN" --arg job "$job" --arg namespace "$namespace" \
+    --arg check "$copy_check" --arg stands "$stands" --slurpfile pod "$dir/pod.json" --slurpfile node "$dir/node.json" \
+    --slurpfile volumes "$dir/volumes.jsonl" --slurpfile classes "$dir/storageclasses.json" '
+    $node[0].metadata.labels as $labels
+    | {read_at: $read_at, run: $run, job: $job, namespace: $namespace,
+       pod: {name: $pod[0].metadata.name, start_time: ($pod[0].status.startTime // null), phase: ($pod[0].status.phase // null)},
+       node: {name: $node[0].metadata.name, instance_type: ($labels["node.kubernetes.io/instance-type"] // null),
+         machine_family: ($labels["cloud.google.com/machine-family"] // null), zone: ($labels["topology.kubernetes.io/zone"] // null),
+         compute_class: ($labels["cloud.google.com/compute-class"] // null)},
+       volumes: $volumes,
+       storage_classes: [$classes[0].items[] | {name: .metadata.name, provisioner, parameters: (.parameters // {}),
+         default: (.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")}],
+       infra_7159_copy: {check: "c-copy", pass_stands: (if $stands == "" then null else $stands end), reading: $check}}' >"$dir/bed.json"
+  {
+    jq -r '"The bed of run \(.run) (Job \(.namespace)/\(.job)), read at \(.read_at) from the submitter'"'"'s pod.",
+      "pod: \(.pod.name), started \(.pod.start_time), on the node \(.node.name)",
+      "node: instance type \(.node.instance_type), machine family \(.node.machine_family), zone \(.node.zone), compute class \(.node.compute_class)",
+      (.volumes[] | "volume \(.volume): claim \(.claim) of \(.capacity), volume \(.persistent_volume), CSI driver \(.csi_driver), storage class \(.storage_class) of type \(.class_type), disk " +
+        (if .disk == null then "unread (no zonal Compute Engine disk)" else "\(.disk.type) of \(.disk.size_gb) GB, \(.disk.provisioned_iops) IOPS, \(.disk.provisioned_throughput) MB/s" end)),
+      "dispatch://INFRA-7159, its check c-copy: a pass stands: \(.infra_7159_copy.pass_stands)"' "$dir/bed.json"
+    printf '%s\n\nkubectl get storageclass:\n' "$copy_check"
+    cat -- "$dir/storageclass.txt"
+  } >"$dir/bed.txt"
+  for file in bed.json bed.txt; do
+    gcloud storage cp --quiet "$dir/$file" "$CONTINUATION_BUCKET/$CONTINUATION_RUN/$file" >/dev/null ||
+      bed_failed "could not copy $file to $CONTINUATION_BUCKET/$CONTINUATION_RUN/"
+  done
+  cat -- "$dir/bed.txt"
+  printf 'continuation-run: bed: bed.json and bed.txt are in %s/%s/\n' "$CONTINUATION_BUCKET" "$CONTINUATION_RUN"
+}
+
+# bed_failed WHY: bed's end where a read failed.
+bed_failed() {
+  printf 'continuation-run: bed: %s\n' "$*" >&2
+  exit 1
+}
+
 # ---- the Job's side: its end, its logs, its bucket ---------------------------------------------
 
 # stop_own_dispatch: stops the copy mode's own Dispatch, where it started one.
@@ -409,31 +544,6 @@ stop_syncer() {
   syncer=""
 }
 
-# wal_watch_start PORT, wal_watch_stop: through continuation-cost, pg_stat_io's WAL rows every 15 s
-# into wal-io.tsv (stack.sh turns track_wal_io_timing on), so the WAL's writes and fsyncs, each
-# with its time, sit beside the run's latencies.
-wal_sampler=""
-wal_watch_start() {
-  local sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
-  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
-  from pg_stat_io where object = 'wal'"
-  printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
-  (
-    trap - EXIT ERR
-    while :; do
-      "$pg_bin/psql" -X -q -A -t -F $'\t' -d "postgres://postgres@127.0.0.1:$1/postgres?sslmode=disable" -c "$sql" >>"$out/wal-io.tsv" 2>/dev/null || true
-      sleep 15
-    done
-  ) &
-  wal_sampler=$!
-}
-wal_watch_stop() {
-  [ -n "$wal_sampler" ] || return 0
-  kill "$wal_sampler" 2>/dev/null || true
-  wait "$wal_sampler" 2>/dev/null || true
-  wal_sampler=""
-}
-
 # pg_disk: where CONTINUATION_PG_DISK names a volume (render's disk=network), the stack's Postgres
 # directory, $LOADTEST_ROOT/pg, is a link to pg/ on it, made before stack.sh setup, so initdb puts
 # the data directory and its WAL there and everything else of the stack stays on the scratch.
@@ -447,39 +557,24 @@ pg_disk() {
   fi
 }
 
-# disk_reading: the stack's data directory before the seed, into disk.txt and pg_test_fsync.txt
-# (in the bucket): the directory, the device and filesystem under it, the data volume's storage
-# class (CONTINUATION_PG_CLASS), the node's block devices, the machine's CPU, and pg_test_fsync
-# there. render puts cost's and negative-control's data directory on the volume pgdata, a
+# disk_on_data_volume DEVICE: cost's and negative-control's check of their data directory
+# (disk_reading, run-common.sh) before the seed. render puts it on the volume pgdata, a
 # build-scratch claim (render_mode's disk), so a data directory on any other device fails here
 # rather than time first pages on another disk than the network-attached SSD the check names.
-disk_reading() {
-  local pgdata=$LOADTEST_ROOT/pg/data dev want
-  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
-  {
-    printf 'data directory: %s\n' "$(readlink -f -- "$pgdata")"
-    findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
-    df -h "$pgdata" || true
-    printf 'data volume: %s, storage class %s\n' "${CONTINUATION_PG_DISK:-none}" "${CONTINUATION_PG_CLASS:-none}"
-    lsblk -o NAME,MODEL,SIZE,ROTA,MOUNTPOINTS || true
-    printf 'cpu: %s, %s vCPUs on the node\n' "$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)" "$(grep -c '^processor' /proc/cpuinfo)"
-  } >"$out/disk.txt" 2>&1
-  "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
-    note "pg_test_fsync failed (pg_test_fsync.txt)"
-  rm -f -- "$pgdata/../pg_test_fsync.out"
-  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
-  note "the data directory's disk: $(sed -n 2p "$out/disk.txt"); pg_test_fsync, one 8 kB write: $(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
+disk_on_data_volume() {
   [ -n "${CONTINUATION_PG_DISK:-}" ] || return 0
+  local want
   want=$(findmnt -no SOURCE --target "$CONTINUATION_PG_DISK" 2>/dev/null || true)
-  if [ -z "$dev" ] || [ "$dev" != "$want" ]; then
-    fail "the stack's data directory is on '$dev', not the data volume $CONTINUATION_PG_DISK ('$want') (disk.txt)"
+  if [ -z "$1" ] || [ "$1" != "$want" ]; then
+    fail "the stack's data directory is on '$1', not the data volume $CONTINUATION_PG_DISK ('$want') (disk.txt)"
   fi
 }
 
 # stop_started: what the run started that its end stops (run-common.sh's finish and on_exit).
 stop_started() {
   stop_syncer
-  wal_watch_stop
+  wal_io_stop
+  writes_settings_restore || note "could not put checkpoint_timeout and max_wal_size back (writes-settings.log)"
   stop_own_dispatch
   stop_test_pg
 }
@@ -634,21 +729,63 @@ measure_cost() {
   }
 }
 
-# measure_writes URL PGFILE PORT: cost's write phases after its reads, on the database the reads
-# ran on (loadgen continuation-writes): each kind's 1,000 writes without the triggers of
-# issue_list_times, with them and without them again, into writes/, which reaches the bucket within
-# a minute of each write. First it installs pg_walinspect, which gives each write's WAL by relation,
-# moves the time and WAL size of a timed checkpoint past the run, so the only checkpoints are the
-# CHECKPOINT each phase starts with, truncates the reads' continuations and vacuums issues. Its
-# figures are reports, which no term judges; a run that does not end with its
+# pgfile_psql PGFILE ARG...: the image's psql with no psqlrc and ON_ERROR_STOP on the database whose
+# URL the file PGFILE holds.
+pgfile_psql() {
+  local url
+  url=$(<"$1")
+  shift
+  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "$url" "$@"
+}
+
+# writes_settings_keep PGFILE, writes_settings_restore: the values postgresql.auto.conf holds of
+# checkpoint_timeout and max_wal_size on the database PGFILE names, read before measure_writes moves
+# them and kept in writes-settings.tsv (in the bucket, an empty value for a setting it holds none
+# of); and after the write phases, and at every end of the run, each of them set to its value
+# again, or reset where it held none, and the configuration reloaded, so a copy's server keeps its
+# own settings. writes_settings_restore does nothing where nothing was kept, and its output goes to
+# writes-settings.log.
+writes_settings_pgfile=""
+writes_settings_keep() {
+  pgfile_psql "$1" -q -At -F $'\t' -c "select n.name, coalesce((select f.setting from pg_file_settings f
+      where f.name = n.name and f.sourcefile like '%postgresql.auto.conf' and f.error is null order by f.seqno desc limit 1), '')
+    from unnest(array['checkpoint_timeout', 'max_wal_size']) as n (name)" >"$out/writes-settings.tsv" ||
+    fail "could not read checkpoint_timeout and max_wal_size before the write phases"
+  writes_settings_pgfile=$1
+  upload "$out/writes-settings.tsv"
+}
+writes_settings_restore() {
+  [ -n "$writes_settings_pgfile" ] || return 0
+  local pgfile=$writes_settings_pgfile name value
+  local -a statements=()
+  writes_settings_pgfile=""
+  while IFS=$'\t' read -r name value; do
+    if [ -n "$value" ]; then
+      statements+=(-c "alter system set $name = '${value//\'/\'\'}'")
+    else
+      statements+=(-c "alter system reset $name")
+    fi
+  done <"$out/writes-settings.tsv"
+  pgfile_psql "$pgfile" -q "${statements[@]}" -c 'select pg_reload_conf()' >"$out/writes-settings.log" 2>&1
+}
+
+# measure_writes URL PGFILE PROJECT: the write phases after the reads, on the database the reads
+# ran on, which PGFILE names (loadgen continuation-writes): each kind's 1,000 writes on issues of
+# PROJECT without the triggers of issue_list_times, with them and without them again, into
+# writes/, which reaches the bucket within a minute of each write. First it installs
+# pg_walinspect, which gives each write's WAL by relation, moves the time and WAL size of a timed
+# checkpoint past the run, so the only checkpoints are the CHECKPOINT each phase starts with, and
+# puts both back after the phases (writes_settings_keep), truncates the reads' continuations and
+# vacuums issues. Its figures are reports, which no term judges; a run that does not end with its
 # `continuation-writes: done` line ends the mode here with 4.
 measure_writes() {
-  local url=$1 pgfile=$2 port=$3
+  local url=$1 pgfile=$2 project=$3
+  writes_settings_keep "$pgfile"
   # The reads leave thousands of continuations, about 2 GB of key rows, which the maintenance sweep
   # deletes 1,000 at a pass once they expire; those deletes and their vacuums write hundreds to
   # thousands of WAL records a second, so no quiet window of a write phase holds. The reads are
   # done: the continuations go, and a vacuum of issues takes the window dirty groups' dead rows.
-  logged writes-setup "$pg_bin/psql" -X -q -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$port/dispatch?sslmode=disable" \
+  logged writes-setup pgfile_psql "$pgfile" -q \
     -c 'create extension if not exists pg_walinspect' -c "alter system set checkpoint_timeout = '30min'" \
     -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()' \
     -c 'truncate issue_continuations, issue_continuation_keys' -c 'vacuum (analyze) issues' ||
@@ -657,10 +794,11 @@ measure_writes() {
   sync_outputs "$out/writes" "$bucket/writes" &
   syncer=$!
   writes_rc=0
-  logged writes "$lt/stack.sh" loadgen continuation-writes -url "$url" -pg-file "$pgfile" -out "$out/writes" -node "$node" || writes_rc=$?
+  logged writes "$lt/stack.sh" loadgen continuation-writes -url "$url" -pg-file "$pgfile" -project "$project" -out "$out/writes" -node "$node" || writes_rc=$?
   stop_syncer
+  writes_settings_restore || fail "could not put checkpoint_timeout and max_wal_size back after the write phases (writes-settings.log)"
   gcloud storage rsync --quiet "$out/writes" "$bucket/writes" >/dev/null || fail "could not copy $out/writes to $bucket/writes"
-  upload "$out/writes.log"
+  upload "$out/writes.log" "$out/writes-settings.log"
   if ((writes_rc != 0)) || ! grep -qx 'continuation-writes: done' "$out/writes.log"; then
     fail "loadgen continuation-writes exited $writes_rc: $(grep -v '^[[:space:]]*$' "$out/writes.log" | tail -n 1) (writes.log)"
   fi
@@ -814,25 +952,6 @@ setup_stack() {
   upload "$out/setup.log" "$out/envoy-dispatch.json"
 }
 
-# check_stack_collation PORT DB: DB's datcollate, datctype and datlocprovider on the stack's Postgres
-# at PORT, to collation-DB.tsv and the bucket; anything but en_US.UTF-8 with the libc provider ends
-# the run with 4. A root reused from another run can hold a cluster or a seed made in another
-# locale, which setup does not rewrite, so each database a phase reads is checked, not the request.
-check_stack_collation() {
-  local port=$1 db=$2 collation collate ctype provider file=$out/collation-$2.tsv
-  collation=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -At -F $'\t' \
-    -d "postgres://postgres@127.0.0.1:$port/$db?sslmode=disable" \
-    -c 'select datcollate, datctype, datlocprovider from pg_database where datname = current_database()') ||
-    fail "could not read the collation of $db"
-  IFS=$'\t' read -r collate ctype provider <<<"$collation"
-  printf 'database\tdatcollate\tdatctype\tdatlocprovider\n%s\t%s\n' "$db" "$collation" >"$file"
-  upload "$file"
-  collate=${collate//-/}
-  ctype=${ctype//-/}
-  [[ ${collate,,} = en_us.utf8 && ${ctype,,} = en_us.utf8 && $provider = c ]] ||
-    fail "$db must use en_US.UTF-8 for collation and ctype with the libc provider (collation-$db.tsv); use a fresh LOADTEST_ROOT and reseed; existing databases are not changed"
-}
-
 # limited_caller PORT: person-2 made a restricted member on P01's access list alone in the template
 # dispatch_seed, as access.AddPrincipal stores the row, so the filtered groups have a caller who
 # may read only the largest project: fewer issues than it may not. Its output to limited-caller.log.
@@ -853,7 +972,7 @@ run_cost() {
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   check_stack_collation "$pg_port" template1
-  disk_reading
+  disk_reading disk_on_data_volume "data volume: ${CONTINUATION_PG_DISK:-none}, storage class ${CONTINUATION_PG_CLASS:-none}"
   LOADTEST_ISSUE_LIST_ISSUES=$issues logged seed "$lt/stack.sh" seed --corpus issue-list-scale ||
     fail "stack.sh seed --corpus issue-list-scale failed (seed.log)"
   grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus issue-list-scale did not say the seed was done (seed.log)"
@@ -891,27 +1010,59 @@ run_cost() {
   jq -er '."person-0"' "$LOADTEST_ROOT/tokens.json" >"$tokenfile" 2>/dev/null || fail "the people's tokens hold none of person-0 ($LOADTEST_ROOT/tokens.json)"
   jq -er '."person-2"' "$LOADTEST_ROOT/tokens.json" >"$limitedfile" 2>/dev/null || fail "the people's tokens hold none of person-2 ($LOADTEST_ROOT/tokens.json)"
   cgroup_reading >"$out/cgroup-start.txt"
-  wal_watch_start "$pg_port"
+  wal_io_start "$pg_port"
   measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues" \
     -limited-token-file "$limitedfile" -limited-caller person-2 -pg-log-dir "$LOADTEST_ROOT/pg/log"
-  wal_watch_stop
+  wal_io_stop
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv"
   issues_updates "$pg_port"
   # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
   run_sql_hook after "$pg_port" dispatch
   if [ "$mode" = cost ] && grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
-    measure_writes "http://127.0.0.1:$dispatch_port" "$pgfile" "$pg_port"
+    measure_writes "http://127.0.0.1:$dispatch_port" "$pgfile" P01
   fi
   tar -czf "$out/pg-log.tar.gz" -C "$LOADTEST_ROOT/pg" log
   upload "$out/pg-log.tar.gz"
   cost_verdict "${why[@]}"
 }
 
-# run_copy: copy (the header says each step). The copy's database URL and the caller's token stay
+# mint_token PORT LOGIN FILE: a personal agent token of LOGIN through POST /api/v1/me/agent-tokens
+# of the Dispatch at PORT, sent as LOGIN in the identity header, as seed-tokens mints the seed's,
+# into FILE; no line prints it.
+mint_token() {
+  local answer
+  answer=$(curl -sf -X POST -H "X-Dispatch-User: $2" -H 'Content-Type: application/json' \
+    -d '{"name":"INFRA-7641 continuation cost"}' "http://127.0.0.1:$1/api/v1/me/agent-tokens") ||
+    fail "POST /api/v1/me/agent-tokens as $2 was refused on the copy"
+  jq -er .token <<<"$answer" >"$3" 2>/dev/null || fail "POST /api/v1/me/agent-tokens as $2 answered no token"
+}
+
+# copy_limited is the copy's limited caller: a login of no person of production, which the run
+# makes on the copy.
+copy_limited=continuation-limited
+
+# copy_limited_caller PORT PGFILE PROJECT FILE: the copy's limited caller, copy_limited, its token
+# minted (mint_token) into FILE while it is a full member, as the seed's person-2's is, and then made
+# a restricted member on PROJECT's access list alone on the copy, as access.AddPrincipal stores the
+# row, so the filtered groups have a caller who may read only the largest project: fewer issues
+# than it may not. psql reads the statements from its input, where its variables are filled; their
+# output goes to limited-caller.log.
+copy_limited_caller() {
+  mint_token "$1" "$copy_limited" "$4"
+  pgfile_psql "$2" -q -v login="$copy_limited" -v project="$3" -v added_by="{\"kind\": \"user\", \"id\": \"$caller\"}" >"$out/limited-caller.log" 2>&1 <<'SQL' ||
+insert into people (email, signed_in_at, member_kind) values (:'login', now(), 'restricted')
+  on conflict (email) do update set member_kind = 'restricted';
+insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+  values (:'project', 'person', :'login', :'added_by'::jsonb, now()) on conflict do nothing;
+SQL
+    fail "could not make $copy_limited a restricted member of $3 on the copy (limited-caller.log)"
+}
+
+# run_copy: copy (the header says each step). The copy's database URL and the callers' tokens stay
 # in files of mode 600 and in the processes that read them; no line prints either.
 run_copy() {
-  local port token_answer pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token log=$out/dispatch.log started=$SECONDS
+  local port project pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited log=$out/dispatch.log started=$SECONDS
   [ -n "${CONTINUATION_DATABASE_URL:-}" ] || fail "the Job holds no CONTINUATION_DATABASE_URL: the copy's Secret did not reach it"
   [[ $caller =~ ^[A-Za-z0-9._@+-]+$ ]] || fail "CONTINUATION_COPY_CALLER='$caller' is not the login of the copy's caller"
   setup_stack
@@ -934,15 +1085,21 @@ run_copy() {
   done
   curl -sf "http://127.0.0.1:$port/healthz" >"$out/healthz.json" || fail "GET /healthz of Dispatch on the copy failed"
   upload "$out/healthz.json"
-  token_answer=$(curl -sf -X POST -H "X-Dispatch-User: $caller" -H 'Content-Type: application/json' \
-    -d '{"name":"INFRA-7641 continuation cost"}' "http://127.0.0.1:$port/api/v1/me/agent-tokens") ||
-    fail "POST /api/v1/me/agent-tokens as $caller was refused on the copy"
-  jq -er .token <<<"$token_answer" >"$tokenfile" 2>/dev/null || fail "POST /api/v1/me/agent-tokens as $caller answered no token"
-  token_answer=""
+  mint_token "$port" "$caller" "$tokenfile"
+  # The project's list is the copy's largest project, as continuation-cost would choose it for a
+  # caller who reads every project: the most issues, then the least key.
+  project=$(pgfile_psql "$pgfile" -q -At -c 'select project_key from issues group by project_key order by count(*) desc, project_key collate "C" limit 1') ||
+    fail "could not read the copy's largest project"
+  [ -n "$project" ] || fail "the copy holds no issue"
+  copy_limited_caller "$port" "$pgfile" "$project" "$limitedfile"
   cgroup_reading >"$out/cgroup-start.txt"
-  measure_cost "http://127.0.0.1:$port" "$pgfile" "$tokenfile" "$caller" "$log"
+  measure_cost "http://127.0.0.1:$port" "$pgfile" "$tokenfile" "$caller" "$log" -project "$project" \
+    -limited-token-file "$limitedfile" -limited-caller "$copy_limited"
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt"
+  if grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
+    measure_writes "http://127.0.0.1:$port" "$pgfile" "$project"
+  fi
   cost_verdict
 }
 
@@ -959,9 +1116,14 @@ case $mode in
     render "$@"
     exit
     ;;
+  bed)
+    shift
+    bed "$@"
+    exit
+    ;;
   cost | negative-control | tests | copy) ;;
   *)
-    printf 'continuation-run: the mode %q is none of cost, negative-control, tests, copy, render and help\n\n' "$mode" >&2
+    printf 'continuation-run: the mode %q is none of cost, negative-control, tests, copy, render, bed and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;

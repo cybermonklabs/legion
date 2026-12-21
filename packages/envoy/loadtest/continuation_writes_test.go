@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,27 +79,60 @@ func TestContinuationWritesDailySideWALIsTenTimesProductionsDay(t *testing.T) {
 	}
 }
 
-func TestContinuationWritesSideWALCountsIssueListTimesIndexAndTOAST(t *testing.T) {
+// TestContinuationWritesRefusesADatabaseOutsideProductionsLocale holds the write phases' refusal of
+// an unexpected database to its collation: production's locale passes in each spelling a server
+// writes it, a copy's en_US.UTF8 among them, and any other locale or provider is refused before a
+// write.
+func TestContinuationWritesRefusesADatabaseOutsideProductionsLocale(t *testing.T) {
 	t.Parallel()
-	text := func(s string) *string { return &s }
-	row := func(relation, owner *string, records, bytes int64) writesRelationWAL {
-		return writesRelationWAL{Relation: relation, OwningTable: owner, ResourceManager: "Heap", RecordType: "HOT_UPDATE", Records: records, Bytes: bytes}
+	measurable := func(collate, ctype, provider string) writesMeta {
+		return writesMeta{
+			LCCollate: collate, LCCtype: ctype, LocaleProvider: provider,
+			Side:        &writesMetaSide{Kind: "r", Persistence: "p", Reloptions: []string{"fillfactor=90"}},
+			SideColumns: []writesColumn{{"key", "text"}, {"updated_at", "timestamp with time zone"}, {"closed_at", "timestamp with time zone"}},
+			SideIndexes: []writesMetaIndex{{Primary: true, Valid: true, Definition: "CREATE UNIQUE INDEX issue_list_times_pkey ON public.issue_list_times USING btree (key)"}},
+			Triggers:    map[string]string{"issues_issue_list_times_insert": "O", "issues_issue_list_times_update": "O"},
+			Walinspect: &writesWalinspect{Schema: "public", Functions: []struct {
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+				Allowed   bool   `json:"allowed"`
+			}{{"pg_get_wal_records_info", "pg_lsn, pg_lsn", true}, {"pg_get_wal_block_info", "pg_lsn, pg_lsn, boolean", true}}},
+		}
 	}
-	side := text("issue_list_times")
-	rows := []writesRelationWAL{
-		row(text("issue_list_times"), side, 2, 100),
-		row(text("issue_list_times_pkey"), side, 1, 30),
-		row(text("pg_toast.pg_toast_4242"), side, 1, 7),
-		row(text("pg_toast.pg_toast_4242_index"), side, 1, 5),
-		row(text("issues"), text("issues"), 40, 1000),
-		row(text("issues_list_order"), text("issues"), 20, 2000),
-		row(text("pg_toast.pg_toast_17"), text("issues"), 3, 300),
-		row(text("events"), text("events"), 10, 500),
-		row(text("issue_list_times_archive"), text("issue_list_times_archive"), 6, 600),
-		row(nil, nil, 9, 9999),
+	for _, locale := range []string{"en_US.UTF-8", "en_US.UTF8", "en_US.utf8"} {
+		m := measurable(locale, locale, "c")
+		if err := m.refusal(); err != nil {
+			t.Errorf("a database in %s is refused: %v", locale, err)
+		}
 	}
-	if records, bytes := writesSideTableWAL(rows, "issue_list_times"); records != 5 || bytes != 142 {
-		t.Errorf("issue_list_times's WAL is %d records and %d bytes, want 5 and 142: its heap, its index, its TOAST table and the TOAST index, and no row of issues, events, another table or an unresolved relation",
-			records, bytes)
+	for _, c := range []struct{ collate, ctype, provider string }{
+		{"C", "C", "c"}, {"en_US.UTF-8", "C", "c"}, {"en_GB.UTF-8", "en_GB.UTF-8", "c"}, {"en_US.UTF-8", "en_US.UTF-8", "i"},
+	} {
+		m := measurable(c.collate, c.ctype, c.provider)
+		if err := m.refusal(); err == nil || !strings.Contains(err.Error(), "en_US.UTF-8") {
+			t.Errorf("a database of collation %s, ctype %s and provider %s gives %v, want the refusal that names en_US.UTF-8", c.collate, c.ctype, c.provider, err)
+		}
+	}
+}
+
+// TestContinuationWritesRedactsThePasswordOfItsDatabase holds what the write phases keep from the
+// -pg-file URL: the URL and its password, as the URL escapes it and decoded, are redacted from
+// every text the run writes, and a value that is no postgres URL is refused.
+func TestContinuationWritesRedactsThePasswordOfItsDatabase(t *testing.T) {
+	t.Parallel()
+	dsn := (&url.URL{Scheme: "postgres", User: url.UserPassword("writer", "s3cr@t x"), Host: "127.0.0.1:5432", Path: "/dispatch", RawQuery: "sslmode=disable"}).String()
+	secrets, err := writesURLSecrets(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &continuationWrites{secrets: secrets}
+	said := w.redact("connect to " + dsn + " failed; the password s3cr@t x was refused, as was s3cr%40t%20x")
+	for _, kept := range []string{"s3cr@t x", "s3cr%40t%20x", "127.0.0.1"} {
+		if strings.Contains(said, kept) {
+			t.Errorf("the redacted text %q still holds %q", said, kept)
+		}
+	}
+	if _, err := writesURLSecrets("host=127.0.0.1 password=s3cret"); err == nil {
+		t.Error("a keyword/value connection string was taken, want a refusal: the run reads one postgres:// URL")
 	}
 }

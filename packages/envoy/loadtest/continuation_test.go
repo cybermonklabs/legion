@@ -560,26 +560,34 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 // continuation; a group that left a first page unanswered fails, however few keys it read; a group
 // whose list fits one page is shown and judged by nothing but its total; a group of a time window
 // passes only where the same request without continuation=true answered its total, and fails where
-// that read answered another total or none, also for a list that fits one page; and the groups'
-// lines and their reads without continuation=true leave the count of lines outside the groups.
+// that read answered another total or none, also for a list that fits one page; a group with a
+// first page answered another status than 200 fails, naming its status counts, also one whose
+// answers were all refused and so read no key; and the groups' lines and their reads without
+// continuation=true leave the count of lines outside the groups.
 func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T) {
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
-	lines := func(form string, n int, ms func(int) int) string {
+	answered := func(form string, ms func(int) int, statuses ...string) string {
 		var b strings.Builder
-		for i := range n {
-			b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(ms(i)), "status": "200"}) + "\n")
+		for i, status := range statuses {
+			b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(ms(i)), "status": status}) + "\n")
 		}
 		return b.String()
 	}
+	lines := func(form string, n int, ms func(int) int) string {
+		return answered(form, ms, slices.Repeat([]string{"200"}, n)...)
+	}
 	fast := func(i int) int { return 40 + i%30 }
 	slow := func(i int) int { return map[bool]int{true: 320, false: 60}[i >= 45] }
+	refused := slices.Repeat([]string{"500"}, 50)
+	twoNotFound := append(slices.Repeat([]string{"200"}, 48), "404", "404")
 	log := lines("filtered-issues-status-open", 50, fast) + lines("filtered-issues-status-label", 50, slow) +
 		lines("filtered-issues-status-advances", 50, fast) + lines("filtered-limited-priority-none", 1, fast) +
 		lines("filtered-project-status-route-no-holder", 50, slow) +
 		lines("filtered-issues-status-updated", 50, fast) + lines("total-filtered-issues-status-updated", 1, slow) +
 		lines("filtered-issues-rank-updated", 50, fast) + lines("total-filtered-issues-rank-updated", 1, fast) +
 		lines("filtered-project-status-closed10-label", 50, fast) + lines("total-filtered-project-status-closed10-label", 1, fast) +
-		lines("filtered-project-rank-closed10-label", 50, fast)
+		lines("filtered-project-rank-closed10-label", 50, fast) +
+		answered("filtered-issues-status-priority-none", fast, refused...) + answered("filtered-project-status-label", fast, twoNotFound...)
 	total := func(n int) *int { return &n }
 	groups := []continuationFilteredGroup{
 		{Form: "filtered-issues-status-open", Keys: 51_099, Sent: 50, Continuations: 50},
@@ -591,6 +599,8 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 		{Form: "filtered-issues-rank-updated", Keys: 160_597, Sent: 50, Continuations: 50, PlainTotal: total(160_596)},
 		{Form: "filtered-project-status-closed10-label", Keys: 120, Sent: 50, PlainTotal: total(121)},
 		{Form: "filtered-project-rank-closed10-label", Keys: 120, Sent: 50, PlainUnread: "no answer within 2m0s"},
+		{Form: "filtered-issues-status-priority-none", Sent: 50},
+		{Form: "filtered-project-status-label", Keys: 120, Sent: 50},
 	}
 	verdict, err := judgeContinuationLines(judgedLines(t, log), continuationByForm)
 	if err != nil {
@@ -607,6 +617,8 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 		"filtered-issues-rank-updated":           "its first pages answer a total of 160597 and the same request without continuation=true 160596",
 		"filtered-project-status-closed10-label": "its first pages answer a total of 120 and the same request without continuation=true 121",
 		"filtered-project-rank-closed10-label":   "its request without continuation=true gave no total: no answer within 2m0s",
+		"filtered-issues-status-priority-none":   "50 of its 50 first pages answered a status other than 200: 50 of status 500",
+		"filtered-project-status-label":          "2 of its 50 first pages answered a status other than 200: 2 of status 404",
 	} {
 		if group := continuationGroupOf(t, verdict, form); !strings.Contains(strings.Join(group.Failures, "; "), want) {
 			t.Errorf("the group %s fails with %v, want a failure naming %q", form, group.Failures, want)
@@ -616,6 +628,9 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 		if group := continuationGroupOf(t, verdict, form); len(group.Failures) > 0 {
 			t.Errorf("the group %s fails with %v, want a pass", form, group.Failures)
 		}
+	}
+	if want := "filtered-issues-status-priority-none: 50 of its 50 first pages answered a status other than 200: 50 of status 500"; !slices.Contains(verdict.failures(), want) {
+		t.Errorf("the verdict's failures %v do not name the refused group %q", verdict.failures(), want)
 	}
 	if len(verdict.Outside) > 0 {
 		t.Errorf("the filtered groups' lines are still counted outside the groups: %v", verdict.Outside)

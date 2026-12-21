@@ -32,7 +32,10 @@ same step before and after its change, and compares the two rows.
 | `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the whole window and over its last 5 minutes, with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
 | `continuation.go` | The continuation cost run of [INFRA-7641](dispatch://INFRA-7641), `loadgen continuation-cost` (the continued `/api/v2` issue lists timed as one caller, one request at a time, and what the server's own executions read of the continuation tables) and `loadgen continuation-judge` (a run's or production's access lines held to the read limits, and the growth verdict): their constants, the bounds of the settle and the quiet waits, and the lease and pass key of the maintenance sweep the run reads (The continuation cost run in a Job, below) |
-| `continuation_client.go`, `continuation_counters.go`, `continuation_db.go`, `continuation_quiet.go`, `continuation_cost.go`, `continuation_summary.go`, `continuation_judge.go` | The parts of that run: its HTTP client of the continued lists, the counters of the continuation tables, its session on the database, the gate that waits for a quiet database, `continuation-cost`'s phases, groups and windows in their order, its `summary.json` and `report.md`, and `continuation-judge` |
+| `continuation_client.go`, `continuation_counters.go`, `continuation_db.go`, `continuation_quiet.go`, `continuation_cost.go`, `continuation_filtered.go`, `continuation_checkpoints.go`, `continuation_summary.go`, `continuation_judge.go` | The parts of that run: its HTTP client of the continued lists, the counters of the continuation tables, its session on the database, the gate that waits for a quiet database, `continuation-cost`'s phases, groups and windows in their order, its filtered groups and the judge of them (a group with a first page answered another status than 200 fails), the checkpoints of the stack's PostgreSQL log that the judge names on each group they fell in, its `summary.json` and `report.md`, and `continuation-judge` |
+| `continuation_writes.go` | `loadgen continuation-writes`: the cost run's write phases, each kind's 1,000 writes on issues of `-project` without the triggers of `issue_list_times`, with them and without them again, each after a CHECKPOINT and a quiet window, their latencies and their WAL by relation in `summary.json` and `report.md`, judged by nothing (The continuation cost run in a Job, below) |
+| `kinds.go` | The kinds protocol that `continuation-writes` and `heap-only-kinds` share: the pick of the issues the writes go to, the quiet gate on the WAL before a measurement, the settle of the statistics after a kind's last write, each relation's WAL of a range from `pg_walinspect`, and a created issue's title word; each command states its own bounds |
+| `heaponly_kinds.go` | `loadgen heap-only-kinds`: c-heap-only's kinds phase, which `job/issue-list-run.sh` runs with its bounds, into the files its `kinds_summary` reads (The issue list's checks in a Job, below) |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
 | `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, and the id of a write that landed with no answer to give, read back from its route's own list |
@@ -136,8 +139,8 @@ same step before and after its change, and compares the two rows.
 | `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `check-stream`, `v1-same`, `lint-counts`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-count-cap.patch` | c-v2-tenfold's second negative control: Dispatch's `/api/v2` issue list with its `total` capped at 1,000, applied to a scratch commit of the head and never merged (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-start-state.sh` | run-step.sh's `--before-window` script of the `v2-tenfold` mode: c-v2-tenfold's start state of `issues` before the probe and the warm-up, at least 50% of its heap pages not all-visible right after updates that change no value and before any autovacuum, with each build's own settings of `issues` kept, or, with `ISSUE_LIST_V2_START_STATE=skip`, a reading of `issues` at that moment alone (`issue-list-run.sh`'s `v2-start-state` mode) |
-| `job/continuation-run.sh`, `job/continuation-job.yaml`, `job/continuation-negative-control.patch` | The heavy checks of INFRA-7641's continued lists in a Kubernetes Job, one mode a run (`cost`, `negative-control`, `tests`, `copy`), the render of that Job, its manifest, and the patch the negative control applies (The continuation cost run in a Job, below) |
-| `job/run-common.sh` | The shell both Job scripts above load (`job/issue-list-run.sh` and `job/continuation-run.sh`): the run's name and bucket, its log and upload helpers, the clone's commit fetch and the Job's own PostgreSQL, each script naming its own prefix and the helpers it leaves out |
+| `job/continuation-run.sh`, `job/continuation-job.yaml`, `job/continuation-negative-control.patch` | The heavy checks of INFRA-7641's continued lists in a Kubernetes Job, one mode a run (`cost`, `negative-control`, `tests`, `copy`), the render of that Job, the submitter's `bed` record of the run's node, claims, storage classes and INFRA-7159's copy check, its manifest, and the patch the negative control applies (The continuation cost run in a Job, below) |
+| `job/run-common.sh` | The shell both Job scripts above load (`job/issue-list-run.sh` and `job/continuation-run.sh`): the run's name and bucket, its log and upload helpers, the clone's commit fetch, the stack's PostgreSQL (the `pg_stat_io` WAL sampler `wal-io.tsv`, the data directory's disk and `pg_test_fsync`, `disk.txt`, and the collation check, `collation-<database>.tsv`) and the Job's own PostgreSQL, each script naming its own prefix and the helpers it leaves out |
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
 | `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
 | `testdata/summary-polls.json` | The `requests.routes` and `set_aside` of the polls capture step's `summary.json`, with the command that captured it, which `server_latency_test.go` reads |
@@ -4575,14 +4578,17 @@ mode, which the script's header describes in full:
     `stack.sh start-dispatch` starts Dispatch again, which the step stopped, on the step's database as the load left it,
     with no clone of the seeded template, whose rows a new boot would state again
     (at 37796d38 a reset's boot updated each of the corpus's 17,502 issues for its task progress, about 1,000 WAL records a second for over a minute),
-    and with no load each kind of write runs alone, `ISSUE_LIST_KIND_WRITES` times (default 200), one kind after another,
+    and `loadgen heap-only-kinds` (`heaponly_kinds.go`) runs the phase with the bounds below, which the script gives it,
+    by the kinds protocol it shares with `loadgen continuation-writes` (`kinds.go`: the pick of the issues, the quiet gate, the settle and the WAL by relation),
+    into the files the script's `kinds_summary` reads, its own output in `kinds-measure.log`:
+    with no load each kind of write runs alone, `ISSUE_LIST_KIND_WRITES` times (default 200), one kind after another,
     through Dispatch's HTTP API with `person-0`'s identity header, as the mix's writes by a person send it,
     on issues of the corpus's largest project:
     `append`, a comment on an issue (an event append and its update of `issues`);
     `create`, an issue;
     `status`, an open issue's status back and forth between `todo` and `backlog`;
     and `rank`, an issue's rank after and then before another's, the move the web app's board sends.
-    Without `pg_walinspect` it first turns autovacuum off on `issues` and on `issue_last_event` (where the build has it),
+    Without `pg_walinspect` the script first turns autovacuum off on `issues` and on `issue_last_event` (where the build has it),
     so that no autovacuum or analyze writes in the whole records the report gives for each kind.
     Then the quiet gate: it reads `pg_stat_wal`'s `wal_records` every 10 s
     and goes on once a 30 s span holds at most 5 records a second
@@ -4980,8 +4986,9 @@ script's header describes in full:
   image's PostgreSQL 18 and `LOADTEST_PG_LOCALE=en_US.UTF-8` with the libc provider,
   `start`, PostgreSQL's data directory on the data volume `/pgdata` (`pg_disk`); the data
   directory's device, its storage class, the node's block devices, the machine's CPU and
-  `pg_test_fsync` on that device (`disk.txt`, `pg_test_fsync.txt`), a device other than the data
-  volume's ending the run with 4 (`disk_reading`); and `seed --corpus issue-list-scale` at
+  `pg_test_fsync` on that device (`disk.txt`, `pg_test_fsync.txt`, `disk_reading` of
+  `job/run-common.sh`), a device other than the data volume's ending the run with 4
+  (`disk_on_data_volume`); and `seed --corpus issue-list-scale` at
   `CONTINUATION_ISSUES=178440` (The issue list's corpus at a count of issues, above); then
   `issues_rank_list_order` built again on the seeded template by its migration's own `create index
   concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
@@ -4995,8 +5002,9 @@ script's header describes in full:
   `loadgen continuation-cost`, below; then the run's updates of `issues` and how many of them were
   heap-only (`pg_stat_user_tables`), read until two readings 11 s apart agree, in
   `issues-updates.tsv`; then, where the judge gave a verdict, once the reads' continuations are
-  truncated and `issues` vacuumed, `loadgen continuation-writes` on the same database, below, into
-  `writes/`, whose figures no term judges; and
+  truncated and `issues` vacuumed, `loadgen continuation-writes -project P01` on the same database,
+  below, into `writes/`, whose figures no term judges, with `checkpoint_timeout` and
+  `max_wal_size` put back after it as `postgresql.auto.conf` held them (`writes-settings.tsv`); and
   the stack's PostgreSQL log, whose checkpoints the judge names, in `pg-log.tar.gz`.
 - `negative-control`: the same without the built-server test and the write phases, after `git apply` of
   `job/continuation-negative-control.patch` onto the cloned head before anything is built, so
@@ -5020,9 +5028,25 @@ script's header describes in full:
   `CONTINUATION_DATABASE_URL`, the copy's database as its `postgres` user, which the manifest takes
   from the Secret the copy's instructions name, so its boot runs the head's migrations there; no
   seed; the caller the copy's instructions name (`CONTINUATION_COPY_CALLER`) gets a personal agent
-  token through `POST /api/v1/me/agent-tokens` sent as that person, and the same
-  `loadgen continuation-cost` runs on the same database. Only the data's source and the
-  preflight's expectations differ from `cost`.
+  token through `POST /api/v1/me/agent-tokens` sent as that person, and so does
+  `continuation-limited`, a login the run then makes a restricted member on the access list of the
+  copy's largest project alone (`copy_limited_caller`, `limited-caller.log`), the limited caller.
+  The same `loadgen continuation-cost` runs on the same database with `-project` that largest
+  project and the limited caller's filtered groups, and, where its judge gave a verdict, the same
+  write phases as `cost`'s on that project's issues (`measure_writes`), the two settings put back
+  after them. Only the data's source, the preflight's expectations and the limited caller differ
+  from `cost`.
+- `bed JOB [NAMESPACE]` is the submitter's, run in its own pod once the Job's pod has a node, with
+  `KUBECONFIG` naming the cluster that runs the pod (the worker `job-where` names for a Job of
+  `builds`, cluster `dispatch` for the copy's Job in `dispatch-scratch`): it records what the Job
+  cannot read from inside its pod, which holds no Kubernetes credential, in `bed.json` and
+  `bed.txt` in the run's output prefix: the node and its instance type, machine family, zone and
+  compute class; each claim the pod mounts with its volume, its storage class and that class's
+  type, and the zonal disk behind it with its own type, size, IOPS and throughput (`gcloud compute
+  disks list`), since `build-scratch`'s type is `dynamic`; `kubectl get storageclass`; and
+  INFRA-7159's check `c-copy` as `dispatch results --issue
+  INFRA-7159` gives it, with whether a pass of it stands, the check's first branch. A pod with no
+  node yet ends it with 2, a read that fails with 1, each copying nothing.
 - `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`
   prints the script's header.
 
@@ -5246,7 +5270,7 @@ reclaimed pod runs again from the start. Each result goes to
 every log as `logs.tgz` at the end. The manifest is agent-infra's `build-warm` template, as
 INFRA-7548's; `cost`, `negative-control` and `copy` are timed (a CPU request equal to its limit of
 16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, an 8-hour deadline for
-`cost`, a 5-hour one for `negative-control` and a 4-hour one for `copy`), and `tests` runs on Spot
+`cost`, a 5-hour one for `negative-control` and a 6-hour one for `copy`, which runs the write phases too), and `tests` runs on Spot
 under gVisor.
 `cost` and `negative-control` run on `build-nosandbox-c4d`, C4D first, with PostgreSQL's data
 directory and WAL on a 200Gi `build-scratch` claim mounted at `/pgdata`: network-attached SSD,
@@ -5254,7 +5278,7 @@ Hyperdisk Balanced on C4D, since a first page extends `issue_continuation_keys` 
 inside its key statement, so the disk's sync time is the page's own cost, and the builds namespace
 admits no claim of `pd-ssd`'s class; through
 `loadgen continuation-cost` they read `pg_stat_io`'s WAL rows every 15 s into `wal-io.tsv`
-(`stack.sh` turns `track_wal_io_timing` on). `copy` runs on the on-demand class. Each number's
+(`wal_io_start` of `job/run-common.sh`; `stack.sh` turns `track_wal_io_timing` on). `copy` runs on the on-demand class. Each number's
 source is in
 `render_mode`. Fill the placeholders (the image and the bucket are the deployment's, named at render
 and never in the repository, which is public), dry-run each Job on the MultiKueue manager, create
@@ -5271,6 +5295,8 @@ CONTINUATION_RUN=tests-1 CONTINUATION_API_TESTS='<TestA TestB>' CONTINUATION_CMD
   bash continuation-run.sh render tests >"$TMPDIR/infra-7641-tests-1.yaml"
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
+# once job-where names the worker that runs the Job and its pod has a node, before the Job ends:
+CONTINUATION_RUN=<run> KUBECONFIG=<that worker's kubeconfig> bash continuation-run.sh bed <the Job's name>
 gcloud storage ls "$CONTINUATION_BUCKET/<run>/"
 gcloud storage cat "$CONTINUATION_BUCKET/<run>/cost/report.md"
 ```
@@ -5317,6 +5343,7 @@ CONTINUATION_RUN=copy-1 CONTINUATION_COPY_SECRET=<its Secret> CONTINUATION_COPY_
   CONTINUATION_COPY_CALLER=<its caller's login> bash continuation-run.sh render copy >"$TMPDIR/infra-7641-copy-1.yaml"
 kubectl -n dispatch-scratch create --dry-run=server -f "$TMPDIR/infra-7641-copy-1.yaml"
 kubectl -n dispatch-scratch create -f "$TMPDIR/infra-7641-copy-1.yaml"
+CONTINUATION_RUN=copy-1 KUBECONFIG=<cluster dispatch's kubeconfig> bash continuation-run.sh bed <the Job's name> dispatch-scratch
 ```
 
 The render names the session `OMP_SESSION_ID`, `DISPATCH_SESSION_ID` or `PI_SESSION_ID` holds, a
