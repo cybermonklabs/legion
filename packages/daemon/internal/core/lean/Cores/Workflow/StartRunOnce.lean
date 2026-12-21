@@ -361,7 +361,7 @@ def promoted : State :=
     runs := []
     entries := [{ role := Implementer, entry := 4 }]
     runningAgentsKnown := true
-    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i", childrenHeld := false }]
+    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i" }]
     lastEffect := 20 }
 
 /-- The old generation's run of place 2, still open: generation 2, entry 4. -/

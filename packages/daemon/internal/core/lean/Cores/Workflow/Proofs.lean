@@ -594,7 +594,7 @@ def startedAgents (s : State) (t : Task) (step : LineStep) (claim : String) : Li
   if s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging then
     put s.runningAgents
       { task := t.id, place := t.«at», agent := (startIdentity s t step claim).planned,
-        claimAgent := (startIdentity s t step claim).claim, childrenHeld := false }
+        claimAgent := (startIdentity s t step claim).claim }
       (fun a b => compare a.task b.task)
   else s.runningAgents
 
@@ -716,7 +716,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
     let w : AgentWaiter := { (default : AgentWaiter) with task := T'.id, place := n, role := step.role }
     let held : AgentWaiter := {
       generation := B.s.generation, task := T'.id, place := n, role := step.role, claim,
-      agent := agent.planned, claimAgent := agent.claim, since := B.«at», episode := L + 1, childrenHeld := false,
+      agent := agent.planned, claimAgent := agent.claim, since := B.«at», episode := L + 1,
       start := { (default : Owe) with
         claim, role := step.role, task := T'.id, place := n, phase := step.phase, movedBack, report := c, reason } }
     EntryOutput { B.s with
@@ -2072,7 +2072,6 @@ theorem waitAgent_agentWaiters (q : Stepping) (t : Task) (step : LineStep) (star
     (waitAgent q t step start since).s.agentWaiters = put (q.s.agentWaiters.filter (·.task != t.id))
       { generation := q.s.generation, task := t.id, place := t.«at», role := step.role, claim := start.claim,
         agent := a.planned, claimAgent := a.claim, since, episode := q.s.lastEffect + Int64.ofNat ms.length + 1,
-        childrenHeld := false,
         start := { (default : Owe) with
           claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed } }
@@ -2775,7 +2774,7 @@ theorem ended_kind : (ended s t r).kind ≠ "" := by
 
 theorem childrenHold_set (st : Stepping) (T : Task) (p : Phase) (i : Nat) (x : Task) :
     childrenHold { st with s.tasks := st.s.tasks.set i x } T p = childrenHold st T p := by
-  simp only [childrenHold, List.length_set]
+  rfl
 
 theorem reviewedHead_key (s : State) (row : Row) (entry : Run) (r : Report) :
     keyOf (reviewedHead s row entry r) = keyOf row := by
@@ -3062,7 +3061,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
     rw [enter_eq, hF]
   have htiF : (taskIndex ({ X with s.runningAgents := ra } : Stepping).s.tasks T'.id).1 = i := hti'
   have hch : childrenHold { X with s.runningAgents := ra } T' ended.phase = childrenHold B T' ended.phase := by
-    simp only [childrenHold, X, List.length_set]
+    rfl
   have hrh : retroHoldOf ({ X with s.runningAgents := ra } : Stepping).s T' = retroHoldOf B.s T' := rfl
   unfold Entry
   dsimp only
@@ -5840,13 +5839,14 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed} {planRoles : List String}
     {outOfWorkflow : Bool} {issue owner ownArchitect : String} {childrenWait : ChildrenWait}
     {childrenWaitedAt : Core.Time} {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
+    {explicitPlan : Bool}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
     {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
     {at' : Core.Time} (h : Al L x) :
     Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState⟩,
       x.effects, at'⟩ :=
   h

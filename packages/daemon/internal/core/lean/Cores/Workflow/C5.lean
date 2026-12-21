@@ -638,6 +638,7 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
@@ -646,7 +647,7 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld, entries,
       x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, x.s.awaitingPerson,
       x.s.ownState⟩, x.effects, at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation, h.settings⟩
@@ -1126,6 +1127,7 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {told : List Told} {implementer : String} {movedAt : Core.Time}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
@@ -1134,7 +1136,7 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     (h : Pending s e A task by_ x) :
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
-      planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
+      planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
       mergeCannotLand, x.s.awaitingPerson, x.s.ownState⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
@@ -5093,7 +5095,7 @@ free and the start is owed at once. -/
 def busyAt2 : State :=
   { at_ 2 with
     runningAgentsKnown := true,
-    runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i", childrenHeld := false }] }
+    runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i" }] }
 
 /-- The start task `a` holds in `waiting` (episode 1), handed over again. -/
 def heldAgain : Event := NewAwaitAgent 300 (waiting.agentWaiters.getD 0 default).start

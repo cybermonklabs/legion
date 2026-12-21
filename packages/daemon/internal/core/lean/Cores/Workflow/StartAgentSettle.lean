@@ -28,15 +28,15 @@ namespace StartAgentSettle
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, and
+/-- A live start stays live where its task keeps its state, its wait, its id, its place and its line, and
 the owed starts only shrink. -/
 theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
-    (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
+    (hw : u.wait = u0.wait) (hi : u.id = u0.id)
     (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (h : LiveTask Y u) :
     LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
+  obtain ⟨h1, h3⟩ := h
   have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
+  refine ⟨hs ▸ h1, ?_⟩
   rcases h3 with h3 | ⟨o, hoY, h4, h5, h6⟩
   · exact Or.inl (hw ▸ h3)
   · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
@@ -53,7 +53,7 @@ theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set 
   intro u hu hl hres
   have keep : u ∈ X.tasks → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧ u0.«at» = u.«at» ∧
       u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0 :=
-    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl ho hl⟩
   by_cases hi : i < X.tasks.length
   · rw [ht] at hu
     rcases List.mem_or_eq_of_mem_set hu with hx | rfl
@@ -84,7 +84,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   rcases hd.2.2 j with h | h
   · rw [hg] at h
     rw [h] at hl ⊢
-    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl ho hl⟩
   · rw [hg] at h
     rw [h] at hl
     exact absurd hl.1 done_ne_running
@@ -246,7 +246,7 @@ theorem joinCarried_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (joinCa
         (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
           (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
       intro hi hl _
-      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
+      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
 
 /-! ## The settle of the attestations -/
 

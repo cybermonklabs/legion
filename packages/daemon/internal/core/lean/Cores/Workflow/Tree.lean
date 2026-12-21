@@ -189,12 +189,21 @@ def heldBefore (t : Task) : String × Bool :=
   else if phase == Merging && !(t.line.any fun step => step.phase == Retro) then (heldBeforeMerge, true)
   else ("", false)
 
+/-- A merge into another issue's branch does not count as the issue's own merge. -/
+def mergedToMain (pr : PullRequest) : Bool :=
+  pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
+
+def childrenAreTaskInputs (s : State) : Bool :=
+  !s.explicitPlan && !mergedToMain s.pullRequest
+
 def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   let (before, at_) := heldBefore t
   if !at_ then (default, false)
-  else if s.beneath.length > 0 then ({ code := signOffChildInWorkflow, names := ", ".intercalate s.beneath, before }, true)
+  else if childrenAreTaskInputs s && s.beneath.length > 0 then
+    ({ code := signOffChildInWorkflow, names := ", ".intercalate s.beneath, before }, true)
   else if s.resting.length > 0 then ({ code := signOffRestingRoot, names := restingNames s.resting, before }, true)
-  else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
+  else if childrenAreTaskInputs s && s.openChildren.length > 0 then
+    ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
   else (default, false)
 
 def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do
@@ -215,9 +224,8 @@ def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : 
 
 def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   let s := st.s
-  let merged := s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase
-  s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase && !merged &&
-    s.childrenWait.start == "" && s.tasks.length <= 1
+  s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase &&
+    childrenAreTaskInputs s && s.childrenWait.start == ""
 
 def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice) :
     Stepping := Id.run do

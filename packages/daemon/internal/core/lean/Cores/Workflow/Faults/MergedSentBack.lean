@@ -69,7 +69,7 @@ def ownTester (pull : String) : State :=
     issue := issueKey, tree := treeKey, generation := 3, owner, attests := true,
     pullRequest := { (default : PullRequest) with state := pull, head := "b1", number := 12, task := "b" },
     movedAt := 100, runningAgentsKnown := true,
-    runningAgents := [{ task := "b", place := 2, agent := "", claimAgent := cTester, childrenHeld := false }],
+    runningAgents := [{ task := "b", place := 2, agent := "", claimAgent := cTester }],
     tasks := [{ (default : Task) with
       id := "b", line := [implStep cImplA, testStep], «at» := 2, state := TaskRunning, passedHead := "b1",
       joinedHead := "b1", joinAttempt := 1, pullState := pull, pullHead := "b1" }],
@@ -177,7 +177,7 @@ def mainFailure : State :=
     issue := issueKey, tree := treeKey, generation := 3, owner, attests := true,
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "t1", number := 12, task := "t" },
     movedAt := 100, runningAgentsKnown := true,
-    runningAgents := [{ task := "t", place := 1, agent := "", claimAgent := cTester, childrenHeld := false }],
+    runningAgents := [{ task := "t", place := 1, agent := "", claimAgent := cTester }],
     tasks := [doneMerged "a" cImplA "a1", doneMerged "c" cImplB "c1",
       { (default : Task) with
         id := "t", line := [testStep], «at» := 1, state := TaskRunning, needs := ["a", "c"], joinedHead := "t0",

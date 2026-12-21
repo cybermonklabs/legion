@@ -38,7 +38,7 @@ theorem keepAttestations_keeps (st : Stepping) (ti : Nat) (r : Report) (kept : L
   · exact hXk
   · refine keeps_alikeAll (X := X.s) (by rfl) (by rfl) (by rfl) (fun _ ho => ho) (alikeAll_set _ _ ?_) hXk
     refine C5Reach.forIn_keep (fun x : Task => Alike (X.s.tasks.getD ti default) x)
-      ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩ ?_
+      (Alike.refl _) ?_
     intro _ _ b hb
     split
     · exact hb

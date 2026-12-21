@@ -225,7 +225,6 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
-  agentHeldByChildren : Bool := false
   /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
   issue's base branch, from the ancestry read the engine makes (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7:
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
@@ -362,7 +361,6 @@ structure AgentOccupant where
   place : Int64
   agent : String
   claimAgent : String
-  childrenHeld : Bool
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentWaiter where
@@ -375,7 +373,6 @@ structure AgentWaiter where
   claimAgent : String
   since : Core.Time
   episode : Core.EffectID
-  childrenHeld : Bool
   start : Owe
   deriving DecidableEq, Repr, Inhabited
 
@@ -427,6 +424,8 @@ structure State where
   ownArchitect : String
   childrenWait : ChildrenWait
   childrenWaitedAt : Core.Time
+  /-- The selected stored plan has source `owner`. Unset when there is no plan or the source is `default`. -/
+  explicitPlan : Bool := false
   openChildren : List OpenChild
   beneath : List String
   resting : List RestingRoot

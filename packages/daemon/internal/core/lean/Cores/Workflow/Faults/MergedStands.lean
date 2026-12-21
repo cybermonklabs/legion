@@ -89,8 +89,8 @@ def staleJoin (pull : String) : Stepping :=
 
 def retroStep : LineStep := { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }
 
-/-- Task `b` passed at its implementation, before its retro, its own pull request in `pull`; the issue holds an open
-child, so the retro is held. -/
+/-- Task `b` passed at its implementation, before its retro, with an open child. The issue's own
+pull request has merged, so the child cannot hold its retro. -/
 def passedBefore (pull : String) : State :=
   { (default : State) with
     issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", movedAt := 100,
@@ -123,15 +123,16 @@ def movesMerged (s : State) (e : Event) : State × List Effect :=
 
 /-! ## The controls and the refutations -/
 
-/-- The copy rejoins the task `i` whose join went stale, its own pull request merged or open, as `settleOld` does. The
-copy's pull request event leaves merged `b` passed with no effect; today's moved it with three. -/
+/-- Both settle passes rejoin `i` whose join went stale. The copy's pull request event leaves merged
+`b` passed with no effect; the planted fault starts its retro. -/
 theorem controls :
     ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleOld (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleAttestations (staleJoin PullRequestOpen)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     (step (passedBefore PullRequestMerged) prEvent).2 = [] ∧
     ((step (passedBefore PullRequestMerged) prEvent).1.tasks.map (·.state)) = [TaskPassed] ∧
-    todayOut.2.length = 3 ∧ (todayOut.1.tasks.map (·.state)) = [TaskHeldForChildren] := by
+    todayOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+    todayOut.1.tasks.map (fun t => (t.«at», t.state)) = [(2, TaskPassed)] := by
   decide +kernel
 
 /-- Site 1, a control of LEGION's 2026-12-18 20:16Z rule: at the merged task whose join went stale, the copy's settle
@@ -141,7 +142,7 @@ theorem site1_control :
       (settleOld (staleJoin PullRequestMerged)).effects = (settleAttestations (staleJoin PullRequestMerged)).effects := by
   decide +kernel
 
-/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave three. -/
+/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; the fault starts the retro. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   intro h
   have h1 := h (passedBefore PullRequestMerged) prEvent rfl
@@ -149,9 +150,9 @@ theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   have hp : movesMerged (passedBefore PullRequestMerged) prEvent = todayOut := by
     simp only [movesMerged, and_self, ↓reduceIte]
   rw [hp, ← h2] at h1
-  have := congrArg (fun o : State × List Effect => o.2.length) h1
-  simp only [controls.2.2.2.1, controls.2.2.2.2.2.1, List.length_nil] at this
-  exact absurd this (by decide)
+  have he := congrArg (fun o : State × List Effect => o.2.map (·.kind)) h1
+  simp only [controls.2.2.2.1, controls.2.2.2.2.2.1, List.map_nil] at he
+  exact absurd he (by decide)
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls

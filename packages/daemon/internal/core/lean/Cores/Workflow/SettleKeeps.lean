@@ -438,10 +438,9 @@ theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseH
 
 /-! ## The join of the carried joins -/
 
-/-- doc.go: a running task whose Wait is join, JoinUnqueued and not AgentHeldByChildren, at a place of its line, so
-its step at At has a Role, Place and Phase. -/
+/-- Carried joins restart only for running tasks with `WaitJoin` and `joinUnqueued` at a valid step place. -/
 def JoinsAgain (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.wait = WaitJoin ∧ t.joinUnqueued = true ∧ t.agentHeldByChildren = false ∧
+  t.state = TaskRunning ∧ t.wait = WaitJoin ∧ t.joinUnqueued = true ∧
     (stepAt t t.«at»).2 = true
 
 instance (t : Task) : Decidable (JoinsAgain t) := by unfold JoinsAgain; infer_instance
@@ -502,12 +501,11 @@ theorem forIn_range_induct {β : Type} (n : Nat) (init : β) (f : Nat → β →
     exact ih (k + 1) b' (by omega) hP
 
 theorem joinsAgain_bool (t : Task) :
-    (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued ||
-      t.agentHeldByChildren) = !decide (JoinsAgain t) := by
+    (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued) =
+      !decide (JoinsAgain t) := by
   unfold JoinsAgain
   by_cases h1 : (stepAt t t.«at»).2 = true <;> by_cases h2 : t.state = TaskRunning <;>
-    by_cases h3 : t.wait = WaitJoin <;> by_cases h4 : t.joinUnqueued = true <;>
-    by_cases h5 : t.agentHeldByChildren = true <;> simp_all
+    by_cases h3 : t.wait = WaitJoin <;> by_cases h4 : t.joinUnqueued = true <;> simp_all
 
 theorem take_set_step (l : List Task) (k : Nat) (hk : k < l.length) (x : Task) :
     ((l.take k).map joinedTask ++ l.drop k).set k x = (l.take k).map joinedTask ++ x :: l.drop (k + 1) := by

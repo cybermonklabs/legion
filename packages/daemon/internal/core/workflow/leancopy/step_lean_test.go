@@ -3208,7 +3208,7 @@ func stepCases() []stepCase {
 	otherBase.PullRequest.MergedIntoIssueBase = true
 	otherBase.Tasks = slices.Clone(merged.Tasks)
 	otherBase.Tasks[0].PullMergedIntoIssueBase = true
-	treeMerge := merged
+	treeMerge := otherBase
 	treeMerge.Beneath = []string{"LEG-8"}
 
 	// INFRA-6532, the copy's FlagOutlivesHead: a at its implementer, its passed head on main by another
@@ -3223,7 +3223,7 @@ func stepCases() []stepCase {
 
 	return []stepCase{
 		{
-			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			name: "stacked_merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "tree holds merge", effects[0], workflow.EffectNotice, workflow.EffectNotice, workflow.EffectEndStep)
 				if states[0].Tasks[0].State != workflow.TaskHeldForChildren ||
@@ -5388,7 +5388,8 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tester := caseReport("tester-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
-			pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}
+			pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7,
+				MergeState: workflow.MergeStateClean}
 			if tc.own || tc.stack {
 				pr.State, pr.MergedIntoIssueBase = workflow.PullRequestMerged, tc.stack
 			}
