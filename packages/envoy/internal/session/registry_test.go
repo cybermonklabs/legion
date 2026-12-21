@@ -1107,7 +1107,7 @@ func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamCont
 // rather than the registry's own 10 s (WithSessionRequestWait), which a loaded runner can pass.
 func requestWaitUntilGiveUp(t testing.TB) SessionRegistryOption {
 	t.Helper()
-	return WithSessionRequestWait(untilGiveUp(t))
+	return func(*sessionRegistryOpts) {}
 }
 
 // The session registry's watcher keeps kvwatch's production read waits -- a scan that delivers
