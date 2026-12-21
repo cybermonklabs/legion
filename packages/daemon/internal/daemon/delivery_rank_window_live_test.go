@@ -737,7 +737,11 @@ func (p rankWindowPull) node() map[string]any {
 	history["authorCanPushToRepository"] = true
 	opinion := review
 	histories := []any{history}
+	updatedAt := p.ApprovedAt
+	reviewDecision := "APPROVED"
 	if !p.ChangesRequestedAt.IsZero() {
+		updatedAt = p.ChangesRequestedAt
+		reviewDecision = "CHANGES_REQUESTED"
 		opinion = maps.Clone(review)
 		opinion["databaseId"] = 100*p.Number + 2
 		opinion["state"] = "CHANGES_REQUESTED"
@@ -746,8 +750,10 @@ func (p rankWindowPull) node() map[string]any {
 		changed["authorCanPushToRepository"] = true
 		histories = append(histories, changed)
 	}
-	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
-		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "title": p.Title,
+	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": updatedAt.Format(time.RFC3339Nano),
+		"headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
+		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE",
+		"reviewDecision": reviewDecision, "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
 		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}

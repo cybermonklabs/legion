@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -74,11 +76,149 @@ func passOwnerAcceptance(t *testing.T, r gateRig, head string) string {
 	return id
 }
 
+func recordProvenGateDaemonRun(t *testing.T, r gateRig, place int, role, head string, now time.Time) {
+	t.Helper()
+	step := workflowstore.StepWrite{
+		ID: uuid.NewString(), Issue: r.issue, Task: new("a"), Place: new(place),
+		Kind: new(workflowstore.StepKindStep), Role: new(role), Generation: new(int64(1)),
+		StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: r.repo, Number: 70},
+	}
+	if head != "" {
+		step.Result, step.EndedAt, step.EndCommit = new(workflowstore.ResultPassed), new(now), new(head)
+	}
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, r.served.deps.Store.Pool, func(tx pgx.Tx) error {
+		_, err := workflowstore.PutStep(ctx, tx, step, model.Actor{
+			Kind: "session", ID: "legion-daemon:GATE", Proven: true,
+		}, now)
+		return err
+	}); err != nil {
+		t.Fatalf("record proven daemon run on %s: %v", r.issue, err)
+	}
+}
+
 func requireAcceptanceReadiness(t *testing.T, r gateRig, head string, ready bool) {
 	t.Helper()
 	results, got := r.readinessAt(t, head, 70)
 	if got.Ready != ready || !ready && string(got.Reason) != "issue_acceptance_not_passed" {
 		t.Fatalf("owner acceptance at %s: results=%+v readiness=%+v; want ready=%v and an acceptance-specific refusal when held", head, results, got, ready)
+	}
+}
+
+func testAssigneeAcceptanceAtAHead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		number       int
+		movement     string
+		branch       string
+		legion, pass bool
+	}{
+		{name: "at the head of a non-Legion pull request", number: 70, pass: true},
+		{name: "across a merge of the base", number: 70, movement: "base merge", pass: true},
+		{name: "before an ordinary commit", number: 70, movement: "ordinary commit"},
+		{name: "of another pull request at the same head", number: 71},
+		{name: "on a Legion pull request without daemon acceptance", number: 70, legion: true},
+		{name: "on the issue's Legion branch before any daemon step", number: 70, branch: "legion/GATE-1"},
+		{name: "on a suffixed Legion branch before any daemon step", number: 70, branch: "legion/GATE-1.fix"},
+		{name: "on another issue's Legion branch", number: 70, branch: "legion/GATE-10", pass: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newAcceptanceGateRig(t, true)
+			accepted := h.Origin.SHA("p11")
+			head := accepted
+			switch row.movement {
+			case "base merge":
+				head = h.Origin.SHA("m_apart")
+				accepted = h.Origin.Git(t, h.Origin.Clone(t), "rev-parse", head+"^2")
+			case "ordinary commit":
+				head = h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
+			}
+			if branch := row.branch; branch != "" {
+				r.head(t, 70, branch, head, nil)
+			} else if head != h.Origin.SHA("p11") {
+				r.head(t, 70, "b70", head, nil)
+			}
+			if row.number != 70 {
+				r.head(t, row.number, "b71", accepted, nil)
+			}
+			if row.legion {
+				recordProvenGateDaemonRun(t, r, 1, "implementer", "", h.Clock.Now())
+			}
+			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+				t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
+			}
+			id := workflowstore.AcceptanceStepID(r.issue, r.repo, row.number, accepted)
+			written := dispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
+				"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
+				"result": "passed", "ended_at": at(20), "repo": r.repo, "pull_request": row.number, "end_commit": accepted,
+			}, "alice")
+			if written.Code != http.StatusOK {
+				t.Fatalf("record assignee acceptance: status=%d body=%s", written.Code, written.Body.String())
+			}
+			results, readiness := r.readinessAt(t, head, 70)
+			if !results.AcceptanceRequired || results.AcceptancePassed != row.pass || readiness.Ready != row.pass ||
+				!row.pass && readiness.Reason != mergebot.LeftOutIssueAcceptanceNotPassed {
+				t.Fatalf("gate=%+v readiness=%+v; want required acceptance, pass=%t, and an acceptance-specific refusal when held",
+					results, readiness, row.pass)
+			}
+		})
+	}
+	t.Run("a daemon run outside the planned acceptance", func(t *testing.T) {
+		t.Parallel()
+		r, h := newAcceptanceGateRig(t, true)
+		head := h.Origin.SHA("p11")
+		recordProvenGateDaemonRun(t, r, 3, workflowstore.RoleAcceptance, head, h.Clock.Now())
+
+		results, readiness := r.readinessAt(t, head, 70)
+		if !results.AcceptanceRequired || results.AcceptancePassed || readiness.Ready ||
+			readiness.Reason != mergebot.LeftOutIssueAcceptanceNotPassed {
+			t.Fatalf("gate=%+v readiness=%+v; want required acceptance, pass=false, and an acceptance-specific refusal when held",
+				results, readiness)
+		}
+
+		passOwnerAcceptance(t, r, head)
+		requireAcceptanceReadiness(t, r, head, true)
+	})
+}
+
+func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	createAdviceProject(t, rig.handler, "INFRA")
+	createAdviceProject(t, rig.handler, "LEG")
+	issue := createAdviceIssue(t, rig.handler, "LEG", "Acceptance recorded by the INFRA daemon", nil).Key
+	caller := newBrokerCaller(t)
+	const token, repo, number = "infra-daemon-token", "acme/widgets", 70
+	rig.broker.Says(token, liveDaemonTokenOf(caller.jkt, "INFRA"))
+	write := func(path string, body map[string]any) {
+		t.Helper()
+		body["actor"] = daemonSessionOf("INFRA")
+		resp := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+issue+path, token, body))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("INFRA daemon writes %s on %s: HTTP %d, %s", path, issue, resp.Code, resp.Body.String())
+		}
+	}
+	write("/plans/"+uuid.NewString(), map[string]any{
+		"generation": 1, "source": "default",
+		"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
+	})
+	id := uuid.NewString()
+	write("/steps/"+id, map[string]any{
+		"task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
+		"started_at": at(10), "result": "passed", "ended_at": at(15), "repo": repo, "pull_request": number,
+	})
+	write("/steps/"+id+"/commit-set", map[string]any{"end_commit": headCommit})
+
+	step, found, err := workflowstore.AcceptanceForPR(t.Context(), rig.database.Pool, issue, repo, number, "")
+	commit, accepted := workflowstore.AcceptedCommit(step)
+	if err != nil || !found || step.ID != id || !accepted || commit != headCommit {
+		t.Fatalf("per-pull-request acceptance: step=%+v, found=%t, err=%v; want run %s to accept %s", step, found, err, id, headCommit)
+	}
+	required, passed, err := NewGateReader(rig.deps, nil).acceptanceAt(t.Context(), issue, headCommit, repo, "", number, nil)
+	if err != nil || !required || !passed {
+		t.Fatalf("gate acceptance: required=%t, passed=%t, err=%v; want both readers to accept the planned run by the INFRA daemon", required, passed, err)
 	}
 }
 

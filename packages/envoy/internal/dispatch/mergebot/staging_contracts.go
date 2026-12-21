@@ -27,6 +27,7 @@ type StagingStore interface {
 	StagingSelectionReader
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
+	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	StartStaging(ctx context.Context, s Staging) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)

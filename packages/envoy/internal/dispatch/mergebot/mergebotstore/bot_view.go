@@ -27,17 +27,10 @@ func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow
 	return members, rows.Err()
 }
 
-// IssueRevisions is, by issue key, "<newest event seq>/<newest design-gate change id>/<newest
-// acceptance tuple seq>" of each issue Dispatch holds (mergebot.ViewStore): every write of an
-// issue's results, documents, plans, links or check states appends one of its events, every change
-// of its design gate a design_gate_changes row, and every write of its plan or of a run of one of
-// its acceptance steps, which append no event (workflowstore.NoEvent) and decide its acceptance
-// (api.GateReader.ResultsAt), a workflow_tuples row of that node, so the three move whenever what
-// the bot reads of the issue may have. The event part leaves out the event types of conversation,
-// delivery and people's state (revisionQuietEvents), the most frequent of an issue's events, none
-// of which the bot's reads take: each one counted would have the window judge the repository again
-// for nothing. A type not named there counts, so a new type moves the revision until it is named.
-func (s *Store) IssueRevisions(ctx context.Context, issues []string) (map[string]string, error) {
+// IssueRevisions reads each issue's current event, design-gate and workflow revision,
+// including a daemon step's pull request reference. It also hashes the current claims
+// and branches that decide where the repository's direct issue checks apply.
+func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error) {
 	revisions := make(map[string]string, len(issues))
 	if len(issues) == 0 {
 		return revisions, nil
@@ -49,8 +42,12 @@ func (s *Store) IssueRevisions(ctx context.Context, issues []string) (map[string
 			join workflow_nodes n on n.kind=p.from_kind and n.id=p.from_id
 			join workflow_tuples v on v.from_kind=p.from_kind and v.from_id=p.from_id
 			where p.to_kind='issue' and p.to_id=i.key and p.kind='part_of' and p.asserted
-				and (p.from_kind='plan' or p.from_kind='step' and n.attributes->>'role'='acceptance')),0)::text
-		from issues i where i.key=any($1::text[])`, issues, revisionQuietEvents)
+				and (p.from_kind='plan' or p.from_kind='step' and (
+					n.attributes->>'role'='acceptance' or v.kind='pull_request' and v.to_kind='value' and v.asserted))),0)::text || '/' ||
+		coalesce((select md5(string_agg(format('%s %s %s %s %L %s', h.number, h.head_sha, h.head_ref, h.in_repo, h.issue_key, h.unread), ';' order by h.number))
+			from merge_bot_claimed_heads($3, i.key, array(select b.number from pull_request_heads b
+				where lower(b.repo)=lower($3) and b.issue_key=i.key and b.state='open'), 0) h),'')
+		from issues i where i.key=any($1::text[])`, issues, revisionQuietEvents, repo)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,9 @@ func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, 
 func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return s.excluded, s.exclusionError
 }
+func (*modeStepStore) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
+	return true, nil
+}
 func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, error) {
 	return new(true), true, true, nil
 }
