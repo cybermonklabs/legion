@@ -18,7 +18,7 @@ import (
 
 // identifierRefusalBuildClassCommit is the tested main whose code the route classes below cite,
 // the commit the route event census was taken at.
-const identifierRefusalBuildClassCommit = "58d974a3ef759d75df928c40f9246ed6df607211"
+const identifierRefusalBuildClassCommit = "da72fb0f0755e02c71e318f2e52502f698ad4126"
 
 // identifierRefusalBuildKinds is, by route, the events one accepted refusal-build request of the
 // route appends at B, in id order, each kind cited to the code under
@@ -38,7 +38,7 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"PATCH /api/v2/messages/{id}":                                    {"message.edited"},                            // api/message_corrections.go:173
 	"PATCH /api/v2/priorities/{id}":                                  {"priority.updated"},                          // api/priorities.go:643
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":             {"decision.kept"},                             // api/decisions.go:355, :448
-	"POST /api/v1/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v1/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1501
 	"POST /api/v1/artifacts/{id}/edits":                              {"artifact.version"},                          // api/artifacts.go:2139
 	"POST /api/v1/artifacts/{id}/plan-reviews":                       {"artifact.approved"},                         // docs/approval_review.go:124
 	"POST /api/v1/artifacts/{id}/rebuild":                            {"artifact.version"},                          // api/artifacts.go:2139
@@ -55,8 +55,8 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":               {"artifact.version"},                          // api/artifacts.go:2139
 	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":   {"document.retired"},                          // docs/retire.go:184, :190
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":            {"artifact.version"},                          // api/artifacts.go:2139
-	"POST /api/v1/issues/{key}/claim":                                {"issue.claimed"},                             // api/issue_claim.go:802
-	"POST /api/v1/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v1/issues/{key}/claim":                                {"issue.claimed"},                             // api/issue_claim.go:784
+	"POST /api/v1/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1501
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                     {"handoff.recorded"},                          // api/handoffs.go:198
 	"POST /api/v1/issues/{key}/messages":                             {"message.created"},                           // api/message_delivery.go:736; api/messages.go:530
 	"POST /api/v1/issues/{key}/results":                              {"result.recorded"},                           // api/results.go:686
@@ -70,7 +70,7 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":             {"artifact.version"},                          // api/artifacts.go:2139
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":          {"artifact.version"},                          // api/artifacts.go:2139
 	"POST /api/v1/results/{id}/retract":                              {"result.retracted"},                          // api/results_retract.go:173
-	"POST /api/v2/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v2/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1501
 	"POST /api/v2/artifacts/{id}/edits":                              {"artifact.version"},                          // api/artifacts.go:2139
 	"POST /api/v2/artifacts/{id}/plan-reviews":                       {"artifact.approved"},                         // docs/approval_review.go:124
 	"POST /api/v2/artifacts/{id}/rebuilds":                           {"artifact.version"},                          // api/artifacts.go:2139
@@ -79,7 +79,7 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"POST /api/v2/comments/{id}/replies":                             {"comment.answered"},                          // api/comment_delivery.go:2262
 	"POST /api/v2/issues":                                            {"issue.created"},                             // api/issue_create.go:695
 	"POST /api/v2/issues/{key}/artifacts":                            {"artifact.created"},                          // api/artifacts.go:1179
-	"POST /api/v2/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v2/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1501
 	"POST /api/v2/issues/{key}/handoffs":                             {"handoff.recorded"},                          // api/handoffs.go:198
 	"POST /api/v2/issues/{key}/messages":                             {"message.created"},                           // api/message_delivery.go:736; api/messages.go:530
 	"POST /api/v2/issues/{key}/results":                              {"result.recorded"},                           // api/results.go:686
@@ -99,7 +99,7 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"PUT /api/v1/projects/{key}/gated-steps":                         {"project.updated"},                           // api/project_gated_steps.go:207
 	"PUT /api/v1/projects/{key}/proven-sessions":                     {"project.updated"},                           // api/project_proven_sessions.go:134
 	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":         {"settings.spec_source.updated"},              // api/spec_source.go:126
-	"PUT /api/v2/issues/{key}/claim":                                 {"issue.claimed"},                             // api/issue_claim.go:802
+	"PUT /api/v2/issues/{key}/claim":                                 {"issue.claimed"},                             // api/issue_claim.go:784
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":            {"decision.kept"},                             // api/decisions.go:355, :448
 	"PUT /api/v2/issues/{key}/role-holder-session-set":               {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
 	"PUT /api/v2/issues/{key}/role-holder-set":                       {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
