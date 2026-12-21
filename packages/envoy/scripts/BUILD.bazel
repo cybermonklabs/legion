@@ -7,7 +7,7 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
-load(":forced_order.bzl", "forced_order_binaries")
+load(":forced_order.bzl", "forced_order_binaries", "forced_order_std_cache")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -749,7 +749,13 @@ go_source_tree(
     srcs = [
         ":forced_order_linked_go_srcs",
         "//:go_work",
-    ] + _LINKED_FORCED_ORDER_FILES,
+    ] + [directory + ":test_files" for directory in _LINKED_FORCED_ORDER_DIRS],
+)
+
+# keep
+forced_order_std_cache(
+    name = "forced_order_race_std_cache",
+    testonly = True,
 )
 
 # keep
@@ -759,10 +765,11 @@ forced_order_binaries(
     hooks = ["//packages/envoy/internal/testnats:forced_order_hooks"],
     packages = _LINKED_FORCED_ORDER_PACKAGES,
     sources = ":forced_order_linked_sources",
+    std_cache = ":forced_order_race_std_cache",
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "forced_order_linked_runner_test",
     src = "forced-order-linked-runner.test.sh",
     args = ["$(rootpath //bazel/go:test2json)"],
@@ -770,6 +777,7 @@ harness_test(
         "forced-order-linked.sh",
         "//bazel/go:test2json",
     ],
+    tools = ["jq"],
 )
 
 # resources:memory: its processes held 1,688 MB at once (run 50601219288's test-arm64 (10), its

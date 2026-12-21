@@ -21,8 +21,9 @@ They hold `stream.signal` after a publish is acknowledged and before the intake'
 They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reports completion while that signal is held, then release it and check the settled cursor and phase.
 The file requires `odatrace`; an ordinary `legion_test` run does not execute these tests.
 Bazel patches the workspace's pinned NATS module in a build action with the declared Go SDK and module proxy.
-A second action builds the race binaries with `odatrace` from that module and the declared Go sources.
-The linked runner executes the binaries concurrently and requires a passing forced-order case in each package's own event stream.
+A separate action builds the race standard library so that a change to suite sources does not rebuild it.
+The race binary action seeds its private Go build cache with that output and builds with `odatrace` from the prepared NATS module and the declared source tree.
+The linked runner honors `GOMAXPROCS` or uses the available CPU count, and requires a passing forced-order case in each package's own event stream.
 It does not run Go to list or compile tests.
 The rig opens its database through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
 The service gives it `DISPATCH_TEST_DATABASE_URL` and waits until the server is ready before the tests run.

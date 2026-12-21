@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The linked runner must refuse a package that ran nothing, even when another package passed.
+# A passing package cannot hide another package's failure, and the runner obeys the Go process limit.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 test2json=${1:?expected the SDK test2json executable}
@@ -56,4 +56,26 @@ run ./pass/
 [[ ! -e $GO_CALLED ]]
 events=("$work/events"/forced-order-pass-*.jsonl)
 [[ ${#events[@]} -eq 5 && -s ${events[0]} && ! -e $work/go-test-events ]]
+
+mkdir "$work/module/slot-first" "$work/module/slot-second"
+mkfifo "$work/hold-slot"
+export SLOT_DIR="$work/slot" SLOT_FIFO="$work/hold-slot"
+cat >"$work/bin/slot-first.test" <<'EOF'
+#!/usr/bin/env bash
+if ! mkdir "$SLOT_DIR" 2>/dev/null; then
+  echo 'package started while the slot was held' >&2
+  exit 1
+fi
+trap 'rmdir "$SLOT_DIR"' EXIT
+read -r -t 1 _ <>"$SLOT_FIFO" || true
+printf '\026=== RUN   TestForcedOrderSlot\n\026--- PASS: TestForcedOrderSlot (0.00s)\n\026PASS\n'
+EOF
+cp "$work/bin/slot-first.test" "$work/bin/slot-second.test"
+chmod +x "$work/bin/"slot-*.test
+if GOMAXPROCS=2 run ./slot-first/ ./slot-second/ >"$work/parallel.log" 2>&1; then
+  echo 'concurrency control did not see two packages overlap' >&2
+  exit 1
+fi
+grep -F 'package started while the slot was held' "$work/parallel.log"
+GOMAXPROCS=1 run ./slot-first/ ./slot-second/
 echo 'forced-order-linked-runner.test.sh: passed'

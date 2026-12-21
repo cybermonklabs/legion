@@ -1124,10 +1124,10 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+`forced-order.test.sh` checks fourteen cases: skip-only, invalid `-drop`, empty `-server`, `-timeout` and `-C`, module and workspace directory replacements, mismatched prepared NATS version, occupied prepare directory, compile without a prepared module, and four controls for verbose and interleaved output.
 The refusal harness and the two server targets can run concurrently; none is exclusive.
 For `forced_order_linked_test`, Bazel prepares the NATS version the workspace links and builds the race binaries before starting the test.
-The test runs the binaries for `internal/testnats/hooktest`, `internal/bus`, `internal/forcedorder`, `consumernames`, `cmd/listener`, `internal/dispatch/legion` and `internal/topology` concurrently.
+The test runs the binaries for `internal/testnats/hooktest`, `internal/bus`, `internal/forcedorder`, `consumernames`, `cmd/listener`, `internal/dispatch/legion` and `internal/topology`, with at most `GOMAXPROCS` packages at once, or one per available CPU when `GOMAXPROCS` is not set.
 It requires a completed `TestForcedOrder` pass in each package's own Go event stream; a missing binary, no matching cases, all cases skipped, or a test failure fails the target.
 `forced-order-linked-runner.test.sh` exercises those refusals and checks that a passing package cannot hide another package's failure.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.

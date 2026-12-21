@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: fourteen cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -75,6 +75,17 @@ refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
+
+mkdir -p "$out/wrong-server/server" "$out/occupied"
+printf 'package server\nconst VERSION = "2.10.29"\n' >"$out/wrong-server/server/const.go"
+printf 'keep\n' >"$out/occupied/keep"
+refused hooked-version 'does not declare nats-server VERSION 2.15.4' \
+  '^=== RUN|^# github.com/nats-io/nats-server' -hooked "$out/wrong-server" -compile "$out/binaries" ./internal/testnats/hooktest/
+refused prepare-occupied "refusing to overwrite $out/occupied" \
+  '^=== RUN|^# github.com/nats-io/nats-server' -prepare "$out/occupied"
+refused compile-without-hooked 'usage: forced-order.sh' \
+  '^=== RUN|^# github.com/nats-io/nats-server|^forced-order.sh: nats-server' -compile "$out/binaries" ./internal/testnats/hooktest/
+
 # A module whose go.mod replaces nats-server requires one version and links another, and the
 # hooked copy would take the replacement's place: the script refuses it rather than hook the
 # version the requirement names. The fixture replaces it with a local module, so no go command
@@ -247,5 +258,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+echo "forced-order.test.sh: $failed failed of 14"
 [ "$failed" -eq 0 ]

@@ -49,17 +49,24 @@ run_package() {
   jq -r --arg pkg "$package" 'select(.Action == "pass" and .Test == null) | "ok\t\($pkg)\t\(.Elapsed)s"' "$events"
 }
 
+width=${GOMAXPROCS:-}
+if [[ ! $width =~ ^0*[1-9][0-9]*$ ]]; then
+  width=$(nproc)
+fi
+export -f run_package
+export module bins events_dir test2json
+
 # Package logs are replayed separately so partial output from one cannot hide another's verdict.
-pids=() logs=()
+jobs=() logs=()
 for package in "$@"; do
-  log=$work/${#pids[@]}.log
-  run_package "$package" >"$log" 2>&1 &
-  pids+=("$!")
+  log=$work/${#logs[@]}.log
+  jobs+=("$package" "$log")
   logs+=("$log")
 done
 status=0
-for i in "${!pids[@]}"; do
-  wait "${pids[i]}" || status=1
-  cat "${logs[i]}"
+printf '%s\0' "${jobs[@]}" |
+  xargs -0 -n 2 -P "$width" bash -euo pipefail -c 'run_package "$1" >"$2" 2>&1' _ || status=1
+for log in "${logs[@]}"; do
+  cat "$log"
 done
 exit "$status"
