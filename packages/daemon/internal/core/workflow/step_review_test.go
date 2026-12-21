@@ -501,6 +501,19 @@ func reviewSequences() []sequence {
 	linkedUndecided := with(reviewing(approved("h2"), pull(nil)), func(s *State) {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9}}
 	})
+	linkedHeld := func(start State) State {
+		return with(completed(start, "reviewer", 200), func(s *State) {
+			s.Linked[0].Decision.Stuck = []string{"undecided@l1"}
+			s.Tasks[0].Round, s.LastEffect = 2, 2
+		})
+	}
+	linkedHold := []Effect{
+		{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
+			Summary: byCompletion, Why: "the completed review did not decide head l1 of linked pull request o/r#9: start a new review run to read that head",
+			Topic: roleTopicPrefix + cReviewer}},
+		{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: ObligationRound, Subject: RoundSubject(issueKey, "a"),
+			Episode: 2, Owner: owner, WorkLimit: core.StartBound}},
+	}
 	behind := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.MergeState, pr.Checks = "behind", headChecksLine }))
 	blocked := func(change func(*PullRequest)) State {
 		return reviewing(approved("h2"), pull(func(pr *PullRequest) {
@@ -663,7 +676,7 @@ func reviewSequences() []sequence {
 			control: "the round returns a task based on a linked GitHub review",
 			start:   linkedRejects,
 			steps: []step{
-				{NewReport(200, report), movedToRetro(linkedRejects, "reviewer"), retroOwed()},
+				{NewReport(200, report), linkedHeld(linkedRejects), linkedHold},
 			},
 		},
 		{
@@ -675,11 +688,11 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "an open linked pull request cannot block an approved own round",
-			control: "a linked pull request with no completion prevents the own round passing",
+			name:    "an unread open linked pull request holds an approved own round",
+			control: "the own approval advances the task without a read of the linked pull request",
 			start:   linkedUndecided,
 			steps: []step{
-				{NewReport(200, report), movedToRetro(linkedUndecided, "reviewer"), retroOwed()},
+				{NewReport(200, report), linkedHeld(linkedUndecided), linkedHold},
 			},
 		},
 		{

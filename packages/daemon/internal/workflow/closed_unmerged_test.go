@@ -359,6 +359,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			a := intake.PullRequestLink{Repo: root.Repo, Number: 43}
 			b := intake.PullRequestLink{Repo: root.Repo, Number: 44}
 			entryOnOpenRun(t, pool, root.Key, placeOf("step", 4), record.RunEntry{Entry: 1, Task: "Review the open pull request #42."})
+			recordReviewLaunch(t, pool, root.Key)
 			report := reviewCompletion(t, pool, root.Key, headOne, "pass")
 			mustSpend(t, "the reviewer's completion for #42", apply("review-complete", report))
 			if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !reviewer.Completed() || reviewer.HandoffCommit != headOne ||

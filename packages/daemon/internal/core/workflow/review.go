@@ -8,17 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// ReviewDecision is the decision of a review round: the reviewer's row holds the one of the task's
-// own pull request, and a linked pull request holds its own. State is "approved",
-// "changes_requested" or "" for none; Head the head the review was given at; Body the review's
-// words; Person, whether a person's approval decides it; Refused, why the daemon set aside a review
-// that would otherwise have decided it; Deferred, the stuck notice a technical handoff defers;
-// ToldHead, ToldState and Told, the head and the findings a stuck round of a merge state was told
-// for. The fields after Told are S3's (INFRA-6532): the core writes a decision from the review event
-// that gave it (LEGION's Q5), so it names that review (Review, GitHub's review id), the entry of the
-// review run it was given in (Entry) and the base it was given on (Base). Stuck is the told mark of
-// every stuck cause but the merge state's, one `<cause>@<head>` word each (N2; R27: "Legion tells the
-// owner once for each head and cause"). The zero value is no decision.
+// ReviewDecision (including linked decisions) records the head the reviewer read.
+// Review, Person and Refused are read from existing records but cannot supply a completion verdict.
+// The stuck marks keep repeated observations from sending the same notice again.
 type ReviewDecision struct {
 	State     string
 	Head      string
@@ -172,17 +164,76 @@ func (o mergeOutcome) hold() string {
 	return ""
 }
 
-// reviewRound reads the completion of the task's own review against its pull request.
+// A linked draft is not in the round even when its launch head carries a verdict.
 func reviewRound(s State, t Task, row Row, at core.Time) round {
 	if !roundStands(t) || !reviewRerunDecisionCurrent(s, t, row) {
 		return round{}
 	}
 	var own *PullRequest
 	if s.PullRequest.State != "" {
-		pr := s.PullRequest
-		own = &pr
+		own = &s.PullRequest
 	}
-	return pullRound(at, row, row.Decision, own, true)
+	r := pullRound(at, row, row.Decision, own, true)
+	if r.outcome == roundRejected || !worksLinks(t) {
+		return r
+	}
+	entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)
+	for i := range s.Linked {
+		pr := &s.Linked[i]
+		if !linkedInRound(pr) {
+			continue
+		}
+		next := pullRound(at, row, linkedRoundDecision(row, entry, pr), pr, false)
+		next.other = i + 1
+		switch {
+		case next.outcome == roundRejected:
+			return next
+		case next.outcome == roundStuck && r.outcome != roundStuck,
+			next.outcome == roundOpen && r.outcome == roundApproved:
+			r = next
+		}
+	}
+	return r
+}
+
+func worksLinks(t Task) bool {
+	return t.ID == "" || slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })
+}
+
+func linkedInRound(pr *PullRequest) bool {
+	return pr.State == PullRequestOpen && !pr.Draft
+}
+
+// A completion can write the reads it was given, not the heads a later observation holds.
+func (st *stepping) recordLinkedReview(t Task, entry Run, decision ReviewDecision) {
+	if !roundStands(t) || entry.Role != Reviewer || !worksLinks(t) {
+		return
+	}
+	linked := st.s.Linked
+	cloned := false
+	for _, read := range entry.LinkedPulls {
+		i, found := linkedIndex(linked, read.Repo, read.Number)
+		if !found || read.Head == "" {
+			continue
+		}
+		if !cloned {
+			linked, cloned = slices.Clone(linked), true
+		}
+		linked[i].Decision = withToldOf(ReviewDecision{
+			State: decision.State, Head: read.Head, Body: decision.Body, Entry: entry.Entry,
+		}, linked[i].Decision)
+	}
+	st.s.Linked = linked
+}
+
+func linkedRoundDecision(row Row, entry Run, pr *PullRequest) ReviewDecision {
+	d := pr.Decision
+	if completionDecided(row, row.Decision) && d.Entry == row.Decision.Entry && d.Entry == entry.Entry &&
+		d.State == row.Decision.State && d.Review == 0 && !d.Person && d.Head != "" &&
+		slices.Contains(entry.LinkedPulls, PullRead{Repo: pr.Repo, Number: pr.Number, Head: d.Head}) {
+		return d
+	}
+	return ReviewDecision{}
 }
 
 func reviewRerunDecisionCurrent(s State, t Task, row Row) bool {
@@ -204,17 +255,19 @@ func StuckReason(s State, task string, at core.Time) string {
 		return ""
 	}
 	t := s.Tasks[ti]
-	if r := reviewRound(s, t, rowAt(s.Rows, t.ID, t.At, Reviewer), at); r.outcome == roundStuck {
+	if r := reviewRound(s, t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), at); r.outcome == roundStuck {
 		return r.reason
 	}
 	return ""
 }
 
-// pullRound is the round of one pull request pr (nil for none), judged on d and on row, the
-// reviewer's row; own says whether pr is the task's own.
+// For a link, d has already passed linkedRoundDecision; the own PR uses its completion row.
 func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own bool) round {
 	completed := row.Completed != 0 && row.Commit != ""
-	decided := completionDecided(row, d)
+	decided := d.State != ""
+	if own {
+		decided = completionDecided(row, d)
+	}
 	if decided && d.State == DecisionChangesRequested {
 		return round{outcome: roundRejected, body: d.Body}
 	}
@@ -244,8 +297,14 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 	case !completed:
 		return round{}
 	case !decided:
+		if !own {
+			return round{outcome: roundStuck, cause: stuckUndecided, head: pr.Head, reason: linkedReadWords(*pr)}
+		}
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.Head, reason: undecidedWords(*pr)}
 	case approvalSetAside(*pr, own, d.Head):
+		if !own {
+			return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.Head, reason: linkedReadWords(*pr)}
+		}
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.Head, reason: setAsideWords(d.Head, *pr)}
 	}
 	return round{}
@@ -383,12 +442,12 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 		}
 		st.returnWork(ti, returnTo, carried, r.body, ended, worked)
 	case roundApproved:
-		if reviewRerun(t) {
-			st.rerunPassed(ti, rolePlace(t, Reviewer), worked)
-			return
-		}
 		if !st.approveAttestation(t, row) {
 			st.roundOpens(ti, by)
+			return
+		}
+		if reviewRerun(t) {
+			st.rerunPassed(ti, row.Place, worked)
 			return
 		}
 		st.moveOnWithApproval(ti, carried, ended, worked, row.Decision.Head, st.s.PullRequest.Number)
@@ -432,11 +491,7 @@ func (st *stepping) tellStuck(t Task, row Row, r round, by string) {
 // reviewersAnswer).
 func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
 	answered := by == byAnswer
-	stuck, has := st.s.PullRequest, st.s.PullRequest.State != ""
-	if r.other > 0 {
-		stuck, has = st.s.Linked[r.other-1], true
-	}
-	if r.cause == stuckUndecided && has && !answered {
+	if stuck := st.s.PullRequest; r.other == 0 && r.cause == stuckUndecided && stuck.State != "" && !answered {
 		if row.Decision.Deferred != (DeferredStuck{}) {
 			if deferredFor(row, stuck) {
 				return
@@ -544,8 +599,24 @@ func (st *stepping) clearRound(ti int) int64 {
 // An incomplete review cannot spend its obligation waiting on GitHub.
 func roundWaits(s State, t Task) bool {
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	return roundStands(t) && s.PullRequest.State != "" && reviewRerunDecisionCurrent(s, t, row) &&
-		(deferredFor(row, s.PullRequest) || completionDecided(row, row.Decision) && roundWaitsOnMergeState(row.Decision, s.PullRequest, true))
+	if !roundStands(t) || !reviewRerunDecisionCurrent(s, t, row) {
+		return false
+	}
+	if pr := s.PullRequest; pr.State != "" &&
+		(deferredFor(row, pr) || completionDecided(row, row.Decision) && roundWaitsOnMergeState(row.Decision, pr, true)) {
+		return true
+	}
+	if !worksLinks(t) {
+		return false
+	}
+	entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)
+	for i := range s.Linked {
+		pr := &s.Linked[i]
+		if linkedInRound(pr) && roundWaitsOnMergeState(linkedRoundDecision(row, entry, pr), *pr, false) {
+			return true
+		}
+	}
+	return false
 }
 
 // approveAttestation records what the approval attests of the work the round's step reads, and says
@@ -555,7 +626,11 @@ func roundWaits(s State, t Task) bool {
 // recorded at that pair — and none of them failed at this entry and attempt. Each input it reads is
 // recorded passed, attested by the approval's handoff record.
 func (st *stepping) approveAttestation(t Task, row Row) bool {
-	inputs := attestedInputs(st.s, t, t.At)
+	place := t.At
+	if reviewRerun(t) {
+		place = row.Place
+	}
+	inputs := attestedInputs(st.s, t, place)
 	if len(inputs) == 0 {
 		return true
 	}
@@ -567,7 +642,7 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	var approvals []Attestation
 	for _, id := range inputs {
 		input, _ := taskOf(st.s.Tasks, id)
-		a, read := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+		a, read := evidenceOf(st.s.Evidence, id, t.ID, place)
 		of := a.Entry == entry.Entry && a.Attempt == t.JoinAttempt
 		if read && of && a.Verdict == VerdictFail {
 			return false
@@ -577,7 +652,7 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
 			return false
 		}
-		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry,
+		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: place, Entry: entry.Entry,
 			Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
 	}
 	for _, a := range approvals {

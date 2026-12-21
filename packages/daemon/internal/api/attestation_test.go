@@ -287,3 +287,22 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 		t.Fatalf("the completion carries entry %d and the read %+v, want the claim's entry 1 and a read of the run's entry 2", last.Entry, last.AttestationRead)
 	}
 }
+
+func TestAReviewRerunReadsItsInputsAtTheReviewPlace(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		task := storedTaskID(t, tx, records, key, 1, "c")
+		if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.SetTaskReruns(ctx, tx, key, 1, "c", []int64{1})
+	})
+	req.Verdict, req.GrantID = "approve", reviewer.grant(t)
+	completion(t, h.complete(req))
+	read := lastCompletion(t, facts).AttestationRead
+	if read == nil || read.Task != "c" || read.Position != 1 || read.Entry != 1 || read.Head != req.Commit ||
+		len(read.Inputs) != 2 || read.Inputs["a"] != "source-a" || read.Inputs["b"] != "source-b" {
+		t.Fatalf("review rerun's proof = %+v, want the read of both inputs at c's review step 1", read)
+	}
+}

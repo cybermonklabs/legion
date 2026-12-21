@@ -369,6 +369,71 @@ func TestAFailedAttestationRevokesThePassForALinkedPullRequestLeftOutAsDraft(t *
 	assertFailures("carry", f.issue.Generation+1)
 }
 
+func TestReviewerChangesRevokesBothLinkedPassesEvenWhenOneLinkWasNotReadAgain(t *testing.T) {
+	t.Parallel()
+	const task = "c"
+	f := newAttestationFixture(t, planTask{id: task, steps: []string{"implementer", "reviewer", "tester"},
+		agents: []claim.Agent{"impl-c", "rev-c", "test-c"}, state: record.TaskRunning, place: stepPlace(1)})
+	key, own := f.issue.Key, f.pulls[task]
+	first := intake.PullRequestLink{Repo: "acme/widgets", Number: 51}
+	second := intake.PullRequestLink{Repo: "acme/widgets", Number: 52}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "link both pull requests", apply("link", linkEvent(t, f.pool, key, "", 2, first, second)))
+	for i, link := range []intake.PullRequestLink{first, second} {
+		read := linkRead(key, link.Repo, link.Number, record.PullRequestOpen, fmt.Sprintf("fix/widgets-%d", link.Number))
+		read.HeadSHA, read.UpdatedAt = []string{headOne, headTwo}[i], stepClock.Add(-time.Second)
+		mustTake(t, "read the linked pull request", apply(fmt.Sprintf("read-%d", link.Number), read))
+		cleanMergeState(t, f.pool, link.Repo, link.Number)
+	}
+	deliverStart(t, f.pool, key, task, claim.RoleImplementer)
+	mustTake(t, "complete implementation", f.complete(task, claim.RoleImplementer, "impl-c", "", "implemented"))
+
+	linkedFirst := record.AttestationPull{Repo: first.Repo, Number: first.Number, Head: headOne}
+	linkedSecond := record.AttestationPull{Repo: second.Repo, Number: second.Number, Head: headTwo}
+	want := []record.AttestationPull{{Repo: own.Repo, Number: own.Number, Head: own.HeadSHA}, linkedFirst, linkedSecond}
+	publications := func(run record.Run, verdict string) {
+		t.Helper()
+		var pulls []record.AttestationPull
+		for _, row := range issueOutboxOf(t, f.pool, key, string(record.OutboxKindAttestationRecord)) {
+			var a record.AttestationRecord
+			if err := json.Unmarshal(row.payload, &a); err != nil {
+				t.Fatal(err)
+			}
+			if a.Step == run.Kept.ID && a.Entry == run.Entry.Entry && a.Verdict == verdict {
+				pulls = append(pulls, record.AttestationPull{Repo: a.Repo, Number: a.PullRequest, Head: a.ReadHead})
+			}
+		}
+		if len(pulls) != len(want) || !slices.Contains(pulls, want[0]) || !slices.Contains(pulls, linkedFirst) || !slices.Contains(pulls, linkedSecond) {
+			t.Fatalf("review entry %d published %s for %+v, want one %s for each of %+v", run.Entry.Entry, verdict, pulls, verdict, want)
+		}
+	}
+
+	deliverStart(t, f.pool, key, task, claim.RoleReviewer)
+	approved := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleReviewer)
+	if !slices.Equal(approved.AttestationPulls, want) {
+		t.Fatalf("the first review was given %+v, want %+v", approved.AttestationPulls, want)
+	}
+	mustTake(t, "approve both linked heads", f.complete(task, claim.RoleReviewer, "rev-c", "pass", "approved"))
+	publications(approved, "pass")
+
+	mustTake(t, "mark the second linked pull request as draft", apply("draft", intake.PullRequestDraft{
+		Repo: second.Repo, Number: second.Number, HeadSHA: headTwo, Draft: true, UpdatedAt: stepClock.Add(time.Second),
+	}))
+	tester := deliverStart(t, f.pool, key, task, claim.RoleTester)
+	mustTake(t, "ask for a fresh review", apply("another-review", intake.BackwardMove{Issue: key, Task: task,
+		Requester: claim.RoleTester, To: phase.Reviewing, By: tester.Claim, Reason: "Review after the draft change."}))
+	deliverStart(t, f.pool, key, task, claim.RoleReviewer)
+	rejected := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleReviewer)
+	if rejected.Entry.Entry <= approved.Entry.Entry || !slices.Equal(rejected.AttestationPulls, want[:2]) {
+		t.Fatalf("the second review entry %d was given %+v, want a new entry given only %+v", rejected.Entry.Entry, rejected.AttestationPulls, want[:2])
+	}
+	mustTake(t, "request changes", f.complete(task, claim.RoleReviewer, "rev-c", "fail", "rejected"))
+	publications(rejected, "fail")
+	decisionOf(t, f.pool, first.Repo, first.Number, "changes_requested", headOne, "the reviewer requests changes")
+	decisionOf(t, f.pool, second.Repo, second.Number, "", "", "the draft was not decided in this round")
+	assertWalksAt(t, f.pool, f.engine, key, phase.Implementing, stepPlace(1))
+}
+
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {
 	t.Parallel()
 	pool, engine := attestationPool(t), returnEngine()

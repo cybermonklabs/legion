@@ -3,6 +3,7 @@ package workflowcore_test
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -105,7 +106,7 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 	}
 }
 
-func TestARetryOfAReviewRoundReadsOnlyItsOwnPullRequest(t *testing.T) {
+func TestARetryNamesTheStuckPullRequestWithoutTakingALegacyVote(t *testing.T) {
 	t.Parallel()
 	const repo, key = "sjawhar/legion", "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
 	const linkRejection = "fix only the linked pull request"
@@ -145,7 +146,7 @@ func TestARetryOfAReviewRoundReadsOnlyItsOwnPullRequest(t *testing.T) {
 			}
 			applyReviewCompletion(r, key, fact)
 
-			wantNotices := 0
+			const wantNotices = 1
 			var reason string
 			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
 				if notice.Kind == "review-stuck" {
@@ -154,11 +155,11 @@ func TestARetryOfAReviewRoundReadsOnlyItsOwnPullRequest(t *testing.T) {
 			}
 			if tc.own == nil {
 				roundEntry(t, r)
-				if reason != "" {
-					t.Fatalf("the linked-only round told the owner it was stuck: %q", reason)
+				if !strings.Contains(reason, repo+"#43") || !strings.Contains(reason, "start a new review run") {
+					t.Fatalf("the linked-only round told the owner %q, want the unread linked pull request #43", reason)
 				}
 			} else {
-				wantNotices = 1
+				// The round names the own pull request when both it and a link are stuck.
 				if !strings.Contains(reason, repo+"#42") || strings.Contains(reason, repo+"#43") {
 					t.Fatalf("the completed round's stuck notice = %q, want it to name only its own pull request #42", reason)
 				}
@@ -175,6 +176,106 @@ func TestARetryOfAReviewRoundReadsOnlyItsOwnPullRequest(t *testing.T) {
 				t.Errorf("owner's review-stuck notices = %d, want %d; retry must send none", n, wantNotices)
 			}
 		})
+	}
+}
+
+func TestAReviewRunLoadsOnlyItsLinkedLaunchHeads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		snapshot *string
+		want     []workflow.PullRead
+	}{
+		{name: "no snapshot"},
+		{name: "nothing read", snapshot: new("[]"), want: []workflow.PullRead{}},
+		{name: "same pull request number on another repository",
+			snapshot: new(`[{"repo":"sjawhar/legion","pull_request":42,"head":"c3"},{"repo":"acme/docs","pull_request":42,"head":"read-docs"}]`),
+			want:     []workflow.PullRead{{Repo: "acme/docs", Number: 42, Head: "read-docs"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, completion := reviewingRig(t, &record.PullRequest{Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: "c3"})
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				tag, err := tx.Exec(ctx, `update step_starts set attestation_pulls = $2::jsonb,
+					given_pull_known = true, given_pull_repo = 'sjawhar/legion', given_pull_number = 42
+					where issue = $1 and role = 'reviewer' and entry = 1`, issueKey, tc.snapshot)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("set the reviewer launch snapshot: %v, %d rows", err, tag.RowsAffected())
+				}
+				return nil
+			})
+			const key = "load-launch"
+			state := r.load(workflow.NewReport(0, workflowcore.ReportOf(key, completion(key))))
+			if got := runOf(t, state, workflow.Reviewer).LinkedPulls; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("the workflow read %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnAttestationPublishesTheSnapshotOfTheRunThatReported(t *testing.T) {
+	t.Parallel()
+	r, completion := reviewingRig(t, &record.PullRequest{Number: 42, State: record.PullRequestOpen, HeadSHA: "c3", Base: "main",
+		MergeState: record.MergeStateClean})
+	records := record.NewStore()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issueKey, 7, issueKey, r.clock.Now(), true); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update run_retros set task_attestations = true where issue = $1 and generation = 7`, issueKey); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, issueKey, 7, "default", "c3")
+	})
+
+	const key = "review-with-launch"
+	fact := completion(key)
+	saveLaunch := func(snapshot string) record.Run {
+		t.Helper()
+		var run record.Run
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			var found bool
+			var err error
+			run, found, err = records.RunOfClaim(ctx, tx, issueKey, 7, fact.Claim)
+			if err != nil || !found || run.Mark != record.RunOpen || run.Kept.ID == "" {
+				t.Fatalf("the reviewer has no counted open record: %+v, %v", run, err)
+			}
+			tag, err := tx.Exec(ctx, `update step_starts set attestation_pulls = $2::jsonb where issue = $1 and record->>'id' = $3`,
+				issueKey, snapshot, run.Kept.ID)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record the launch snapshot of %s: %v, %d rows", run.Kept.ID, err, tag.RowsAffected())
+			}
+			return nil
+		})
+		return run
+	}
+	reporting := saveLaunch(`[{"repo":"sjawhar/legion","pull_request":42,"head":"c3"},{"repo":"acme/docs","pull_request":43,"head":"read-docs"}]`)
+	event := workflow.NewReport(workflowcore.TimeOf(r.clock.Now()), workflowcore.ReportOf(key, fact))
+	before := r.load(event)
+	next, effects := workflow.Step(before, event)
+	if len(next.Evidence) != 1 || next.Evidence[0].Verdict != workflow.VerdictPass || next.Evidence[0].Entry != reporting.Entry.Entry {
+		t.Fatalf("the review produced evidence %+v, effects %+v, want one pass of entry %d", next.Evidence, effects, reporting.Entry.Entry)
+	}
+
+	// A profile split reuses the entry and place but has another step record.
+	r.seedEntry(claim.RoleReviewer, reporting.Entry)
+	later := saveLaunch(`[{"repo":"sjawhar/legion","pull_request":42,"head":"c3"},{"repo":"acme/docs","pull_request":44,"head":"other-docs"}]`)
+	if reporting.Ref.Place() != later.Ref.Place() || reporting.Entry.Entry != later.Entry.Entry || reporting.Kept.ID == later.Kept.ID {
+		t.Fatalf("the two runs do not compete for the same entry and place: %+v, %+v", reporting, later)
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return r.adapter().Save(ctx, tx, issueKey, before, next)
+	})
+	published := payloads[record.AttestationRecord](r, record.OutboxKindAttestationRecord)
+	if len(published) != 2 || !slices.ContainsFunc(published, func(a record.AttestationRecord) bool {
+		return a.Repo == "acme/docs" && a.PullRequest == 43 && a.ReadHead == "read-docs"
+	}) {
+		t.Fatalf("published %+v, want only the own and linked pull requests the reporting run read", published)
+	}
+	for _, a := range published {
+		if a.Step != reporting.Kept.ID || a.Verdict != "pass" {
+			t.Errorf("published %+v, want a pass of step %s", a, reporting.Kept.ID)
+		}
 	}
 }
 

@@ -761,7 +761,25 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
-		RaisedAt:   raisedAt(run), PullRequest: pull}, true
+		RaisedAt:   raisedAt(run), PullRequest: pull, LinkedPulls: linkedPullReads(run)}, true
+}
+
+func linkedPullReads(run record.Run) []workflow.PullRead {
+	if run.AttestationPulls == nil {
+		return nil
+	}
+	repo, number := run.Entry.GivenPull.Repo, run.Entry.GivenPull.Number
+	if !run.Entry.GivenPull.Known && run.PullRequest != nil {
+		repo, number = run.PullRequest.Repo, run.PullRequest.Number
+	}
+	linked := []workflow.PullRead{}
+	for _, read := range run.AttestationPulls {
+		if read.Number == number && strings.EqualFold(read.Repo, repo) {
+			continue
+		}
+		linked = append(linked, workflow.PullRead{Repo: read.Repo, Number: int64(read.Number), Head: read.Head})
+	}
+	return linked
 }
 
 // raisedAt is when run's entry was raised: its start moment where its start raised an entry

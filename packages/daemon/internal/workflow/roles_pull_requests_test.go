@@ -1,6 +1,10 @@
 package workflow
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,9 +117,9 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		read.HeadSHA = linkedHeadSHA
 		mustSpend(t, "the read of "+linkedPR, apply("read", read))
 		cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
-		mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)))
-		mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(deployLink.Repo, deployLink.Number, linkedHeadSHA, "approved", 2)))
-		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
+		recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead))
+		mustTake(t, "approve both launch heads", apply("complete-review", reviewCompletion(t, pool, root.Key, headOne, "pass")))
+		stillOpen(t, pool, root.Key, phase.Accepting, "the review completion")
 		finished := noticesOf(t, pool, root.Key, "phase-finished")
 		if len(finished) == 0 {
 			t.Fatalf("the move into accepting told the architect nothing, want the phase-finished notice of the reviewer's step")
@@ -152,6 +156,88 @@ const (
 	reviewLinkedHead     = "6990699069906990699069906990699069906990"
 	reviewLinkedHeadNext = "6991699169916991699169916991699169916991"
 )
+
+func reviewLinkRead(head string) record.AttestationPull {
+	return record.AttestationPull{Repo: deployLink.Repo, Number: deployLink.Number, Head: head}
+}
+
+func recordReviewLaunch(t *testing.T, pool *pgxpool.Pool, key string, linked ...record.AttestationPull) {
+	t.Helper()
+	pulls, err := json.Marshal(append([]record.AttestationPull{{Repo: "sjawhar/legion", Number: 42, Head: headOne}}, linked...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := pool.Exec(t.Context(), `update step_starts
+		set attestation_pulls = $2, entry = greatest(entry, 1), entry_task = coalesce(nullif(entry_task, ''), 'Review the launch heads.')
+		where issue = $1 and role = 'reviewer' and run = 'open' and generation = (select generation from issues where key = $1)`, key, pulls)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the review launch of %s: %d rows, %v", key, tag.RowsAffected(), err)
+	}
+}
+
+func TestAReviewRunWithoutAttestedInputsKeepsItsLaunchHeads(t *testing.T) {
+	t.Parallel()
+	for _, delivered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("delivered=%t", delivered), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedAt(t, pool, reviewRoot(), phase.Testing)
+			const key = "LEGION-208"
+			root := issueRecord(t, pool, key)
+			seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.Repo, Number: 42, State: record.PullRequestOpen,
+				Branch: claim.IssueBranch(key), Base: root.DefaultBranch, HeadSHA: headOne, Failing: []string{}})
+			engine := noCheckEngine()
+			apply := applyFacts(t, pool, engine)
+			mustSpend(t, "link the other pull request", apply("linked", linkEvent(t, pool, key, "", 2, deployLink)))
+			read := linkRead(key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+			read.HeadSHA = reviewLinkedHead
+			mustSpend(t, "read the linked head", apply("read-linked", read))
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				stored, err := engine.store.Plan(t.Context(), tx, key, root.Generation)
+				if err != nil || stored == nil || stored.TaskAttestations {
+					t.Fatalf("launch fixture must have a plan without attested inputs: %v, %v", stored, err)
+				}
+				return nil
+			})
+			if delivered {
+				_, apply = entersRoundOne(t, pool)
+			} else {
+				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					task := storedTaskID(t, tx, engine.store, key, root.Generation, "default")
+					if err := engine.store.MoveTask(ctx, tx, task, stepPlace(4), record.TaskRunning); err != nil {
+						return err
+					}
+					return engine.StartStepRecord(ctx, tx, *root)
+				})
+			}
+			var run record.Run
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				var found bool
+				var err error
+				run, found, err = engine.store.LatestRun(t.Context(), tx, key, placeOf("step", 4))
+				if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Starts() == 0 {
+					t.Fatalf("start did not open a counted reviewer run: %v, found=%t, mark=%v, %v", run.Ref, found, run.Mark, err)
+				}
+				return nil
+			})
+			want := []record.AttestationPull{{Repo: root.Repo, Number: 42, Head: headOne}, reviewLinkRead(reviewLinkedHead)}
+			if !slices.Equal(run.AttestationPulls, want) {
+				t.Fatalf("the new review run read %+v, want %+v", run.AttestationPulls, want)
+			}
+			if delivered {
+				for _, read := range want {
+					if !strings.Contains(run.Entry.Task, fmt.Sprintf("%s#%d at %s", read.Repo, read.Number, read.Head)) {
+						t.Fatalf("the reviewer was not given %s#%d at %s: %q", read.Repo, read.Number, read.Head, run.Entry.Task)
+					}
+				}
+				cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
+				mustTake(t, "approve the launch heads", apply("review-complete", reviewCompletionOfRun(key, run, headOne, "pass")))
+				decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "the review completion")
+				stillOpen(t, pool, key, phase.Accepting, "the newly started review is complete")
+			}
+		})
+	}
+}
 
 func reviewingWithLink(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result, record.Issue) {
 	t.Helper()
@@ -196,32 +282,31 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		t.Run("each head has its own decision, approved first "+prName(first.Repo, first.Number), func(t *testing.T) {
 			t.Parallel()
 			pool, _, apply, root := reviewingWithLink(t)
-			mustSpend(t, "the first approval", apply("first", first))
-			stillOpen(t, pool, root.Key, phase.Reviewing, "the first approval")
-			if first.Repo == deployLink.Repo {
-				decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "the approval of "+linkedPR)
+			recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead))
+			for _, review := range []intake.PullRequestReview{first, second} {
+				mustSpend(t, "the GitHub approval", apply(prName(review.Repo, review.Number), review))
+				stillOpen(t, pool, root.Key, phase.Reviewing, "the GitHub approval")
+				decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the GitHub approval")
 				if d := phaseRowOf(t, pool, claim.RoleReviewer).Decision; d != nil && d.State != "" {
-					t.Fatalf("after the approval of %s the round's decision of %s = %+v, want none", linkedPR, ownPR, *d)
+					t.Fatalf("a GitHub approval wrote the own decision: %+v", d)
 				}
-			} else {
-				decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the approval of "+ownPR)
 			}
-			mustSpend(t, "the second approval", apply("second", second))
-			stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
-			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "both approvals")
+			mustTake(t, "approve both launch heads", apply("complete-review", reviewCompletion(t, pool, root.Key, headOne, "pass")))
+			stillOpen(t, pool, root.Key, phase.Accepting, "the review completion")
+			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "the review completion")
 			if d := reviewerRow(t, pool).Decision; d == nil || d.State != "approved" || d.Head != headOne {
 				t.Fatalf("after both approvals the round's decision of %s = %+v, want approved at %s", ownPR, d, headOne)
 			}
 		})
 	}
 
-	t.Run("a request for changes on one rejects the round", func(t *testing.T) {
+	t.Run("a completion requesting changes rejects the round and fails each read head", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply, root := reviewingWithLink(t)
-		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
-		mustSpend(t, "the request for changes on "+linkedPR, apply("changes-linked",
-			reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead, "changes_requested", 3)))
-		stillOpen(t, pool, root.Key, phase.Implementing, "changes requested on "+linkedPR)
+		recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead))
+		mustTake(t, "changes at both launch heads", apply("changes", reviewCompletion(t, pool, root.Key, headOne, "fail")))
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "changes_requested", reviewLinkedHead, "the review completion")
+		stillOpen(t, pool, root.Key, phase.Implementing, "the reviewer requested changes")
 	})
 
 	for _, moved := range []struct {
@@ -236,11 +321,16 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		t.Run("a push to the linked head takes back its decision, by "+moved.name, func(t *testing.T) {
 			t.Parallel()
 			pool, _, apply, root := reviewingWithLink(t)
-			mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+			recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead))
+			mustSpend(t, "hold the own merge state", apply("own-behind", intake.PullRequestMergeability{Repo: root.Repo, Number: 42,
+				HeadSHA: headOne, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind, ReadAt: linkedAt.Add(time.Minute)}))
+			mustTake(t, "approve both launch heads", apply("complete-review", reviewCompletion(t, pool, root.Key, headOne, "pass")))
+			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "the review completion")
 			mustSpend(t, moved.name, apply("moved", moved.fact))
 			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", moved.name+" of "+linkedPR)
-			mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
-			stillOpen(t, pool, root.Key, phase.Reviewing, "approval of own after push to linked")
+			mustSpend(t, "clear the own merge state", apply("own-clean", intake.PullRequestMergeability{Repo: root.Repo, Number: 42,
+				HeadSHA: headOne, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: linkedAt.Add(2 * time.Minute)}))
+			stillOpen(t, pool, root.Key, phase.Reviewing, "the changed linked head still waits")
 		})
 	}
 
@@ -253,17 +343,17 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		read.HeadSHA, read.Base = headOne, "legion/LEGION-208-ci-base"
 		mustSpend(t, "the read of #43", apply("read-43", read))
 		cleanMergeState(t, pool, shared.Repo, shared.Number)
-		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
-		mustSpend(t, "the approval of head on "+ownPR, apply("approve-own", approveOwn))
-		decisionOf(t, pool, shared.Repo, shared.Number, "approved", headOne, "the approval of head on "+ownPR)
-		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals with shared head")
+		recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead), record.AttestationPull{Repo: shared.Repo, Number: shared.Number, Head: headOne})
+		mustTake(t, "approve all launch heads", apply("complete-review", reviewCompletion(t, pool, root.Key, headOne, "pass")))
+		decisionOf(t, pool, shared.Repo, shared.Number, "approved", headOne, "the review completion")
+		stillOpen(t, pool, root.Key, phase.Accepting, "the review completion with a shared head")
 	})
 
 	t.Run("the merger is asked to merge each pull request whose approval stands", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := reviewingWithLink(t)
-		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
-		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+		recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead))
+		mustTake(t, "approve both launch heads", apply("complete-review", reviewCompletion(t, pool, root.Key, headOne, "pass")))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
@@ -283,7 +373,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		}
 	})
 
-	t.Run("a refused review is kept on a linked pull request and on no unlinked one", func(t *testing.T) {
+	t.Run("an out-of-date GitHub review decides neither a linked nor an unlinked pull request", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply, root := reviewingWithLink(t)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 43,
@@ -297,10 +387,8 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			t.Fatalf("after the refused review of sjawhar/legion#43, which the issue does not link, it is %+v, want no decision: no round judges it", pr)
 		}
 		mustSpend(t, "the refused review of "+linkedPR, apply("refused-linked", refused(deployLink.Repo, deployLink.Number, reviewLinkedHead, 6)))
-		if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
-			!strings.Contains(pr.ReviewDecision.Refused, "it was submitted at "+headTwo) {
-			t.Fatalf("after the refused review of %s it is %+v, want no decision and the refusal kept for the stuck notice", linkedPR, pr)
-		}
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the out-of-date GitHub review")
+		stillOpen(t, pool, root.Key, phase.Reviewing, "GitHub reviews decide nothing")
 	})
 
 	t.Run("a settlement of the linked pull request wakes the released worker", func(t *testing.T) {
@@ -360,17 +448,27 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 				t.Fatalf("before the delayed review the own decision is %+v, want none", d)
 			}
 
-			mustSpend(t, "the delayed review", apply("delayed-review", review))
-			decisionOf(t, pool, deployLink.Repo, deployLink.Number, row.state, headOne, "the delayed review")
+			mustSpend(t, "the delayed GitHub review", apply("delayed-review", review))
+			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the delayed GitHub review")
+			if d := reviewerRow(t, pool).Decision; d != nil {
+				t.Fatalf("the delayed GitHub review changed the own decision to %+v", d)
+			}
+			if !row.own && row.draft {
+				recordReviewLaunch(t, pool, root.Key)
+			} else {
+				recordReviewLaunch(t, pool, root.Key, reviewLinkRead(headOne))
+				mustTake(t, "changes at the launch heads", apply("complete-review", reviewCompletion(t, pool, root.Key, headOne, "fail")))
+				decisionOf(t, pool, deployLink.Repo, deployLink.Number, row.state, headOne, "the review completion")
+			}
 			d := reviewerRow(t, pool).Decision
 			if row.wantOwn == "" {
 				if d != nil {
 					t.Errorf("the excluded draft changed the own decision to %+v, want none", d)
 				}
 			} else if d == nil || d.State != row.wantOwn || d.Head != headOne {
-				t.Errorf("after the delayed review the own decision is %+v, want %s at %s", d, row.wantOwn, headOne)
+				t.Errorf("after the review completion the own decision is %+v, want %s at %s", d, row.wantOwn, headOne)
 			}
-			stillOpen(t, pool, root.Key, row.wantPhase, "the delayed review")
+			stillOpen(t, pool, root.Key, row.wantPhase, "the review round")
 		})
 	}
 }

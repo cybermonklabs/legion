@@ -116,8 +116,7 @@ type RoleEntry struct {
 type PullRequest struct {
 	State string
 	Head  string
-	// Draft is GitHub's draft flag (record.PullRequest.Draft): a linked draft merges in no review
-	// round (mergesInRound).
+	// A linked draft does not take part in a review round.
 	Draft bool
 
 	Repo                string
@@ -142,10 +141,8 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
-	// S3: the base branch (A5(b)), the newest deciding review the round consumed, by GitHub's order
-	// (SeenAt, then SeenID; R27: "Of two reviews that decide one run, the later one decides"), and
-	// the own pull request's approval.
-	Base     string
+	Base               string
+	// Kept for existing review records; neither field decides a round.
 	SeenAt   core.Time
 	SeenID   int64
 	Approval Approval
@@ -248,6 +245,14 @@ type Run struct {
 	RaisedAt core.Time
 	// PullRequest is the number the run names, or zero when it names no pull request.
 	PullRequest int64
+	// Nil means no launch snapshot was recorded; empty means the run read no linked pull request.
+	LinkedPulls []PullRead
+}
+
+type PullRead struct {
+	Repo   string
+	Number int64
+	Head   string
 }
 
 type Row struct {

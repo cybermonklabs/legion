@@ -1023,7 +1023,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		if fact.Role != claim.RoleReviewer {
 			return nil
 		}
-		pr, err = e.completedPullRequestRow(ctx, tx, fact)
+		prs, err = e.completedReviewPullRequests(ctx, tx, fact)
 		cause = causeCompletion
 	case intake.BasePush:
 		return nil
@@ -1055,12 +1055,9 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return nil
 }
 
-// completedPullRequestRow is the row alone of the pull request of the run a completion completed:
-// the row of the task the completion is read on (completionScope: the task the route named, else the
-// task of the run its claim runs), among each task's rows (scopePullRequestRow), the issue's own row
-// for an issue with no plan rows; nil for an issue the record does not hold and a completion of no
-// step of the plan.
-func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (*record.PullRequest, error) {
+// The completion's own pull request and the linked pull requests the open round still holds
+// can need GitHub reads after the core has saved their decisions.
+func (e *Engine) completedReviewPullRequests(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) ([]record.PullRequest, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return nil, err
@@ -1069,7 +1066,22 @@ func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact in
 	if err != nil || !ok {
 		return nil, err
 	}
-	return e.scopePullRequestRow(ctx, tx, s)
+	own, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return nil, err
+	}
+	var pulls []record.PullRequest
+	if own != nil {
+		pulls = append(pulls, *own)
+	}
+	if !s.reviewRoundOpen() || !worksLinks(s) {
+		return pulls, nil
+	}
+	links, err := e.issuePullRequests(ctx, tx, *issue, own)
+	if err != nil {
+		return nil, err
+	}
+	return append(pulls, links.scoped...), nil
 }
 
 // mergeStateCause is what a fact that can change GitHub's answer did to the pull request it is
@@ -1126,7 +1138,8 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 			return false, issue, err
 		}
 		if !e.roundsOwn(own, *pr) {
-			return cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
+			approved := worksLinks(s) && mergesInRound(*pr, false) && approvalStands(*pr)
+			return approved || cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
 		}
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)

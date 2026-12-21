@@ -286,6 +286,15 @@ func TestMergedStandsTable(t *testing.T) {
 	implReview := []LineStep{msImplStep("i"), msReviewStep}
 	implReviewMerge := []LineStep{msImplStep("i"), msReviewStep, msMergeStep}
 	linked := []PullRequest{msLinkedRejected}
+	readLinked := func(s State) State {
+		return with(s, func(s *State) {
+			for i := range s.Runs {
+				if s.Runs[i].Role == Reviewer {
+					s.Runs[i].LinkedPulls = []PullRead{{Repo: "o/r", Number: 13, Head: "l1"}}
+				}
+			}
+		})
+	}
 	issueBase := msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, true)
 	issueBase.PullRequest.MergedIntoIssueBase, issueBase.Tasks[0].PullMergedIntoIssueBase = true, true
 	for _, c := range []struct {
@@ -341,7 +350,7 @@ func TestMergedStandsTable(t *testing.T) {
 				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
 				"effect report_step", "effect join task=c attempt=2"}},
 		{name: "site4_a_linked_rejection_does_not_block_the_merged_task",
-			start: msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true),
+			start: readLinked(msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true)),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictPass)),
 			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m pass",
 				"effect bind_approval task=m head=m1 entry=1 pull=12", "effect notice", "effect take_merge",
@@ -421,7 +430,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open", "effect notice", "effect end_step task=m result=failed returnedTo=1"}},
 		{name: "site3_attests_false_merged_linked",
-			start: msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, false),
+			start: readLinked(msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, false)),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictPass)),
 			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
 				"effect bind_approval task=m head=m1 entry=1 pull=12", "effect notice", "effect take_merge",

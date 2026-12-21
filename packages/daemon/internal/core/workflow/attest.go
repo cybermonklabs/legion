@@ -593,20 +593,20 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 // current report that would send back a task whose own pull request merged to main is refused
 // (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
 // closed without merging, or merged at another head (implementsOnSettledPullRequest).
-func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
+func attestationOf(s State, t Task, row Row, entry Run, r Report, place int64, current, late bool) ([]Attestation, string, string) {
 	if current && ownOnMainFailure(t, r) {
 		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
 	}
 	if current && implementsOnSettledPullRequest(s, t, r) {
 		return nil, "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords(t.ID, r.Commit, s.PullRequest)
 	}
-	if !current || !s.Attests || !isStepPlace(t, t.At) {
+	if !current || !s.Attests || !isStepPlace(t, place) {
 		if len(r.FailedTasks) > 0 {
 			return nil, "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords
 		}
 		return nil, "", ""
 	}
-	inputs := attestedInputs(s, t, t.At)
+	inputs := attestedInputs(s, t, place)
 	fails := r.Verdict == VerdictFail || r.Role == Reviewer && (len(r.FailedTasks) > 0 || row.Decision.State == DecisionChangesRequested)
 	failed, code, words := attestationReport(t.ID, inputs, r.FailedTasks, fails)
 	switch {
@@ -614,23 +614,23 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, code, words
 	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
-	case r.Role == Reviewer && fails && onMain(t):
-		// The round keeps the failure, but it cannot send inputs of a merged task back.
+	case (r.Role == Reviewer || place != t.At) && fails && onMain(t):
+		// A review or a rerun cannot send inputs of a merged task back.
 		return nil, "", ""
 	case !late && onMainFailure(s, failed):
 		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
-	case len(inputs) == 0 && !t.Line[t.At-1].Implements, late:
+	case len(inputs) == 0 && !t.Line[place-1].Implements, late:
 		return nil, "", ""
 	case t.Wait != "":
 		return nil, "ATTESTATION_WAITING", attestationWaitingWords
 	}
-	expected, ready := completionInputs(s, t, t.At)
+	expected, ready := completionInputs(s, t, place)
 	if !ready {
 		return nil, "ATTESTATION_INPUT_RUNNING", inputRunningWords
 	}
 	read := r.Read
 	proved := read.Head != ""
-	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != entry.Entry ||
+	if proved && (read.Task != t.ID || read.Position != place || read.Entry != entry.Entry ||
 		read.Attempt != t.JoinAttempt || read.Head != r.Commit || !slices.Equal(read.Inputs, expected)) {
 		return nil, "ATTESTATION_STALE_READ", staleReadWords
 	}
@@ -648,7 +648,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		if slices.Contains(failed, id) {
 			verdict = VerdictFail
 		}
-		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, Attempt: t.JoinAttempt,
+		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: place, Entry: entry.Entry, Attempt: t.JoinAttempt,
 			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""

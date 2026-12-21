@@ -37,7 +37,7 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // completion at the recorded head the core takes, would otherwise send a read no core accepts
 // (INFRA-9239).
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
-	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
+	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep && !p.rerun {
 		return nil, true
 	}
 	// The task stands at the first step of a join, while each member reports the step its run

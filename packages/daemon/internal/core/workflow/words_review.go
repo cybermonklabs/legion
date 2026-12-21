@@ -65,6 +65,11 @@ func undecidedWords(pr PullRequest) string {
 	return fmt.Sprintf("the reviewer has not recorded a verdict on pull request %s: %s", prName(pr.Repo, pr.Number), verdictEnds(pr.Head))
 }
 
+func linkedReadWords(pr PullRequest) string {
+	return fmt.Sprintf("the completed review did not decide head %s of linked pull request %s: start a new review run to read that head",
+		pr.Head, prName(pr.Repo, pr.Number))
+}
+
 func setAsideWords(approved string, pr PullRequest) string {
 	return fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so %s",
 		approved, prName(pr.Repo, pr.Number), pr.Head, verdictEnds(pr.Head))

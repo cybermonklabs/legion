@@ -192,7 +192,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		row.Decision = withToldOf(ReviewDecision{State: state, Head: r.Commit, Body: r.Body, Entry: entry.Entry}, row.Decision)
 	}
-	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
+	attestingPlace := t.At
+	if rerun {
+		attestingPlace = place
+	}
+	kept, code, words := attestationOf(s, t, row, entry, r, attestingPlace, current, lateReview)
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
@@ -219,6 +223,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
 	if decides {
 		row = reviewedHead(s, row, entry, r)
+		st.recordLinkedReview(t, entry, row.Decision)
 		if pr := st.s.PullRequest; pr.State != "" && pr.Head == r.Commit {
 			if r.Verdict == VerdictPass {
 				st.s.PullRequest.Approval = Approval{Yes: true, Head: r.Commit}

@@ -835,25 +835,20 @@
 //
 // # The review round
 //
-// The round of T, at time t, is open unless T stands at reviewing. It is judged on the reviewer's
-// row (completed where it holds a Commit or a Record) for T's own pull request, with the row's
-// Decision, and, where T works the issue's links (its line holds the merge, or T is the one task
-// of a run with no plan rows), for each open pull request of Linked that merges in the round, with
-// that one's Decision: a linked draft merges in no round, so it neither blocks nor decides it (the
-// engine's mergesInRound). A request for changes on any rejects the round (its Body the reason);
-// else a round stuck on any, the own first, is stuck; else an open one keeps it open; else it is
-// approved. One pull request's round, with decision d:
+// A round stands at reviewing or while the review step runs again at the merge.
+// The reviewer's completion decides the task's own pull request at its reported head.
+// For the task whose line holds the merge, or the sole task of an issue with no plan rows,
+// each open, non-draft linked pull request also takes part. The completion records its
+// verdict for the links it read at their launch heads, not at heads the daemon observed later.
+// A missing launch snapshot or an empty one credits no link: an open, non-draft link still
+// holds the round. A GitHub review decides nothing.
 //
-//   - d changes_requested: rejected. No pull request: open.
-//   - d approved and the approval stands (d's Head is the pull request's head and no push it holds
-//     leaves that head or names none it replaced, a deletion aside): a person's approval is open
-//     until the row is completed, and on the own pull request stuck on other code where the row's
-//     Commit is not d's Head; closed is open; merged is approved; an open one is approved unless the
-//     approval waits on GitHub's merge state (read at StateReadAt, not ending the round and no
-//     confirmed conflict), and then, by the merge state at t, open where it waits quietly and stuck
-//     on the merge state, naming its hold, where it is told.
-//   - The row not completed: open. d none: stuck undecided. d's Head set aside (it does not stand
-//     and no push is on its way): stuck on other code. Else open.
+// A rejection returns the work where it can; otherwise any stuck member, the own pull request
+// first, makes the round stuck. An open member keeps it open, and otherwise the round is approved.
+// An approval of a link stands only at its recorded head with no code on the way. The own pull
+// request can carry its approval through a forward merge of main. A closed own pull request
+// remains open in the round, and a merged one with standing approval passes. An open pull
+// request with standing approval waits until its merge state permits the round to finish.
 //
 // The merge state at time t: clean, unstable or has_hooks end the round; unread, a first
 // conflicting read of the head, or no Checks wait quietly; other than blocked or unknown is told.
@@ -863,8 +858,8 @@
 // or an unread count wait quietly; open review requests are told (review-requested); else the
 // round ends.
 //
-// Settled by the reviewer's completion: rejected returns the work (To return, naming no ReturnTo)
-// with the round's reason, and approved moves on, each
+// Settled by the reviewer's completion: rejected returns the work with the round's reason and
+// the completion's requested return target, and approved moves on, each
 // only where what the round attests lets it (below), else nothing moves, and a rejection that
 // returns nothing tells the reviewer once where it says so (below); stuck on a merge state,
 // unless the decision it is stuck on (the row's, or the linked pull request's) was told the same
@@ -883,32 +878,27 @@
 // with the words "task T's review round at place P has answered nothing: …".
 // A move on or a return asks for none.
 //
-// What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
-// approval moves on only once it attests each input — the approval names a head, T waits for
-// nothing, no evidence of this entry and join attempt failed the input, and the input is passed at
-// a head the approval read (the head itself, the head T's join took for it, or a read of this entry
-// and attempt recorded at that pair) — and each input it reads is recorded passed, attested by the
-// row's handoff record. A request for changes returns nothing where T's own pull request merged to
-// main, a linked pull request's included: no step changes T except to close it. Otherwise a task
+// An approval moves on only after it attests the inputs of the review step, including when that
+// step runs again at a merge. The approval names a head, the task waits for nothing, no evidence
+// of this entry and join attempt failed the input, and the input passed at a head the approval
+// read: its own head, the head the join took for it, or an ancestry read of this entry and attempt.
+// Each input is then recorded passed, attested by the completion's handoff record.
+// A request for changes returns nothing where T's own pull request merged to main: no step
+// changes T except to close it. Otherwise a task
 // that implements its own work returns as any other; a step that attests
 // nothing returns; else a request for changes returns the work only once it names what failed:
 // evidence of this entry and attempt, read at the decision's head and of the input's passed head;
 // or, where the step attests one input alone and the decision's head is that input's work, that
 // input is recorded failed. Where every input it so fails is on main by its own pull request, the
-// failure is main's and nothing returns, no fail written. Else nothing returns: a completion that
-// fails several inputs and names none is refused
-// before the round (rule 14c), so the engine's ask that the reviewer name them, which only its
-// review event sends, is no rule of this step.
+// failure is main's and nothing returns, no fail written. A completion that fails several inputs
+// and names none is refused before the round.
 // A rejection that returns nothing tells T's reviewer, by role_message to the reviewer's claim where
 // the issue's key is an issue key, once for each key (Told gains the mark either way; the key is the
 // issue, Generation, T, the entry of T's reviewer run, T's JoinAttempt, the pull request and the
 // head; the pull request is the linked one that rejected the round, at its decision's head, else its
 // head, or T's own, named "task T's pull request", at the row's decision's head):
 // "attestation-failure-on-main" where T's work is on main (the failure names T), or
-// where every input the rejection fails (its failed evidence where the row holds a decision, else the
-// one input it attests, the row holding a decision) is on main by its own pull request; and
-// "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
-// its step attests inputs, and T's own row holds no decision.
+// where every failed input is already on main by its own pull request.
 //
 // An accepted reviewer report clears the task's episode before settling and closes the prior
 // episode as answered after all other effects. If the task instead stops running free at review,
