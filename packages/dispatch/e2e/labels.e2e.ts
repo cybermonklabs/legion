@@ -10,10 +10,8 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 }
 
-// A keyed write a person makes: labels edited from the multi-select, and the project list filtered
-// by every one picked. On the full lane alone (the merge queue and nightly):
-// `issue-header-sidebar.e2e.ts`'s write row writes labels from today's sidebar and re-reads them
-// from the server on the pull-request lane (INFRA-6758 t-header-sidebar's lane budget).
+// This row checks filtering by the edited labels. `issue-header-sidebar.e2e.ts` also checks that
+// the sidebar's label edits survive a server read.
 test("edits issue labels from a searchable multi-select and filters project issues by every selected label", async ({
   browser,
 }) => {

@@ -51,7 +51,7 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   );
 }
 
-test("today's issue header below its title is at most 360 px tall at 1280 px and 560 at 360 @pr", async ({
+test("today's issue header below its title is at most 360 px tall at 1280 px and 560 at 360", async ({
   page,
   scene,
 }, testInfo) => {
@@ -113,7 +113,7 @@ test("today's issue header below its title is at most 360 px tall at 1280 px and
   }
 });
 
-test("every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px @pr", async ({
+test("every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px", async ({
   page,
   scene,
 }, testInfo) => {

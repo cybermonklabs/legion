@@ -80,7 +80,7 @@ function wordsAround(paragraph: string): [string, string] {
   return [before.trim(), after.trim()];
 }
 
-test("a block of another document citing a block shows as that document's row, linked to the citing block @pr", async ({
+test("a block of another document citing a block shows as that document's row, linked to the citing block", async ({
   page,
   scene,
 }) => {
@@ -104,7 +104,7 @@ test("a block of another document citing a block shows as that document's row, l
 });
 
 twiceTest(
-  "two paragraphs of one document version citing an issue are two rows under that document, each linked to its block @pr",
+  "two paragraphs of one document version citing an issue are two rows under that document, each linked to its block",
   async ({ page, scene }) => {
     const { first, firstId, second, secondId, source } = scene;
     await page.goto(`/issues/${scene.target}`);
@@ -142,7 +142,7 @@ twiceTest(
 );
 
 commentTest(
-  "a comment citing two blocks of the shown document is two rows, each linked to the block it cites @pr",
+  "a comment citing two blocks of the shown document is two rows, each linked to the block it cites",
   async ({ page, scene }) => {
     await page.goto(`/issues/${scene.issue}/artifacts/plan-md`);
     const references = page.getByRole("region", { name: "Referenced by" });

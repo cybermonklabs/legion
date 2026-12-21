@@ -569,8 +569,7 @@ test("a quote-anchored ask identifies its document in the margin and Conversatio
   }
 });
 
-// @pr: Create through answer to close: a close has to take the issue's asks out of the Inbox, and a pin stays the pinner's own.
-test("closing an issue removes its asks from the inbox and pinning stays private @pr", async ({
+test("closing an issue removes its asks from the inbox and pinning stays private", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1402,12 +1401,8 @@ test("an open issue's header follows its project's default repository as it is s
   }
 });
 
-// INFRA-2543's whole point, which only the real stack can show: the server takes a repository
-// other than the project's default - typed into the Repository list, given by the row that takes
-// it, written, and read back from the server on a reload. On the full lane alone (the merge queue
-// and nightly): `issue-header-sidebar.e2e.ts`'s write row writes such a repository from today's
-// sidebar and re-reads it from the server on the pull-request lane (INFRA-6758 t-header-sidebar's
-// lane budget).
+// The real stack must save a repository other than the project's default and return it on reload.
+// `issue-header-sidebar.e2e.ts` also checks this write from the sidebar.
 test("an issue takes a repository other than its project's default, and keeps it across a reload", async ({
   browser,
 }) => {
