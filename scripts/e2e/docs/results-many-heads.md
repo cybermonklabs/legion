@@ -64,9 +64,10 @@ Each item below names an input and its default, then what it means.
 
   where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
 
-- `RESULTS_MANY_HEADS_DISPATCH_PORT` (`19071`), `RESULTS_MANY_HEADS_PROXY_PORT` (`19072`), `RESULTS_MANY_HEADS_ENVOY_PORT` (`19073`) and `RESULTS_MANY_HEADS_GITHUB_PORT` (`19075`)
+- `RESULTS_MANY_HEADS_DISPATCH_PORT` (`15071`), `RESULTS_MANY_HEADS_PROXY_PORT` (`15072`), `RESULTS_MANY_HEADS_ENVOY_PORT` (`15073`) and `RESULTS_MANY_HEADS_GITHUB_PORT` (`15075`)
 
-  the ports of the server, the proxy, the fake Envoy and the fake GitHub, each refused when something already answers on it, and the four must differ
+  the ports of the server, the proxy, the fake Envoy and the fake GitHub, each refused when something already answers on it or when it lies in the kernel's ephemeral range (`/proc/sys/net/ipv4/ip_local_port_range`), and the four must differ.
+  A port in that range can be the local port of a client socket of the run's own when its server binds it, and the bind then fails with "address already in use": a gVisor pod's range is 16000–65535 (Linux's is 32768–60999), and 2 of 3000 client sockets in one such pod drew a port in 19071–19075, the defaults before these.
 
 ## The processes
 

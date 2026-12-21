@@ -44,9 +44,12 @@
 # pack and the drivers read. RESULTS_MANY_HEADS_EVIDENCE_DIR (default a fresh directory under
 # TMPDIR, kept and printed) receives the manifest, provenance.json, each cell's directory and the
 # summary; the work directory, under TMPDIR, holds the binaries, the clients and the baseline's
-# source, and is removed when the run passes. The ports are RESULTS_MANY_HEADS_DISPATCH_PORT (19071),
-# RESULTS_MANY_HEADS_PROXY_PORT (19072), RESULTS_MANY_HEADS_ENVOY_PORT (19073) and
-# RESULTS_MANY_HEADS_GITHUB_PORT (19075), each refused when something already answers on it. The run
+# source, and is removed when the run passes. The ports are RESULTS_MANY_HEADS_DISPATCH_PORT (15071),
+# RESULTS_MANY_HEADS_PROXY_PORT (15072), RESULTS_MANY_HEADS_ENVOY_PORT (15073) and
+# RESULTS_MANY_HEADS_GITHUB_PORT (15075), each refused when something already answers on it or when
+# it lies in the kernel's ephemeral range, the range every client socket's own port comes from
+# (/proc/sys/net/ipv4/ip_local_port_range: 16000-65535 in a gVisor pod, 32768-60999 on Linux), where
+# a client socket of the run's own can hold it when its server binds it. The run
 # exits non-zero when a head cell fails, an oracle read fails, or a negative control of cell 3 or
 # cell 8 does not fail. No credential is printed: the agent token, the App key and the webhook
 # secret are minted for the run and reach only its own processes.
@@ -78,10 +81,10 @@ timeout_hook=''
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
 database_url=${DATABASE_URL:-}
 evidence_root=${RESULTS_MANY_HEADS_EVIDENCE_DIR:-}
-dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-19071}
-proxy_port=${RESULTS_MANY_HEADS_PROXY_PORT:-19072}
-envoy_port=${RESULTS_MANY_HEADS_ENVOY_PORT:-19073}
-github_port=${RESULTS_MANY_HEADS_GITHUB_PORT:-19075}
+dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-15071}
+proxy_port=${RESULTS_MANY_HEADS_PROXY_PORT:-15072}
+envoy_port=${RESULTS_MANY_HEADS_ENVOY_PORT:-15073}
+github_port=${RESULTS_MANY_HEADS_GITHUB_PORT:-15075}
 registry=https://registry.npmjs.org
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
@@ -170,9 +173,19 @@ case "$database_url" in
 esac
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run creates and drops databases there" || fail "$db_host"
 [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BASELINE=$baseline is not a 40-hex commit"
+# A server binds the number it is given, late in its boot, so a port in the kernel's ephemeral range
+# can be the local port of a client socket of the run's own at that moment (a server's database or
+# NATS connection, a fake GitHub request, a psql or curl call, or one still in TIME_WAIT), and the
+# bind fails with "address already in use". In a gVisor pod the range is 16000-65535, and 2 of 3000
+# client sockets there drew a port in 19071-19075.
+read -r ephemeral_low ephemeral_high </proc/sys/net/ipv4/ip_local_port_range ||
+  fail "could not read the kernel's ephemeral port range from /proc/sys/net/ipv4/ip_local_port_range"
 for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
   if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
     fail "'$port' is not a port"
+  fi
+  if [ "$port" -ge "$ephemeral_low" ] && [ "$port" -le "$ephemeral_high" ]; then
+    fail "port $port lies in the kernel's ephemeral range $ephemeral_low-$ephemeral_high, where a client socket of this run can hold it when its server binds it; give a port below $ephemeral_low"
   fi
   port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
 done
