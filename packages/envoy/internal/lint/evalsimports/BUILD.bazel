@@ -18,8 +18,12 @@ go_analysis_test(
         "packages_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
+        # The census test stats each module file or package directory the analyzer's data names:
+        # the go_files of each package that holds one (internal/lint/internal/linttest).
+        "//packages/envoy/internal/dispatch/evals/independent/cmd:go_files",  # keep
+        "//packages/envoy/internal/dispatch/evals/independent:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legion/metrics:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legionfacts:go_files",  # keep
     ],
     embed = [":evalsimports"],
     deps = [

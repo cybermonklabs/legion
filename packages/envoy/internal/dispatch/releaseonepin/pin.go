@@ -11,7 +11,7 @@ package releaseonepin
 
 // PayloadReaderCommit is the commit base_payload_reader.go is copied from and whose frame schema
 // base_payload_schema.go holds.
-const PayloadReaderCommit = "2258d21707140a2891e98d186597f85cbc047336"
+const PayloadReaderCommit = "e0882b47e26cbfdded33bdaeeb9491ac746f46ae"
 
 // FrameSchema is the frame schema DispatchPayloadIsEvent reads, the text of
 // packages/contracts/fixtures/base-dispatch-frame-schema.json, so a check that reads that file can
@@ -21,4 +21,4 @@ const FrameSchema = dispatchFrameSchemaJSON
 // BaseSendersCommit is the commit whose delivery senders' predicates the api package's
 // TestABaseSenderTakesNoReleaseOneAttempt copies, the base that serves beside release 1: the
 // guard's skip at each site, once the guard's merge moves the pin.
-const BaseSendersCommit = "2258d21707140a2891e98d186597f85cbc047336"
+const BaseSendersCommit = "e0882b47e26cbfdded33bdaeeb9491ac746f46ae"
