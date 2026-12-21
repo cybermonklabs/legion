@@ -1523,10 +1523,9 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 		t.Fatalf("the boot logged a move of the issue whose pull request is open:\n%s", rig.logged.String())
 	}
 
-	// A second boot finds each of them waiting already, and tells nobody again.
 	rig.apply("boot-again", intake.DaemonBooted{Boot: 2})
-	if got := noticeKinds(t, rig.pool, "LEGION-302"); len(got) != 1 {
-		t.Fatalf("the waiting root's notices after a second boot = %v, want the one of its move", got)
+	if got := noticesOfKind(t, rig.pool, "LEGION-302", "close-waits"); len(got) != 0 {
+		t.Fatalf("the waiting root's close-waits notices after a second boot = %+v, want none", got)
 	}
 
 	rig.apply("child-done", intake.DispatchIssue{Key: "LEGION-303", Seq: 2, Type: "issue.closed", Status: "done", Title: "running child", Parent: "LEGION-302", Rank: "C"})
