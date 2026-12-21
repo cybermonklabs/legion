@@ -37,6 +37,8 @@ type Settings struct {
 	Bazelrc string
 	// Arch is the architecture of the host and of every test the runner runs, x86_64 or arm64.
 	Arch string
+	// StagingUser is the user that runs the staging's Bazel clients and checks, which cannot read the server's credentials.
+	StagingUser string
 	// ExcludeTags are the tags of the tests whose preparation the runner has not taken over.
 	ExcludeTags []string
 	// RunBound ends a run that has not ended, unavailable: run_bound.

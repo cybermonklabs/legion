@@ -102,7 +102,7 @@ type listenerAPIAuth struct {
 	// route names the route a request reaches, the counter's path label (startingGate.route);
 	// nil names the pattern the request was routed by (http.Request.Pattern).
 	route func(*http.Request) string
-	// clock is what identityBudget is armed on (identityCheck) and what the once-a-minute
+	// clock is what identityBudget is armed on (oidc.CheckWithin) and what the once-a-minute
 	// admission warnings read (newAdmissionWarnings): nil in production and in every test that
 	// does not drive time, read as clock.Real then (clk). A test that asserts the budget or the
 	// warning window hands a clocktest.Fake here, reads the budget armed on it as the request
@@ -144,7 +144,7 @@ type googleIdentities struct {
 }
 
 // admitsGoogle judges raw as a Google identity token of an account google lists, with
-// identityBudget armed on the auth's clock (clk, identityCheck), and answers that account, in lower
+// identityBudget armed on the auth's clock (clk, oidc.CheckWithin), and answers that account, in lower
 // case, the principal the request is admitted as (withVerifiedPrincipal), with a nil error. It
 // logs the one line that says why when it is not: the class, the account when the token names
 // one, and the path, never the token. The classes are oidc.Reason's for a token that does not
@@ -152,7 +152,7 @@ type googleIdentities struct {
 // and not_listed. Its error is the verifier's own, which matches oidc.ErrIssuerUnavailable when no
 // verdict was reached (refuseIdentityToken).
 func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, error) {
-	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
+	claims, err := oidc.CheckWithin(r.Context(), a.clk(), identityBudget, a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
 	switch {
@@ -183,7 +183,7 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, erro
 // is the verifier's own, which matches oidc.ErrIssuerUnavailable when no verdict was reached
 // (refuseIdentityToken).
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, error) {
-	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
+	claims, err := oidc.CheckWithin(r.Context(), a.clk(), identityBudget, a.verifier, a.verifier.Verify, raw)
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
@@ -233,26 +233,6 @@ var (
 var listenerDiscoveryOptions = []oidc.LazyOption{
 	oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
 	oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
-}
-
-// identityCheck arms identityBudget on clk as the check begins, waits until the budget ends at the
-// latest for verifier to have read its issuer's discovery document, reading it if no attempt is
-// under way, and then verifies raw with verify on the request's own context, carrying the rest of
-// that budget as its keys deadline (oidc.WithKeysDeadline). It disarms the budget once verify has
-// returned, before its caller answers. An error of the discovery wait matches
-// oidc.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
-// whose context ends is oidc.ErrCancelled, which is a 401, while a key read cut short by the keys
-// deadline is oidc.ErrIssuerUnavailable, the 503.
-// A verifier given WithWaitArm replaces identityBudget with its arm's end.
-func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
-	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
-	defer release()
-	if !verifier.Discovered() {
-		if err := verifier.Discover(budget); err != nil {
-			return oidc.Claims{}, err
-		}
-	}
-	return verify(oidc.WithKeysDeadline(r.Context(), budget), raw)
 }
 
 // identityRefusal is the error an identity token that was judged and not admitted reads as: the
@@ -875,10 +855,6 @@ func resolveListenerOIDCConfig(getenv func(string) string) (issuer, audience str
 	return oidc.ConfigFromEnv(getenv, "ENVOY_OIDC_ISSUER", "ENVOY_OIDC_AUDIENCE")
 }
 
-// serviceAccountSubjectPrefix begins every subject a projected service-account token carries,
-// system:serviceaccount:<namespace>:<name>.
-const serviceAccountSubjectPrefix = "system:serviceaccount:"
-
 // resolveListenerOIDCAccounts reads ENVOY_OIDC_ACCOUNTS, the subjects the projected-token branch
 // admits, each system:serviceaccount:<namespace>:<name> named exactly, separated by commas or
 // white space (splitAccountList). Unset or empty, it answers none, which admits every subject the
@@ -903,9 +879,7 @@ func resolveListenerOIDCAccounts(getenv func(string) string, issuer string) ([]s
 		return nil, errors.New("ENVOY_OIDC_ACCOUNTS needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE: it names the projected-token callers that pair's verifier admits")
 	}
 	for _, account := range accounts {
-		rest, prefixed := strings.CutPrefix(account, serviceAccountSubjectPrefix)
-		namespace, name, found := strings.Cut(rest, ":")
-		if !prefixed || !found || namespace == "" || name == "" || strings.Contains(name, ":") {
+		if !oidc.IsServiceAccount(account) {
 			return nil, fmt.Errorf("ENVOY_OIDC_ACCOUNTS must be system:serviceaccount:<namespace>:<name> subjects separated by commas or spaces, got %q", account)
 		}
 	}
@@ -962,10 +936,9 @@ func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string,
 	if value == "" {
 		return "", nil
 	}
-	if rest, prefixed := strings.CutPrefix(value, serviceAccountSubjectPrefix); prefixed {
-		namespace, name, found := strings.Cut(rest, ":")
+	if strings.HasPrefix(value, oidc.ServiceAccountPrefix) {
 		switch {
-		case !found || namespace == "" || name == "" || strings.Contains(name, ":") || strings.ContainsFunc(value, unicode.IsSpace):
+		case !oidc.IsServiceAccount(value):
 			return "", fmt.Errorf(dispatchPrincipalShape, value)
 		case issuer == "":
 			return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", value)

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/natsurl"
 )
@@ -51,6 +52,19 @@ func PairFromEnv(getenv func(string) string, issuerVar, audienceVar string) (iss
 		return "", "", fmt.Errorf("%s is required when %s is set", audienceVar, issuerVar)
 	}
 	return issuer, audience, nil
+}
+
+// ServiceAccountPrefix begins every subject a projected service-account token carries.
+const ServiceAccountPrefix = "system:serviceaccount:"
+
+// IsServiceAccount reports whether subject has the shape of a projected service-account token's
+// subject, system:serviceaccount:<namespace>:<name>: both parts non-empty, a name with no colon,
+// and no white space. A setting that lists the subjects it admits refuses any other entry at the
+// start, since no token could carry it.
+func IsServiceAccount(subject string) bool {
+	rest, prefixed := strings.CutPrefix(subject, ServiceAccountPrefix)
+	namespace, name, found := strings.Cut(rest, ":")
+	return prefixed && found && namespace != "" && name != "" && !strings.Contains(name, ":") && !strings.ContainsFunc(subject, unicode.IsSpace)
 }
 
 // IssuerRefusal is why issuer, the value of the setting named setting, is no issuer URL, or nil:

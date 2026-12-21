@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var (
@@ -25,8 +28,13 @@ var (
 	stagingRef = regexp.MustCompile(`^automation/merge-bot(?:-run)?/([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/([1-9][0-9]{0,8})$`)
 )
 
-// check refuses a request the runner cannot run, naming the field and never the credential.
+// check refuses a request the runner cannot run, naming the field and never the credential. A
+// request with a staging is a staging run, whose ref names that staging and push; one without is a
+// record run of main: ref main and push 0.
 func check(req runner.Request, repo string) error {
+	if err := readOnly(req.Read); err != nil {
+		return err
+	}
 	refuse := func(format string, args ...any) error {
 		return &runner.APIError{Status: http.StatusBadRequest, Code: runner.CodeBadRequest, Message: fmt.Sprintf(format, args...)}
 	}
@@ -39,8 +47,12 @@ func check(req runner.Request, repo string) error {
 		return refuse("sha must be a 40-hex commit id")
 	case !commitID.MatchString(req.Base):
 		return refuse("base must be a 40-hex commit id")
-	case req.Read.Token == "":
-		return refuse("read names no token")
+	}
+	if req.Staging == "" {
+		if req.Ref != "main" || req.Push != 0 {
+			return refuse("a request without a staging is a record run of main, ref main and push 0, not ref %q push %d", req.Ref, req.Push)
+		}
+		return nil
 	}
 	m := stagingRef.FindStringSubmatch(req.Ref)
 	if m == nil {
@@ -52,20 +64,39 @@ func check(req runner.Request, repo string) error {
 	return nil
 }
 
+// readOnly refuses read access that GitHub did not answer as read-only when the bot minted it: a
+// token with no permissions, and a permission that is not read. The runner fetches and never
+// pushes, so a grant to write is one it must not hold.
+func readOnly(read runner.ReadAccess) error {
+	refuse := func(format string, args ...any) error {
+		return &runner.APIError{Status: http.StatusBadRequest, Code: runner.CodeWriteGrant, Message: fmt.Sprintf(format, args...)}
+	}
+	if read.Token != "" && len(read.Permissions) == 0 {
+		return refuse("read names a token and no permissions, so nothing shows the token read-only")
+	}
+	for _, name := range slices.Sorted(maps.Keys(read.Permissions)) {
+		if read.Permissions[name] != "read" {
+			return refuse("read's permission %q is not read", name)
+		}
+	}
+	return nil
+}
+
 // same says two requests name one push of one staging at one commit: a repeat of the call.
 func same(a, b runner.Request) bool {
 	return a.Run == b.Run && a.Repo == b.Repo && a.Staging == b.Staging && a.Push == b.Push &&
 		a.SHA == b.SHA && a.Base == b.Base && a.Ref == b.Ref
 }
 
-// API is the runner's in-cluster API, which only the bot reaches.
-func (r *Runner) API() http.Handler {
+// API is the runner's in-cluster API, which only the bot reaches: every route serves only a caller
+// admit admits, by a projected token verifier verifies of a subject accounts lists.
+func (r *Runner) API(verifier *oidc.LazyVerifier, accounts []string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/runs", r.serveStart)
 	mux.HandleFunc("GET /v1/runs/{run}", r.serveResult)
 	mux.HandleFunc("POST /v1/runs/{run}/cancel", r.serveCancel)
 	mux.HandleFunc("GET /v1/health", r.serveHealth)
-	return mux
+	return admit(verifier, accounts, mux)
 }
 
 func (r *Runner) serveStart(w http.ResponseWriter, req *http.Request) {
@@ -73,7 +104,13 @@ func (r *Runner) serveStart(w http.ResponseWriter, req *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil {
-		writeError(w, &runner.APIError{Status: http.StatusBadRequest, Code: runner.CodeBadRequest, Message: "the body is not one request: " + jsonFault(err)})
+		code := runner.CodeBadRequest
+		// A field the wire does not have carries a grant no permission shows read-only, such as a
+		// staging grant's proxy or access.
+		if unknownField(err) {
+			code = runner.CodeWriteGrant
+		}
+		writeError(w, &runner.APIError{Status: http.StatusBadRequest, Code: code, Message: "the body is not one request: " + jsonFault(err)})
 		return
 	}
 	result, created, err := r.Start(body)
@@ -119,11 +156,15 @@ func jsonFault(err error) string {
 		return fmt.Sprintf("invalid JSON at byte %d", syntax.Offset)
 	case errors.As(err, &field):
 		return fmt.Sprintf("field %s is not a %s", field.Field, field.Type)
-	case strings.HasPrefix(err.Error(), "json: unknown field "):
+	case unknownField(err):
 		return err.Error()
 	}
 	return "unreadable"
 }
+
+// unknownField says the decoder refused a field the wire does not have; encoding/json gives that
+// refusal no type of its own.
+func unknownField(err error) bool { return strings.HasPrefix(err.Error(), "json: unknown field ") }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

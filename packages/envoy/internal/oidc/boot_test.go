@@ -132,3 +132,23 @@ func TestAnIssuerSettingHoldingACredentialIsRefusedByItsName(t *testing.T) {
 		t.Fatalf("IssuerRefusal(a plain issuer) = %v, want nil", err)
 	}
 }
+
+// A projected token's subject is system:serviceaccount:<namespace>:<name>; an entry of any other
+// shape is no subject a token carries.
+func TestIsServiceAccountHoldsTheSubjectsShape(t *testing.T) {
+	for subject, want := range map[string]bool{
+		"system:serviceaccount:dispatch:dispatch":   true,
+		"system:serviceaccount:dispatch:":           false,
+		"system:serviceaccount::dispatch":           false,
+		"system:serviceaccount:dispatch":            false,
+		"system:serviceaccount:dispatch:a:b":        false,
+		"system:serviceaccount:dispatch:dis patch":  false,
+		"system:serviceaccount:dispatch:dispatch\n": false,
+		"dispatch@project.iam.gserviceaccount.com":  false,
+		"": false,
+	} {
+		if got := IsServiceAccount(subject); got != want {
+			t.Errorf("IsServiceAccount(%q) = %v, want %v", subject, got, want)
+		}
+	}
+}

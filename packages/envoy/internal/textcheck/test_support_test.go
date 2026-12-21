@@ -214,12 +214,6 @@ var envoySupportList = []supportListEntry{
 		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
 	},
 	{
-		kind:   entryNoProgramYet,
-		entry:  "internal/dispatch/mergebot/runner",
-		until:  "cybermonklabs/legion#11063 (cmd/merge-bot-runner) links it",
-		reason: "The merge bot runner's check inventory and its comparison of a group run with ci-ok, whose program comes in its own change.",
-	},
-	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",

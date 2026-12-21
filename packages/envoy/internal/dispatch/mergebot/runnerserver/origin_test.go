@@ -152,7 +152,7 @@ func testSettings(t *testing.T, o origin, bazel string) Settings {
 // testRequest asks for the push n of staging at sha on ref's shape, with base its request base.
 func testRequest(run, refPrefix, staging string, push int, sha, base string) runner.Request {
 	return runner.Request{Run: run, Repo: "owner/name", Staging: staging, Push: push, SHA: sha, Base: base,
-		Ref: fmt.Sprintf("%s/%s/%d", refPrefix, staging, push), Read: runner.ReadAccess{Token: "token-that-must-not-leak"}}
+		Ref: fmt.Sprintf("%s/%s/%d", refPrefix, staging, push), Read: runner.ReadAccess{Token: "token-that-must-not-leak", Permissions: map[string]string{"contents": "read"}}}
 }
 
 // newTestPass is a pass of r over req, its working directory made.

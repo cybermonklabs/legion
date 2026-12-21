@@ -94,7 +94,7 @@ func rawSessionsStatus(t *testing.T, addr, bearer string, halfClose bool) int {
 // of that issuer sent through that real server (newHTTPServer) must still be answered 503 with
 // Retry-After: 1, never with a closed connection: by the request that starts the attempt, and by
 // one that joins an attempt already under way, on both identity branches. The request waits for
-// discovery only until identityBudget after its check began (identityCheck): the budget it arms on
+// discovery only until identityBudget after its check began (oidc.CheckWithin): the budget it arms on
 // the auth's fake clock as it arrives is what ends the wait, where the test moves the fake, and no
 // answer comes before it. A listener that takes only Google identity tokens sends every JWT-shaped
 // bearer to that branch.

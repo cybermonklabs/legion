@@ -159,6 +159,14 @@ const (
 	CodeRunConflict = "run_conflict"
 	CodeUnknownRun  = "unknown_run"
 	CodeStopping    = "runner_stopping"
+	// CodeWriteGrant refuses a request whose read access is not shown read-only: a token with no
+	// permissions, a permission that is not read, or a field the wire does not have.
+	CodeWriteGrant = "write_grant"
+	// CodeUnauthorized refuses a caller with no token of an account the runner admits.
+	CodeUnauthorized = "unauthorized"
+	// CodeIdentityUnchecked is a 503 with Retry-After: the runner could not read its issuer to
+	// check the caller's token, so it did nothing and the same call made again is no repeat.
+	CodeIdentityUnchecked = "identity_unchecked"
 )
 
 // APIError is a refusal of the runner's API: its status and the code of its body.

@@ -350,6 +350,26 @@ func (v *LazyVerifier) WaitWithin(ctx context.Context, c clock.Clock, bound time
 	return v.discovery.arm.or(c.WithTimeout)(ctx, bound)
 }
 
+// CheckWithin arms bound on c as the check begins, waits until the bound ends at the latest for
+// verifier to have read its issuer's discovery document, reading it if no attempt is under way,
+// and then verifies raw with verify (verifier's Verify or VerifyGoogleIdentity) on ctx, carrying
+// the rest of that bound as its keys deadline (WithKeysDeadline). It disarms the bound once verify
+// has returned, before its caller answers. An error of the discovery wait matches
+// ErrIssuerUnavailable. The bound never ends the context verify runs on: a verification whose
+// context ends is ErrCancelled, a refusal of the token, while a key read cut short by the keys
+// deadline is ErrIssuerUnavailable, an issuer the caller could not read in time. A verifier given
+// WithWaitArm replaces bound with its arm's end.
+func CheckWithin(ctx context.Context, c clock.Clock, bound time.Duration, verifier *LazyVerifier, verify func(context.Context, string) (Claims, error), raw string) (Claims, error) {
+	budget, release := verifier.WaitWithin(ctx, c, bound)
+	defer release()
+	if !verifier.Discovered() {
+		if err := verifier.Discover(budget); err != nil {
+			return Claims{}, err
+		}
+	}
+	return verify(WithKeysDeadline(ctx, budget), raw)
+}
+
 // Issues reports whether raw's iss claim, read without verifying anything, names this verifier's
 // issuer, Google's scheme-less spelling included when the verifier is Google's (issuerNamed). A
 // caller that trusts several issuers picks with it the one verifier a token is for, so a token of
