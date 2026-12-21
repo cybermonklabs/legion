@@ -128,6 +128,23 @@ func TestHandoffRejects(t *testing.T) {
 	}
 }
 
+func TestHandoffJoinsTextBlocks(t *testing.T) {
+	in := handoffTestInput(agentloop.AnthropicMessages, "", true)
+	in.Models = func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error) {
+		return agentloop.CallResult{Step: agentloop.Step{Blocks: []agentloop.Block{
+			{Kind: agentloop.TextBlock, Text: "Read before writing."},
+			{Kind: agentloop.ToolCallBlock, ToolCallID: "toolu_1", Name: "read", Input: json.RawMessage(`{"path":"inventory.txt"}`)},
+			{Kind: agentloop.TextBlock, Text: handoffExample},
+		}}}, nil
+	}
+	res, err := NewHandoff().Run(t.Context(), in)
+	before, after, ok := strings.Cut(handoffSummaryContext, "{{summary}}")
+	if err != nil || !ok || len(res.WindowItems) != 1 || len(res.WindowItems[0].Content) != 1 ||
+		res.WindowItems[0].Content[0].Text != before+"Read before writing.\n"+handoffExample+after {
+		t.Fatalf("Run = %+v, %v; want the text blocks joined by a newline", res, err)
+	}
+}
+
 func TestHandoffUnavailableOnOverflow(t *testing.T) {
 	in := handoffTestInput(agentloop.AnthropicMessages, "", true)
 	in.Window = modelcall.Request{System: "abcd"} // One estimated token, no other input.
