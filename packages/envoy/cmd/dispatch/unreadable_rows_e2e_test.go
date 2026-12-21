@@ -7,14 +7,19 @@ package main
 // (served_addresses_e2e_test.go): a person signs in through dev-oidc-issuer, and the rig's stub
 // broker answers the broker tokens.
 //
-// Two people take part. e2ePerson, the one person the issuer signs in, is the person of the three
-// callers held to the rule: the browser sign-in, a personal token it mints, and a broker token
-// that names project unreadablePrivate (its scope gate lets a row of that project through, since
-// the token lists it). unreadableOwner owns that project through broker tokens alone, and writes
-// every row through the routes while the project is still public. No route makes a project
-// private or lists a person on it, and no route signs in a person the issuer does not, so three
-// rows are written in SQL: the owner's people row (a project's default assignee must have signed
-// in), the switch to private, and, for the reader subtest, the access list's row naming e2ePerson.
+// Two people take part. e2ePerson, the one person the issuer signs in, is the person of the four
+// callers held to the rule: the browser sign-in, a personal token it mints, a broker token that
+// names project unreadablePrivate (its scope gate lets a row of that project through, since the
+// token lists it), and the broker's delegation of that project to its Legion daemon's session.
+// unreadableOwner owns that project through broker tokens alone, and writes every row through the
+// routes while the project is still public. No route makes a project private or lists a person on
+// it, and no route signs in a person the issuer does not, so three rows are written in SQL: the
+// owner's people row (a project's default assignee must have signed in), the switch to private,
+// and, for the reader subtest, the access list's row naming e2ePerson.
+//
+// A token that names the project is held at the project gate, before the body decoder and the
+// authority gates, so "hidden" also sends it a body the decoder refuses: the gate answers it for
+// a row it may not read as for an id no row holds, whatever the body.
 //
 // Each route gets two rows of its own, on two issues, so no answer depends on what another route
 // or another subtest wrote: the hidden issue's rows for "hidden", the reader issue's for "reader".
@@ -37,6 +42,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,8 +59,20 @@ const (
 	unreadableOwner         = "unreadable-owner@example.test"
 	unreadableOwnerSession  = "unreadable-rows-owner-session"
 	unreadableScopedSession = "unreadable-rows-scoped-session"
+	// unreadableDelegatedSession is the session the delegation is for: its subject.
+	unreadableDelegatedSession = "unreadable-rows-delegated-session"
 	// unreadableMissingID is a full id no row holds: every row's id is gen_random_uuid's.
 	unreadableMissingID = "0195d1a0-7640-4000-8000-0000000000aa"
+	// unreadableNoState is a body naming a state no /api/v2 state route declares an arm for.
+	unreadableNoState = `{"state":"unreadable-rows-no-such-state"}`
+
+	// The refusals of a token naming the project for an id no row holds: the project gate's
+	// (outsideProjectScopeError), and the delegation's, by the project gate on a route the
+	// delegation admits and by the limited-token gate on every other (delegationRefusal).
+	unreadableScopeRefusal      = "this request's credential names project " + unreadablePrivate + ", and this write resolves to no project"
+	unreadableDelegationPrefix  = "this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; "
+	unreadableDelegationOutside = unreadableDelegationPrefix + "this write does not resolve within the delegated project"
+	unreadableDelegationRoute   = unreadableDelegationPrefix + "this route is not a session read or a permitted text answer operation"
 
 	unreadableCheck        = "c-unreadable-rows"
 	unreadableCommit       = "7640764076407640764076407640764076407640"
@@ -98,6 +116,13 @@ type unreadableRoute struct {
 	personScope bool
 	// ifMatch is the body PUT, held to the ETag its editor read.
 	ifMatch bool
+	// refused is a body the route's decoder refuses: a state no arm declares on a /api/v2 state
+	// route, and elsewhere a member of the wrong JSON type, which the /api/v2 decoder and the
+	// /api/v1 handler's decode both refuse.
+	refused string
+	// delegation is a route the delegation policy admits (delegationAdmits): a delegated token
+	// passes the limited-token gate there and is answered at the project gate.
+	delegation bool
 }
 
 func (route unreadableRoute) name() string {
@@ -126,6 +151,8 @@ func (route unreadableRoute) path(id string) string {
 // version's own missing row, and 403 PROJECT_SCOPE for a token that names a project.
 func (route unreadableRoute) missingAnswer(caller unreadableCaller) (int, string) {
 	switch {
+	case caller.delegated:
+		return http.StatusForbidden, "DELEGATION_ONLY_TOKEN"
 	case caller.scoped && route.personScope:
 		return http.StatusForbidden, "OAUTH_SCOPE_REQUIRED"
 	case caller.scoped:
@@ -151,6 +178,20 @@ func (route unreadableRoute) missingAnswer(caller unreadableCaller) (int, string
 	return http.StatusNotFound, "NOT_FOUND"
 }
 
+// missingMessage is the error message the route answers caller for an id no row holds, where the
+// proof holds the message too: a token naming the project, outside the scope gate's refusal.
+func (route unreadableRoute) missingMessage(caller unreadableCaller) string {
+	switch {
+	case caller.delegated && route.delegation:
+		return unreadableDelegationOutside
+	case caller.delegated:
+		return unreadableDelegationRoute
+	case caller.scoped && !route.personScope:
+		return unreadableScopeRefusal
+	}
+	return ""
+}
+
 // bodyFor is the route's body as caller sends it: a personal token proves no session, so it names
 // the acting session wherever the body takes one.
 func (route unreadableRoute) bodyFor(t *testing.T, caller unreadableCaller) string {
@@ -173,68 +214,79 @@ func (route unreadableRoute) bodyFor(t *testing.T, caller unreadableCaller) stri
 var unreadableRoutes = []unreadableRoute{
 	// The comment edit (editCommentAs).
 	{label: "v1-comment-edit", method: http.MethodPatch, pattern: "/api/v1/comments/{id}", seed: unreadableComment,
-		body: map[string]any{"body": "The proof's edit of the comment."}, actor: true},
+		body: map[string]any{"body": "The proof's edit of the comment."}, actor: true, refused: `{"body":7}`},
 	{label: "v2-comment-edit", method: http.MethodPatch, pattern: "/api/v2/comments/{id}", seed: unreadableComment,
-		body: map[string]any{"body": "The proof's edit of the comment."}, actor: true},
+		body: map[string]any{"body": "The proof's edit of the comment."}, actor: true, refused: `{"body":7}`},
 	{label: "v2-comment-body", method: http.MethodPut, pattern: "/api/v2/comments/{id}/body", seed: unreadableComment,
-		body: map[string]any{"body": "The proof's body of the comment."}, actor: true, ifMatch: true},
+		body: map[string]any{"body": "The proof's body of the comment."}, actor: true, ifMatch: true, refused: `{"body":7}`},
 	// The comment delete (deleteCommentAs).
-	{label: "v1-comment-delete", method: http.MethodDelete, pattern: "/api/v1/comments/{id}", seed: unreadableComment, actor: true},
-	{label: "v2-comment-delete", method: http.MethodDelete, pattern: "/api/v2/comments/{id}", seed: unreadableComment, actor: true},
-	// The resolve, accept and reject (commentActionAs) and the reopen (reopenCommentAs).
-	{label: "v1-comment-resolve", method: http.MethodPost, pattern: "/api/v1/comments/{id}/resolve", seed: unreadableComment, actor: true},
+	{label: "v1-comment-delete", method: http.MethodDelete, pattern: "/api/v1/comments/{id}", seed: unreadableComment, actor: true,
+		refused: `{"actor":7}`},
+	{label: "v2-comment-delete", method: http.MethodDelete, pattern: "/api/v2/comments/{id}", seed: unreadableComment, actor: true,
+		refused: `{"actor":7}`},
+	// The resolve, accept and reject (commentActionAs) and the reopen (reopenCommentAs). The
+	// delegation admits a thread's resolution: the /api/v1 resolve and its /api/v2 state route.
+	{label: "v1-comment-resolve", method: http.MethodPost, pattern: "/api/v1/comments/{id}/resolve", seed: unreadableComment, actor: true,
+		refused: `{"actor":7}`, delegation: true},
 	{label: "v2-comment-resolved", method: http.MethodPut, pattern: "/api/v2/comments/{id}/state", arm: "resolved",
-		seed: unreadableComment, body: map[string]any{"state": "resolved"}, actor: true},
-	{label: "v1-comment-accept", method: http.MethodPost, pattern: "/api/v1/comments/{id}/accept", seed: unreadableSuggestion, actor: true},
+		seed: unreadableComment, body: map[string]any{"state": "resolved"}, actor: true, refused: unreadableNoState, delegation: true},
+	{label: "v1-comment-accept", method: http.MethodPost, pattern: "/api/v1/comments/{id}/accept", seed: unreadableSuggestion, actor: true,
+		refused: `{"actor":7}`},
 	{label: "v2-comment-accepted", method: http.MethodPut, pattern: "/api/v2/comments/{id}/state", arm: "accepted",
-		seed: unreadableSuggestion, body: map[string]any{"state": "accepted"}, actor: true},
-	{label: "v1-comment-reject", method: http.MethodPost, pattern: "/api/v1/comments/{id}/reject", seed: unreadableSuggestion, actor: true},
+		seed: unreadableSuggestion, body: map[string]any{"state": "accepted"}, actor: true, refused: unreadableNoState, delegation: true},
+	{label: "v1-comment-reject", method: http.MethodPost, pattern: "/api/v1/comments/{id}/reject", seed: unreadableSuggestion, actor: true,
+		refused: `{"actor":7}`},
 	{label: "v2-comment-rejected", method: http.MethodPut, pattern: "/api/v2/comments/{id}/state", arm: "rejected",
-		seed: unreadableSuggestion, body: map[string]any{"state": "rejected"}, actor: true},
-	{label: "v1-comment-reopen", method: http.MethodPost, pattern: "/api/v1/comments/{id}/reopen", seed: unreadableResolved, actor: true},
+		seed: unreadableSuggestion, body: map[string]any{"state": "rejected"}, actor: true, refused: unreadableNoState, delegation: true},
+	{label: "v1-comment-reopen", method: http.MethodPost, pattern: "/api/v1/comments/{id}/reopen", seed: unreadableResolved, actor: true,
+		refused: `{"actor":7}`},
 	{label: "v2-comment-open", method: http.MethodPut, pattern: "/api/v2/comments/{id}/state", arm: "open",
-		seed: unreadableResolved, body: map[string]any{"state": "open"}, actor: true},
+		seed: unreadableResolved, body: map[string]any{"state": "open"}, actor: true, refused: unreadableNoState, delegation: true},
 	// The message edit and delete (editMessageAs, deleteMessageAs).
 	{label: "v1-message-edit", method: http.MethodPatch, pattern: "/api/v1/messages/{id}", seed: unreadableMessage,
-		body: map[string]any{"body": "The proof's edit of the message."}, actor: true},
+		body: map[string]any{"body": "The proof's edit of the message."}, actor: true, refused: `{"body":7}`},
 	{label: "v2-message-edit", method: http.MethodPatch, pattern: "/api/v2/messages/{id}", seed: unreadableMessage,
-		body: map[string]any{"body": "The proof's edit of the message."}, actor: true},
-	{label: "v1-message-delete", method: http.MethodDelete, pattern: "/api/v1/messages/{id}", seed: unreadableMessage, actor: true},
-	{label: "v2-message-delete", method: http.MethodDelete, pattern: "/api/v2/messages/{id}", seed: unreadableMessage, actor: true},
+		body: map[string]any{"body": "The proof's edit of the message."}, actor: true, refused: `{"body":7}`},
+	{label: "v1-message-delete", method: http.MethodDelete, pattern: "/api/v1/messages/{id}", seed: unreadableMessage, actor: true,
+		refused: `{"actor":7}`},
+	{label: "v2-message-delete", method: http.MethodDelete, pattern: "/api/v2/messages/{id}", seed: unreadableMessage, actor: true,
+		refused: `{"actor":7}`},
 	// The retraction (retractCheckResultAs), of a result of the private issue and of a result of a
 	// public child recorded against the private issue's check.
 	{label: "v1-result-retract", method: http.MethodPost, pattern: "/api/v1/results/{id}/retract", seed: unreadableResult,
-		body: map[string]any{"reason": "The proof retracts the result."}, actor: true},
+		body: map[string]any{"reason": "The proof retracts the result."}, actor: true, refused: `{"reason":7}`},
 	{label: "v2-result-retracted", method: http.MethodPut, pattern: "/api/v2/results/{id}/state", arm: "retracted", seed: unreadableResult,
-		body: map[string]any{"state": "retracted", "reason": "The proof retracts the result."}, actor: true},
+		body: map[string]any{"state": "retracted", "reason": "The proof retracts the result."}, actor: true, refused: unreadableNoState},
 	{label: "v1-result-retract-private-check", method: http.MethodPost, pattern: "/api/v1/results/{id}/retract", seed: unreadablePrivateCheck,
-		body: map[string]any{"reason": "The proof retracts the result."}, actor: true},
+		body: map[string]any{"reason": "The proof retracts the result."}, actor: true, refused: `{"reason":7}`},
 	{label: "v2-result-retracted-private-check", method: http.MethodPut, pattern: "/api/v2/results/{id}/state", arm: "retracted",
-		seed: unreadablePrivateCheck, body: map[string]any{"state": "retracted", "reason": "The proof retracts the result."}, actor: true},
+		seed: unreadablePrivateCheck, body: map[string]any{"state": "retracted", "reason": "The proof retracts the result."}, actor: true,
+		refused: unreadableNoState},
 	// The reword (rewordAsk) and the hand-on (handAskOn).
 	{label: "v1-ask-edit", method: http.MethodPatch, pattern: "/api/v1/asks/{id}", seed: unreadableAsk,
-		body: map[string]any{"question": "Does the proof's reworded ask stay hidden?"}, actor: true},
+		body: map[string]any{"question": "Does the proof's reworded ask stay hidden?"}, actor: true, refused: `{"question":7}`},
 	{label: "v2-ask-edit", method: http.MethodPatch, pattern: "/api/v2/asks/{id}", arm: "question", seed: unreadableAsk,
-		body: map[string]any{"question": "Does the proof's reworded ask stay hidden?"}, actor: true},
+		body: map[string]any{"question": "Does the proof's reworded ask stay hidden?"}, actor: true, refused: `{"question":7}`},
 	{label: "v1-ask-asked-of", method: http.MethodPut, pattern: "/api/v1/asks/{id}/asked-of", seed: unreadableAsk,
-		body: map[string]any{"asked_of": e2ePerson}, personScope: true},
+		body: map[string]any{"asked_of": e2ePerson}, personScope: true, refused: `{"asked_of":7}`},
 	{label: "v2-ask-asked-of", method: http.MethodPatch, pattern: "/api/v2/asks/{id}", arm: "asked_of", seed: unreadableAsk,
-		body: map[string]any{"asked_of": e2ePerson}},
+		body: map[string]any{"asked_of": e2ePerson}, refused: `{"asked_of":7}`},
 	// The close (recordResolution), the answer (recordAnswer) and the decline (recordDecline).
 	{label: "v1-ask-resolve", method: http.MethodPost, pattern: "/api/v1/asks/{id}/resolve", seed: unreadableAsk,
-		body: map[string]any{"kind": "resolved", "reason": "The proof settles the ask."}, actor: true},
+		body: map[string]any{"kind": "resolved", "reason": "The proof settles the ask."}, actor: true, refused: `{"kind":7,"reason":7}`},
 	{label: "v2-ask-resolved", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "resolved", seed: unreadableAsk,
-		body: map[string]any{"state": "resolved", "reason": "The proof settles the ask."}, actor: true},
+		body: map[string]any{"state": "resolved", "reason": "The proof settles the ask."}, actor: true, refused: unreadableNoState},
 	{label: "v2-ask-retracted", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "retracted", seed: unreadableAsk,
-		body: map[string]any{"state": "retracted", "reason": "The proof withdraws the ask."}, actor: true},
+		body: map[string]any{"state": "retracted", "reason": "The proof withdraws the ask."}, actor: true, refused: unreadableNoState},
 	{label: "v1-ask-answer", method: http.MethodPost, pattern: "/api/v1/asks/{id}/answer", seed: unreadableAsk,
-		body: map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, actor: true, personScope: true},
+		body: map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, actor: true, personScope: true,
+		refused: `{"selected":7,"expected_edited_at":null}`},
 	{label: "v2-ask-answered", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "answered", seed: unreadableAsk,
-		body: map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, actor: true},
+		body: map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, actor: true, refused: unreadableNoState},
 	{label: "v1-ask-decline", method: http.MethodPost, pattern: "/api/v1/asks/{id}/decline", seed: unreadableAsk,
-		body: map[string]any{"note": "The proof declines the ask."}, actor: true, personScope: true},
+		body: map[string]any{"note": "The proof declines the ask."}, actor: true, personScope: true, refused: `{"note":7}`},
 	{label: "v2-ask-declined", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "declined", seed: unreadableAsk,
-		body: map[string]any{"state": "declined", "reason": "The proof declines the ask."}, actor: true},
+		body: map[string]any{"state": "declined", "reason": "The proof declines the ask."}, actor: true, refused: unreadableNoState},
 }
 
 // unreadableCaller is one credential the proof sends as.
@@ -245,6 +297,9 @@ type unreadableCaller struct {
 	namesActor bool
 	// scoped is a broker token that names a project.
 	scoped bool
+	// delegated is the broker's delegation of a project, which reads that project's visibility as a
+	// named token does and writes only what the delegation policy admits.
+	delegated bool
 }
 
 // unreadableRow is a route's row on one issue, and for the body PUT the ETag of the body its
@@ -272,9 +327,10 @@ type unreadableProof struct {
 
 // TestUnreadableRowsLive holds each write route whose worker a /api/v2 route shares, on both
 // versions, to one answer for an id no row holds and for a row of a project its caller may not
-// read, for a browser sign-in, a personal token and a token naming that project. It records each
-// answer to a caller who may read the row, and GET /api/v1's body. A missing input fails the
-// proof rather than skipping a subtest.
+// read, for a browser sign-in, a personal token, a token naming that project and the delegation of
+// that project, the last two with a body the decoder refuses as well. It records each answer to a
+// caller who may read the row, and GET /api/v1's body. A missing input fails the proof rather than
+// skipping a subtest.
 func TestUnreadableRowsLive(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
@@ -293,23 +349,31 @@ func TestUnreadableRowsLive(t *testing.T) {
 
 	expires := time.Now().Add(time.Hour).Unix()
 	broker := func(name, token string, answer ciphertoken.Introspection) unreadableCaller {
-		answer.Active, answer.Scope, answer.ExpiresAt = true, "dispatch.write", expires
+		answer.Active, answer.ExpiresAt = true, expires
 		answer.ClientID, answer.Thumbprint = ciphertoken.ExchangeClientID, rig.agent.JKT()
 		rig.broker.Says(token, answer)
 		return unreadableCaller{name: name, scoped: answer.ProjectScope == ciphertoken.ProjectScopeNamed,
+			delegated: answer.ProjectScope == ciphertoken.ProjectScopeDelegated,
 			headers: func(t *testing.T, method, path string) http.Header {
 				return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
 			}}
 	}
 	proof := &unreadableProof{client: client, server: server, owner: broker("owner", "unreadable-rows-owner",
-		ciphertoken.Introspection{Session: unreadableOwnerSession, Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopePerson})}
+		ciphertoken.Introspection{Session: unreadableOwnerSession, Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopePerson,
+			Scope: "dispatch.write"})}
 	// The owner's named token, the one of the owner's credentials that reads the project once it
 	// is private: an agent credential reads a private project only where its list names it
 	// (access.CredentialCovers). It proves the session the rows were written as.
 	ownerReader := broker("owner", "unreadable-rows-owner-named", ciphertoken.Introspection{Session: unreadableOwnerSession,
-		Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}})
+		Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
 	scoped := broker("project-scoped", "unreadable-rows-project-scoped", ciphertoken.Introspection{Session: unreadableScopedSession,
-		Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}})
+		Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
+	// The broker's registered-session delegation, as capabilityLiveDelegated mints it at the head:
+	// its subject is the session it proves, and its act is the Legion daemon of the one project it
+	// names. Its person is e2ePerson, who may not read that project.
+	delegated := broker("delegated", "unreadable-rows-delegated", ciphertoken.Introspection{Subject: unreadableDelegatedSession,
+		Session: unreadableDelegatedSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeDelegated,
+		Projects: []string{unreadablePrivate}, Act: &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + unreadablePrivate}})
 	browser := unreadableCaller{name: "browser", headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Cookie": {openAPILiveCookie(signIn.cookie)}}
 	}}
@@ -332,7 +396,7 @@ func TestUnreadableRowsLive(t *testing.T) {
 		`update projects set visibility = 'private' where key = $1`, unreadablePrivate)
 
 	t.Run("hidden", func(t *testing.T) {
-		callers := []unreadableCaller{browser, personal, scoped}
+		callers := []unreadableCaller{browser, personal, scoped, delegated}
 		for _, caller := range callers {
 			read := proof.send(t, caller, http.MethodGet, "/api/v1/issues/"+hiddenIssue, nil, "")
 			if read.status != http.StatusNotFound {
@@ -347,7 +411,14 @@ func TestUnreadableRowsLive(t *testing.T) {
 					key := "unreadable-rows-hidden-" + route.label + "-" + caller.name
 					missing := proof.write(t, route, caller, unreadableMissingID, row.etag, key+"-missing")
 					unseen := proof.write(t, route, caller, row.id, row.etag, key+"-row")
-					requireUnreadablePair(t, route, caller, missing, unseen, row.id)
+					requireUnreadablePair(t, route, caller, "a valid body", missing, unseen, row.id)
+					if !caller.scoped && !caller.delegated {
+						continue
+					}
+					// The project gate answers a token naming the project before the body is read.
+					missing = proof.writeBody(t, route, caller, unreadableMissingID, row.etag, key+"-refused-missing", route.refused)
+					unseen = proof.writeBody(t, route, caller, row.id, row.etag, key+"-refused-row", route.refused)
+					requireUnreadablePair(t, route, caller, "a body its decoder refuses", missing, unseen, row.id)
 				}
 			})
 		}
@@ -394,21 +465,32 @@ func TestUnreadableRowsLive(t *testing.T) {
 }
 
 // requireUnreadablePair holds the answer for the row a caller may not read to the answer for an
-// id no row holds, by status, code and body, the request's own id read as one placeholder, and the
-// missing id's answer to the route's missing answer for that caller.
-func requireUnreadablePair(t *testing.T, route unreadableRoute, caller unreadableCaller, missing, unseen serviceDescReply, id string) {
+// id no row holds, both with the body sent (a valid one, or one the decoder refuses), by status,
+// code and body, the request's own id read as one placeholder, and the missing id's answer to the
+// route's missing answer for that caller: its status and code, and for a token naming the project
+// its message.
+func requireUnreadablePair(t *testing.T, route unreadableRoute, caller unreadableCaller, sent string, missing, unseen serviceDescReply, id string) {
 	t.Helper()
 	missingCode, unseenCode := errorCodeOf(string(missing.body)), errorCodeOf(string(unseen.body))
 	missingBody := strings.ReplaceAll(string(missing.body), unreadableMissingID, "{id}")
 	unseenBody := strings.ReplaceAll(string(unseen.body), id, "{id}")
-	t.Logf("%s, %s: missing id %d %s; unreadable row %d %s", route.name(), caller.name, missing.status, missingCode, unseen.status, unseenCode)
+	t.Logf("%s, %s, %s: missing id %d %s; unreadable row %d %s", route.name(), caller.name, sent, missing.status, missingCode, unseen.status, unseenCode)
 	if missing.status != unseen.status || missingCode != unseenCode || missingBody != unseenBody {
-		t.Errorf("%s as the %s: an id no row holds answered %d %q %.512s; a row it may not read answered %d %q %.512s; want one answer",
-			route.name(), caller.name, missing.status, missingCode, missingBody, unseen.status, unseenCode, unseenBody)
+		t.Errorf("%s as the %s with %s: an id no row holds answered %d %q %.512s; a row it may not read answered %d %q %.512s; want one answer",
+			route.name(), caller.name, sent, missing.status, missingCode, missingBody, unseen.status, unseenCode, unseenBody)
 	}
 	if status, code := route.missingAnswer(caller); missing.status != status || missingCode != code {
-		t.Errorf("%s as the %s: an id no row holds answered %d %q, want %s's %d %q: %.512s",
-			route.name(), caller.name, missing.status, missingCode, route.version(), status, code, missing.body)
+		t.Errorf("%s as the %s with %s: an id no row holds answered %d %q, want %s's %d %q: %.512s",
+			route.name(), caller.name, sent, missing.status, missingCode, route.version(), status, code, missing.body)
+	}
+	if message := route.missingMessage(caller); message != "" {
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(missing.body, &refusal); err != nil || refusal.Error != message {
+			t.Errorf("%s as the %s with %s: an id no row holds answered the message %q, want %q: %.512s",
+				route.name(), caller.name, sent, refusal.Error, message, missing.body)
+		}
 	}
 }
 
@@ -513,9 +595,15 @@ func (p *unreadableProof) bodyTag(t *testing.T, id string) string {
 	})
 }
 
-// write sends route to the row id as caller: a /api/v2 write with an Idempotency-Key of its own,
-// and the body PUT with the If-Match of etag.
+// write sends route's body to the row id as caller (writeBody).
 func (p *unreadableProof) write(t *testing.T, route unreadableRoute, caller unreadableCaller, id, etag, key string) serviceDescReply {
+	t.Helper()
+	return p.writeBody(t, route, caller, id, etag, key, route.bodyFor(t, caller))
+}
+
+// writeBody sends body to route's row id as caller: a /api/v2 write with an Idempotency-Key of its
+// own, and the body PUT with the If-Match of etag.
+func (p *unreadableProof) writeBody(t *testing.T, route unreadableRoute, caller unreadableCaller, id, etag, key, body string) serviceDescReply {
 	t.Helper()
 	extra := http.Header{}
 	if route.version() == "v2" {
@@ -524,7 +612,7 @@ func (p *unreadableProof) write(t *testing.T, route unreadableRoute, caller unre
 	if route.ifMatch {
 		extra.Set("If-Match", etag)
 	}
-	return p.send(t, caller, route.method, route.path(id), extra, route.bodyFor(t, caller))
+	return p.send(t, caller, route.method, route.path(id), extra, body)
 }
 
 // send sends one request as caller straight to the process under the canonical Host, with the
