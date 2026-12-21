@@ -98,10 +98,13 @@ func planBoardMove(ctx context.Context, q queryer, call issueWriteCall) (boardra
 		return boardrank.Plan{}, nil
 	}
 	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.key, move.After, move.Before)
-	if err == nil && plan.Equal {
-		err = boardrank.ProbeOlderRelease(ctx, q)
+	if err != nil {
+		return plan, refuseBoardRank(err)
 	}
-	return plan, refuseBoardRank(err)
+	if plan.Equal {
+		return plan, refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
+	}
+	return plan, nil
 }
 
 // appendRankRunEvents queues on ledger one issue.updated on each issue whose rank a move between

@@ -117,10 +117,10 @@ func artifactDeletedError(artifact model.Artifact) error {
 // artifact otherwise. Each read of a route that reads or writes the document itself wraps its read
 // here (loadArtifactForRequest, loadLiveArtifactRowByID, loadAnchorArtifact).
 func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
-	if err == nil {
-		err = artifactDeletedError(artifact)
-	}
 	if err != nil {
+		return model.Artifact{}, err
+	}
+	if err := artifactDeletedError(artifact); err != nil {
 		return model.Artifact{}, err
 	}
 	return artifact, nil

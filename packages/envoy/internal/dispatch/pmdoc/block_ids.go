@@ -159,7 +159,8 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 }
 
 // ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps.
-func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
+func ensureBlockIDs(tree *Node, mint func() string) int {
+	stamped := 0
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) {

@@ -77,11 +77,13 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 // conversation 400 ARTIFACT_AGENT_OWNED, each worded for version (refuseNoProjectDocument).
 func (s *server) documentOwnerOf(ctx context.Context, q queryer, id string, version apiVersion, deleted deletedDocument) (model.Artifact, owner, error) {
 	artifact, err := s.loadArtifact(ctx, q, id)
-	if err == nil && deleted == refusesDeleted {
-		err = artifactDeletedError(artifact)
-	}
 	if err != nil {
 		return model.Artifact{}, owner{}, err
+	}
+	if deleted == refusesDeleted {
+		if err := artifactDeletedError(artifact); err != nil {
+			return model.Artifact{}, owner{}, err
+		}
 	}
 	if err := refuseNoProjectDocument(version, artifact); err != nil {
 		return model.Artifact{}, owner{}, err

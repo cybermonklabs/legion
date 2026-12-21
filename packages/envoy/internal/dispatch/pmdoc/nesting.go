@@ -125,7 +125,9 @@ const maxInlineNesting = 100
 // ast.Walk, recurses once per level, but it skips the children of every inline node it enters, so
 // it descends only through blocks, and nestingRefusal runs it only on a tree whose blocks
 // nestingGuard held within maxNesting.
-func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (refusal nestingError, found bool) {
+func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (nestingError, bool) {
+	var refusal nestingError
+	found := false
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering || node.Type() != ast.TypeInline {
 			return ast.WalkContinue, nil
