@@ -594,7 +594,11 @@ func (c *Branches) branchOf(
 			readErr = err
 		}
 	}
-	return c.put(carry, repoFull, branch, read, now, ReadIDOf(ctx), causeText(readErr)), read, readErr
+	var by string
+	if readErr != nil {
+		by = ReadIDOf(ctx)
+	}
+	return c.put(carry, repoFull, branch, read, now, by, causeText(readErr)), read, readErr
 }
 
 // heldError is err, the cause of an answer a held read gave, as an EarlierReadError naming that
@@ -620,10 +624,10 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 }
 
 // put records what GitHub said about repo's default branch at now, read, by the read by whose
-// error was cause ("" where it named the branch), and answers the name held afterwards. A read
-// that could not name the branch leaves the name standing, for the reason cachedBranch gives. A
-// read-only read's answer is recorded in carry, on what heldLocked finds, and this process's cache
-// is left as it was.
+// error was cause (both "" where the read met no error), and answers the name held afterwards. A
+// read that could not name the branch leaves the name standing, for the reason cachedBranch gives.
+// A read-only read's answer is recorded in carry, on what heldLocked finds, and this process's
+// cache is left as it was.
 func (c *Branches) put(carry *BranchCarry, repo, branch string, read RepositoryRead, now time.Time, by, cause string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

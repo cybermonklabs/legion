@@ -363,7 +363,8 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			// carries no EventAt, so the same write stamps the end of the pull request's open
 			// lifetime, its row's closed_at, with now() too (delivery.writeHeadLifetime). No read of
 			// this row writes either, and the row's clock stands in for both, so row 20 can compare
-			// the stacks' rows whole: a read that wrote either would still leave the stacks apart.
+			// the stacks' rows (parityStoredAcross): a read that wrote either would still leave the
+			// stacks apart.
 			if _, err := stack.rig.database.Pool.Exec(context.Background(),
 				`update branch_commits set checked_at = $1 where on_branch`, pair.clock.now()); err != nil {
 				t.Fatalf("set the merge commit's branch answer to the row's clock: %v", err)
@@ -586,7 +587,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 					t.Errorf("%s: the writer's read after the read-only read made the GitHub reads %v, want those of a writer's read with none before it, %v",
 						state.row, got, want)
 				}
-				if got, want := parityStored(t, pair.readOnly.rig.database), parityStored(t, oracle.rig.database); got != want {
+				if got, want := parityStoredAcross(t, pair.readOnly.rig.database), parityStoredAcross(t, oracle.rig.database); got != want {
 					t.Errorf("%s: the writer's read after the read-only read left\n%s\nwant what a writer's read with none before it left\n%s",
 						state.row, got, want)
 				}
@@ -663,17 +664,17 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				return parityOpenPull(61, headCommit, issue)
 			}
 			// This answer would move 61 away and add 62 if applied. A title mention does not end
-			// the walk before the commit trailers, so the writer's read pages two empty commit
-			// lists: 61's once, which both fetches' attributions of 61 share through the read's
-			// commit-message memo, whichever fetch reaches it first, and 62's in this fetch,
-			// although the entire fetch is discarded.
+			// the walk before the commit trailers, so the writer's read pages three empty commit
+			// lists: 61's at each head a fetch names it at, since the read's commit-message memo
+			// keys a history by the head its caller holds (delivery.CommitMessageReads), and 62's
+			// in this fetch, although the entire fetch is discarded.
 			return "[" + parityOpenPullTitled(61, newHeadCommit, issue+" moved") + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})
 		read := pair.read(t, issue, "the read that discards an attributed fetch")
 		fromPull61(t, pair, read)
 		read.calls(t, parityPulls, 2)
-		read.calls(t, parityPullCommits, 2)
+		read.calls(t, parityPullCommits, 3)
 		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
 		if got := parityRows(t, pair.writer.rig.database); !maps.Equal(got, want) {
 			t.Errorf("the writer left %v, want %v", got, want)
@@ -696,7 +697,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		serial.writersRead(t, serialIssue, "the one-fetch serial state")
 		serial.record(t, serialIssue, "k3", headCommit)
 		settleAndQuiesce(t, serial.writer.rig, serial.writer.documentClock)
-		if got, want := parityStored(t, pair.writer.rig.database), parityStored(t, serial.writer.rig.database); got != want {
+		if got, want := parityStoredAcross(t, pair.writer.rig.database), parityStoredAcross(t, serial.writer.rig.database); got != want {
 			t.Errorf("speculative stored state\n%s\nserial state\n%s", got, want)
 		}
 		if got, want := parityInProcess(pair.writer), parityInProcess(serial.writer); got != want {
@@ -780,6 +781,8 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		// the rule before this build's, so the read refreshes it to order the two; GitHub answers
 		// 404 for it, so the refresh stamps the row (delivery.MarkPullRequestHeadChecked, and a
 		// read-only read's stamp of the row it reads, delivery.Attributor.ReadPullRequestHead).
+		// No whole read wrote 51's credit, and the refresh GitHub refused proves none, so 51 stays
+		// unproven and the result at its head is not known (results_unproven.go).
 		learned := pair.clock.now().Add(-time.Hour)
 		pair.each(func(stack *parityStack) {
 			if _, err := stack.rig.database.Pool.Exec(context.Background(), `
@@ -796,7 +799,11 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 
 		read := pair.read(t, issue, "the read that stamps the merged row")
 		read.calls(t, parityPull, 1)
-		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 51 at %.7s", headCommit))
+		stands := standsAt(t, read.writer, "k1", pair.writer.ids[0], "the writer's result at the head of the unproven merged row",
+			model.CommitUnknown, false)
+		if stands.Reason != model.ReasonReadFailed {
+			t.Errorf("the writer's result is unknown for %q, want %q", stands.Reason, model.ReasonReadFailed)
+		}
 		if parityAttributionComplete(t, pair.writer.rig.database, 51) {
 			t.Error("the writer's stamp left pull request 51's attribution complete, want the incomplete one its row held")
 		}
@@ -1813,17 +1820,36 @@ func parityInProcess(stack *parityStack) string {
 // write to any kind of cached fact.
 func parityStored(t *testing.T, database *store.Store) string {
 	t.Helper()
+	return parityStoredAs(t, database, "to_jsonb(head)", "to_jsonb(answer)")
+}
+
+// parityStoredAcross is parityStored as the rows of two stacks compare: each whole-read marker
+// (pull_request_heads.attribution_whole_read_at, commit_pull_reads.answered_whole_at) as whether
+// it is set. A write stamps the marker with its own database's clock (clock_timestamp()), which no
+// two stacks share, and every read of a row's proof takes only whether it is set (delivery's
+// storedProof and AnsweredCommitPulls).
+func parityStoredAcross(t *testing.T, database *store.Store) string {
+	t.Helper()
+	return parityStoredAs(t, database,
+		`to_jsonb(head) || jsonb_build_object('attribution_whole_read_at', head.attribution_whole_read_at is not null)`,
+		`to_jsonb(answer) || jsonb_build_object('answered_whole_at', answer.answered_whole_at is not null)`)
+}
+
+// parityStoredAs is parityStored with each pull_request_heads row, aliased head, written as the
+// SQL heads, and each commit_pull_reads row, aliased answer, as the SQL reads.
+func parityStoredAs(t *testing.T, database *store.Store, heads, reads string) string {
+	t.Helper()
 	var stored string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce(string_agg(row, E'\n' order by row), '')
 		from (
-			select 'pull request head ' || to_jsonb(head)::text as row from pull_request_heads head
+			select 'pull request head ' || (`+heads+`)::text as row from pull_request_heads head
 			union all
 			select 'branch answer ' || to_jsonb(answer)::text from branch_commits answer
 			union all
 			select 'commit history answer ' || to_jsonb(answer)::text from commit_holds answer
 			union all
-			select 'commit pull read ' || to_jsonb(answer)::text from commit_pull_reads answer
+			select 'commit pull read ' || (`+reads+`)::text from commit_pull_reads answer
 			union all
 			select count(*)::text || ' events' from events
 		) held
