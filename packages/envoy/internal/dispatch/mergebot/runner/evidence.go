@@ -107,23 +107,18 @@ func (s Selection) dockerArches() []string {
 
 // hostWork says a leg of a host class (test-arm64, test-x86_64) runs a test or the canary, so it
 // sets up and runs the Postgres service's checks.
-func (s Selection) hostWork() bool { return len(s.hostArches()) > 0 }
-
-// hostArches are the architectures of the host classes with a leg that runs a test or the canary.
-func (s Selection) hostArches() []string {
-	var arches []string
+func (s Selection) hostWork() bool {
 	for job, legs := range s.Legs {
 		if job == "test-browser" {
 			continue
 		}
 		for _, leg := range legs {
-			if (len(leg.Labels) > 0 || leg.Docker) && !slices.Contains(arches, ArchOf(job)) {
-				arches = append(arches, ArchOf(job))
+			if len(leg.Labels) > 0 || leg.Docker {
+				return true
 			}
 		}
 	}
-	slices.Sort(arches)
-	return arches
+	return false
 }
 
 // ArchOf is the architecture of a test job's class: test-arm64 on arm64, test-x86_64 and
@@ -137,20 +132,20 @@ func ArchOf(job string) string {
 
 // TargetResult is one test target's result on one architecture.
 type TargetResult struct {
-	Label  string `json:"label"`
-	Arch   string `json:"arch"`
-	Status string `json:"status"`
+	Label  string
+	Arch   string
+	Status string
 	// Key is the route's complete input key of the target's test action. The GitHub legs keep no
 	// execution log in their artifacts, so a native result's Key is empty; keys are compared only
 	// within one route (the plan's Global Constraints).
-	Key    string `json:"key"`
-	Cached bool   `json:"cached"`
+	Key    string
+	Cached bool
 }
 
 // RunnerEvidence is what a runner run records for its staging.
 type RunnerEvidence struct {
-	// Verdict is the runner's verdict.
-	Verdict Verdict
+	// Verdict is the runner's verdict: green, red or unavailable.
+	Verdict string
 	// Selection is the runner's own targets.py select output.
 	Selection Selection
 	// Checks is the runner's record of each check it runs as a script or a step of its run, by

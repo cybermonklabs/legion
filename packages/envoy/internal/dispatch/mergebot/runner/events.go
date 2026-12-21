@@ -1,28 +1,21 @@
 package runner
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"time"
-
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsgrant"
 )
+
+// This file is the contract of the runner's run events: their kinds, their fields, their identity
+// and the one mapping between an Event and its payload on the bus. The runner publishes them on
+// contracts.MergeBotRunSubject; the merge bot's consumer (mergebot.RunnerConsumer) reads them.
 
 // EventKind names one of a run's events.
 type EventKind string
 
 // A run publishes started when its Bazel commands start, then exactly one of finished and
-// unavailable, and published once the public listener has served its archive whole to a download
-// that names its workflow run.
+// unavailable.
 const (
 	EventStarted     EventKind = "started"
 	EventFinished    EventKind = "finished"
@@ -48,9 +41,10 @@ type Event struct {
 	RequestedTargets int
 	SelectionDigest  string
 
-	// finished: the verdict, its cause (a RequiredChecks ID or "tests", empty when green), and
-	// the failed-target file's count and digest.
-	Verdict             Verdict
+	// finished: the verdict (green, red or unavailable, as RunnerEvidence.Verdict), its cause (a
+	// RequiredChecks ID or "tests", empty when green), and the failed-target file's count and
+	// digest.
+	Verdict             string
 	Cause               string
 	FailedTargets       int
 	FailedTargetsDigest string
@@ -74,120 +68,17 @@ type Event struct {
 // Nats-Msg-Id, so a repeat of one event stores one message.
 func (e Event) SourceEventID() string { return e.RunID + ":" + string(e.Kind) }
 
-// Publisher publishes a run's events. Publish returns nil only once the stream has stored the
-// event, or holds it already under its SourceEventID; the caller retries an error with the same
-// event.
-type Publisher interface {
-	Publish(ctx context.Context, e Event) error
-}
-
-// EventSettings are what the publisher needs from the deployment: the NATS servers, the file
-// holding the runner's service token (the projected token of its Kubernetes account, read again
-// at every connection), the Legion project token the subject names, and, where the deployment
-// gives one, its SOCKS5 proxy, which internal/bus reads from the same environment.
-type EventSettings struct {
-	URLs         []string
-	TokenFile    string
-	ProjectToken string
-	Proxy        string
-}
-
-// projectToken is a Legion project token as a subject's one token: the subject family's grant
-// (natsgrant.MergeBotRunner) covers every token, so a value with a dot or a wildcard in it would
-// publish on another project's subject.
+// projectToken is a Legion project token as a subject's one token: a value with a dot or a
+// wildcard in it would name another project's subject.
 var projectToken = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // ValidProjectToken reports whether token can name a Legion project in a run event's subject.
 func ValidProjectToken(token string) bool { return projectToken.MatchString(token) }
 
-// OpenPublisher connects to the bus as the runner's own identity and answers its publisher and
-// the closer of that connection. It connects in the background, so a runner starts and tests
-// pushes while the bus is away, and each event waits for the connection within its own try.
-func OpenPublisher(s EventSettings) (Publisher, io.Closer, error) {
-	switch {
-	case len(s.URLs) == 0:
-		return nil, nil, errors.New("no NATS server to publish the runner's events to")
-	case s.TokenFile == "":
-		return nil, nil, errors.New("no token file to connect to the bus with")
-	case !projectToken.MatchString(s.ProjectToken):
-		return nil, nil, fmt.Errorf("the project token %q is not 1 to 64 letters, digits, '_' or '-'", s.ProjectToken)
-	}
-	// The environment of this connection alone: the runner's own process environment names no
-	// bus setting, and a setting the deployment does not give is unset here.
-	environment := map[string]string{bus.ServiceTokenFileEnvVar: s.TokenFile, "ENVOY_ALLOW_REMOTE_NATS": "1"}
-	if s.Proxy != "" {
-		environment["ENVOY_NATS_SOCKS5_PROXY"] = s.Proxy
-	}
-	return dialPublisher(s.URLs, s.ProjectToken, func(name string) (string, bool) {
-		value, ok := environment[name]
-		return value, ok
-	})
-}
+var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-// dialPublisher connects to urls with the connect environment lookup (its credential and its
-// proxy), on the runner's own inbox prefix (natsgrant.MergeBotRunnerInbox), where the stream's
-// acknowledgements come back, and answers the publisher of project's run events over that
-// connection, and the connection's closer.
-func dialPublisher(urls []string, project string, lookup func(string) (string, bool)) (Publisher, io.Closer, error) {
-	conn, err := bus.Dial("envoy-merge-bot-runner", urls, lookup, bus.WithInboxPrefix(natsgrant.MergeBotRunnerInbox), bus.WithConnectInBackground())
-	if err != nil {
-		return nil, nil, err
-	}
-	stream, err := conn.JetStream()
-	if err != nil {
-		conn.Close()
-		return nil, nil, err
-	}
-	return &publisher{stream: stream, project: project}, closerFunc(conn.Close), nil
-}
-
-type closerFunc func()
-
-func (c closerFunc) Close() error {
-	c()
-	return nil
-}
-
-// publisher publishes each event on its subject, by the runner's identity alone.
-type publisher struct {
-	stream  nats.JetStreamContext
-	project string
-}
-
-// publishWait bounds one try's wait for the stream's acknowledgement; the runner's outbox tries
-// an event again until the stream stores it.
-const publishWait = 15 * time.Second
-
-// Publish stores one event on its subject, under its own identity as the message's Nats-Msg-Id,
-// so a try after a lost acknowledgement leaves the stream one message per (run, event). It
-// answers nil only on the stream's acknowledgement, a duplicate's included.
-func (p *publisher) Publish(ctx context.Context, e Event) error {
-	body, err := e.MarshalPayload()
-	if err != nil {
-		return err
-	}
-	subject := contracts.MergeBotRunSubject(p.project, string(e.Kind))
-	envelope := listenerwire.Envelope{
-		EventID: e.SourceEventID(), Source: "envoy", SourceEventID: e.SourceEventID(),
-		Topic: subject, DedupeKey: e.SourceEventID(), IssuedAt: e.OccurredAt.UnixMilli(),
-		PayloadSummary: fmt.Sprintf("merge bot runner %s: run %s of %s push %d on %s", e.Kind, e.RunID, e.Repository, e.Push, e.Arch),
-		Payload:        string(body), TraceID: e.SourceEventID(),
-	}
-	if err := envelope.Validate(); err != nil {
-		return err
-	}
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, publishWait)
-	defer cancel()
-	message := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.MsgIdHdr: {e.SourceEventID()}}}
-	// The grant publishes the family and nothing else: the acknowledgement comes to the runner's
-	// own inbox, and the publisher asks the stream nothing else.
-	_, err = p.stream.PublishMsg(message, nats.Context(ctx), nats.ExpectStream(bus.Stream))
-	return err
-}
+// ValidRepository reports whether repo is owner/name, each part letters, digits, '_', '.' or '-'.
+func ValidRepository(repo string) bool { return repoName.MatchString(repo) }
 
 // payload is an event's payload on the bus: the fields every event carries, and its kind's group.
 // A group's fields are pointers so that the kind's own fields are written even when zero and the
@@ -207,10 +98,10 @@ type payload struct {
 	RequestedTargets *int    `json:"requested_targets,omitempty"`
 	SelectionDigest  *string `json:"selection_digest,omitempty"`
 
-	Verdict             *Verdict `json:"verdict,omitempty"`
-	Cause               *string  `json:"cause,omitempty"`
-	FailedTargets       *int     `json:"failed_targets,omitempty"`
-	FailedTargetsDigest *string  `json:"failed_targets_digest,omitempty"`
+	Verdict             *string `json:"verdict,omitempty"`
+	Cause               *string `json:"cause,omitempty"`
+	FailedTargets       *int    `json:"failed_targets,omitempty"`
+	FailedTargetsDigest *string `json:"failed_targets_digest,omitempty"`
 
 	Reason             *string `json:"reason,omitempty"`
 	Detail             *string `json:"detail,omitempty"`

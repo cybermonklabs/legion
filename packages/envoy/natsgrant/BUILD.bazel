@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "natsgrant",
     srcs = [
@@ -25,6 +27,7 @@ go_test(
     srcs = [
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
+        "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
@@ -32,7 +35,6 @@ go_test(
         "intake_scope_test.go",
         "intake_test.go",
         "lanes_test.go",
-        "merge_bot_runner_grant_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",

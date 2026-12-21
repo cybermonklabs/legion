@@ -3,50 +3,18 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "runner",
     srcs = [
-        "api.go",
         "checks.go",
         "compare.go",
         "events.go",
         "evidence.go",
         "expression.go",
-        "history.go",
-        "outbox.go",
-        "outputs.go",
-        "probe.go",
-        "run.go",
-        "verdict.go",
-        "watch_linux.go",
-        "watch_other.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/runner",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/natsgrant",
-        "//packages/envoy/programfile",
-        "@com_github_bazelbuild_remote_apis//build/bazel/remote/execution/v2:execution",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@org_golang_google_grpc//:grpc",
-        "@org_golang_google_grpc//codes",
-        "@org_golang_google_grpc//credentials",
-        "@org_golang_google_grpc//credentials/insecure",
-        "@org_golang_google_grpc//status",
-        "@org_golang_google_protobuf//proto",
-    ] + select({
-        "@rules_go//go/platform:android": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:linux": [
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 # INFRA-6469's plan task t-re-inventory names the two tests: the inventory, which reads ci.yaml at
@@ -73,44 +41,7 @@ go_test(
 
 go_test(
     name = "runner_test",
-    srcs = [
-        "api_test.go",
-        "events_test.go",
-        "history_test.go",
-        "origin_test.go",
-        "outputs_test.go",
-        "probe_test.go",
-        "run_test.go",
-        "verdict_test.go",
-    ],
-    # The history and run tests put the repository's own base script and setup-bazel's home-rc.sh
-    # into their origin, read at their paths from this package in the checkout and in the runfiles.
-    data = [
-        "//.github/actions/setup-bazel:home-rc.sh",
-        "//.github/scripts:edited-migrations-base.sh",
-        "//.github/scripts:go-tests.sh",
-    ],  # keep
+    srcs = ["events_test.go"],
+    data = glob(["testdata/**"]),
     embed = [":runner"],
-    deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/natsgrant",
-        "//packages/envoy/testexec",
-        "//packages/envoy/testnatsstream",
-        "@com_github_bazelbuild_remote_apis//build/bazel/remote/execution/v2:execution",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_google_cloud_go_longrunning//autogen/longrunningpb",
-        "@org_golang_google_genproto_googleapis_rpc//status",
-        "@org_golang_google_grpc//:grpc",
-        "@org_golang_google_grpc//codes",
-        "@org_golang_google_grpc//metadata",
-        "@org_golang_google_grpc//status",
-        "@org_golang_google_protobuf//proto",
-        "@org_golang_google_protobuf//types/known/anypb",
-    ],
 )

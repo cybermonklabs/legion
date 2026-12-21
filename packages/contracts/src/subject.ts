@@ -67,8 +67,8 @@ export type MergeBotRunSubject<
 > = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.mergebot.run.${Event}`;
 
 /** An event of a merge bot runner's run for the Legion deployment whose project token is `token`
- * (`legionProjectToken`): `started`, `finished`, `unavailable` or `published`, as
- * `notifications.legion.<token>.mergebot.run.<event>`. The runner alone publishes the family, and
+ * (`legionProjectToken`): `started`, `finished` or `unavailable`, as
+ * `notifications.legion.<token>.mergebot.run.<event>`. The runner publishes the family, and
  * the merge bot reads it on its durable of the notification stream. `*` in both places names the
  * whole family, as a grant or a reader writes it. */
 export function mergeBotRunSubject<Token extends string, Event extends string>(

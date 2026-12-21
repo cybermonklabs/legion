@@ -8,7 +8,6 @@ require (
 	cloud.google.com/go/auth/oauth2adapt v0.3.1
 	cloud.google.com/go/iam v1.15.1
 	cloud.google.com/go/kms v1.33.0
-	cloud.google.com/go/longrunning v1.5.0
 	cloud.google.com/go/secretmanager v1.22.0
 	cloud.google.com/go/storage v1.71.0
 	github.com/1password/onepassword-sdk-go v0.4.1
@@ -25,7 +24,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.5
 	github.com/aws/aws-sdk-go-v2/service/sts v1.51.5
 	github.com/aws/smithy-go v1.28.6
-	github.com/bazelbuild/remote-apis v0.0.0-20261215222534-034bc9824afe
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/docker/go-connections v0.6.0
@@ -77,7 +75,6 @@ require (
 	golang.org/x/time v0.16.0
 	golang.org/x/tools v0.54.0
 	google.golang.org/api v0.312.0
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
@@ -87,6 +84,7 @@ require (
 	cel.dev/expr v0.25.3 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
+	cloud.google.com/go/longrunning v1.5.0 // indirect
 	cloud.google.com/go/monitoring v1.32.1 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
@@ -193,6 +191,7 @@ require (
 	golang.org/x/mod v0.44.0 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
 
@@ -234,9 +233,9 @@ require (
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
 //
-// packages/daemon/go.mod and tools/go.mod hold this replace for their builds with no workspace;
-// moving the fork's version changes all three lines: Go refuses a workspace whose modules disagree
-// on a replace.
+// packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
+// builds with no workspace; moving the fork's version changes all four lines: Go refuses a
+// workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the

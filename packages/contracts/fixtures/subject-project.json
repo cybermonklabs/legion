@@ -49,8 +49,8 @@
     },
     {
       "fn": "mergeBotRunSubject",
-      "args": ["priv", "published"],
-      "want": "notifications.legion.priv.mergebot.run.published"
+      "args": ["priv", "finished"],
+      "want": "notifications.legion.priv.mergebot.run.finished"
     }
   ],
   "issueProject": [

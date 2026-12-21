@@ -20,7 +20,7 @@ import (
 
 // listenerBasePublish is the publish grant every user that runs a listener holds for
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
-// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the four
+// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
 // lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`),
 // its own durable, JetStream's account info and stream names (`$JS.API.STREAM.NAMES`), then each
 // bucket in turn, then the listener state bucket's stream info,
@@ -134,14 +134,16 @@ var listenerBasePublish = []string{
 }
 
 // sessionConsumerPublish are the session consumers' calls (create with and without a filter
-// subject, info, delete, pull and acknowledgements on any consumer of the stream, and the stream's
-// consumer list), which ListenerPermissions alone adds to the base grant.
+// subject, info, delete, pull, pause, reset and acknowledgements on any consumer of the stream, and
+// the stream's consumer list), which ListenerPermissions alone adds to the base grant.
 var sessionConsumerPublish = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
@@ -160,20 +162,29 @@ var selectionBucketPublish = []string{
 // HostPermissions nor DispatchPermissions holds it, though both users write that bucket.
 var mergeStatePurge = []string{"$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
 
+// consumerRepairsPublish are the repair claims' calls on their own bucket (natsgrant.ConsumerRepairs):
+// the bucket's info and create, with no update, the leader read of its keys and the writes to them,
+// which ListenerPermissions adds after the selection bucket's.
+var consumerRepairsPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+	"$KV.envoy_consumer_repairs.>",
+}
+
 // listenerPublish is the listener's own publish grant: the base grant, then the merge-state purge,
-// then the session consumers' calls, then the selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish)
+// then the session consumers' calls, then the selection bucket's, then the repair claims'.
+var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
 // listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
-// Dispatch's user alone publishes, GitHub's lane and the CI lane, which the user of the listener
-// that receives GitHub's webhook alone publishes, and the merge bot runner's lane, which the
-// runner alone publishes. Each of those sets takes its own lanes off, and Dispatch's set takes the
-// CI lane off too.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.legion.*.mergebot.run.>"}
+// Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
+// listener that receives GitHub's webhook alone publishes. Each of those sets takes its own lanes
+// off, and Dispatch's set takes the CI lane off too.
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
 
 // listenerSubscribeDeny is the subscribe deny of every set built on the base grant, the CI lane,
 // which no program reads but through JetStream.
@@ -209,7 +220,7 @@ func TestWebhookListenerHostPermissions(t *testing.T) {
 	require.Equal(t, core.Permissions{
 		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
-			Deny: []string{"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"}},
+			Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>"), Deny: listenerSubscribeDeny},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -480,7 +491,7 @@ func TestDispatchPermissions(t *testing.T) {
 	// pin mover moves the broker only to a release whose Dispatch grant contains every serving
 	// Dispatch build's, which a new subscribe deny breaks (natsgrant.Dispatch).
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.legion.*.mergebot.run.>", "notifications.envoy.resume.>"}},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -626,7 +637,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.github.>", "notifications.legion.*.mergebot.run.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
@@ -640,7 +651,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	// next call of either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 

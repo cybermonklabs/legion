@@ -15,8 +15,9 @@ import (
 const ciYAML = "../../../../../../.github/workflows/ci.yaml"
 
 // inventoryProblems names each group-route step of the workflow with no RequiredChecks entry, each
-// entry that names no step of a group-route job, and each entry that is not one of a runner
-// equivalent or a reason.
+// entry that names no step of a group-route job, each entry that is not one of a runner equivalent
+// or a reason, and each entry that says a step fails the group although the step continues on
+// error on the group route.
 func inventoryProblems(t *testing.T, workflowText []byte) []string {
 	t.Helper()
 	workflow, err := ParseWorkflow(workflowText)
@@ -39,19 +40,24 @@ func inventoryProblems(t *testing.T, workflowText []byte) []string {
 			problems = append(problems, fmt.Sprintf("%s: step %q's entry %s needs exactly one of Runner and NotNeeded", check.Job, check.Step, check.ID))
 		}
 	}
-	steps := map[string]bool{}
+	steps := map[string]WorkflowStep{}
 	for _, job := range jobs {
 		for _, step := range job.Steps {
 			key := job.Key + "\x00" + step.Label
-			steps[key] = true
+			steps[key] = step
 			if !step.ContinueOnError && !entries[key] {
 				problems = append(problems, fmt.Sprintf("%s: step %q has no RequiredChecks entry", job.Key, step.Label))
 			}
 		}
 	}
 	for _, check := range RequiredChecks {
-		if !steps[check.Job+"\x00"+check.Step] {
+		step, ok := steps[check.Job+"\x00"+check.Step]
+		if !ok {
 			problems = append(problems, fmt.Sprintf("%s: RequiredChecks entry %s names step %q, which no group-route job of ci.yaml has", check.Job, check.ID, check.Step))
+			continue
+		}
+		if step.ContinueOnError && check.FailsGroup {
+			problems = append(problems, fmt.Sprintf("%s: step %q continues on error on the group route, yet its RequiredChecks entry %s says it fails the group", check.Job, check.Step, check.ID))
 		}
 	}
 	return problems
@@ -97,69 +103,6 @@ func TestPrivateNamesIsNotNeededUntilItsDeletionLands(t *testing.T) {
 	}
 	if found == 0 {
 		t.Fatal("no private-names entry: the job is in ci.yaml until R8's deletion lands, and needs its NotNeeded entries")
-	}
-}
-
-// downloaderProblems names each group-route step that uses setup-bazel whose entry is not the
-// runner's `downloader` check, and each `downloader` entry on a step that does not use it.
-func downloaderProblems(t *testing.T, workflowText []byte) []string {
-	t.Helper()
-	workflow, err := ParseWorkflow(workflowText)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries := map[string]Check{}
-	for _, check := range RequiredChecks {
-		entries[check.Job+"\x00"+check.Step] = check
-	}
-	var problems []string
-	uses := 0
-	for _, job := range workflow.GroupJobs() {
-		for _, step := range job.Steps {
-			entry := entries[job.Key+"\x00"+step.Label]
-			switch {
-			case step.Uses == SetupBazel && (entry.ID != "downloader" || entry.Runner == nil):
-				problems = append(problems, fmt.Sprintf("%s: step %q uses %s, and its entry is %q, not the runner's downloader check", job.Key, step.Label, SetupBazel, entry.ID))
-			case step.Uses != SetupBazel && entry.ID == "downloader":
-				problems = append(problems, fmt.Sprintf("%s: step %q is a downloader entry and uses %q, not %s", job.Key, step.Label, step.Uses, SetupBazel))
-			}
-			if step.Uses == SetupBazel {
-				uses++
-			}
-		}
-	}
-	if uses == 0 {
-		problems = append(problems, "no group-route step uses "+SetupBazel+", so this check read nothing")
-	}
-	return problems
-}
-
-// Each group-route step that uses setup-bazel, whose home-rc.sh writes the downloader config every
-// later Bazel fetch of its job obeys, is owed as the runner's `downloader` check.
-func TestEverySetupBazelStepOwesTheDownloaderConfig(t *testing.T) {
-	text, err := os.ReadFile(ciYAML)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if problems := downloaderProblems(t, text); len(problems) > 0 {
-		t.Fatalf("the downloader entries and ci.yaml disagree:\n%s", strings.Join(problems, "\n"))
-	}
-}
-
-// Control: a step renamed in a copy of ci.yaml that still uses setup-bazel has no downloader
-// entry, and is named.
-func TestASetupBazelStepWithoutTheDownloaderEntryIsNamed(t *testing.T) {
-	text, err := os.ReadFile(ciYAML)
-	if err != nil {
-		t.Fatal(err)
-	}
-	renamed := strings.Replace(string(text), "name: Set up Bazel for the graph checks", "name: Set up Bazel for the graph checks again", 1)
-	if renamed == string(text) {
-		t.Fatal(`ci.yaml has no step "Set up Bazel for the graph checks" to rename`)
-	}
-	want := `test-arm64: step "Set up Bazel for the graph checks again" uses ./.github/actions/setup-bazel, and its entry is "", not the runner's downloader check`
-	if problems := downloaderProblems(t, []byte(renamed)); !slices.Contains(problems, want) {
-		t.Fatalf("missing %q; problems:\n%s", want, strings.Join(problems, "\n"))
 	}
 }
 
@@ -214,6 +157,53 @@ func TestInventoryNamesAStaleEntry(t *testing.T) {
 		if !slices.Contains(problems, want) {
 			t.Errorf("missing %q; problems:\n%s", want, strings.Join(problems, "\n"))
 		}
+	}
+}
+
+// Control: a step that continues on error on the group route cannot fail the group, so a copy of
+// ci.yaml where one test-arm64 step gains continue-on-error: true fails the inventory, naming the
+// entry that still says the step fails the group: a setup entry (NotNeeded) and an owed one.
+func TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues(t *testing.T) {
+	text, err := os.ReadFile(ciYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ label, id string }{
+		{"Set up Bazel for the graph checks", "setup"},
+		{"Check the graph, its inputs, the image triggers and the Go test name lists", "graph-checks"},
+	} {
+		t.Run(row.id, func(t *testing.T) {
+			var doc yaml.Node
+			if err := yaml.Unmarshal(text, &doc); err != nil {
+				t.Fatal(err)
+			}
+			steps := mappingValue(mappingValue(mappingValue(doc.Content[0], "jobs"), "test-arm64"), "steps")
+			if steps == nil || steps.Kind != yaml.SequenceNode {
+				t.Fatal("ci.yaml's test-arm64 has no steps list")
+			}
+			i := slices.IndexFunc(steps.Content, func(step *yaml.Node) bool {
+				name := mappingValue(step, "name")
+				return name != nil && name.Value == row.label
+			})
+			if i < 0 {
+				t.Fatalf("ci.yaml's test-arm64 has no step %q", row.label)
+			}
+			if mappingValue(steps.Content[i], "continue-on-error") != nil {
+				t.Fatalf("test-arm64's step %q already has continue-on-error", row.label)
+			}
+			steps.Content[i].Content = append(steps.Content[i].Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Value: "continue-on-error"},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+			mutated, err := yaml.Marshal(&doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			problems := inventoryProblems(t, mutated)
+			want := fmt.Sprintf("test-arm64: step %q continues on error on the group route, yet its RequiredChecks entry %s says it fails the group", row.label, row.id)
+			if !slices.Equal(problems, []string{want}) {
+				t.Fatalf("want only %q; problems:\n%s", want, strings.Join(problems, "\n"))
+			}
+		})
 	}
 }
 

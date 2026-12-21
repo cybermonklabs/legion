@@ -31,7 +31,7 @@ go_test(
 # root: Quint's tests, simulation and exhaustive check, the replay of the model against this
 # package's lock, and the fault patch, which must break its property, in a copy of the tree. Its
 # data are fixturelock_test, the manifest and models under tests/models and the models command;
-# exclusive-if-local, so it runs alone, with a 25-minute deadline. The models command installs Quint with
+# exclusive, so it runs alone, with a 25-minute deadline. The models command installs Quint with
 # .github/actions/install-model-tools/install.sh, which reads .github/ci-tools.yaml through
 # .github/scripts/ci-tools.sh with the declared PyYAML.
 # keep
@@ -56,8 +56,7 @@ tool_step_test(
     ],
     deadline = 1500,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "exclusive",
         "no-sandbox",
         "requires-network",
     ],

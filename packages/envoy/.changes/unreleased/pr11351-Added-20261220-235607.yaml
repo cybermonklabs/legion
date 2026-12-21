@@ -27,7 +27,7 @@ body: |-
   ends: after a failed bind, a consumer leader change, a lost or reconnecting connection, or a
   durable deleted or created again with its stream, it logs one WARN line, waits 100 ms doubling to
   5 s, and binds again, which creates the durable when it is absent and never deletes it. Nothing
-  starts the reader in this release. Migration `20261221075635_merge_bot_runner_events` adds the
+  starts the reader in this release. Migration `20261221111915_merge_bot_runner_events` adds the
   tables `merge_bot_runner_event_positions`, `merge_bot_runner_events`,
   `merge_bot_runner_events_parked` and `merge_bot_runner_event_failures`.
 
@@ -35,8 +35,10 @@ body: |-
   and the acknowledgements of `merge-bot-runner-events`, and no delete of it; the durable is not in
   `DispatchDurables()`.
 
-  The runner's events cross the bus through one typed payload codec, `runner.Event.MarshalPayload`
-  and `runner.UnmarshalPayload`, which the consumer reads with.
+  The runner's events have one contract in `internal/dispatch/mergebot/runner` (events.go): the kinds
+  `started`, `finished` and `unavailable`, each kind's fields, the identity `<run id>:<kind>`, and one
+  typed payload codec, `runner.Event.MarshalPayload` and `runner.UnmarshalPayload`, which the consumer
+  reads with. `contracts.MergeBotRunSubject` names their subject family.
 time: 2026-12-20T23:56:07.906149766Z
 custom:
     Issue: pr11351

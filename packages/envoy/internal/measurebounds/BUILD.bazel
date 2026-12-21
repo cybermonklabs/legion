@@ -7,12 +7,9 @@ go_test(
         "measure_test.go",
         "withheld_test.go",
     ],
-    # Its withheld rows time real request bounds on the wall clock, so it is exclusive-if-local: its leg
+    # Its withheld rows time real request bounds on the wall clock, so it is exclusive: its leg
     # runs it with no other test target beside it.
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],  # keep
+    tags = ["exclusive"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

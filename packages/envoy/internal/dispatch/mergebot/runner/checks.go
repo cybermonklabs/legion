@@ -55,6 +55,9 @@ const (
 		"branch, never a group run."
 	pullRequestOnlyReason = "Not needed: its if: admits only a pull request, and it has " +
 		"continue-on-error, so no group run owes it."
+	pullRequestLintReason = "Not needed: its if: admits only a pull request that is not a draft, " +
+		"so no group run runs it; the pull request's own run decides it (INFRA-6469 R4), and the " +
+		"group runs the same check as its Bazel target among the selection's tests."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
 	dailyReason = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never " +
@@ -84,11 +87,17 @@ func owed(id, job, step string, failsGroup bool, runner func(RunnerEvidence) Out
 	return Check{ID: id, Job: job, Step: step, FailsGroup: failsGroup, Runner: runner}
 }
 
-// legChecks are the steps every test leg runs after its setup, in ci.yaml's order. A host leg
-// (test-arm64, test-x86_64) also runs the test Docker's canary and the Postgres service's two
-// checks before its tests, and warns when its evidence upload failed.
+// legChecks are the steps every test leg runs once Bazel is set up, in ci.yaml's order. The build
+// graph that a graph-reading test reads (bazel/staged_graph.bzl) is of the staging's commit, so no
+// image holds it: the runner owes it as it owes each preparation. A host leg (test-arm64,
+// test-x86_64) also runs the test Docker's canary and the Postgres service's two checks before its
+// tests, and its evidence upload continues on error, so a failed upload warns in the step after it
+// and fails no group; test-browser's upload fails its leg.
 func legChecks(job string, host bool) []Check {
-	var checks []Check
+	checks := []Check{
+		setup(job, "Read whether this leg runs a test that reads the build graph"),
+		owed("prepare", job, "Write the build graph for this leg's tests that read it", true, runnerPrepare),
+	}
 	if host {
 		checks = append(checks,
 			owed("ci-step", job, "Check the test Docker's contract", true, runnerCIStep),
@@ -102,8 +111,10 @@ func legChecks(job string, host bool) []Check {
 		notNeeded("held", job, "Start no tests for a group the queue no longer holds", heldReason, true),
 		owed("tests", job, "Run this leg's ordinary bazel test", true, runnerTests),
 		owed("evidence", job, "Keep the ordinary run's evidence", true, recorded("evidence")),
-		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true),
-		setup(job, "Keep this leg's evidence"))
+		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true))
+	upload := setup(job, "Keep this leg's evidence")
+	upload.FailsGroup = !host
+	checks = append(checks, upload)
 	if host {
 		checks = append(checks, setup(job, "Warn that this leg's evidence was not kept"))
 	}
@@ -124,24 +135,6 @@ func legSetup(job string) []Check {
 	}
 }
 
-// SetupBazel is the action whose home-rc.sh writes every GitHub job's ~/.bazelrc and the
-// downloader config it names.
-const SetupBazel = "./.github/actions/setup-bazel"
-
-// downloaderConfig is a step that uses SetupBazel. Its downloader config holds each Bazel fetch of
-// the job's later steps (its rewrites, and any allow or block rule), so a fetch it refuses fails
-// the group run in whichever step fetched; no ci.yaml step of its own names it. The runner owes it
-// as the `downloader` check: before its first Bazel command it runs the tree's own home-rc.sh into
-// the ~/.bazelrc each of its Bazel commands reads, the same source and never a copy (run.go,
-// downloader). Its other work, installing Bazel, is the runner's image's. INFRA-7803's r13-gate
-// adds a gate mode that closes the gate only where each restored repository-cache entry's digest
-// file matches the run's digest; once its input exists, the runner also writes that digest file
-// for its volume's repository cache after each completed run and passes it, so a new digest opens
-// the gate as a missed restore does. Until then home-rc.sh has one call, which the runner makes.
-func downloaderConfig(job, step string) Check {
-	return owed("downloader", job, step, true, recorded("downloader"))
-}
-
 // RequiredChecks is the table: each step of each job of ci.yaml that the group route can run, in
 // ci.yaml's order, with the runner's equivalent or why it needs none. checks_inventory_test holds
 // it to ci.yaml step for step.
@@ -155,7 +148,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("held", "targets", "Stop when the queue no longer holds this run's group", heldReason, true),
 		owed("base", "targets", "Find the commit this run's change is measured against", true, recorded("base")),
 		notNeeded("changelog", "targets", "Warn about added changelog fragments", pullRequestOnlyReason, false),
-		downloaderConfig("targets", "Set up Bazel and bazel-diff"),
+		setup("targets", "Set up Bazel"),
 		owed("selection", "targets", "Select each leg's tests from the graph", true, recorded("selection")),
 		setup("targets", "Keep the selection for the legs and ci-ok"),
 		notNeeded("graph-checks", "targets", "Check the graph, its inputs, the image triggers and the Go test name lists", otherRouteGraphReason, false),
@@ -164,6 +157,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("held", "pr-title", "Stop when the queue no longer holds this run's group", prTitleReason, true),
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
 		notNeeded("pr-title", "pr-title", "Check the pull request's title, body, branch name, commits, comments and reviews", prTitleReason, true),
+		notNeeded("lint", "pr-title", "Check the whole tree with Biome", pullRequestLintReason, false),
 
 		notNeeded("private-names", "private-names", "uses actions/checkout", privateNamesReason, true),
 		notNeeded("private-names", "private-names", "Stop when the queue no longer holds this run's group", privateNamesReason, true),
@@ -189,16 +183,13 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-elan",
 		"uses ./.github/actions/install-model-tools",
 		"Pull the test container images",
+		"Set up Bazel",
 	} {
 		checks = append(checks, setup("test-arm64", step))
 	}
-	checks = append(checks,
-		downloaderConfig("test-arm64", "Set up Bazel"),
-		setup("test-arm64", "Read whether this leg runs a test that reads the build graph"),
-		setup("test-arm64", "Write the build graph for this leg's tests that read it"))
 	checks = append(checks, legChecks("test-arm64", true)...)
 	checks = append(checks,
-		downloaderConfig("test-arm64", "Set up Bazel for the graph checks"),
+		setup("test-arm64", "Set up Bazel for the graph checks"),
 		owed("graph-checks", "test-arm64", "Check the graph, its inputs, the image triggers and the Go test name lists", true, recorded("graph-checks")))
 
 	checks = append(checks, legSetup("test-x86_64")...)
@@ -217,12 +208,8 @@ var RequiredChecks = func() []Check {
 	checks = append(checks,
 		owed("prepare", "test-x86_64", "Resolve the earlier Dispatch builds", true, runnerPrepare))
 	for _, step := range []string{
-		"uses actions/cache/restore dispatch-previous-build- #retry-rollback",
-		"Keep the restored rollback build apart from the previous release",
 		"uses actions/cache/restore dispatch-previous-build-",
 		"uses actions/cache/restore dispatch-first-rollout-build-",
-		"uses actions/cache/restore dispatch-base-build-",
-		"uses actions/cache/restore dispatch-rank-first-build-",
 		"uses ./.github/actions/setup-bun",
 		"uses actions/setup-node",
 		"uses ./.github/actions/install-jj",
@@ -237,21 +224,16 @@ var RequiredChecks = func() []Check {
 		"uses docker/setup-buildx-action",
 		"Pull the test container images",
 		"Install the prepush strace recorder",
+		"Set up Bazel",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}
-	checks = append(checks,
-		downloaderConfig("test-x86_64", "Set up Bazel"),
-		setup("test-x86_64", "Read whether this leg runs a test that reads the build graph"),
-		setup("test-x86_64", "Write the build graph for this leg's tests that read it"))
 	checks = append(checks, legChecks("test-x86_64", true)...)
 
 	checks = append(checks, legSetup("test-browser")...)
 	checks = append(checks,
 		setup("test-browser", "uses ./.github/actions/setup-bun"),
-		downloaderConfig("test-browser", "Set up Bazel"),
-		setup("test-browser", "Read whether this leg runs a test that reads the build graph"),
-		setup("test-browser", "Write the build graph for this leg's tests that read it"))
+		setup("test-browser", "Set up Bazel"))
 	checks = append(checks, legChecks("test-browser", false)...)
 
 	return append(checks,
@@ -282,12 +264,10 @@ type WorkflowJob struct {
 	Steps []WorkflowStep
 }
 
-// WorkflowStep is one step: its label (stepLabel), the action it uses without its ref ("" for a
-// run step), and whether a failure of it leaves its job failed (no continue-on-error that holds
-// on the group route).
+// WorkflowStep is one step: its label (stepLabel) and whether a failure of it leaves its job
+// failed (no continue-on-error that holds on the group route).
 type WorkflowStep struct {
 	Label           string
-	Uses            string
 	ContinueOnError bool
 }
 
@@ -369,8 +349,7 @@ func ParseWorkflow(data []byte) (Workflow, error) {
 				return Workflow{}, fmt.Errorf("job %s has two steps labelled %q; give one a name", key, label)
 			}
 			seen[label] = true
-			action, _, _ := strings.Cut(s.Uses, "@")
-			job.Steps = append(job.Steps, WorkflowStep{Label: label, Uses: action, ContinueOnError: continuesOnGroupRoute(s.ContinueOnError)})
+			job.Steps = append(job.Steps, WorkflowStep{Label: label, ContinueOnError: continuesOnGroupRoute(s.ContinueOnError)})
 		}
 		w.Jobs = append(w.Jobs, job)
 	}

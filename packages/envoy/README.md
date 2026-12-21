@@ -234,7 +234,8 @@ CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
+`<owner>/<name>` in GitHub's characters, or a commit that is not a full SHA (40 lowercase hex
+digits, or 64 in a SHA-256 repository), is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
@@ -267,7 +268,8 @@ date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion`
 every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
 the next request asks git again.
 
-It keeps one bare, blobless clone per repository and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
 The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
@@ -296,65 +298,6 @@ The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch 
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
 so an organization owner sets that package public after that first push.
-
-## Merge bot runner
-
-`cmd/merge-bot-runner` (`internal/dispatch/mergebot/runner`) tests a staging push of the merge bot with Bazel on the executor service an operator's file names, in place of a GitHub group run of `.github/workflows/ci.yaml`.
-One runner runs on a host of each architecture, `x86_64` and `arm64`, and tests the classes of that architecture (`targets.py`: the arm64 class on arm64, the x86_64 and browser classes on x86_64); the bot starts one run on each and reads the push as green only when both are.
-The repository names no executor service, host or credential: the operator's file does, and the runner passes it to Bazel as a startup option (`bazel/remote/README.md`).
-
-Its API, which the deployment admits Dispatch's pods alone to:
-
-- `POST /v1/runs` starts the run the request names (`run`, `repo`, `staging`, `push`, `sha`, `base`, `ref` and `access`, the token and proxy of the conflict worker's staging request), `202` with the run.
-  A repeat with the same `run` answers `200` with the same run, so a start whose answer was lost finds it again.
-  It answers `400` without access, without a run, or with a ref of neither `automation/merge-bot-run/<UUIDv7>/<n>` nor `automation/merge-bot/<UUIDv7>/<n>`, `409` while another run is in flight or for another push under a run's name, and `503 runner_stopping` once the runner is stopping.
-- `GET /v1/runs/{run}` answers the run, or `404 unknown_run` for a run this runner does not hold: a runner on a new volume holds none, and the bot then reads the run's results from its GitHub artifact.
-- `POST /v1/runs/{run}/cancel` stops a run in flight, which ends `unavailable: cancelled`.
-- `GET /v1/health` answers the runner's architecture, the tags it leaves out, and, for each property set its checkout owes, the state of one probe after at most 20 seconds: `executing`, `executed`, `queued`, `refused`, `failed`, `auth_failed` or `unreachable`.
-- `POST /v1/archives/{digest}/url` answers a URL of the public archive listener for that archive, signed with the runner's URL key over its digest and an expiry 30 minutes ahead.
-- `DELETE /v1/archives/{digest}` drops an archive the bot has acknowledged; nothing else drops one, whatever its age.
-- A start answers `503 spool_full` while the spool holds more than its limit; the bot reads it as `unavailable: spool_full`. At startup the runner removes what a run it stopped in left in the spool (a partial archive, and a header whose archive is not there), so a leftover never counts toward the limit.
-
-The public archive listener, on its own port, serves `GET /a/{digest}?expires=<unix time>&sig=<HMAC>` and nothing else: an unsigned request, a missing field, an expired URL, or a changed digest or expiry answers `403`; every other method and path, each route of the API included, answers `404` or `405`.
-A download that names its workflow run and artifact outside the signature (`&run=<GITHUB_RUN_ID>&artifact=<name>`), served whole, records the run's `published` event; the bot checks both against GitHub's own event.
-
-A run's verdict is `green` only when every check the runner owes for the push (`RequiredChecks`, held to `ci.yaml`'s group route by `checks_inventory_test`) passed and the verdict reader judged every requested label PASS and complete; a missing result is never green.
-It is `red` naming the first owed check, in the table's order, that failed (`<id>`) or left no result (`missing_check:<id>`), or `tests` for a test command that did not exit 0.
-It is `unavailable` where the runner could not judge the push: `runner_lost` (a run in flight when the process stopped: the runner interrupts its Bazel and records it as it stops, or records it at its next start where it could not), `cancelled`, `run_bound`, `bazel_exit_34`, `bazel_exit_36` or `bazel_exit_37`, `runner_setup` (its own checkout or working directory failed), or one of the start signal's below.
-
-The start signal tells a run whose executor service never starts its work from one that is slow.
-Once its checkout is made, a run sends the service one small action (`/bin/true`, with `skip_cache_lookup` and `do_not_cache`) for each property set of its architecture that `bazel/remote/property-sets.json` lists, with the set's platform properties, over the endpoint, instance and credential route the operator's file names (`--remote_executor`, `--remote_instance_name`, `--credential_helper`, the TLS options, `--remote_header`).
-A probe that a worker takes (`EXECUTING`), or that completes with exit 0, is the set's signal; a test result in the build events of the run's Bazel commands that the executor or a cache gave (`cachedLocally`, `executionInfo.cachedRemotely`, or the `remote` strategy) is progress. An action that Bazel completes in its own process (`FileWrite`, `RepoMappingManifest`) is not, and the runner follows the build event files by inotify, not on a clock.
-A run with no signal from some set and no progress at `MERGE_BOT_RUNNER_DETECT_BOUND` after its request ends `unavailable: executor_stalled`, and Bazel is interrupted.
-A probe's fault ends the run at once: `executor_refused:<set>` where the service has no worker for the set (`FAILED_PRECONDITION`), `executor_failed:<set>` where the probe exits non-zero, `auth_failed` where the service refuses the credential, and `executor_unreachable` where the runner cannot reach the service.
-A set is named by its properties, `key=value` in key order and joined by commas, such as `arch=x86_64,docker=1`.
-
-Each architecture keeps one checkout and one Bazel output base on the runner's volume, so a run finds the repository, its history and the Bazel server of the run before it.
-The checkout is a partial clone of the whole history, never a shallow one: each run fetches the staging's ref and `main` without their blobs and checks out the commit, whose blobs alone it fetches.
-The request's token reaches git only through its environment, so no file of the volume holds it.
-A run then runs the steps of the inventory's table in its order, the repository's own scripts in its checkout, as a group run's jobs run them: `edited-migrations-base.sh` for the base (held to the request's base: the request's base an ancestor of the commit, and the script's base that base or an ancestor of it), setup-bazel's own `home-rc.sh` for the `~/.bazelrc` and downloader config that every Bazel command of the run reads (its rewrites, and any allow or block rule, hold the runner's fetches as they hold a GitHub job's), `ci-executed` and `targets.py select --route group` for the selection, the test Docker's canary and the Postgres contract where the selection owes them, one `bazel test --config=ci --config=remote` of the architecture's part with `--test_env=LEGION_BASE_SHA` and the exclude tags as `--test_tag_filters`, `leg-evidence.sh`, `bazel-cache verdict`, `leg-failed-targets.sh` and `merge-bot-check untouched` after a failed verdict, `graph-checks.sh` on arm64, and the browser row reader on x86_64.
-Every Bazel command of a run, and each one its scripts run through the runner's `bazel` wrapper, takes the same startup options, so the server stays warm from one run to the next.
-The runner keeps each run's record on its volume for 30 days, and longer while the stream owes one of its events or the spool holds its archive.
-At the end of each run it writes one archive (`tar.zst`) of the run's whole output to the spool on its volume: a header (`run.json`, the run's identity and architecture), its working directory (the step logs, the selection, the leg's build events, compact execution log, evidence files and `leg/go-tests`, the failed-target file), and each `test.xml` and `test.log` its build events name, cached tests included (`--remote_download_regex` brings them).
-The result names the archive by its SHA-256 and size, and the build events, the execution log, the failed-target file and the selection by their REAPI digests; each target's `key` is the input key of its test spawns, which `bazel-cache keys` reads from the compact execution log.
-
-| Setting | Default |
-| --- | --- |
-| `MERGE_BOT_RUNNER_REPO`, the repository it tests, `owner/name` | required |
-| `MERGE_BOT_RUNNER_ORIGIN`, the server it fetches from | `https://github.com` |
-| `MERGE_BOT_RUNNER_WORKDIR`, its volume | required |
-| `MERGE_BOT_RUNNER_BAZELRC`, the operator's file; startup refuses a file it cannot read | required |
-| `MERGE_BOT_RUNNER_ARCH`, `x86_64` or `arm64`; startup refuses one that is not the host's `uname -m` | required |
-| `MERGE_BOT_RUNNER_EXCLUDE_TAGS`, the tags of tests whose preparation the runner has not taken over, comma-separated; a run that leaves tests out is `red: missing_check:prepare` | none |
-| `MERGE_BOT_RUNNER_RUN_BOUND` | `60m` |
-| `MERGE_BOT_RUNNER_DETECT_BOUND`, how long after a run's request its executor service must show a start of its work | `120s` |
-| `MERGE_BOT_RUNNER_LISTEN`, the API's address | `:8790` |
-| `MERGE_BOT_RUNNER_PUBLIC_LISTEN`, the public archive listener's address | `:8791` |
-| `MERGE_BOT_RUNNER_PUBLIC_URL`, the https origin the deployment routes to that listener | required |
-| `MERGE_BOT_RUNNER_URL_KEY_FILE`, the key that signs archive URLs, 32 bytes or more | required |
-| `MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB`, the spool's size above which a start answers `spool_full` | `100` |
-
-Startup also refuses a checkout whose `.bazelrc`, or a file of the checkout it imports, names a remote executor, and so does each run's `validate` check for the tree it tests.
 
 ## The edge listener
 

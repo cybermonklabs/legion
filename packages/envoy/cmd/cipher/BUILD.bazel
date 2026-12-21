@@ -1,7 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive-if-local).
+# gazelle:build_tags moto
+# gazelle:build_tags onepasswordlive
+
+# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive).
 # keep
 ALONE = [
     "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
@@ -374,7 +377,6 @@ go_test(
         "proxy_trust_command_test.go",
         "proxy_trust_fifo_linux_test.go",
         "proxy_trust_fifo_test.go",
-        "proxy_trust_grant_reuse_test.go",
         "proxy_trust_key_test.go",
         "proxy_trust_read_unix_test.go",
         "proxy_trust_store_vars_test.go",
@@ -646,10 +648,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    tags = ["exclusive"],
 )
 
 # After its tests pass, the store-form count over this run's log: each test of BACKEND_COUNT must
