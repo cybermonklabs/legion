@@ -19,7 +19,6 @@ namespace Workflow
 /-! ## The constants of `tree.go` that `standing` reads -/
 
 def AwaitingChildren : Phase := "awaiting_children"
-def TaskHeldForChildren : TaskState := "held_for_children"
 def TaskAwaitingChildren : TaskState := "awaiting_children"
 
 /-! ## Sorted lists -/
@@ -151,24 +150,41 @@ def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
 
+/-- The first place after the active suffix of a joined group. -/
+def groupLimit (t : Task) : Int64 := Id.run do
+  let mut p := t.«at» + 1
+  if !isStepPlace t t.«at» then return p
+  for step in t.line.drop t.«at».toNatClampNeg do
+    if step.phase == Retro || step.phase == Merging || !step.together then break
+    p := p + 1
+  return p
+
+def groupStart (t : Task) : Int64 := Id.run do
+  let mut p := t.«at»
+  for _ in t.line do
+    if p <= 1 || !isStepPlace t p || !isStepPlace t (p - 1) || !(stepAt t p).1.together then break
+    p := p - 1
+  return p
+
+/-- Whether `place` is an active member of a joined group that is running without a task-level wait. -/
+def memberStanding (t : Task) (place : Int64) : Bool :=
+  t.state == TaskRunning && t.wait == "" && place >= t.«at» &&
+    (let limit := groupLimit t
+     place < limit && (limit > t.«at» + 1 || groupStart t < t.«at»))
+
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»
     if ok then step.phase else Admitted
-  else if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
   else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else Done
-
-def stoodAt (t : Task) : Phase :=
-  let (step, ok) := stepAt t t.«at»
-  if ok && t.state == TaskHeldForChildren then step.phase else standing t
 
 def workingRoles (tasks : List Task) (p : Phase) : List String := Id.run do
   let mut roles : List String := []
   for u in tasks do
     let (step, ok) := stepAt u u.«at»
-    if ok && (u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p then
+    if ok && u.state == TaskRunning && step.phase == p then
       roles := roles ++ [step.role]
   return roles
 
@@ -238,8 +254,16 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
 def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
   claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
 
+def terminalChildWait (s : State) (t : Task) : Bool :=
+  t.state == TaskAwaitingChildren && s.childrenWait.owner == t.id &&
+    (s.childrenWait.start == Retro || s.childrenWait.start == Merging)
+
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
-  let «at» := stoodAt t
+  if terminalChildWait s t then
+    -- Approval can finish the last review before the reviewer submits its report.
+    return r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
+      ranUnreported row entry r.claim
+  let «at» := standing t
   if r.role == Merger && «at» == Verifying && s.mergerOwed then
     return ranUnreported row entry r.claim
   if «at» == Admitted then
@@ -302,10 +326,6 @@ def scopeTask (s : State) (r : Report) : String := Id.run do
       latest := some run
   if let some run := latest then
     return run.task
-  for t in s.tasks do
-    let (step, ok) := stepAt t t.«at»
-    if ok && (t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
-      return t.id
   if r.ownClaim then
     for t in s.tasks do
       if t.line.any (fun step => step.phase == Merging) then
@@ -323,6 +343,7 @@ structure Stepping where
   s : State
   effects : List Effect
   «at» : Core.Time
+  carry : List GroupReport := []
 
 def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
   let st := { st with s.lastEffect := st.s.lastEffect + 1 }

@@ -42,7 +42,7 @@ def TaskRunning : TaskState := "running"
 def TaskPassed : TaskState := "passed"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
-def TaskHeld : TaskState := "held"
+def TaskStopped : TaskState := "stopped"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -180,13 +180,6 @@ structure OpenChild where
   cycle : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.RestingRoot` (`tree.go`). -/
-structure RestingRoot where
-  key : String
-  steps : List String
-  phase : Phase
-  deriving DecidableEq, Repr, Inhabited
-
 /-- `workflow.Input` (`attest.go`). -/
 structure Input where
   key : String
@@ -203,6 +196,8 @@ structure LineStep where
   owner : Bool
   agent : String := ""
   claimAgent : String := ""
+  key : String := ""
+  together : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
@@ -212,7 +207,6 @@ structure Task where
   state : TaskState
   pass : Int64
   ownersRetro : Bool
-  retroHeldTold : List String
   needs : List String
   passedHead : String
   joinedHead : String
@@ -247,6 +241,8 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  groupTaken : List Int64 := []
+  groupReturnTo : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -261,6 +257,7 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  startHead : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -333,6 +330,20 @@ structure FailedInput where
   unread : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- One joined member's report carried with its group's move (`workflow.GroupReport`). -/
+structure GroupReport where
+  place : Int64
+  head : String
+  verdict : String
+  returnTo : Int64
+  report : String
+  role : String
+  record : String
+  version : Int64
+  session : String
+  summary : String
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.Owe`. `accepted` is the place of the step the owner's sign-off accepted, on the start of the step the
 sign-off's move enters (`markAccepted`, `Step.lean`), 0 on every other owe (INFRA-6532 S4; LEGION, 2026-12-18 00:59Z):
 the start effect names the sign-off, where the engine inferred it from the state's shape. -/
@@ -349,6 +360,8 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  fresh : Bool := false
+  groupReports : List GroupReport := []
   accepted : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
@@ -399,6 +412,24 @@ structure RoleEntry where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- The record's open run that fences an architect's move back. -/
+structure StepEntry where
+  task : String
+  kind : String
+  place : Int64
+  starts : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A lost worker point that the core records against a run. -/
+structure LostWorker where
+  claim : String
+  task : String
+  place : Int64
+  entry : Int64
+  «at» : Core.Time
+  n : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure State where
   issue : String
   tree : String
@@ -428,7 +459,6 @@ structure State where
   explicitPlan : Bool := false
   openChildren : List OpenChild
   beneath : List String
-  resting : List RestingRoot
   linked : List PullRequest
   closeHeld : Bool
   entries : List RoleEntry
@@ -436,8 +466,9 @@ structure State where
   runningAgentsKnown : Bool := false
   runningAgents : List AgentOccupant := []
   openRuns : List OpenRun := []
-  treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  openStep : StepEntry := default
+  lostWorkers : List LostWorker := []
   /-- The issue's root waits on a person before its first step (`record.Issue.Awaiting` set), an own state of the
   issue no task row holds, which the issue's standing reads (the engine's `derivedStanding`, `scope.go:1179-1196`). -/
   awaitingPerson : Bool := false
@@ -458,6 +489,9 @@ def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
+def EventBackward : EventKind := "backward"
+def EventRetry : EventKind := "retry"
+def EventWorkerLost : EventKind := "worker_lost"
 /-- The owner's sign-off of the task the call names, "" for none (INFRA-6532 S4, the engine's `signOff`). -/
 def EventSignOff : EventKind := "sign_off"
 
@@ -528,6 +562,35 @@ structure PullRequestEvent where
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 
+structure Backward where
+  task : String
+  role : String
+  to : Phase
+  returnTo : Int64
+  reason : String
+  by_ : String
+  entry : Int64
+  generation : Int64
+  run : StepEntry
+  deriving DecidableEq, Repr, Inhabited
+
+structure Retry where
+  task : String
+  role : String
+  claim : String
+  fresh : Bool
+  reason : String
+  generation : Int64
+  place : Int64
+  entry : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+structure WorkerLost where
+  claim : String
+  role : String
+  limit : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure Event where
   kind : EventKind
   «at» : Core.Time
@@ -538,6 +601,9 @@ structure Event where
   agentGeneration : Int64 := 0
   agentStart : Owe := default
   starting : StartPlace := default
+  backward : Backward := default
+  retry : Retry := default
+  workerLost : WorkerLost := default
   signOffTask : String := ""
   deriving DecidableEq, Repr, Inhabited
 
@@ -587,6 +653,15 @@ def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) 
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
 
+def NewBackward (at_ : Core.Time) (b : Backward) : Event :=
+  { (default : Event) with kind := EventBackward, «at» := at_, backward := b }
+
+def NewRetry (at_ : Core.Time) (r : Retry) : Event :=
+  { (default : Event) with kind := EventRetry, «at» := at_, retry := r }
+
+def NewWorkerLost (at_ : Core.Time) (w : WorkerLost) : Event :=
+  { (default : Event) with kind := EventWorkerLost, «at» := at_, workerLost := w }
+
 /-- `workflow.NewSignOff`: the owner's sign-off of `task`, "" where the call names none. -/
 def NewSignOff (at_ : Core.Time) (task : String) : Event :=
   { kind := EventSignOff, «at» := at_, report := default, effect := 0, point := default,
@@ -606,6 +681,7 @@ def EffectEndStep : EffectKind := "end_step"
 def EffectReportStep : EffectKind := "report_step"
 def EffectRateRetro : EffectKind := "rate_retro"
 def EffectPost : EffectKind := "post"
+def EffectCarryDefects : EffectKind := "carry_defects"
 def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
@@ -644,6 +720,7 @@ structure Refusal where
   status : Int64
   code : String
   words : String
+  unspent : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 def ResultPassed : String := "passed"

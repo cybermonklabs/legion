@@ -162,7 +162,7 @@ def enginePhaseAt (t : Task) : Phase :=
 `TaskStanding` over `PhaseAt`): a held task stands held (its hold from `enginePhaseAt`), a task waiting on its children
 awaiting them, a done task whose merge waits for its close verifying, any other at `enginePhaseAt`. -/
 def engineStanding (t : Task) : Phase :=
-  if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
+  if t.state == TaskStopped then Held
   else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else enginePhaseAt t
@@ -171,8 +171,7 @@ def engineStanding (t : Task) : Phase :=
 for its children stands at its retro, a held task at the phase its hold is from (`enginePhaseAt` of its place), any
 other where it stands (`engineStanding`). -/
 def engineStandsAt (t : Task) : Phase :=
-  if t.state == TaskHeldForChildren then Retro
-  else if t.state == TaskHeld then enginePhaseAt t
+  if t.state == TaskStopped then enginePhaseAt t
   else engineStanding t
 
 /-- `TaskScope.reviewerRunsAt` outside a join (`scope.go:101-103`): the issue's running steps (`record.RunningOf`,
@@ -181,7 +180,7 @@ a step of a task running or held whose step waits for nothing (`pods.RunningColu
 `t.state in ('running', 'held') and t.step_wait = ''`): no wait for its join, its agent or its attestation. -/
 def engineReviewerRunsAt (t : Task) (p : Phase) : Bool :=
   let (step, ok) := stepAt t t.«at»
-  ok && step.role == Reviewer && step.phase == p && (t.state == TaskRunning || t.state == TaskHeld) &&
+  ok && step.role == Reviewer && step.phase == p && (t.state == TaskRunning || t.state == TaskStopped) &&
     t.wait == ""
 
 /-- `TaskScope.reviewRoundStands` (`scope.go:144-147`), no join reachable. -/
@@ -793,7 +792,7 @@ theorem handler_leaves_unstood :
 
 /-- `m` held at its review: its round stands (`reviewRoundStands` reads the hold's phase, `scope.go:140-147`) but is not
 open (`reviewRoundOpen` reads the hold, `scope.go:135-138`). -/
-def heldReviewing : State := { reviewing with tasks := [inputA, { reviewer with state := TaskHeld }] }
+def heldReviewing : State := { reviewing with tasks := [inputA, { reviewer with state := TaskStopped }] }
 
 /-- A linked pull request of the issue, open at `l1`. -/
 def linkedPull : PullRequest :=
@@ -890,7 +889,7 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
 theorem handler_cases :
     (rowAt (reviewHandler heldReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧
-    ((reviewHandler heldReviewing 200 changesRequested).1.tasks.getD 1 default).state = TaskHeld ∧
+    ((reviewHandler heldReviewing 200 changesRequested).1.tasks.getD 1 default).state = TaskStopped ∧
     (reviewHandler heldReviewing 200 changesRequested).1.evidence = [] ∧
     (rowAt (reviewHandler linkedReviewing 200 linkedReview).1.rows "m" 1 Reviewer).decision.state = "" ∧
     ((reviewHandler linkedReviewing 200 linkedReview).1.linked.getD 0 default).decision.state =

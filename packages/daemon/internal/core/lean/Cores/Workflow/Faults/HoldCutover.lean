@@ -1,0 +1,117 @@
+import Cores.Workflow.Step
+
+namespace Workflow.Faults.HoldCutover
+
+private def impl : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
+
+private def retro : LineStep :=
+  { (default : LineStep) with phase := Retro, role := Implementer, claim := "i", agent := "shared" }
+
+private def testing : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "shared" }
+
+private def terminal : Task :=
+  { (default : Task) with id := "a", line := [impl, retro], «at» := 2, state := TaskRunning }
+
+private def ordinary : Task := { terminal with line := [impl, testing] }
+
+private def initial (t : Task) : Stepping :=
+  { s := { (default : State) with issue := "L-7", tree := "L-1", generation := 3,
+          owner := "L-1/architect", explicitPlan := true, tasks := [t] },
+    effects := [], «at» := 300 }
+
+private def finished : Notice :=
+  { (default : Notice) with kind := "phase-finished", phase := Implementing, role := Implementer }
+
+private def enters (st : Stepping) (t : Task) : Stepping := enter st t false default "" finished
+
+private def owesAt (s : State) (t : Task) : Bool :=
+  s.owed.any fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role
+
+private def child : OpenChild := { key := "L-8", status := "todo", cycle := "" }
+
+/-- An unrelated child does not hold the retro of an explicit task. Misclassifying the explicit
+plan as the default plan produces a child wait. A real default's child input is still retained. -/
+theorem unrelated_terminal_child_refuted :
+    let input := { initial terminal with s.openChildren := [child], s.beneath := [child.key] }
+    let actual := enters input terminal
+    let plant := enters { input with s.explicitPlan := false } terminal
+    owesAt actual.s terminal = true ∧ owesAt plant.s terminal = false ∧ plant.s.childrenWait.start = Retro ∧
+    plant.s.childrenWait.owner = terminal.id := by
+  decide +kernel
+
+/-- The same ownership boundary holds before a nonterminal start. The old blanket check would
+apply the child-input rule to the explicit task as well. -/
+theorem blanket_child_veto_refuted :
+    let input := { initial ordinary with s.openChildren := [child] }
+    let actual := enters input ordinary
+    let plant := enters { input with s.explicitPlan := false } ordinary
+    owesAt actual.s ordinary = true ∧ owesAt plant.s ordinary = false ∧ plant.s.childrenWait.start = Testing := by
+  decide +kernel
+
+/-- Restore the old cross-root veto at the entry to retro, when a different root still rests on
+this issue's approval. This fact belongs to the removed veto, not to the task's own approval. -/
+private def enterWithRestingVeto (st : Stepping) (t : Task) (resting : List String) : Stepping :=
+  if resting.isEmpty then enters st t
+  else tellEnded { st with s.tasks := [ { t with state := "held_for_children" } ] } finished
+
+/-- A resting root cannot keep owed retro work from entering. The planted veto is observable, and
+it does not block the same entry when no other root rests on the approval. -/
+theorem resting_root_veto_refuted :
+    owesAt (enters (initial terminal) terminal).s terminal = true ∧
+    owesAt (enterWithRestingVeto (initial terminal) terminal ["L-9"]).s terminal = false ∧
+    owesAt (enterWithRestingVeto (initial terminal) terminal []).s terminal = true := by
+  decide +kernel
+
+private def waiting : Task := { ordinary with wait := WaitAgent }
+private def heldStart : Owe :=
+  { (default : Owe) with task := "a", place := 2, role := Tester, claim := "t", phase := Testing }
+
+private def waitingState : State :=
+  { (initial waiting).s with lastEffect := 7, runningAgentsKnown := true,
+    tasks := [waiting, { terminal with id := "b", state := TaskAwaitingChildren }],
+    childrenWait := { owner := "b", start := Retro, reason := "", since := 150, children := [child.key] },
+    agentWaiters := [{ generation := 3, task := "a", place := 2, role := Tester, claim := "t", agent := "shared",
+      claimAgent := "t", since := 100, episode := 7, start := heldStart }] }
+
+private def available := NewAgentAvailable 300 3
+
+/-- A terminal wait has no worker. A plant that loads the terminal waiter as an agent occupant
+wrongly blocks another task, while an actual running occupant still blocks it. -/
+theorem terminal_occupant_refuted :
+    let occupied := { waitingState with runningAgents := [{ task := "b", place := 2, agent := "shared", claimAgent := "i" }] }
+    let running := { occupied with tasks := [waiting, { terminal with id := "b" }], childrenWait := default }
+    owesAt (step waitingState available).1 waiting = true ∧
+    owesAt (step occupied available).1 waiting = false ∧ owesAt (step running available).1 waiting = false := by
+  decide +kernel
+
+/-- A current agent wait raises a fresh entry when the agent is free. Reloading the task as the
+obsolete generic `held` state instead discards the saved start without owing the work. -/
+theorem generic_held_loader_refuted :
+    let state := { waitingState with tasks := [{ waiting with state := "held" }, waitingState.tasks.getD 1 default] }
+    let next := (step waitingState available).1
+    next.owed.any (fun o => o.task == "a" && o.place == 2 && o.role == Tester && o.entry == 1) = true ∧
+    owesAt (step state available).1 waiting = false := by
+  decide +kernel
+
+private def fails : Task := { (default : Task) with id := "a", line := [testing], «at» := 1, state := TaskRunning }
+private def failingState : State :=
+  { (initial fails).s with
+    runs := [{ (default : Run) with task := "a", place := 1, role := Tester, claim := "t", entry := 1, given := true }],
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1" } }
+private def failure := NewReport 200
+  { (default : Report) with key := "failed-test", claim := "t", role := Tester, task := "a", generation := 3,
+    serving := 3, entry := 1, commit := "h1", verdict := VerdictFail, body := "{}", record := "rec", version := 1,
+    session := "s" }
+
+/-- A task with no earlier implementation step repeats the failed place once. A plant that runs
+`stopUnreturned` in front of the report does not owe the next entry. -/
+theorem stop_unreturned_refuted :
+    let next := (step failingState failure).1
+    let planted := { failingState with tasks := [{ fails with state := TaskStopped }] }
+    next.owed.any (fun o => o.task == "a" && o.place == 1 && o.role == Tester && o.entry == 2) = true ∧
+    (next.tasks.getD 0 default).pass = 1 ∧ owesAt (step planted failure).1 fails = false := by
+  decide +kernel
+
+end Workflow.Faults.HoldCutover

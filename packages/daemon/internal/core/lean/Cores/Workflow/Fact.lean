@@ -191,8 +191,8 @@ instance (s s' : State) : Decidable (WaitersReadAgain s s') := by unfold Waiters
 - the merger's completion owed goes with the old generation (`admit/admit.go:2318`);
 - the status becomes `todo` (`:2319`), so whether the issue is in the workflow is read from the phase its carried plan
   puts it in (`record.InWorkflow`, `record/project.go:146-148`; `load.go:86`); the issue roots its own tree (`:2273`),
-  so its owner and what its tree holds of it (the linger, open children, issues beneath, resting roots and the tree's
-  wait) are read anew, and so are the time of its move (`:2355`), the marks told at its generation
+  so its owner, linger, open children and issues beneath are read anew, and so are the time of its move (`:2355`),
+  the marks told at its generation
   (`load.go:416-430`), its wait on its open children (cleared at `:2283-2284`, held again on its carried task at
   `:2467-2483`) and its running steps: the copy leaves these free. It keeps each task's state and children hold as
   carried;
@@ -212,8 +212,7 @@ def Readmitted (s s' : State) : Prop :=
     WaitersReadAgain s s' ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
                   outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
-                  openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
-                  treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
+                  openChildren := s'.openChildren, beneath := s'.beneath, movedAt := s'.movedAt, told := s'.told,
                   childrenWait := s'.childrenWait, agentWaiters := s'.agentWaiters,
                   runningAgents := s'.runningAgents }
 
@@ -586,7 +585,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `record.StopTask` writes the task stopped at its place, its step waiting for nothing (`record/plan.go:1715-1734`),
   which the loader reads as held (`corerun/workflowcore/line.go:209-210`). A hold: no state it leaves meets `NoHolds`. -/
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }) [] []
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskStopped, wait := "" }) [] []
   /-- The hold of a ready task's first start on the issue's open Dispatch children (`holdFirstStep`,
   `workflow/tasks.go:170-183, 224-255` at #10082's head 0d2156a2): the task moves to its first step, running (`moveTask`,
   `:237`), the issue's wait on its children holds that start (`awaitChildren`, `workflow/awaiting_children.go:182-249`:
@@ -716,7 +715,7 @@ inductive CloseAct : State → Act → Prop
       CloseAct s (.write (mergeForwarded s i pm tm))
   /-- The stop of a ready task whose first step's role is lost (`EngineWrite.stopTask`): a hold. -/
   | stop (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }))
+      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with state := TaskStopped, wait := "" }))
   /-- The hold of a ready task's first start on the issue's open children (`EngineWrite.childrenHold`): a hold. -/
   | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
       i < s.tasks.length → Unstarted (s.tasks.getD i default) →

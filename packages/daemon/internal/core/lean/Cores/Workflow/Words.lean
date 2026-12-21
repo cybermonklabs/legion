@@ -72,6 +72,13 @@ def behindClause (recordBacked : Bool) (commit head : String) (movedBack : Bool)
 def lingeringWords (tree role : String) (reported : Phase) (issue : String) : String :=
   s!"the tree {tree} is lingering after it left the workflow, so the {role}'s completion of phase {reported} of {issue} changed nothing"
 
+/-- The role word as it appears in the plan, including the owner's acceptance. -/
+def stepWord (step : LineStep) : String :=
+  if step.owner then "acceptance" else step.role
+
+def stepListWord (step : LineStep) : String :=
+  if step.key == "" then stepWord step else stepWord step ++ ":" ++ step.key
+
 def returnNoPlanWords (n : Int64) (issue : String) : String :=
   s!"returnTo is {n}, and {issue} has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing"
 
