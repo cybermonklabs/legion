@@ -1393,6 +1393,7 @@ GROUPS = [
         "TestLanePermitCancellationHandsOffTheGrant",
         "TestLaunchProfileTracksActualRuns",
         "TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile",
+        "TestListenerRecorderRecordsOverlappingReads",
         "TestLogPlugins",
         "TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill",
         "TestMemoryGuardAnUnboundHolderRefusesEveryKill",
