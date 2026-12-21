@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { focusLost } from "../components/focus-place";
 import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
 
 /**
@@ -36,18 +37,40 @@ import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
  * it can return an element the commit drew and read what the commit's render read. Where it
  * returns none, or an element that takes no focus, the focus stays where the browser put it; a
  * focus outside the element as it leaves is not moved.
+ *
+ * Given `pressed`, an element that stays on the page under a `hidden` ancestor counts as one that
+ * left: a box its host keeps mounted out of sight - the phone thread composer whose reply the
+ * reader put away - takes the focus out of the reader's reach as surely, since a browser drops the
+ * focus of an element it no longer draws to the body. So in each commit that renders the calling
+ * component, the hook's layout effect forgets the press `pressed` holds for an element its ref
+ * holds that is now hidden, and where a press was held and the focus is inside the element, or
+ * already on the body (`focusLost`), focuses what `to` returns, without scrolling. A hide with no
+ * press held moves nothing.
  */
 export function useFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined,
   pressed?: RefObject<boolean>
 ): RefCallback<HTMLElement> {
   const handOn = useHandOn(to);
+  const attached = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const element = attached.current;
+    if (pressed?.current !== true || element === null || element.closest("[hidden]") === null) {
+      return;
+    }
+    takePress(pressed);
+    if (element.contains(document.activeElement) || focusLost()) {
+      to(element)?.focus({ preventScroll: true });
+    }
+  });
   return useCallback(
     (element: HTMLElement | null) => {
       if (element === null) return undefined;
+      attached.current = element;
       // React runs this before it takes the element out of the page, so the focus is still where
       // the reader left it.
       return () => {
+        attached.current = null;
         const byPress = pressed === undefined || takePress(pressed);
         if (byPress && element.contains(document.activeElement)) handOn(element);
       };

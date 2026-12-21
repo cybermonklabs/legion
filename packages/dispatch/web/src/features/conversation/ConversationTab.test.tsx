@@ -2513,6 +2513,49 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
   }
 });
 
+// The docked composer takes no draft over one of its own, so the thread composer's own close over
+// a docked draft puts its reply away: the composer stays in the thread view, hidden, for the
+// comment's Reply to bring back. Hidden with the focus inside it, it has left the reader all the
+// same, so the focus goes to that comment's Reply in the thread view, not to the page's body.
+test.each(["Escape in the field", "Cancel reply"] as const)(
+  "on a phone, the thread composer's %s pressed from the keyboard over a docked draft of its own puts the reply away and hands the focus to the thread view's Reply",
+  async (close) => {
+    const user = userEvent.setup();
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const phone = phoneOverCommentA(createComment);
+    try {
+      await screen.findByText("Comment A");
+      const composer = screen.getByRole("form", { name: "Comment composer" });
+      const docked = within(composer).getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Comment",
+      });
+      await user.click(docked);
+      await user.paste("Docked draft");
+      const dialog = await writeInThread(user, phone.turn(), "Reply meant for A");
+      const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      const control =
+        close === "Escape in the field"
+          ? field
+          : within(dialog).getByRole("button", { name: "Cancel reply" });
+      act(() => control.focus());
+
+      await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+      await waitFor(() => expect(field.closest("[hidden]")).not.toBeNull());
+      await afterFrameAndTasks();
+      expect({
+        docked: docked.value,
+        kept: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onReply: document.activeElement === within(dialog).getByRole("button", { name: "Reply" }),
+      }).toEqual({ docked: "Docked draft", kept: true, onBody: false, onReply: true });
+    } finally {
+      phone.restore();
+    }
+  }
+);
+
 // The thread card's own reply lives in the thread view, which Back takes off the page: Back is the
 // host's move all the same, so the card's draft is held for its thread, and opening the thread
 // again brings it back, with a refusal's note or a stopped send's.
