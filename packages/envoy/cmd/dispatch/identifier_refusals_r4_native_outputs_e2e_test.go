@@ -3523,9 +3523,12 @@ func TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName(t *testing.T) {
 // r4OutputsBindSetupValues adds to cfg, which compares left with right, a binding at each path of
 // each setup answer (setup:<name>) both sides hold where the two values differ: the pair's own
 // source where cfg's binder already pairs the two values, or where each is an id of one column of
-// a row its own answer's window wrote (r4OutputsWindowValueSources); and the window binding where
-// both are times inside their own answers' windows, so written by the requests that answered them.
-// Any other pair stays a difference.
+// a row its own answer's window wrote (r4OutputsWindowValueSources); the window binding where both
+// are times inside their own answers' windows, so written by the requests that answered them; and
+// the source binding where both are the two sides' times at one path of an answer whose windows
+// hold them so, a time an earlier step wrote that this step reads back. Each such pair of times is
+// also a source the setup answer's window effects bind by, where a row or notification of the
+// window copies it. Any other pair stays a difference.
 func r4OutputsBindSetupValues(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -3534,11 +3537,29 @@ func r4OutputsBindSetupValues(cfg *r4ComparisonConfig, left, right r4Observation
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
 	}
-	for _, name := range sortedMapKeys(left.Answers, nil) {
+	bodies := func(name string) (any, any, bool) {
 		l, r := left.Answers[name], right.Answers[name]
 		lBody, lErr := decodeStrictJSON(l.Body)
 		rBody, rErr := decodeStrictJSON(r.Body)
-		if !strings.HasPrefix(name, "setup:") || len(l.Body) == 0 || len(r.Body) == 0 || lErr != nil || rErr != nil {
+		return lBody, rBody, len(l.Body) > 0 && len(r.Body) > 0 && lErr == nil && rErr == nil
+	}
+	var stored []identifierTimestampBinding
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name], right.Answers[name]
+		if lBody, rBody, ok := bodies(name); ok {
+			r4OutputsEachPairedText("$", lBody, rBody, func(path, lv, rv string) {
+				lAt, lErr := time.Parse(time.RFC3339Nano, lv)
+				rAt, rErr := time.Parse(time.RFC3339Nano, rv)
+				if lErr == nil && rErr == nil && l.Window.contains(lAt) && r.Window.contains(rAt) {
+					stored = append(stored, identifierTimestampBinding{SourceColumn: "answer " + name + " " + path, LeftExpected: lAt, RightExpected: rAt, Preexisting: true})
+				}
+			})
+		}
+	}
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name], right.Answers[name]
+		lBody, rBody, ok := bodies(name)
+		if !strings.HasPrefix(name, "setup:") || !ok {
 			continue
 		}
 		answer := cfg.AnswerConfigs[name]
@@ -3550,47 +3571,65 @@ func r4OutputsBindSetupValues(cfg *r4ComparisonConfig, left, right r4Observation
 		if answer.TimestampPaths == nil {
 			answer.TimestampPaths = map[string]identifierTimestampBinding{}
 		}
-		var walk func(path string, lNode, rNode any)
-		walk = func(path string, lNode, rNode any) {
-			switch lv := lNode.(type) {
-			case map[string]any:
-				rv, _ := rNode.(map[string]any)
-				for key, member := range lv {
-					if other, ok := rv[key]; ok {
-						walk(path+"."+key, member, other)
-					}
-				}
-			case []any:
-				rv, _ := rNode.([]any)
-				for index := range min(len(lv), len(rv)) {
-					walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index])
-				}
-			case string:
-				rv, ok := rNode.(string)
-				_, id := answer.IDPaths[path]
-				_, at := answer.TimestampPaths[path]
-				if !ok || lv == rv || id || at {
-					return
-				}
-				if source, paired := cfg.IDBinder.match(lv, rv); paired {
+		for _, bind := range stored {
+			answer.TimestampPaths["source:"+bind.SourceColumn] = bind
+		}
+		r4OutputsEachPairedText("$", lBody, rBody, func(path, lv, rv string) {
+			_, id := answer.IDPaths[path]
+			_, at := answer.TimestampPaths[path]
+			if lv == rv || id || at {
+				return
+			}
+			if source, paired := cfg.IDBinder.match(lv, rv); paired {
+				answer.IDPaths[path] = source
+				return
+			}
+			for _, source := range r4OutputsWindowValueSources(l.RequestEffects, lv) {
+				if slices.Contains(r4OutputsWindowValueSources(r.RequestEffects, rv), source) && cfg.IDBinder.BindPair(lv, rv, source) == nil {
 					answer.IDPaths[path] = source
 					return
 				}
-				for _, source := range r4OutputsWindowValueSources(l.RequestEffects, lv) {
-					if slices.Contains(r4OutputsWindowValueSources(r.RequestEffects, rv), source) && cfg.IDBinder.BindPair(lv, rv, source) == nil {
-						answer.IDPaths[path] = source
-						return
-					}
-				}
-				lAt, lErr := time.Parse(time.RFC3339Nano, lv)
-				rAt, rErr := time.Parse(time.RFC3339Nano, rv)
-				if lErr == nil && rErr == nil && l.Window.contains(lAt) && r.Window.contains(rAt) {
-					answer.TimestampPaths[path] = identifierTimestampBinding{}
+			}
+			lAt, lErr := time.Parse(time.RFC3339Nano, lv)
+			rAt, rErr := time.Parse(time.RFC3339Nano, rv)
+			if lErr != nil || rErr != nil {
+				return
+			}
+			if l.Window.contains(lAt) && r.Window.contains(rAt) {
+				answer.TimestampPaths[path] = identifierTimestampBinding{}
+				return
+			}
+			for _, bind := range stored {
+				if lAt.Equal(bind.LeftExpected) && rAt.Equal(bind.RightExpected) {
+					answer.TimestampPaths[path] = bind
+					return
 				}
 			}
-		}
-		walk("$", lBody, rBody)
+		})
 		cfg.AnswerConfigs[name] = answer
+	}
+}
+
+// r4OutputsEachPairedText calls found with the path and the two values of each text left and right,
+// decoded JSON values at path, hold at one path.
+func r4OutputsEachPairedText(path string, left, right any, found func(path, l, r string)) {
+	switch lv := left.(type) {
+	case map[string]any:
+		rv, _ := right.(map[string]any)
+		for key, member := range lv {
+			if other, ok := rv[key]; ok {
+				r4OutputsEachPairedText(path+"."+key, member, other, found)
+			}
+		}
+	case []any:
+		rv, _ := right.([]any)
+		for index := range min(len(lv), len(rv)) {
+			r4OutputsEachPairedText(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], found)
+		}
+	case string:
+		if rv, ok := right.(string); ok {
+			found(path, lv, rv)
+		}
 	}
 }
 
@@ -3625,26 +3664,38 @@ func r4OutputsWindowValueSources(delta *identifierRequestEffectDelta, value stri
 	return slices.Compact(sources)
 }
 
-// TestIdentifierR4OutputsSetupValuesBindEachSidesOwn holds two setup answers to their bindings
-// (r4OutputsBindSetupValues): an id each side's window wrote and a time inside each side's own
-// window compare equal; a member that differs otherwise, and a time outside its window, each fail
-// by path.
+// TestIdentifierR4OutputsSetupValuesBindEachSidesOwn holds two sides' setup answers to their
+// bindings (r4OutputsBindSetupValues): an id each side's window wrote, a time inside each side's
+// own window, and a later read's time that is the earlier step's on each side compare equal; a
+// member that differs otherwise, a time outside its window, and a read's time that is not its own
+// side's earlier step's each fail by path.
 func TestIdentifierR4OutputsSetupValuesBindEachSidesOwn(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	side := func(role, id string, from time.Duration, at time.Duration, question string) r4Observation {
-		win := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + 10*time.Second)}
-		body := fmt.Sprintf(`{"id":%q,"created_at":%q,"question":%q}`, id, win.Start.Add(at).Format(time.RFC3339Nano), question)
-		delta := &identifierRequestEffectDelta{Window: win, Tables: map[string][]r4TableRow{
+	type step struct {
+		at, readShift time.Duration
+		question      string
+	}
+	side := func(role, id string, from time.Duration, s step) r4Observation {
+		answer := func(win identifierTimeWindow, body string, delta *identifierRequestEffectDelta) identifierObservedAnswer {
+			return identifierObservedAnswer{
+				Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: []byte(body), Window: win, RequestEffects: delta,
+			}
+		}
+		askWin := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + 10*time.Second)}
+		readWin := identifierTimeWindow{Start: start.Add(from + 20*time.Second), End: start.Add(from + 30*time.Second)}
+		created := askWin.Start.Add(s.at)
+		delta := &identifierRequestEffectDelta{Window: askWin, Tables: map[string][]r4TableRow{
 			"asks": {{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": map[string]any{"id": id}}}},
 		}}
-		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"setup:ask": {
-			Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}},
-			Body: []byte(body), Window: win, RequestEffects: delta,
-		}}}
+		return r4Observation{Role: role, Window: askWin, Answers: map[string]identifierObservedAnswer{
+			"setup:ask":  answer(askWin, fmt.Sprintf(`{"id":%q,"created_at":%q,"question":%q}`, id, created.Format(time.RFC3339Nano), s.question), delta),
+			"setup:read": answer(readWin, fmt.Sprintf(`{"id":%q,"created_at":%q}`, id, created.Add(s.readShift).Format(time.RFC3339Nano)), nil),
+		}}
 	}
 	compare := func(right r4Observation) identifierComparisonResult {
-		left := side("B", "a-1", 0, time.Second, "Q?")
+		left := side("B", "a-1", 0, step{at: time.Second, question: "Q?"})
 		var cfg r4ComparisonConfig
 		r4OutputsBindSetupValues(&cfg, left, right)
 		answers := func(o r4Observation) r4Observation {
@@ -3658,19 +3709,24 @@ func TestIdentifierR4OutputsSetupValuesBindEachSidesOwn(t *testing.T) {
 		}
 		return compareR4BToH(answers(left), answers(right), cfg)
 	}
-	if res := compare(side("H", "a-2", time.Minute, 2*time.Second, "Q?")); !res.Equal {
-		t.Fatalf("each side's own id and time must compare equal: %v", res.Differences)
+	own := step{at: 2 * time.Second, question: "Q?"}
+	if res := compare(side("H", "a-2", time.Minute, own)); !res.Equal {
+		t.Fatalf("each side's own ids and times must compare equal: %v", res.Differences)
 	}
-	for _, tc := range []struct{ name, at string }{
-		{"another-question", "$.question"},
-		{"a-time-outside-its-window", "$.created_at"},
+	question, late, misread := own, own, own
+	question.question = "Other?"
+	late.at = 20 * time.Second
+	misread.readShift = time.Millisecond
+	for _, tc := range []struct {
+		name, at string
+		right    step
+	}{
+		{"another-question", "answer:setup:ask: $.question", question},
+		{"a-time-outside-its-window", "answer:setup:ask: $.created_at", late},
+		{"a-read-time-not-its-own-sides-step", "answer:setup:read: $.created_at", misread},
 	} {
-		right := side("H", "a-2", time.Minute, 2*time.Second, "Other?")
-		if tc.name == "a-time-outside-its-window" {
-			right = side("H", "a-2", time.Minute, 20*time.Second, "Q?")
-		}
-		res := compare(right)
-		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, tc.at) }) {
+		res := compare(side("H", "a-2", time.Minute, tc.right))
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, tc.at) }) {
 			t.Errorf("%s must fail at %s: %v", tc.name, tc.at, res.Differences)
 		}
 	}
