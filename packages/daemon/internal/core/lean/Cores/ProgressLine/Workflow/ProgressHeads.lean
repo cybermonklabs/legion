@@ -13,10 +13,9 @@ open _root_.Workflow
 /-!
 # Every pass the plan reads records a head (`HeadsKept`, INFRA-6532)
 
-`Close.HeadsRecorded` (`ProgressClose.lean`) is one of the configurations `Close.Excluded` names: every input an open
-attesting task reads that passed has a non-empty passed head. LEGION's rule of 2026-12-18 08:34Z, item (8) (#10082),
-refuses a completion whose taking would pass a step at no head (rule 16b, `passesHeadless`, `Step.lean`). This file
-makes the exclusion an invariant the copy keeps, under the hypotheses it names.
+`Close.HeadsRecorded` (`ProgressClose.lean`) asks that every input an open attesting task reads that passed has a
+non-empty passed head. Rule 16b was withdrawn: the copy takes a pass at no head. The resulting stall is
+`headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`.
 
 `HeadsKept s`: the rows are sorted strictly by task, place and role (`RowsSorted`); on a plan that attests, each task
 whose line has the shape `Shape` carries a passed head where its pass has recorded one (`Good`: its steps passed, or it
@@ -42,8 +41,8 @@ closes, facts and runs, with the tasks' distinct ids, every engine write admitte
 
 Routes, each kernel-checked:
 
-- `cx_foreignRoleReport` (breaks `HeadsRecorded`): rule 16b checks the head a completion's taking records on the row
-  of the reporting role (`rowAt s.rows t.id (rolePlace t r.role) r.role`), and `passAttested` records it from the row of
+- `cx_foreignRoleReport` (breaks `HeadsRecorded`): a completion writes its commit to the row of the reporting role
+  (`rowAt s.rows t.id (rolePlace t r.role) r.role`), and `passAttested` records the head from the row of
   the step the task stands at. A worker of role `y`, serving its own run on task `u`, completes naming task `t`, whose
   step is of role `x`: `t` passes at `""`. The Go core reads the worker the same way (`core/workflow/step.go:115-130` at
   1f57adef). `ReportOfStep` excludes it.
@@ -215,8 +214,8 @@ def AgentWaitsPlaced (s : State) : Prop := ∀ t ∈ s.tasks, t.wait = WaitAgent
 def StartsKept (s : State) : Prop := NeedsStarted s ∧ AgentWaitsPlaced s
 
 /-- **The completion route's input contract the report case reads** (until StepOwnWorker's rule (b) lands): a report of
-the phase its task stands at is of the role of the step it stands at, so the row rule 16b reads (`rolePlace t r.role`)
-is the row `passAttested` reads. Neither engine's API sends any other: the completion names the task of the claim's own
+the phase its task stands at is of the role of the step it stands at, so the row the completion writes
+(`rolePlace t r.role`) is the row `passAttested` reads. Neither engine's API sends any other: the completion names the
 run (`api/handoff.go:577`, `Task: position.task`, at 1f57adef; `api/handoff.go:598` through `handoff_position.go:290-336`
 at main 689380f4). The core's own worker check does not hold it: where the task's line has no step of the role it reads
 the run of that role of any task (`core/workflow/step.go:115-130` at 1f57adef; `report`, `Step.lean`), which
@@ -331,16 +330,16 @@ theorem control_emptyHead :
       HeadsKept (controlState "u1") ∧ HeadsRecorded (controlState "u1") := by
   decide +kernel
 
-/-! ## The case rule 16b removes (`Faults/HeadsUnrecorded.lean`, e35f4e35) -/
+/-! ## The headless pass the copy takes
+
+The case no longer refused is the stall named `headsUnrecorded_stalls` in
+`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 
 open Faults.HeadsUnrecorded in
-/-- **The planner's headless completion breaks `HeadsKept` without rule 16b, and the copy refuses it.** On
-`before ""` (task `p` implements nothing, needs the done `u`, and runs its one step, the planner's, with no pull
-request of its own), the report of e35f4e35 takes the planner's completion naming no commit and leaves `p` passed at
-`""`, which `HeadsKept` refuses; the copy refuses the completion (`HANDOFF_HEAD_REQUIRED`) and keeps `HeadsKept`. -/
+/-- The planner's completion passes its task at an empty head; it is not a refused report. The dependent stall is
+`headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 theorem headless_route :
-    HeadsKept (before "") ∧ ¬ HeadsKept (Faults.HeadsUnrecorded.report (before "") 200 (planReport "")).1 ∧
-      HeadsKept (step (before "") (NewReport 200 (planReport ""))).1 := by
+    ((step (before "") (NewReport 200 (planReport ""))).1.tasks.getD 1 default).passedHead = "" := by
   decide +kernel
 
 /-! ## Finding: a completion of another role's run passes a task at no head -/
@@ -415,7 +414,7 @@ macro "heads_inv_dec " r:term : tactic =>
   `(tactic| (unfold Inv; exact ⟨by unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩))
 
-/-- **Finding `cx_foreignRoleReport`: `HeadsRecorded` is not an invariant of the copy, rule 16b in place.** The start
+/-- **Finding `cx_foreignRoleReport`: `HeadsRecorded` is not an invariant of the copy.** The start
 state keeps `Inv`, `HeadsKept` and `HeadsRecorded`, and its lines have the shape `Shape`; the fact of `y`'s completion
 naming `t` (the report, then the close) meets its contract (`FactActs`: the report meets `EventOK`) and keeps `Inv`.
 The report is not of the role of the step `t` stands at (`ReportOfStep` fails). Its result passes `t` at the head
@@ -429,7 +428,7 @@ changes no task). `t`'s read stays due (M4 of `NextMove`), so `Progressing` does
 The rows that make the head empty: the state holds no row at all, so `t`'s own row at its place (`rowAt s.rows "t" 1
 "x"`, the row `passAttested` reads) is the zero row, with no commit, and `t` has no own pull request (`pullState = ""`),
 so no pull request head stands in; the report writes its commit `c1` into `u`'s row (`rolePlace t "y" = 0`, so the
-report's row is `rowAt s.rows "u" 1 "y"`, `roleEntryRun`'s run), which is the row 16b reads. -/
+report's row is `rowAt s.rows "u" 1 "y"`, `roleEntryRun`'s run), not the row `passAttested` reads. -/
 theorem cx_foreignRoleReport :
     Inv foreignState ∧ HeadsKept foreignState ∧ HeadsRecorded foreignState ∧
       (∀ u ∈ foreignState.tasks, Shape u) ∧ ¬ ReportOfStep foreignState (foreignReport "LEG-7/y" "y") ∧
@@ -1616,25 +1615,24 @@ theorem KpE.waitAttestation {a x : Stepping} {ti : Nat} (h : KpE a x) (hw : Wait
 
 /-! ### The head a pass records -/
 
-/-- Off the owner's sign-off of a task that implements nothing, the head a pass records (`passHead`, `Attest.lean`) is
-the one `passHeadOf` reads: its step's head (`stepHead`), the chain both write. At that sign-off the head is the task's
-joined head (LEGION 2026-12-19 06:55:33Z, `SignOffRules.passHead_signOff`). -/
+/-- Off the owner's sign-off of a task that implements nothing, the pass records the row's commit, or the approved
+review head, with the task's pull request head as fallback. The headless-pass stall is `headsUnrecorded_stalls` in
+`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 theorem passHead_at_eq {T : Task} (row : Row)
     (h : (stepAt T T.«at»).1.phase ≠ Accepting ∨ implements T = true) :
-    passHead T (stepAt T T.«at»).1 row = passHeadOf T row := by
-  have hs : passHead T (stepAt T T.«at»).1 row = stepHead T (stepAt T T.«at»).1 row := by
-    rcases h with h | h
-    · simp [passHead, h]
-    · simp [passHead, h]
-  rw [hs]
-  unfold stepHead passHeadOf
-  cases h1 : ((stepAt T T.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved) <;> simp [h1] <;>
-    split <;> rfl
+    passHead T (stepAt T T.«at»).1 row =
+      (let head := if (stepAt T T.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved then
+        row.decision.head else row.commit
+       if head == "" && T.pullState != "" then T.pullHead else head) := by
+  rcases h with h | h <;> simp [passHead, h]
 
 /-- The pass of the task at `ti`, of a line of the shape `Shape`, records a non-empty head wherever it records one (the
 head `passAttested` records, `passHead`). -/
 def HeadOK (st : Stepping) (ti : Nat) : Prop :=
-  Shape (st.s.tasks.getD ti default) → passRecordsHead st.s (st.s.tasks.getD ti default) = true →
+  Shape (st.s.tasks.getD ti default) →
+    (let t := st.s.tasks.getD ti default
+     st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+       (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = true →
     passHead (st.s.tasks.getD ti default)
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -1652,8 +1650,8 @@ def MoveOK (st : Stepping) (ti : Nat) : Prop :=
 theorem passRecords_iff (s : State) (t : Task) :
     (s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
       (t.«at» == lastImplementation t || (isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)))) =
-      passRecordsHead s t := by
-  unfold passRecordsHead
+      (s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+        (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) := by
   cases s.attests <;> cases isStepPlace t t.«at» <;> cases (t.wait != WaitAttestation) <;>
     cases (t.«at» == lastImplementation t) <;> cases isStepPlace t (t.«at» + 1) <;> rfl
 
@@ -1668,15 +1666,22 @@ theorem passRecorded_spec (st : Stepping) (ti : Nat) :
           (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
           (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
             (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) ∧
-          passRecordsHead st.s (st.s.tasks.getD ti default) = true) ∧
-      (passRecordsHead st.s (st.s.tasks.getD ti default) = true →
+          (let t := st.s.tasks.getD ti default
+           st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+             (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = true) ∧
+      ((let t := st.s.tasks.getD ti default
+        st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+          (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = true →
         ((st.s.tasks.getD ti default).«at» == lastImplementation (st.s.tasks.getD ti default) ||
           !implements (st.s.tasks.getD ti default)) = true →
         p = passHead (st.s.tasks.getD ti default)
           (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
           (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
             (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role)) ∧
-      (pm = (st.s.tasks.getD ti default).passedHeadOnMain ∨ passRecordsHead st.s (st.s.tasks.getD ti default) = true) ∧
+      (pm = (st.s.tasks.getD ti default).passedHeadOnMain ∨
+        (let t := st.s.tasks.getD ti default
+         st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+           (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = true) ∧
       (pm = true → (st.s.tasks.getD ti default).passedHeadOnMain = true) := by
   generalize hT : st.s.tasks.getD ti default = T
   unfold SettleFrame.passRecorded
@@ -1780,7 +1785,9 @@ that attests, records it, and where the task implements, this is its last implem
 theorem last_records_head {s : State} {u : Task} (hS : Shape u) {j : Nat} (hj : j < u.line.length)
     (hr : Records u j) (hat : u.«at» = Int64.ofNat (j + 1)) (hmax : ∀ k < u.line.length, Records u k → k ≤ j)
     (hw : u.wait ≠ WaitAttestation) (ha : s.attests = true) :
-    passRecordsHead s u = true ∧ (u.«at» == lastImplementation u || !implements u) = true := by
+    (s.attests && isStepPlace u u.«at» && u.wait != WaitAttestation &&
+      (u.«at» == lastImplementation u || !isStepPlace u (u.«at» + 1))) = true ∧
+      (u.«at» == lastImplementation u || !implements u) = true := by
   have hN := hS.1
   have hstep : stepAt u u.«at» = (u.line.getD j default, true) := by rw [hat]; exact Rows.stepAt_place u hj hN
   have hpl := records_placed hS hj hr
@@ -1796,7 +1803,6 @@ theorem last_records_head {s : State} {u : Task} (hS : Shape u) {j : Nat} (hj : 
           omega
       simp [hl, hat]
   refine ⟨?_, hlast⟩
-  unfold passRecordsHead
   rw [ha, hisp]
   have hw' : (u.wait != WaitAttestation) = true := by simpa using hw
   rw [hw']
@@ -1954,8 +1960,10 @@ theorem passed1_recorded {x : Stepping} {ti : Nat} (hG : Good x.s.attests (x.s.t
   intro ha hS hpast
   show p ≠ ""
   by_cases hw : (x.s.tasks.getD ti default).wait = WaitAttestation
-  · have hnr : passRecordsHead x.s (x.s.tasks.getD ti default) = false := by
-      unfold passRecordsHead; rw [hw]; simp
+  · have hnr : (let t := x.s.tasks.getD ti default
+      x.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+        (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = false := by
+      dsimp only; rw [hw]; simp
     rcases hp with rfl | ⟨-, hpr⟩
     · rcases hW ha hS hw with h | ⟨h1, h3⟩
       · exact h
@@ -2012,8 +2020,10 @@ theorem gate_head {x : Stepping} {ti : Nat} (hG : Good x.s.attests (x.s.tasks.ge
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hls
   obtain ⟨hl1, hl2⟩ := hls
   by_cases hw : (x.s.tasks.getD ti default).wait = WaitAttestation
-  · have hnr : passRecordsHead x.s (x.s.tasks.getD ti default) = false := by
-      unfold passRecordsHead; rw [hw]; simp
+  · have hnr : (let t := x.s.tasks.getD ti default
+      x.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+        (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = false := by
+      dsimp only; rw [hw]; simp
     rcases hp with rfl | ⟨-, hpr⟩
     · rcases hW ha hS hw with h | ⟨h1, h3⟩
       · exact h
@@ -2022,8 +2032,10 @@ theorem gate_head {x : Stepping} {ti : Nat} (hG : Good x.s.attests (x.s.tasks.ge
         · exact absurd h3 h
     · rw [hnr] at hpr; exact absurd hpr (by decide)
   · have hw' : ((x.s.tasks.getD ti default).wait != WaitAttestation) = true := by simpa using hw
-    have hrec : passRecordsHead x.s (x.s.tasks.getD ti default) = true := by
-      unfold passRecordsHead; rw [ha, hl1, hw', hl2]; simp
+    have hrec : (let t := x.s.tasks.getD ti default
+      x.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+        (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = true := by
+      dsimp only; rw [ha, hl1, hw', hl2]; simp
     by_cases himpl : ((x.s.tasks.getD ti default).«at» == lastImplementation (x.s.tasks.getD ti default) ||
         !implements (x.s.tasks.getD ti default)) = true
     · rw [hp2 hrec himpl]; exact hH hS hrec
@@ -2107,8 +2119,10 @@ theorem tok_recorded {a x : Stepping} {ti : Nat} (h : KpE a x) (hm : MoveOK x ti
     · exact hH hS hrec
   · intro ha hS hw
     have hw0 : (x.s.tasks.getD ti default).wait = WaitAttestation := hw
-    have hnr : passRecordsHead x.s (x.s.tasks.getD ti default) = false := by
-      unfold passRecordsHead; rw [hw0]; simp
+    have hnr : (let t := x.s.tasks.getD ti default
+      x.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+        (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = false := by
+      dsimp only; rw [hw0]; simp
     have hpm' : pm = (x.s.tasks.getD ti default).passedHeadOnMain := by
       rcases hpm with h | h
       · exact h
@@ -2772,8 +2786,10 @@ theorem moveOK_settle {a y F : Stepping} {n : Nat} (hK : KpE a y) (hF : KpE a F)
   refine ⟨fun _ hrec => ?_, fun _ hS _ => ?_, by rw [hT]; exact hok, by rw [hT]; exact notCarried_running hr⟩
   · exfalso
     have hw' : (y.s.tasks.getD n default).wait = WaitAttestation := by rw [hT]; exact hw
-    have hn : passRecordsHead y.s (y.s.tasks.getD n default) = false := by
-      unfold passRecordsHead; rw [hw']; simp
+    have hn : (let t := y.s.tasks.getD n default
+      y.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+        (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))) = false := by
+      dsimp only; rw [hw']; simp
     rw [hn] at hrec
     exact absurd hrec (by decide)
   · rw [hT] at hS ⊢
@@ -3137,37 +3153,51 @@ theorem isStepPlace_line {u v : Task} (h : u.line = v.line) (p : Int64) : isStep
 theorem lastImplementation_line {u v : Task} (h : u.line = v.line) : lastImplementation u = lastImplementation v := by
   rw [Rows.lastImplementation_eq, Rows.lastImplementation_eq, h]
 
-theorem passRecordsHead_agree {s s' : State} {u v : Task} (ha : s.attests = s'.attests) (h : Agree u v) :
-    passRecordsHead s u = passRecordsHead s' v := by
+theorem passRecordCondition_agree {s s' : State} {u v : Task} (ha : s.attests = s'.attests) (h : Agree u v) :
+    (s.attests && isStepPlace u u.«at» && u.wait != WaitAttestation &&
+      (u.«at» == lastImplementation u || !isStepPlace u (u.«at» + 1))) =
+    (s'.attests && isStepPlace v v.«at» && v.wait != WaitAttestation &&
+      (v.«at» == lastImplementation v || !isStepPlace v (v.«at» + 1))) := by
   obtain ⟨-, h2, h3, h4, -, -⟩ := h
-  unfold passRecordsHead
   rw [ha, isStepPlace_line h3, isStepPlace_line h3, lastImplementation_line h3, h2, h4]
 
-theorem passHeadOf_agree {u v : Task} (h : Agree u v) (row : Row) : passHeadOf u row = passHeadOf v row := by
+theorem stepPassHead_agree {u v : Task} (h : Agree u v) (row : Row) :
+    (let head := if (stepAt u u.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved then
+       row.decision.head else row.commit
+     if head == "" && u.pullState != "" then u.pullHead else head) =
+    (let head := if (stepAt v v.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved then
+       row.decision.head else row.commit
+     if head == "" && v.pullState != "" then v.pullHead else head) := by
   obtain ⟨-, h2, h3, -, h5, h6, -⟩ := h
-  unfold passHeadOf
   rw [stepAt_line h3, h2, h5, h6]
 
-theorem passHeadOf_rows {T : Task} {a b : Row} (h1 : a.commit = b.commit) (h2 : a.decision.state = b.decision.state)
-    (h3 : a.decision.head = b.decision.head) : passHeadOf T a = passHeadOf T b := by
-  unfold passHeadOf; rw [h1, h2, h3]
+/-! The row comparison for the withdrawn refusal served only the removed `headAt_report`. Its headless-pass case is
+`headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 
-/-- The pass of `T`, on the plan and rows of `S`, records a non-empty head wherever it records one. -/
+/-- The pass of `T`, on the plan and rows of `S`, records a non-empty head wherever it records one. This statement
+does not assert that a headless pass is refused: its stall is `headsUnrecorded_stalls` in
+`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 def HeadAt (S : State) (T : Task) : Prop :=
-  Shape T → passRecordsHead S T = true → passHeadOf T (rowAt S.rows T.id T.«at» (stepAt T T.«at»).1.role) ≠ ""
+  Shape T →
+    (S.attests && isStepPlace T T.«at» && T.wait != WaitAttestation &&
+      (T.«at» == lastImplementation T || !isStepPlace T (T.«at» + 1))) = true →
+    (let row := rowAt S.rows T.id T.«at» (stepAt T T.«at»).1.role
+     let head := if (stepAt T T.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved then
+       row.decision.head else row.commit
+     if head == "" && T.pullState != "" then T.pullHead else head) ≠ ""
 
 /-- A task that agrees with `T`, whose pass `HeadAt` reads and which stands at no acceptance, records a non-empty head
-wherever it records one: off the owner's sign-off the head is `passHeadOf`'s (`passHead_at_eq`). -/
+wherever it records one: off the owner's sign-off the head is its step's head (`passHead_at_eq`). -/
 theorem headOK_of_agree {x : Stepping} {ti : Nat} {S : State} {T : Task} (h : HeadAt S T)
     (ha : x.s.attests = S.attests) (hr : x.s.rows = S.rows) (hT : Agree (x.s.tasks.getD ti default) T)
     (hna : (stepAt T T.«at»).1.phase ≠ Accepting) :
     HeadOK x ti := by
   intro hS hrec
   have hl := hT.2.2.1
-  rw [passRecordsHead_agree ha hT] at hrec
+  rw [passRecordCondition_agree ha hT] at hrec
   have hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Accepting := by
     rw [hT.2.1, stepAt_line hl]; exact hna
-  rw [passHead_at_eq _ (Or.inl hph), passHeadOf_agree hT, hr, stepAt_line hl, hT.1, hT.2.1]
+  rw [passHead_at_eq _ (Or.inl hph), stepPassHead_agree hT, hr, stepAt_line hl, hT.1, hT.2.1]
   exact h ((shape_congr hl).1 hS) hrec
 
 /-! ### The row a report writes -/
@@ -3604,80 +3634,13 @@ theorem reviewedHead_fields (s : State) (row : Row) (entry : Run) (r : Report) :
   repeat' split
   all_goals exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-! ### Rule 16b's head -/
+/-! ### The withdrawn headless-pass refusal
 
-/-- The condition rule 16b reads of the taking's pass, at the place its report stands. -/
-abbrev PassCond (s : State) (r : Report) : Bool :=
-  Case.stands s r == Planning || Case.stands s r == Implementing ||
-    (Case.stands s r == Testing || Case.stands s r == StepPhase) && r.verdict == VerdictPass ||
-    Case.stands s r == Reviewing && ({ Case.row s r with commit := r.commit } : Row).decision.state == DecisionApproved
+The former `headAt_report` included the headless pass that the copy takes. Its stall is `headsUnrecorded_stalls` in
+`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 
-/-- **The head the taking's pass records is not empty**: rule 16b refused the report where the pass at its place
-records a head and that head is empty; `ReportOfStep` puts the row it reads (`rolePlace t r.role`) at the key
-`passAttested` reads, and the row the taking writes there is that row with the report's commit. -/
-theorem headAt_report {s S : State} {t : Core.Time} {r : Report} (hT : Taken s r) (hR : ReportOfStep s r)
-    (hc : Case.current s r = true) (ha : S.attests = s.attests)
-    (hcond : PassCond s r = true ∨ Case.stands s r = Retro)
-    (hrows : (completedRow s t r).task = (Case.task s r).id → (completedRow s t r).place = (Case.task s r).«at» →
-      (completedRow s t r).role = r.role →
-      (rowAt S.rows (Case.task s r).id (Case.task s r).«at» r.role).commit = r.commit ∧
-      (rowAt S.rows (Case.task s r).id (Case.task s r).«at» r.role).decision.state = (Case.row s r).decision.state ∧
-      (rowAt S.rows (Case.task s r).id (Case.task s r).«at» r.role).decision.head = (Case.row s r).decision.head) :
-    HeadAt S (Case.task s r) := by
-  intro hS hrec
-  have hrec' : passRecordsHead s (Case.task s r) = true := by
-    rw [← passRecordsHead_agree ha (Agree.refl _)]; exact hrec
-  have hisp : isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
-    unfold passRecordsHead at hrec'
-    simp only [Bool.and_eq_true] at hrec'
-    exact hrec'.1.1.2
-  have hok : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true := by
-    rw [isStepPlace_eq] at hisp; simp only [Bool.and_eq_true] at hisp; exact hisp.1
-  have hpl : stepPlaced (stepAt (Case.task s r) (Case.task s r).«at»).1 = true := by
-    rw [isStepPlace_eq] at hisp; simp only [Bool.and_eq_true] at hisp; exact hisp.2
-  have hpass : (Case.task s r).state ≠ TaskPassed := hT.1.1.1.2.2.2
-  have hcond' : PassCond s r = true := by
-    rcases hcond with h | h
-    · exact h
-    · exfalso
-      obtain ⟨-, -, hph⟩ := standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)
-      unfold stepPlaced at hpl
-      rw [hph] at hpl
-      exact absurd hpl (by decide)
-  obtain ⟨hrun, -, -⟩ : (Case.task s r).state = TaskRunning ∧ True ∧ True := by
-    have h := hcond'
-    simp only [PassCond, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-    rcases h with ((h | h) | ⟨h | h, -⟩) | ⟨h, -⟩ <;>
-      exact ⟨(standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).1, trivial, trivial⟩
-  have hrep : reportedPhase s r (standing (Case.task s r)) = standing (Case.task s r) := by
-    have h := hc
-    simp only [Case.current, Bool.and_eq_true, beq_iff_eq] at h
-    exact h.1
-  have hrole : (stepAt (Case.task s r) (Case.task s r).«at»).1.role = r.role := hR hrun hok hrep
-  have hplace : Case.place s r = (Case.task s r).«at» := rolePlace_at hok hrole
-  have hat0 : ((Case.task s r).«at» == 0) = false := by
-    obtain ⟨k, hk, he⟩ := stepAt_inv hS.1 hok
-    rw [he]
-    simp only [beq_eq_false_iff_ne, ne_eq]
-    intro h0
-    have h1 := congrArg Int64.toInt h0
-    rw [Rows.ofNat_toInt (by have := hS.1; omega)] at h1
-    simp only [Int64.toInt_zero] at h1
-    omega
-  have hrowE : Case.row s r = rowAt s.rows (Case.task s r).id (Case.task s r).«at» r.role := by
-    show (if (Case.place s r == 0 && (Case.entryOf s r).2) = true then _ else _) = _
-    rw [hplace, hat0]
-    rfl
-  obtain ⟨k1, k2, k3⟩ := rowAt_key s.rows (Case.task s r).id (Case.task s r).«at» r.role
-  obtain ⟨c1, c2, c3, -, -, -⟩ := completedRow_fields s t r
-  obtain ⟨g1, g2, g3⟩ := hrows (by rw [c1, hrowE, k1]) (by rw [c2, hrowE, k2]) (by rw [c3, hrowE, k3])
-  rw [hrole, passHeadOf_rows (b := { Case.row s r with commit := r.commit }) g1 g2 g3]
-  intro he
-  apply hT.2
-  refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hc, ?_⟩)))))))
-  unfold passesHeadless
-  rw [hrec', he]
-  simpa using hcond'
+/-! The removed pass-condition helper served only the withdrawn refusal and the headless-report proof. The resulting
+stall is `headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 
 /-- Rule 14c passed a current report that is not a late review. -/
 theorem code_of_taken {s : State} {r : Report} (hT : Taken s r) (hc : Case.current s r = true)
@@ -3692,52 +3655,8 @@ theorem code_of_taken {s : State} {r : Report} (hT : Taken s r) (hc : Case.curre
   rw [hc, hlate] at h1
   exact h1
 
-/-- **The move a taken report makes is `MoveOK`**: its head (rule 16b, `headAt_report`), and its task, where it waits
-for its attestation, holds no fail of its own (rule 14c refused it otherwise). -/
-theorem moveOK_report {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hT : Taken s r)
-    (hR : ReportOfStep s r) (hc : Case.current s r = true)
-    (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
-    (hsame : SameTasks X.s.tasks s.tasks) (ha : X.s.attests = s.attests)
-    (hcond : PassCond s r = true ∨ Case.stands s r = Retro)
-    (hrows : (completedRow s t r).task = (Case.task s r).id → (completedRow s t r).place = (Case.task s r).«at» →
-      (completedRow s t r).role = r.role →
-      (rowAt X.s.rows (Case.task s r).id (Case.task s r).«at» r.role).commit = r.commit ∧
-      (rowAt X.s.rows (Case.task s r).id (Case.task s r).«at» r.role).decision.state =
-        (Case.row s r).decision.state ∧
-      (rowAt X.s.rows (Case.task s r).id (Case.task s r).«at» r.role).decision.head =
-        (Case.row s r).decision.head) :
-    MoveOK X (Case.index s r) := by
-  have hag := hsame.2 (Case.index s r)
-  have hpass : (Case.task s r).state ≠ TaskPassed := hT.1.1.1.2.2.2
-  have hok : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true := by
-    rcases hcond with h | h
-    · simp only [PassCond, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-      rcases h with ((h | h) | ⟨h | h, -⟩) | ⟨h, -⟩ <;>
-        exact (standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.1
-    · exact (standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.1
-  have hokX : (stepAt (X.s.tasks.getD (Case.index s r) default)
-      (X.s.tasks.getD (Case.index s r) default).«at»).2 = true := by
-    rw [hag.2.1]
-    unfold stepAt
-    rw [hag.2.2.1]
-    exact hok
-  have hrun : (Case.task s r).state = TaskRunning := by
-    rcases hcond with h | h
-    · simp only [PassCond, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-      rcases h with ((h | h) | ⟨h | h, -⟩) | ⟨h, -⟩ <;>
-        exact (standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).1
-    · exact (standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).1
-  have hna : (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Accepting := by
-    rcases hcond with h | h
-    · simp only [PassCond, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-      rcases h with ((h | h) | ⟨h | h, -⟩) | ⟨h, -⟩ <;>
-        rw [(standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.2] <;> decide
-    · rw [(standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.2]; decide
-  refine ⟨headOK_of_agree (headAt_report hT hR hc ha hcond hrows) rfl rfl hag hna, fun _ hS hw => ?_, hokX,
-    notCarried_running (hag.2.2.2.2.2.2.trans hrun)⟩
-  right
-  exact no_failHeld_of_code (code_cases (code_of_taken hT hc hl)) hS ha hsame.1 (getD_shape' hsame.1 _) hag.2.1
-    hag.2.2.2.1 hw
+/-! The former `moveOK_report` used the withdrawn headless-pass refusal and is false for a pass at no head. The stall
+is `headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 
 /-! ### The functions of a taken report -/
 
@@ -3932,8 +3851,7 @@ theorem rowAt_put_key {R : List Row} {C : Row} (hs : RowsSorted R) {id : String}
   subst h1 h2 h3
   exact rowAt_putRow_self hs C
 
-/-- The rows `R` hold, at the key of the row rule 17 writes, that row's commit and decision (`moveOK_report`'s
-premise on the rows). -/
+/-- The rows `R` hold, at the key of the row rule 17 writes, that row's commit and decision. -/
 def RowsTaken (s : State) (t : Core.Time) (r : Report) (R : List Row) : Prop :=
   (completedRow s t r).task = (Case.task s r).id → (completedRow s t r).place = (Case.task s r).«at» →
     (completedRow s t r).role = r.role →
@@ -3957,130 +3875,8 @@ theorem rowsTaken_step (s : State) (t : Core.Time) (r : Report) (hs : RowsSorted
   obtain ⟨-, -, -, c4, c5, c6⟩ := completedRow_fields s t r
   exact ⟨c4, c5, c6⟩
 
-/-- **A taken report's stepping before the settle is an anchor** (`afterTaken`, `Proofs.lean`): its writes of the
-evidence (`takenSt`, `settleRound`) keep the invariant, and each move it makes is `MoveOK` (`moveOK_report`: rule
-16b's head, read at the reporting role's row, which `ReportOfStep` puts at the task's own step). -/
-theorem HK.afterTaken {s : State} {t : Core.Time} {r : Report} (hN : (s.tasks.map (·.id)).Nodup) (hK : HeadsKept s)
-    (hS : StartsKept s) (hT : Taken s r) (hR : ReportOfStep s r) : HK (_root_.ProgressLine.Workflow.afterTaken s t r) := by
-  have hti := taken_index hT
-  have h0 := HK.takenSt (t := t) hN hK hS hti
-  have hpass : (Case.task s r).state ≠ TaskPassed := hT.1.1.1.2.2.2
-  have hx := h0.kpe
-  obtain ⟨hsame, hrw, hatt⟩ := takenSt_facts s t r
-  have hrT : RowsTaken s t r (_root_.ProgressLine.Workflow.takenSt s t r).s.rows := by rw [hrw]; exact rowsTaken_put s t r hK.1
-  have hti' : Case.index s r < (_root_.ProgressLine.Workflow.takenSt s t r).s.tasks.length := by rw [hsame.length]; exact hti
-  cases hc : Case.current s r with
-  | false =>
-    rw [afterTaken_left hc]
-    dsimp only
-    have hm : KpE (_root_.ProgressLine.Workflow.takenSt s t r)
-        (if (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = true then
-          mergerCompleted { _root_.ProgressLine.Workflow.takenSt s t r with s.mergerOwed := false } r (Case.entry s r)
-        else _root_.ProgressLine.Workflow.takenSt s t r) :=
-      kp_ite (KpE.mergerCompleted (KpE.mk hx rfl rfl rfl rfl)) hx
-    exact (kp_ite (KpE.emit hm) hm).hk
-  | true =>
-  cases hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r with
-  | true =>
-    rw [afterTaken_late hc hl]
-    dsimp only
-    have hm := KpE.tellLateReview (ti := Case.index s r) (entry := (reportedRun s r).1.entry) (c := carried s t r)
-      (row := completedRow s t r) hx
-    exact (kp_ite (KpE.emit hm) hm).hk
-  | false =>
-  have hmo : PassCond s r = true ∨ Case.stands s r = Retro → MoveOK (_root_.ProgressLine.Workflow.takenSt s t r) (Case.index s r) :=
-    fun hcond => moveOK_report hT hR hc hl hsame hatt hcond hrT
-  by_cases hp : (Case.stands s r == Planning || Case.stands s r == Retro) = true
-  · rw [afterTaken_planning hc hl hp]
-    have hcond : PassCond s r = true ∨ Case.stands s r = Retro := by
-      simp only [Bool.or_eq_true, beq_iff_eq] at hp
-      rcases hp with h | h
-      · left; simp [PassCond, h]
-      · right; exact h
-    exact (KpE.readStep (KpE.rateStep (KpE.moveOn hx (hmo hcond)))).hk
-  have hp' := Bool.eq_false_iff.mpr hp
-  by_cases hi : (Case.stands s r == Implementing) = true
-  · rw [afterTaken_implementing hc hl hp' hi]
-    have hcond : PassCond s r = true ∨ Case.stands s r = Retro := by
-      left
-      simp only [beq_iff_eq] at hi
-      simp [PassCond, hi]
-    exact (KpE.readStep (KpE.rateStep (kp_ite (KpE.tellPullRequestAtAnotherHead hx)
-      (kp_ite (KpE.moveOn hx (hmo hcond)) hx)))).hk
-  have hi' := Bool.eq_false_iff.mpr hi
-  by_cases ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true
-  · rw [afterTaken_testing hc hl hp' hi' ht]
-    have hsT : (_root_.ProgressLine.Workflow.stepTaken s t r).s.tasks = (_root_.ProgressLine.Workflow.takenSt s t r).s.tasks ∧
-        (_root_.ProgressLine.Workflow.stepTaken s t r).s.attests = (_root_.ProgressLine.Workflow.takenSt s t r).s.attests ∧
-        RowsTaken s t r (_root_.ProgressLine.Workflow.stepTaken s t r).s.rows := by
-      unfold _root_.ProgressLine.Workflow.stepTaken
-      dsimp only
-      split
-      · refine ⟨rfl, rfl, ?_⟩
-        show RowsTaken s t r (putRow (_root_.ProgressLine.Workflow.takenSt s t r).s.rows _)
-        rw [hrw]
-        exact rowsTaken_step s t r hK.1
-      · exact ⟨rfl, rfl, hrT⟩
-    have hxs : KpE (_root_.ProgressLine.Workflow.takenSt s t r) (_root_.ProgressLine.Workflow.stepTaken s t r) := by
-      unfold _root_.ProgressLine.Workflow.stepTaken
-      dsimp only
-      split
-      · exact KpE.putRow hx rfl rfl rfl rfl
-      · exact hx
-    obtain ⟨e1, e2, e3⟩ := hsT
-    have hsame' : SameTasks (_root_.ProgressLine.Workflow.stepTaken s t r).s.tasks s.tasks := by rw [e1]; exact hsame
-    refine KpE.hk (a := _root_.ProgressLine.Workflow.takenSt s t r) (KpE.readStep (KpE.rateStep ?_))
-    by_cases hv : (r.verdict == VerdictPass) = true
-    · rw [ite_eq_left hv]
-      have hcond : PassCond s r = true ∨ Case.stands s r = Retro := by
-        left
-        simp only [Bool.or_eq_true, beq_iff_eq] at ht hv
-        rcases ht with h | h <;> simp [PassCond, h, hv]
-      exact KpE.moveOn hxs (moveOK_report hT hR hc hl hsame' (e2.trans hatt) hcond e3)
-    rw [ite_eq_right hv]
-    by_cases hf : (r.verdict == VerdictFail) = true
-    · rw [ite_eq_left hf]
-      have hag := hsame'.2 (Case.index s r)
-      have hok : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true := by
-        simp only [Bool.or_eq_true, beq_iff_eq] at ht
-        rcases ht with h | h <;>
-          exact (standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.1
-      have hrun : (Case.task s r).state = TaskRunning := by
-        simp only [Bool.or_eq_true, beq_iff_eq] at ht
-        rcases ht with h | h <;>
-          exact (standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).1
-      refine KpE.returnWork hxs (by rw [e1]; exact hti') (fun hpos => ?_)
-        (fun hu => ne_zero_of_stepOk hok (hag.2.1.symm.trans hu.2.2))
-        (notCarried_running (by
-          have hst := hag.2.2.2.2.2.2
-          first | exact hst.trans hrun | exact hst.symm.trans hrun))
-      rw [hag.2.1]
-      exact Int64.lt_iff_toInt_lt.mp (returnTo_lt hT hc hpos)
-    · rw [ite_eq_right hf]
-      exact hxs
-  have ht' := Bool.eq_false_iff.mpr ht
-  by_cases hv : (Case.stands s r == Reviewing) = true
-  · rw [afterTaken_reviewing hc hl hp' hi' ht' hv]
-    have hokT : (stepAt ((_root_.ProgressLine.Workflow.takenSt s t r).s.tasks.getD (Case.index s r) default)
-        ((_root_.ProgressLine.Workflow.takenSt s t r).s.tasks.getD (Case.index s r) default).«at»).2 = true := by
-      simp only [beq_iff_eq] at hv
-      exact stepOk_of_agree (hsame.2 (Case.index s r))
-        (standing_run hv hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.1
-    have hndT : ¬ CarriedDone ((_root_.ProgressLine.Workflow.takenSt s t r).s.tasks.getD (Case.index s r) default) := by
-      simp only [beq_iff_eq] at hv
-      exact notCarried_running ((hsame.2 (Case.index s r)).2.2.2.2.2.2.trans
-        (standing_run hv hpass (by decide) (by decide) (by decide) (by decide) (by decide)).1)
-    refine (KpE.readStep (KpE.rateStep (HK.settleRound h0 hti' hokT (fun happ => ?_) hndT).kpe)).hk
-    have hd := reviewRound_approved happ
-    obtain ⟨-, -, -, -, c5, -⟩ := completedRow_fields s t r
-    rw [c5] at hd
-    have hcond : PassCond s r = true ∨ Case.stands s r = Retro := by
-      left
-      simp only [beq_iff_eq] at hv
-      simp [PassCond, hv, hd]
-    exact (moveOK_report hT hR hc hl hsame hatt hcond hrT).1
-  · rw [afterTaken_other hc hl hp' hi' ht' (Bool.eq_false_iff.mpr hv)]
-    exact (KpE.readStep (KpE.rateStep hx)).hk
+/-! The former `HK.afterTaken` depended on `moveOK_report`. Its headless-pass case is the stall
+`headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
 
 theorem kept_refuse {a X : Stepping} {status : Int64} {code w : String} (h : KpE a X) :
     HeadsKept (refuse X status code w).1 ∧ StartsKept (refuse X status code w).1 :=
@@ -4157,7 +3953,7 @@ theorem stepAt_mem {T : Task} (hN : T.line.length < 2 ^ 62) {p : Int64} (h : (st
 /-- **The pull request event's input contract the walk reads.** An own pull request event whose pull request lets an
 implementation move (`appliesImplementation`) moves on the task it names where that task stands at its implementation
 and its implementer's row holds the pull request's head (`pullRequestEvent`, `Step.lean`); the pass records that row's
-commit (`passHeadOf`). The contract: such a pull request names a head, and the step of the implementation the task
+commit. The contract: such a pull request names a head, and the step of the implementation the task
 stands at is of the type implementation (the implementer's role is of the type implementation, `plan.builtinRoles`,
 `plan/plan.go:508`, and the adapter marks a step of that type as implementing, `corerun/workflowcore/line.go:172-173`),
 so a task that waits for its attestation there implements (`MoveOK`'s second part). -/
@@ -4169,9 +3965,11 @@ def PullOfStep (s : State) (p : PullRequestEvent) : Prop :=
         (stepAt (s.tasks.getD (taskIndex s.tasks p.task).1 default)
           (s.tasks.getD (taskIndex s.tasks p.task).1 default).«at»).1.implements = true)
 
-theorem passHeadOf_commit {T : Task} {row : Row} (hph : (stepAt T T.«at»).1.phase ≠ Reviewing)
-    (hc : row.commit ≠ "") : passHeadOf T row ≠ "" := by
-  unfold passHeadOf
+theorem stepPassHead_commit {T : Task} {row : Row} (hph : (stepAt T T.«at»).1.phase ≠ Reviewing)
+    (hc : row.commit ≠ "") :
+    (let head := if (stepAt T T.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved then
+       row.decision.head else row.commit
+     if head == "" && T.pullState != "" then T.pullHead else head) ≠ "" := by
   have e1 : ((stepAt T T.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved) = false := by
     simp [hph]
   have e2 : (row.commit == "") = false := by simp [hc]
@@ -4208,7 +4006,7 @@ theorem pull_moveOK {s : State} {X : Stepping} {p : PullRequestEvent} (hP : Pull
     have hrole : (stepAt T T.«at»).1.role = Implementer := (hS.2.2.2.2.2 _ hmem).1 hph
     rw [passHead_at_eq _ (Or.inl (by rw [hph]; decide)), hrole]
     rw [rolePlace_at hok hrole] at hcm'
-    exact passHeadOf_commit (by rw [hph]; decide) (by rw [hcm']; exact hhead)
+    exact stepPassHead_commit (by rw [hph]; decide) (by rw [hcm']; exact hhead)
   · unfold implements
     exact List.any_eq_true.mpr ⟨_, stepAt_mem hS.1 hok, himpl hph⟩
 
@@ -4764,7 +4562,9 @@ its head: kept, or not empty; and not empty wherever the pass records the head o
 theorem passed1_spec {s : State} {T : Task} {p : String} (hG : Good s.attests T) (hW : WaitOK s T)
     (hWB : s.attests = true → Shape T → T.wait = WaitAttestation → implements T = true ∨ ¬ FailHeld s T)
     (hp : p = T.passedHead ∨ p ≠ "")
-    (hp2 : passRecordsHead s T = true → (T.«at» == lastImplementation T || !implements T) = true → p ≠ "")
+    (hp2 : (s.attests && isStepPlace T T.«at» && T.wait != WaitAttestation &&
+      (T.«at» == lastImplementation T || !isStepPlace T (T.«at» + 1))) = true →
+      (T.«at» == lastImplementation T || !implements T) = true → p ≠ "")
     (hnd : ¬ CarriedDone T)
     (U : Task) (hl : U.line = T.line) (hat : U.«at» = T.«at») (hph : U.passedHead = p) :
     Passed1 s.attests U := by
@@ -4811,7 +4611,7 @@ theorem mtail_put {a x : Stepping} {ti : Nat} {U : Task} (h : KpE a x) (hU : TOK
   · rw [getD_put_out hti, getD_default_of_le (by omega)]
     exact ⟨passed1_default _, rfl, rfl⟩
 
-/-- The pass recorded nothing (its condition, `passRecordsHead`, failed). -/
+/-- The pass recorded nothing because its condition in `passAttested` failed. -/
 theorem mtail_none {a x : Stepping} {ti : Nat} (h : KpE a x)
     (hfw : x.s.attests = true → Shape (x.s.tasks.getD ti default) →
       (x.s.tasks.getD ti default).wait = WaitAttestation →
