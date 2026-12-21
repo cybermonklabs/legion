@@ -536,7 +536,12 @@ func loneCRBroadcastCase(version int, entry string) loneCRFieldCase {
 		name: "POST " + prefix + "/broadcasts session_ids[]", entryID: entry,
 		fieldTerms: []string{"session_ids"}, code: "BROADCAST_INPUT", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRAllFourRefused,
-		base:    "SIDEAAA-GONE",
+		// The session-route grammar check refuses an id that keeps a line feed inside after the trim.
+		compat: map[string]loneCRCompatAnswer{
+			loneCRFormLF:   {status: http.StatusBadRequest, code: "BROADCAST_INPUT"},
+			loneCRFormCRLF: {status: http.StatusBadRequest, code: "BROADCAST_INPUT"},
+		},
+		base: "SIDEAAA-GONE",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
 			request := loneCRJSONRequest(t, http.MethodPost, prefix+"/broadcasts", map[string]any{
 				"body": "Ship it " + uuid.NewString(), "delivery": "btw", "session_ids": []string{"s1", sent},
