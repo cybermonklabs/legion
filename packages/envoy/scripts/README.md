@@ -205,9 +205,9 @@ post-settle answer cannot pass.
   The judge also requires one hold of the read's own watch before its last record, a release after
   the end of an answer it counts inside the read and before the completed line, no consumer of
   that watch made again, and no lost NATS connection, second install line or timed-out scan
-  between the install line and the completed line, and it prints how long after that answer's end
-  (or the hold, when later) the release came. A phase whose rig could not recreate its bucket or
-  arm the relay ends the scenario.
+  between the install line and the completed line; a phase that misses any of these is `INVALID`.
+  It prints how long after that answer's end (or the hold, when later) the release came. A phase
+  whose rig could not recreate its bucket or arm the relay ends the scenario.
 - `interrupt`: on a 41,000-record session bucket, stops NATS the moment the read of the new bucket
   begins (its `bucket was recreated; its cache is re-read` line), either with `SIGSTOP` until the
   scan times out (or the watcher ends) and then `SIGCONT`, or with `SIGKILL` and a restart
