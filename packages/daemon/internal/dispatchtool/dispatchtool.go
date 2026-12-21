@@ -1,9 +1,7 @@
 // Package dispatchtool is the `dispatch` tool of the daemon's answer loop: Dispatch's own
 // `dispatch` command, the one a Legion pane runs, run for an agent that is not running as that
-// agent's own session, with the Dispatch token the daemon gives the agent's pane or pod, so
-// Dispatch answers each call as it answers the running agent. Per answer, Open makes the empty
-// HOME and the state directory every call runs with and Close removes them; Run runs one call the
-// model makes.
+// agent's own session, using broker delegation or the standalone token file. Open makes the
+// empty HOME and state directory each answer uses, Close removes them, and Run makes a call.
 //
 // A call runs only when its command is one of the twenty the tool runs (ReadCommands and
 // WriteCommands, checked before any process starts), it names no file of the daemon's host, it
@@ -20,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -33,8 +32,8 @@ import (
 // Host is what every answer's calls run with. Dispatch is the dispatch command the daemon found at
 // boot, absolute, which may be a script: the worker image's is a /bin/sh shim that execs bun on
 // the bundled CLI. BunDir is bun's directory, the one directory beside /bin on a call's PATH. URL
-// is the daemon's dispatch_url and TokenFile its dispatch_token_file, absolute: the token the
-// daemon gives the agent's pane or pod, read by the CLI and never by this package. StateDir is
+// is the daemon's dispatch_url. Transport, where set, supplies the session's delegated transport;
+// otherwise the CLI reads TokenFile, the standalone dispatch_token_file. StateDir is
 // the daemon's state directory, under whose answers/ each answer's directory lives. Bounds are
 // answers.bounds, whose gh_seconds, gh_output_chars and gh_calls bound each call as they bound a
 // gh call. Calls records each call (ghtool.CallRecorder), Log takes its line, Now is the clock.
@@ -43,6 +42,7 @@ type Host struct {
 	BunDir    string
 	URL       string
 	TokenFile string
+	Transport func(session string) http.RoundTripper
 	StateDir  string
 	Bounds    config.AnswerBounds
 	Calls     ghtool.CallRecorder
@@ -74,7 +74,9 @@ func Open(host Host, session, question string, place Place) (*Answer, error) {
 		return nil, fmt.Errorf("the dispatch tool's dispatch %q is not an absolute path", host.Dispatch)
 	case !filepath.IsAbs(host.BunDir):
 		return nil, fmt.Errorf("the dispatch tool's bun directory %q is not an absolute path", host.BunDir)
-	case !filepath.IsAbs(host.TokenFile):
+	case host.Transport != nil && host.TokenFile != "":
+		return nil, errors.New("the delegated dispatch tool cannot also use a token file")
+	case host.Transport == nil && !filepath.IsAbs(host.TokenFile):
 		return nil, fmt.Errorf("the dispatch tool's token file %q is not an absolute path", host.TokenFile)
 	case host.URL == "" || host.StateDir == "" || host.Calls == nil || host.Log == nil || host.Now == nil:
 		return nil, errors.New("the dispatch tool's host lacks its Dispatch URL, state directory, recorder, log or clock")
@@ -175,15 +177,9 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 	return result
 }
 
-// env is the whole environment a call's dispatch runs with, and nothing of the daemon's own: the
-// five DISPATCH variables, which make the CLI act as the agent's session (DISPATCH_HOST and
-// DISPATCH_SESSION_ID) on the daemon's Dispatch with the token the daemon gives the agent's pane
-// or pod (DISPATCH_URL and DISPATCH_TOKEN_FILE) and keep its session state in the answer's own
-// directory (DISPATCH_STATE_DIR); HOME, the answer's empty directory, so no personal Dispatch
-// token or configuration of the daemon's host takes part; and PATH. PATH is the shim's need and no
-// access: the worker image's dispatch is a /bin/sh script that runs dirname and starts bun by
-// name, so it holds bun's directory and /bin and nothing else.
-func (a *Answer) env() []string {
+// env keeps the CLI out of the daemon's own environment and gives it only its answer's state,
+// session, and one credential. Under delegation the credential works only on the local bridge.
+func (a *Answer) env(endpoint, credential string) []string {
 	path := a.host.BunDir
 	if path != "/bin" {
 		path += string(filepath.ListSeparator) + "/bin"
@@ -193,8 +189,8 @@ func (a *Answer) env() []string {
 		"HOME=" + a.home,
 		"DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=" + a.session,
-		"DISPATCH_URL=" + a.host.URL,
-		"DISPATCH_TOKEN_FILE=" + a.host.TokenFile,
+		"DISPATCH_URL=" + endpoint,
+		credential,
 		"DISPATCH_STATE_DIR=" + a.state,
 	}
 }
@@ -202,8 +198,17 @@ func (a *Answer) env() []string {
 // runDispatch runs dispatch with argv under the call's environment, in the answer's empty HOME,
 // stdin its standard input, bounded as a gh call is (ghtool.RunCapped).
 func (a *Answer) runDispatch(ctx context.Context, argv []string, stdin string) Result {
+	if a.host.Transport == nil {
+		return a.runCommand(ctx, argv, stdin, a.host.URL, "DISPATCH_TOKEN_FILE="+a.host.TokenFile)
+	}
+	return dispatchBridge(ctx, a.host.URL, a.host.Transport(a.session), func(endpoint, capability string) Result {
+		return a.runCommand(ctx, argv, stdin, endpoint, "DISPATCH_TOKEN="+capability)
+	})
+}
+
+func (a *Answer) runCommand(ctx context.Context, argv []string, stdin, endpoint, credential string) Result {
 	cmd := exec.CommandContext(ctx, a.host.Dispatch, argv...)
-	cmd.Env, cmd.Dir = a.env(), a.home
+	cmd.Env, cmd.Dir = a.env(endpoint, credential), a.home
 	cmd.Stdin = strings.NewReader(stdin)
 	return ghtool.RunCapped(ctx, cmd, "dispatch", a.host.Bounds)
 }
@@ -227,8 +232,7 @@ func (a *Answer) record(seq int, argv []string, started time.Time) store.AnswerT
 // write (write): true for a call dispatch ran that writes (writes: one of WriteCommands, asking
 // for neither help nor a dry run), whatever its exit, so a reader of the line need not judge the
 // arguments itself, and reads exit beside it for a write the CLI or the server then refused; and
-// for a refused call its refusal. The token is in no argument and no line: the CLI reads it
-// from the file DISPATCH_TOKEN_FILE names.
+// for a refused call its refusal. Neither credential is in the argument list or the log.
 func (a *Answer) log(seq int, argv []string, result Result) {
 	command := ""
 	if len(argv) > 0 {

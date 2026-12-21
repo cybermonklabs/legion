@@ -2,7 +2,7 @@
   "stream": "ENVOY_CI_EVENTS",
   "readings": [
     {
-      "name": "size",
+      "name": "workflow_job.size",
       "takenByLimit": true,
       "source": "model",
       "meaning": "the bytes ENVOY_CI_EVENTS stores for one workflow_job delivery: GitHub's documented completed example (scripts/fixtures/github/recorded/workflow_job-completed.json, octokit/webhooks aa80c24a), the largest of the four documented actions, compact as GitHub sends a body, in the envelope the GitHub route publishes, with its subject and headers; GitHub's App is not subscribed to workflow_job, so no delivery has been stored",
@@ -12,7 +12,7 @@
       "value": "10615"
     },
     {
-      "name": "rate",
+      "name": "workflow_job.rate",
       "takenByLimit": true,
       "source": "model",
       "meaning": "the busiest hour's workflow_job deliveries of the deployment's two GitHub owners, a second, in the 168 hours to 2026-12-16T18:00Z: 97,253 deliveries in the hour of 2026-12-11T07:00Z, modelled from GitHub's job records as 3 deliveries (queued, in_progress, completed) for each job that ran and 2 (queued, completed) for each job skipped before it ran; that hour held 40,901 completed jobs, 40,415 queued, 15,451 in progress and 486 waiting, so 15,451 ran and 25,450 did not",
@@ -20,6 +20,76 @@
       "evaluatedAtUnix": 1797489007,
       "evaluatedAt": "2026-12-17T06:30:07Z",
       "value": "27.014722222222222"
+    },
+    {
+      "name": "workflow_run.size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one workflow_run delivery of the deployment: the largest of the measured bodies, a completed pull_request run whose head commit carries a commit message of 1,368 characters, which GitHub copies into workflow_run.head_commit.message; GitHub's documented completed example stores 22,841 B (workflow_run.exampleSize) and a completed push run that names no pull request 23,029 B (workflow_run.pushRunSize)",
+      "query": "internal/webhook's TestACompletedRunTakesItsExampleSizeOnTheStream, run on scripts/fixtures/github/recorded/workflow_run-completed.json with its workflow_run replaced by GitHub's REST answer for a completed pull_request run of the deployment (read 2026-12-17T06:59:14Z), whose head_commit carries a commit message of 1,368 characters: the bytes the stream holds once the GitHub route has stored that body, compact as GitHub sends a body, its envelope, subject and headers included",
+      "evaluatedAtUnix": 1797490951,
+      "evaluatedAt": "2026-12-17T07:02:31Z",
+      "value": "24963"
+    },
+    {
+      "name": "workflow_run.rate",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the busiest hour's workflow_run deliveries of the deployment's two GitHub owners, a second: the busiest hour's run attempts in GitHub's job records (workflow_run.attempts) times the workflow_run deliveries per attempt the webhook listener logged over 19 hours (workflow_run.logDeliveries ÷ workflow_run.logAttempts, 4.52), since GitHub sends repeated in_progress deliveries and a requested delivery for runs that record no job",
+      "query": "workflow_run.attempts × workflow_run.logDeliveries ÷ workflow_run.logAttempts ÷ 3,600 s: 2,468 × 144,922 ÷ 32,052 ÷ 3,600 = 11,158.98 deliveries an hour",
+      "evaluatedAtUnix": 1797494792,
+      "evaluatedAt": "2026-12-17T08:06:32Z",
+      "value": "3.099715531705423"
+    },
+    {
+      "name": "workflow_run.exampleSize",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for GitHub's documented completed workflow_run example (scripts/fixtures/github/recorded/workflow_run-completed.json), compact as GitHub sends a body, in the envelope the GitHub route publishes, with its subject and headers; the limit takes the larger workflow_run.size",
+      "query": "internal/webhook's TestACompletedRunTakesItsExampleSizeOnTheStream: the bytes the stream holds once the GitHub route has stored scripts/fixtures/github/recorded/workflow_run-completed.json, compact as GitHub sends a body, its envelope, subject and headers included",
+      "evaluatedAtUnix": 1797490951,
+      "evaluatedAt": "2026-12-17T07:02:31Z",
+      "value": "22841"
+    },
+    {
+      "name": "workflow_run.pushRunSize",
+      "takenByLimit": false,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for a completed push run of the deployment that names no pull request, measured as workflow_run.size is",
+      "query": "internal/webhook's TestACompletedRunTakesItsExampleSizeOnTheStream, run on scripts/fixtures/github/recorded/workflow_run-completed.json with its workflow_run replaced by GitHub's REST answer for a completed push run of the deployment that names no pull request (read 2026-12-17T06:59:17Z): the bytes the stream holds once the GitHub route has stored that body, compact as GitHub sends a body, its envelope, subject and headers included",
+      "evaluatedAtUnix": 1797490951,
+      "evaluatedAt": "2026-12-17T07:02:31Z",
+      "value": "23029"
+    },
+    {
+      "name": "workflow_run.attempts",
+      "takenByLimit": false,
+      "source": "BigQuery",
+      "meaning": "the run attempts of the busiest hour in GitHub's job records of the deployment's two GitHub owners over the 168 hours to 2026-12-16T18:00Z, each attempt in the hour its last job completed: 2,468 in the hour of 2026-12-10T23:00Z; the query below, run again at 2026-12-18T00:13:01Z, returns the same hour and count",
+      "query": "SELECT TIMESTAMP_TRUNC(last_done, HOUR) AS hour, COUNT(*) AS attempts FROM (SELECT owner, repo, run_id, run_attempt, MAX(completed_at) AS last_done FROM `<project>.<dataset>.ci_job_times` WHERE owner IN (<the deployment's two GitHub owners>) GROUP BY owner, repo, run_id, run_attempt) WHERE last_done >= TIMESTAMP '2026-12-09 18:00:00+00' AND last_done < TIMESTAMP '2026-12-16 18:00:00+00' GROUP BY hour ORDER BY attempts DESC LIMIT 1",
+      "evaluatedAtUnix": 1797494414,
+      "evaluatedAt": "2026-12-17T08:00:14Z",
+      "value": "2468"
+    },
+    {
+      "name": "workflow_run.logDeliveries",
+      "takenByLimit": false,
+      "source": "logs",
+      "meaning": "the distinct workflow_run deliveries the webhook listener logged for the deployment's two GitHub owners' repositories in the 19 hours from 2026-12-16T11:00Z to 2026-12-17T06:00Z",
+      "query": "the webhook listener's `github delivery identity` lines with event=\"workflow_run\" from 2026-12-16T11:00Z to 2026-12-17T06:00Z, distinct delivery, of the repositories of <the deployment's two GitHub owners>",
+      "evaluatedAtUnix": 1797490988,
+      "evaluatedAt": "2026-12-17T07:03:08Z",
+      "value": "144922"
+    },
+    {
+      "name": "workflow_run.logAttempts",
+      "takenByLimit": false,
+      "source": "BigQuery",
+      "meaning": "the run attempts in GitHub's job records of the deployment's two GitHub owners whose last job completed in the 19 hours of workflow_run.logDeliveries, as the INFRA-3663 plan's W1-B section records them; the query below, run again at 2026-12-18T00:13:20Z, returns 32,049",
+      "query": "SELECT COUNT(*) AS attempts FROM (SELECT owner, repo, run_id, run_attempt, MAX(completed_at) AS last_done FROM `<project>.<dataset>.ci_job_times` WHERE owner IN (<the deployment's two GitHub owners>) GROUP BY owner, repo, run_id, run_attempt) WHERE last_done >= TIMESTAMP '2026-12-16 11:00:00+00' AND last_done < TIMESTAMP '2026-12-17 06:00:00+00'",
+      "evaluatedAtUnix": 1797494792,
+      "evaluatedAt": "2026-12-17T08:06:32Z",
+      "value": "32052"
     }
   ]
 }

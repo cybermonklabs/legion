@@ -1443,6 +1443,17 @@ comment_reply_by() {
 record_reply_by() {
   jq -r --arg s "$2" 'first(.replies[]? | select(.author.id == $s) | .body) // empty' <<<"${1:-null}" 2>/dev/null || true
 }
+
+# Print the recorded author of the sole reply; an absent, duplicate or differently attributed
+# reply cannot count as delegated. Use the same stored author for the verdict and its evidence.
+a22_delegated_reply() {
+  jq -ce --arg s "$2" --arg p "$3" '
+    .replies | select(type == "array" and length == 1) | .[0].author
+    | select(.kind == "session" and .id == $s and .proven == true and .project == $p
+      and .act.session == ("legion-daemon:" + $p) and .act.session_proven == true)
+    | {kind, id, proven, project, act}
+  ' <<<"${1:-null}" || return 1
+}
 # issue_comments_in COMMENTS NEEDLE prints the comments of COMMENTS, an issue's list of comments,
 # whose body holds NEEDLE, each as {id, author, reply_to, body}, the author its id: `[]` for none,
 # for Dispatch's error body and for a read that failed (A22: the comment the stopped agent's

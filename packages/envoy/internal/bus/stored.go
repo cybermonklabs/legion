@@ -529,17 +529,17 @@ func watchUnowned(conn *nats.Conn) connWatch {
 // requestConfirmedOn is request's request of msg on the connection watch follows, once that
 // connection can take it, with its publish's flush and its wait for the reply ended by that
 // connection's loss (connWatch.bound, publishConfirmedOn), and when gated is set it is refused
-// with ErrMarkerUnread, unsent, unless the marker gate (GateOnMarker) admits that connection. Its
-// error is left for request to name. A nil c is a connection no client owns
-// (RequestConfirmedOnConn), whose watch has no client either. A send nats.go refuses while the
-// connection is down is retried there within ctx (sentNothingWhileDown). Its reply subscription
-// ends with the wait (endReplies). The request unsubscribes on the caller's goroutine only for a
-// reply it took while the connection was still in the life the watch took before the subscribe
-// (connWatch.life). Once nats.go reports the connection lost, a reconnect's handshake can hold
-// nats.go's connection lock, which the unsubscribe waits for. So a reply taken then, also one that
-// was waiting in the inbox, ends the inbox off the caller's goroutine. A responder message already
-// queued in the inbox when the loss ends the wait is the server's answer, and the request answers
-// it rather than the loss (readyReply).
+// with ErrMarkerUnread, unsent, unless the marker gate (GateOnMarker) admits that connection, read
+// within ctx (markerUnreadWithin). Its error is left for request to name. A nil c is a connection
+// no client owns (RequestConfirmedOnConn), whose watch has no client either. A send nats.go
+// refuses while the connection is down is retried there within ctx (sentNothingWhileDown). Its
+// reply subscription ends with the wait (endReplies). The request unsubscribes on the caller's
+// goroutine only for a reply it took while the connection was still in the life the watch took
+// before the subscribe (connWatch.life). Once nats.go reports the connection lost, a reconnect's
+// handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a reply taken
+// then, also one that was waiting in the inbox, ends the inbox off the caller's goroutine. A
+// responder message already queued in the inbox when the loss ends the wait is the server's
+// answer, and the request answers it rather than the loss (readyReply).
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
@@ -553,7 +553,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
 	if gated {
-		if err := c.markerUnreadOn(conn); err != nil {
+		if err := c.markerUnreadWithin(ctx, conn); err != nil {
 			return nil, err
 		}
 	}

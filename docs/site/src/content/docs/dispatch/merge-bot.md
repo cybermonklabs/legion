@@ -1,25 +1,27 @@
 ---
 title: Merge bot
-description: How the merge bot chooses ready heads, tests exact groups, recovers staging work, and reports the evidence it uses.
+description: How the merge bot chooses ready heads, tests exact groups, lands them, recovers staging work, and reports the evidence it uses.
 sidebar:
   order: 8
 ---
 
-The merge bot records groups of ready pull-request heads and tests their exact combined tree.
+The merge bot records groups of ready pull-request heads, tests their exact combined tree and, in
+land mode, merges a passed group into the default branch itself, with no merge queue.
 Its GitHub reads run outside the merge-window evaluator's passes. Each repository has one mode:
 
 - **Off** performs no merge-bot work.
 - **Print** records changed proposals, queue outcomes and failed-run causes. It creates no branch,
-  starts no CI run and enqueues or merges no pull request.
-- **Stage** also builds and pushes staging refs, observes their workflow runs and records results.
-  In dispatch CI mode, it dispatches `ci.yaml` on each staging ref. It writes no queue entry or
-  `merge-bot` check.
-- **Land** also posts the `merge-bot` check, and starts CI when the final tree needs its own
-  test: in staging CI mode through `ci.yaml`'s intent dispatch, in dispatch CI mode through the
-  same `merge-bot-staging` dispatch that stage mode uses.
+  starts no CI run and merges no pull request.
+- **Stage** also builds and pushes staging refs, where `ci.yaml`'s push trigger runs each staged
+  tree, observes that run and records results. It posts no `merge-bot` success and merges nothing.
+  When switched from land, it discards the landing in flight and posts no check: a `merge-bot`
+  success that landing posted on a head it did not merge stands until a later land or drain start
+  sweep posts failure on it. Leave land through drain, never straight to stage, off or print.
+- **Land** also lands each passed group: right before each merge it posts the `merge-bot` check as
+  success on the heads it merges next, then squash-merges them pinned to their tested heads
+  ([Landing a passed group](#landing-a-passed-group)).
 
-Production remains off or print until the owner's cutover approval. The implemented mode surfaces
-are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
+The implemented mode surfaces are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
 and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/merge_bot.go).
 
 ## Configuration
@@ -27,20 +29,75 @@ and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/env
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from
 `envoy-dispatch settings`. The settings take effect at startup:
 
-- `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|land` entries.
-  Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
-  An omitted repository is off. A blank setting leaves every repository off.
+- `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|drain|land`
+  entries. Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
+  An omitted repository is off. A blank setting leaves every repository off. `drain` is the
+  handover out of `land`: the bot merges nothing new and posts no new `merge-bot` success. A
+  landing in flight waits while GitHub still runs a stack merge it asked for, counts the merges
+  already made at its tested heads, and ends: as landed when every member merged, else discarded,
+  with `merge-bot` set back to failure on each head where it posted success and has no confirmed
+  merge. A staging that passes in drain ends with its passing verdict and lands nothing, whatever
+  mode it started under, recorded as ended in `drain`. Drain records no group and starts no
+  staging. A repository is drained when the two in-flight reads below show nothing unfinished.
+  A repository in `stage`, `drain` or `land` mode refuses startup where the GitHub App's private
+  key is missing, naming the repository and its mode: the merge window, which runs the bot, needs
+  the key. In `off` or `print` mode the process starts without it, the merge window off.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
-  N is a whole number from 1 through 2147483647, both included; stage and land require N at most
-  64, matching the staging worker. An oversized stage or land setting refuses startup without
-  echoing its value. A blank setting is valid only when every repository is off. The bot takes
-  at most N compatible ready heads in delivery-rank order.
-- `DISPATCH_MERGE_BOT_CI` selects `staging` (the default) or `dispatch`. Dispatch uses the
-  dispatched run's `ci-ok (dispatch)` result, on the staging ref and on a final merge group whose
-  tree differs from the tested tree, and does not retry failed tests by input key.
+  N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
+  at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging
+  worker's 64 members. An oversized stage, drain or land setting refuses
+  startup without echoing its value. A blank setting is valid only when every repository is off.
+  The bot takes ready units in delivery-rank order, and N is the only cap. A unit is one pull
+  request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
+  ready with every layer below it ready, bottom first; each layer counts one place, and no group
+  boundary splits a unit. A plain pull request goes in while the group then holds at most N, a unit
+  of more layers while it then holds at most N plus half of N (12 at N = 8), and a larger unit is a
+  group of its own. The first unit that does not go in closes the group: no lower-ranked unit takes
+  the room it leaves. The bot reads each pull request's trunk and stack run as the merge window
+  does, so it takes a pull request whose trunk is the default branch; one whose trunk is another
+  branch is not the bot's and has no row in the group record.
+- `DISPATCH_MERGE_BOT_STACKS` accepts comma-separated `owner/name` entries. Names are trimmed,
+  lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; any other entry refuses startup,
+  naming the setting and the entry. A blank setting names none. Until a repository is named, land
+  mode leaves every layer of a GitHub stack, the lowest one included, out of its group as
+  `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
+  either way. Name a repository only after a run in a scratch repository has proven the stack
+  route: one squash `merge-async` call on the top layer.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
+- `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
+  broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
+  or none. Dispatch trades its purpose account's identity token for a session the broker serves as
+  `dispatch-writer`, and takes each write's token from a profile of App 5341240: a staging push and
+  the forward-merge fetch take `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
+  `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
+  push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
+  `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
+  member's list GitHub cut short or answered for another head: no read decides those. A read of a
+  change list that fails holds the write until a later step reads it. A ref delete takes
+  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each call and
+  push carries the grant's placeholder through the proxy, which swaps in the token, and the
+  conflict worker's pushes and fetches for the bot go through the proxy too; the bot reads the
+  push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
+  stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
+  repository through each, one repository at a time, logs `merge bot profile served` or `merge
+  bot profile refused` for each repository and profile, and refuses to start when a profile a
+  repository's mode needs failed for that repository, or when no broker is configured: stage
+  needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
+  `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
+
+A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
+it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
+keeps any `merge-bot` success it posted. Drain merges nothing and starts no staging; it reads each
+stack merge GitHub still runs until it resolves, posts `merge-bot` failure on each head where a
+success of the bot's stands and did not merge, and then writes the journal's `drained` row, only in
+a step whose read of each such head shows no success standing. A repository is drained when the
+latest entry of its journal is `drained`. The two reads that show what is in flight take
+`?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
+`GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
+the bot serves, for every UTC day it ran there in `stage`, `drain` or `land` mode. Nothing is in
+flight when no staging has a null `ended_at` and the journal's latest entry is `drained`.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -56,26 +113,51 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 ## Readiness and issue acceptance
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
-merely the window's readiness from being in the queue. For `cybermonklabs/legion`, the bot
-requires `REQUIRED_CHECKS` in `.github/scripts/workflow_paths.py` alongside the ruleset's checks.
-Its current head needs strict success for `ci-ok` and `pr-title`, and also `private-names`
-when its base is the default branch. A stacked layer stages without `private-names`.
-Slice 3's queue writer will require that check at every exact head before queue entry; this stage
-enforces no queue-entry gate. Neutral and skipped runs do not count.
-Readiness excludes the window's `merge-window` check and the bot's `merge-bot` check.
+merely the window's readiness from being in the queue. Its current head needs strict success for
+each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any other; no
+repository adds a check of its own. While stage or land mode is active, the window uses the same
+head-check list and requires strict success, so neutral and skipped runs do not count. Off and
+print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
+`merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
+
+The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
+no writer's request for changes standing, as many standing approvals as
+`required_approving_review_count` requires, by distinct reviewers, and, under
+`require_code_owner_review`, a standing approval by an owner of each owned file the pull
+request changes, by the CODEOWNERS file at main's head: a user it names, or, for a file a team
+owns, GitHub's review decision `APPROVED` at the current head, since the window reads no team's
+members. A standing approval is one GitHub has not dismissed, of the current head or of an earlier
+head, whatever commits followed it. A CODEOWNERS file or file list the window could not read, a review
+decision not read where a team owns a changed file, review rules no complete read of this release
+recorded, and `require_last_push_approval`, `required_review_thread_resolution` or a
+`required_reviewers` entry turned on, which the rule does not enforce, leave the pull request
+unread: it neither joins a group nor holds others. A required check that failed at the head answers
+first, so that pull request is not ready.
+
+In every mode but off, the window judges each open pull request that is not a draft and lands on
+the default branch, approved or not, and its reconcile reads each of them, so a push, a draft
+change or a close whose event was lost reaches the verdict at the next pass. A pull request holds
+others by its rank only while the bot would take it at its current head: every fact of this
+section holds there, and the bot did not exclude that head. A member of a group the bot tests or
+merges holds a conflicting pull request at any rank, since it merges first. A fact of the bot's
+that the window cannot read, such as an issue's results or design gate whose read failed, leaves
+each verdict it could change not judged. The groups the bot records hold, as members or left
+out, only the pull requests that are queued or hold the approval evidence of the repository's
+mode.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
 each such step's newest matching run in that plan's generation must have passed and recorded
 its full accepted commit. That commit must be the current head or satisfy the Git proof below.
 
-For an earlier accepted commit, the conflict worker's `ForwardMergeOnly` answer must prove that
-it is an ancestor of the current head. Every added commit not contained in the judged base
-history must be a two-parent merge with a parent in that history; re-merging those parents must
-be conflict-free and reproduce the recorded tree. The proof uses the pull request's own base
-branch, including a lower layer's branch in a stack. An own change does not inherit acceptance.
-This is a clean-base-merge Git proof, not the window's approval-check-mode or independent-review
-coverage decision. The window's approval rule remains a separate readiness condition.
+For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
+`forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
+an ancestor of the current head and that every added commit not contained in the judged base
+history is a two-parent merge with a parent in that history, whatever tree the merge records: a
+clean merge, a conflict's resolution or a merge that adds an edit. The proof uses the pull
+request's own base branch, including a lower layer's branch in a stack. An own change does not
+inherit acceptance. The window's approval rule, which counts an approval at every later head,
+remains a separate readiness condition.
 
 A default plan is a plan too. An issue with no plan or no `acceptance:owner` step, or a pull
 request with no Dispatch issue, has no acceptance requirement.
@@ -84,10 +166,64 @@ A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
 
+One exception holds while no check of the issue names branches (`branches`): a `before_merge`
+check that names no branch keeps no pull request out where its answer at the head is no result,
+and either CI proves no part of it or the CI read of it at the head is the case `absent`. This is
+the owner's interim of INFRA-7964, until checks name their branches. A fail at the head, a pass
+and a fail at one commit, a read that failed, a CI run that has not finished, a run the window's
+snapshot cannot decide, and a head at which Dispatch read no run of the check still keep the pull
+request out. The interim ends for an issue once any of its checks names branches. The results
+routes still answer such a check.
+
+In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
+requires `Legion verification`: that check carries the gate once it is required, and the bot then
+reads no gate of its own. Until then the bot reads the verdict the issue's Legion daemon published
+when it builds a group, when a staging run ends and before each merge. A head whose gate
+does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
+out rather than testing the same group again. A gate with no publication, a publication from a
+daemon older than the verdict, or an unknown verdict holds the head too; a gate read that fails
+leaves the issue's facts not read, which holds the head as well.
+Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
+holds `legion-status` and proves the daemon's session), and stores any other publication as
+absent, a shared token that names the daemon's session included.
+
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)
 in stage-mode proposals. [SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go)
 admits current ready members or re-read beyond-size heads, not a head excluded by acceptance.
+
+### Where the bot's CI evidence comes from
+
+The bot reads a pull request's issue results only after Ready passed at the head its checks were
+read at. For each `before_merge` check that CI proves (`ci_check`), that read answers from the
+window's snapshot of the same pull request, the lists Ready has just judged, and asks GitHub for no
+check run:
+
+- a run the snapshot holds failed, a cancelled run among them, or still running fails the check;
+- a run that concluded success passes it;
+- a neutral or skipped run, or no run of that name, fails it, as a run that proves nothing does.
+
+Three cases fail closed, since the snapshot cannot stand in for GitHub's check runs there: a commit
+status named like the check, because the snapshot merges a status with the check runs of its name;
+a head commit that also heads a pull request of the issue in another repository, of which the
+snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
+`issue_results_not_passed`, unless the ordinary read below decides the check.
+
+Where a check of the issue names branches, the bot also makes the ordinary read, which names no
+commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
+pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
+not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+
+Each step that read results for the window's judgements logs
+`dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
+`issues`. It counts those reads, one for each pull request with an issue that Ready passed in a
+judgement and whose design gate, where the bot reads one, reads open. It counts neither the read
+when a staging run ends nor the landing's read again before each merge. `ci_heads` is the number
+of heads that a read listing check runs would have listed for the counted reads, each head once a
+read; `ci_reads` is the number of counted reads with at least one such head. A read that failed
+after its read at the head, in the ordinary read or in the read of the owner's acceptance, counts
+its heads, since a listing read had listed them by then. One that failed within the read at the
+head counts none, since a listing read fails there before it lists.
 
 ## Mergeability freshness
 
@@ -96,7 +232,7 @@ GitHub's `CONFLICTING` answer records the head and base branch and clears the af
 absent answer clears the affirmative pair but retains a known conflict. A push or retarget cannot
 reuse an answer from another head and base-branch pair.
 
-When any configured repository is in print, stage or land mode, boot reads the database clock
+When any configured repository is in print, stage, drain or land mode, boot reads the database clock
 before starting its loops. A failed clock read stops boot. That process accepts an affirmative pair
 only when its dedicated `mergeable_read_at` is at or after the cutoff. The timestamp comes from the query's
 database-clock start and is written under the event fence. An unrelated `updated_at` write or an
@@ -144,17 +280,16 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-In staging CI mode, run selection binds the exact SHA and numbered ref, and the bot reads
-attempt 1 even after a human reruns the run. The judge requires completed jobs and both
-`ci-ok (staging)` and `private-names (staging)` to succeed. In dispatch CI mode, the bot
-dispatches `ci.yaml` with the staging base and `merge-bot-staging` input and judges the
-returned run's `ci-ok (dispatch)` result. A dispatch with no confirmed run ID cannot pass.
-In dispatch CI mode the bot mints the repository's Actions: write token, as it mints
-Contents: write, before it records a staging, so a missing grant starts no staging. GitHub's
-definite refusal of the dispatch (a 4xx answer, a rate limit included) started no run: the bot
-releases the push's dispatch claim, records the refusal on the push and sends again at its next
-step, without counting an outside cancel. At the **3rd** refusal the staging ends `stalled`, with
-GitHub's answer as its cause. Any other start error keeps the claim, since a run may exist.
+The staging's push starts its CI: `ci.yaml` runs on a push of the bot's `automation/merge-bot/`
+branches, on `ci-route.sh`'s `group` route, measured from the staged tree's merge base with main.
+The bot lists the push runs at the staged commit and binds the lowest one on the push's own
+branch; a run of another branch is not the push's run, and the bot starts and cancels no workflow
+run, so it needs no Actions write. It reads attempt 1 even after a human reruns the run. The judge
+reads the run's completed jobs, `ci-ok` once at the staging head, and whether GitHub ended the run
+in success. A run GitHub ended failed is red even without its verdict, so a failed
+`private-names` job, which ends the run failed, turns the staging red; so does a timed-out job or
+a test that failed where the run's groups run. A push whose run no listing shows within
+**10 database-time minutes** of its send takes the `start` restart below.
 Before a verdict, the bot records the selected run's completion using database time and
 requires fresh readiness for the exact built heads.
 
@@ -174,9 +309,6 @@ and [RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packag
 
 ## Failure, retry and cause-finding
 
-In dispatch CI mode, the bot does not attribute a test failure to individual members or
-retry failed input keys; it splits the group, or holds an indivisible unit as unknown.
-
 A failed job is not automatically blamed on a member.
 [FindCause and Cause.Verdict](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
 use each failed job's failed-target artifact and the built members' complete changed-file reads.
@@ -194,8 +326,30 @@ normalized-error or test-name matching.
   requires a split.
 
 Missing, unreadable, incomplete or inconsistent job artifacts and changed-file reads produce
-unknown evidence, not success. The cause reader excludes the aggregate `ci-ok (staging)` job from failed
+unknown evidence, not success. The cause reader excludes the aggregate `ci-ok` job from failed
 targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
+A target that failed to build names no member where the file marks its failure class as
+infrastructure, or gives it no class or no log line: the cause is unknown, and the group splits.
+Infrastructure is every class but the action's own error, `spawn.NON_ZERO_EXIT`
+(`ownFailureClasses` in `merge-bot-check`'s `failed_targets.go`): a remote, cache, file-system,
+sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error, or a class Bazel
+adds later. A member's own compile
+error still names that member, and the comment on its issue prints the failing action's log line.
+One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
+leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result, or a target of the
+leg's verdict failed to build with an infrastructure class, no class or no log line. The writer
+reads every target of the verdict for it, before it leaves out a target whose inputs did not read
+whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
+merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
+ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
+that did not test it.
+
+The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
+holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
+staging run, after a failed verdict (`.github/ci-notes/ci-job-test-arm64.md`, "The failed
+targets"); a red run with no such file has an unknown cause. Flaky-test retries need each failed target's input
+keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
+and setup-only work runs again without the file, since the job listing alone shows those.
 
 The [retryPairs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 reader admits a retry only for a known, complete `leaves` or `splits` cause. Every reached failed
@@ -222,22 +376,35 @@ bounds still apply. Outside-cancel recovery runs before this read and can restar
 staging without waiting for a judgement. Once the evaluation matches the recorded input, a
 failed read or a fact that is read and fails is not ready.
 
-A moved head keeps the staging's existing run-verdict rule; tree checks reject inactive heads.
-In stage mode, a member queued at its staged head, or absent because it merged, is treated the
-same way and keeps the run's verdict. In land mode, a queued or missing member is not ready.
+A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
+its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
+its staged head, or absent from the window's read because it merged, keeps the run's verdict the
+same way. In drain and land mode, a member absent from the window's read is not ready.
 Every other still-current staged head needs an admission and ordinary `Ready`, using the
 snapshot's required checks and approval policy. Linked issue acceptance and `before_merge`
 results are reread using the member's own base. Still-current unreadiness ends the entire
 staging `not_ready` regardless of unit count, without splitting it or assigning failure blame.
+Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
+fact that held it, which is told on its issue; it is no exclusion, so the member rejoins a group
+once it is ready. A member the window holds, or that its tree made a draft again, leaves the same
+way when the bot ends its staging for that.
 
 ## Cancelled-group and setup recovery
 
-In staging CI mode, [recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
+[recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
 recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and setup-only
-failures, including `ci-ok (staging)` when it fails only in setup. Dispatch CI mode treats a
-completed failed run as unknown rather than classifying its setup or failed-target evidence.
+failures, including `ci-ok` when it fails only in setup. It reads the run's jobs
+alone, so an unreadable run listing does not hold a restart.
 Setup classification uses known workflow
-step identities, including GitHub's `Set up job`, plus that job's artifact evidence. Setup
+step identities, plus that job's artifact evidence. They include the runner's own steps, which no
+workflow names: `Set up job`, `Initialize containers` (where it starts the job's services and logs in
+to their image registry), `Stop containers`, `Complete job`, and each `Post <step>`, the cleanup half
+of a setup step. They also include the uploads of evidence earlier steps wrote, `Keep this leg's
+evidence` and `Upload the go test events`, which GitHub's artifact service fails. A job failed in
+setup when its first failed step is a setup step. When the job's work ran before that step, as a
+Bazel leg's test step does (it records the tests' status and passes), the setup step is the failure
+only if no step after it failed: a red leg whose upload also failed still fails in `Judge this leg`,
+its own result, and the group splits rather than runs again. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
@@ -278,10 +445,20 @@ write requests a fresh state read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 
-When a `splits` cause leaves only one unit, that unit cannot be divided safely. It ends `unknown`
-without naming a member or writing a failure exclusion, even if a known target is reached by
-several members of that stacked chain. A uniquely attributed failure takes the ordinary `leaves`
-path instead.
+When a `splits` cause leaves only one unit, a group of one member or of one stack's unit, that
+unit cannot be divided. On readable failed-target evidence that is not complete, with no member
+named alone, the failure is the unit's own: every member leaves as `failed_alone` with the failed
+tests, and the unit stays excluded while every one of its layers keeps its departed head; a new
+head on any layer brings the whole unit back. Otherwise, on an unknown cause or on complete
+evidence that several members reach, it ends `unknown` without naming a member or writing a
+failure exclusion. A uniquely attributed failure takes the ordinary `leaves` path instead: a named
+layer leaves, the layers above it wait for it in the next group, and the layers below it run once
+more.
+
+A layer cannot stay in a staging without the layer below it. Whenever a member leaves a staging,
+for any reason, each layer above it leaves too, as `layer_below_left` with that layer's number as
+its test (`#<number>`), and its issue is told. That departure keeps no head out of a later group:
+the layer goes in again once the layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
@@ -317,53 +494,133 @@ queues the issue comment and its deduplication marker in one transaction, keyed 
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue has a marker with a null comment ID. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
-test.
+test. A `not_ready` departure names the fact that held the member in place of a test.
 
+## Landing a passed group
 
-## The tested-tree check
+In land mode a passed staging stays in flight while the bot merges its members into the default
+branch itself; GitHub's merge queue takes no part. Each staging step runs
+[landing.step](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/landing.go)
+under the merge-window lease. It waits for a window evaluation that matches the window's current
+input, then takes the staging's units in their staged order, a stack's layers bottom first. For
+each unit not merged yet it:
 
-Land mode's [treeStep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/tree_check.go)
-keeps durable check and CI intents. `bindTreeCheck` binds cumulative ordered queue members to the
-merge-group ref. [PassedStagingFor](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
-matches their exact ordered numbers and heads to a staging that ended `passed` or `lands`, within
-the current queue-stay evidence and queue-read cutoff. An exact match earns `tested_tree` only
-when the merge group's root tree equals the recorded staging tree.
+1. Reads the changed files of each of the unit's pull requests, which choose the merge's profile,
+   then reads each pull request from GitHub. Each must be open, unmerged, at its tested head and on
+   its base: the default branch, or the branch of the layer below it. A change list that cannot be
+   read makes the landing wait for the next step.
+2. Rereads readiness, with linked issue acceptance, `before_merge` results and the design gate, for
+   the unit and for every member after it, so no merge lands part of a group whose rest cannot
+   follow. A person's order that cannot be read makes the landing wait for the next step.
+3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
+   or a commit that holds the same tree; before each later merge, the commit the group's last
+   merge made.
+4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
+   step a minute after it starts, and a unit the bot does not start waits for the next step. A
+   unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
+   context of its own bounded at 30 seconds, so the end of the lease cannot leave a success
+   standing on a head that did not merge.
+5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
+   that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
+   each of its layers and the commit it read, then posts the `merge-bot` check as success on each
+   of the unit's heads, and records the post on the row. No request to the broker stands between
+   the post and the merge.
+6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
+   with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
+   branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
+   the commit the bot read, the merge is still the bot's own, and the landing stops there. A
+   GitHub stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call
+   on its top layer, squash and pinned the same way, with no `merge_action`; GitHub lands one squash
+   commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
+   at each later step until GitHub answers `merged` or `failed`. A stack's unit in a repository
+   that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
+   any post on its heads.
 
-An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
-and starts no CI. A different or unproven final tree receives an in-progress check and its own
-CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the check's intent. In
-dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
-`merge-bot-staging: true`, the group's merge base with main as `migration-base`, and the check's
-durable dispatch identity. This checks the histories of every queued entry the group can land.
-[ci-route.sh](https://github.com/cybermonklabs/legion/blob/main/.github/scripts/ci-route.sh)
-refuses a `job` or `two-builds-previous` input beside that identity, so a recovered run selects
-the scope the bot intended.
-GitHub answers that run's ID, which the claimed send records at once. Missing group
-membership can wait **10 minutes** before the decision. For a dispatched final-tree run, only the
-canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's commit passes.
+The merges carry that grant's placeholder, and the check posts carry the grant of
+`GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
+merged, the default branch's head must still be the commit of that merge, and its root tree must
+equal the tree the staging tested; the staging then ends as landed. Any other head or tree stops
+the landing, and a different tree also logs an error.
 
-`treeCIRun` binds one canonical run: its workflow dispatch must have the exact commit, durable
-identity in its run name, and, in dispatch CI mode, the merge-group branch. A run with no matching
-identity is never bound or cancelled. If the response was lost, the bot finds the run by identity:
-it waits **2 minutes** after the send, then binds the lowest run id carrying the identity, so a
-later copy listed before the bot's own run cannot win. If none is visible after **5 minutes**, it
-may send again with the same identity. Where several matching runs exist, the first binding stays
-canonical, and only matching unfinished extras can be cancelled. A send is attempted at most
-**3 times**, and a merge-base comparison GitHub fails counts as one failed send, so a comparison
-that keeps failing ends the check as "CI could not be started". Check posts also have persisted
-claims and
-read-before-post recovery rather than relying on process memory. The check run's `external_id` is a
-stable hash of the intent, not the intent, and the tree-check report omits the intent; only the
-title of the run the bot dispatched carries it.
+### Before the cutover, and stagings another mode started
 
-[NewMergeGroups](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
-creates head intents only for `passed` or `lands` stagings that ended in land mode. A stage-mode
-ending does not mint head checks. Before advancing or reconciling a head intent,
-`treeSubjectActive` requires its pull request to remain open, unmerged and at the same head.
+Land mode posts no `merge-bot` check and merges nothing, in its landing or in its start sweep,
+while the rules GitHub applies to the default branch, as the merge window's last read of
+`/rules/branches/{branch}` recorded them, do not require `merge-bot` from App 5341240 alone, still
+hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
+the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`). Once a
+read shows the cutover's rules, the same staging lands. So the order of the mode change and the
+ruleset write does not matter. Drain is not held, so a rollback still clears standing successes.
 
-The full pass shares a budget of **8 GitHub reads** across unfinished work and reconciliation.
-[`budgetedTreeReads`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/tree_read_budget.go)
-spends that same budget before each read; persisted phases survive another pass.
+Land lands only a staging land started (`started_mode`). A staging that passes in land but that
+stage mode started was built at stage's group size: it ends with its passing verdict and lands
+nothing, and its members are staged again. Stage and land start a staging only from a group
+recorded in their own mode; after a mode change the bot waits for the window's next pass to record
+one. Before land starts a staging, it marks each unconsumed half of a split that land did not start
+consumed with the reason `stage_era`, and starts no staging from it; those members go back to the
+ranked candidates with their exclusions, holds and cooldowns, and no CI run is cancelled. Land's
+first staging is therefore built at land's N.
+
+### A merge found done
+
+Before it merges a unit, the bot reads whether the unit's pull requests merged already. A unit
+counts as the bot's own merge when every layer merged at its tested head and each squash commit
+has one parent: for the first layer, the commit the bot journalled before its post (or, where it
+posted none, the commit where the group's last merge left the branch), and for each later layer,
+the commit of the layer below. This covers a merge whose answer the bot lost, and a merge GitHub's
+auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
+request that is merged already, and the bot then applies the same rule. The journal confirms the
+unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it. Any
+other merge of a member, at another head, on another parent or of only some layers of a unit,
+stops the landing.
+
+### Stops and the `merge-bot` failure
+
+A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
+of a merge (a 4xx answer other than 429) and a stack merge GitHub failed each stop the landing.
+The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
+`merge-bot` back to failure on each head where it posted success and that did not merge,
+and discards the staging. Members that merged stay merged, and the next staging builds on the
+default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
+another base, or a member no longer ready), that member leaves with a `not_ready` departure told
+on its issue. Each failure names why the pull request did not merge, and says that it waits to be
+tested again in a later group, before which no success stands on its head.
+
+A failed post, and a merge whose outcome is unknown (a rate limit, a 5xx status or no answer),
+stop only that step: `merge-bot` goes back to failure on the unit's heads, and the next step reads
+the pull requests and counts a merge GitHub applied as the bot's own. Each landing step first sets
+`merge-bot` back to failure on every head of its journal whose success no running stack merge
+holds and whose pull request did not merge. Each staging step in drain and land mode also sets
+`merge-bot` back to failure on each head that did not merge of every journal row of another
+staging that is neither confirmed nor `failure_posted`: a process that stopped between a post and
+its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
+merged, the row is confirmed only where the squash commits chain from the commit the bot read
+before its post, as [a merge found done](#a-merge-found-done) requires; any other such merge is
+none of the bot's, and its row records the refusal and the failure, never a confirmation.
+
+At each start of the process, before its first merge, the bot waits while a stack merge of the
+landing in flight still runs, then lists every open pull request from GitHub with the `merge-bot`
+check runs of its App at each one's current head, 100 pull requests a GraphQL query (about 4
+points each), and posts failure on each success there that did not merge. A head whose page did
+not hold all of its App's check suites or `merge-bot` runs is read alone through REST. A list it
+cannot read whole merges nothing. The journal's own part of the sweep is the settling above: a row
+that records the failure posted is not read again, since each later success the bot posts has its
+own row. The sweep keeps, for the life of the process, what it learned at each head: a read that
+found no standing success, or a failure it posted. A step with less than 10 seconds of its lease
+left, or a check run it cannot read, stops the sweep there, and the next step reads only the heads
+left; a head that moved is a new head. The bot merges nothing until the sweep has reached every
+open head. Drain reads, with the same kept progress, every head with no confirmed merge of the
+journal rows written after its latest `drained` row (the drain that wrote that row read the
+earlier ones clear), and writes its `drained` row only once a read of each shows no success
+standing.
+
+While a success stands, from its post to the end of the merge call, GitHub accepts a merge of that
+head by anyone who can merge, auto-merge included; [a merge found done](#a-merge-found-done)
+counts it as the bot's own or stops the landing.
+
+The journal is written by
+[IntendMerge, PostedSuccess, ConfirmMerge, RefuseMerge, PostedFailure and JournalDrained](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
+and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stored-records-and-reports)).
 
 ## Stored records and reports
 
@@ -378,13 +635,18 @@ prunes that repository's reads older than **30 days** when recording a new read.
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
-Tree-check records preserve the subject, member binding, write claims, visible checks and
-dispatched run. Migrations document their own tables and columns in SQL headers.
+`merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
+GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
+staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the
+default branch's commit read before the post (`main_before`), its layers bottom first with each
+tested head and squash commit, GitHub's refusal, the stack merge request, and when the row was
+written, its success posted and its merge confirmed. Migrations document their own tables and
+columns in SQL headers.
 The loop reads the staging it just advanced by repository and staging id, not by sorting
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
 
-All four routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
+All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
 UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/reference/api/) is generated
 from the operation descriptions and response schemas:
 
@@ -398,29 +660,56 @@ from the operation descriptions and response schemas:
   comment links require visibility of the linked project; this is not a blanket redaction of
   retry target/key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
-- `GET /api/v2/merge-bot/tree-checks` reads check intents created on that day, including later
-  phase updates. It returns an empty list when none started. Bound members contain only public
-  pull-request identities, not private issue rank fields, and no row carries its dispatch intent.
+- `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
+  including later phase updates. The bot creates no tree check; the route returns an empty list
+  when that day has none. Bound members contain only public pull-request identities, not private
+  issue rank fields.
+- `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted or confirmed on
+  that day, oldest written first. An entry names its `staging` (empty for a `drained` row), its
+  `action`, `main_before` (the commit the bot read before its post), `layers` (each layer bottom
+  first: `number`, tested `head`, and `commit`, its squash commit, empty until it merged),
+  `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged
+  outside the landing: …`, why a merge the bot found is not its own), `intended_at` (when the bot
+  wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without merge bot
+  records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
 staging departure. A stored notice claim likewise does not prove comment delivery.
 
+The merge window journals each event that can change a pull request's verdict in a repository it
+serves (`merge_window_events`), at the event's own time. For a GitHub event that is GitHub's time:
+a pull request event's `updated_at`, a default-branch push's `pushed_at`, the `submitted_at` of an
+approval and of a review that asks for changes (kind `changes_requested`), a check run's
+`completed_at`, and a queue entry's or exit's time in the pull request's timeline. A dismissal, a
+default-branch push whose listener forwarded no `pushed_at`, and a check run whose CI record
+Dispatch cannot read take the time Dispatch recorded them. A change of rank, issue link, result,
+design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
+its acceptance steps is a change of result. Each pass that judges the repository fills the rows
+recorded before its snapshot with its verdict (`held`, `free` or `unread`), the holders it names
+and the time it decided, and every Dispatch process deletes the rows older than 30 days.
+`GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
+oldest first. A change of an issue's design gates appends no Dispatch event, so
+`design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
+UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+
 ## Operator checks
 
-`merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the exact required-check set in the repository ruleset, each check pinned
-  to the App that posts it, a bypass list that lets only the repository Admin role bypass, through
-  a pull request, the ruleset's merge queue on `main`, that no `workflows` rule or classic branch
-  protection requires a check on `main`, and that `ci.yaml` on `main`, bound to its git blob hash,
-  has no `merge_group` trigger.
+- `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
+  `pr-title`, `private-names` and `merge-bot`, with `Legion verification` once it is required),
+  each check pinned to the App that posts it, a bypass list that lets only the repository Admin
+  role bypass, through a pull request, that the ruleset has no merge queue, no strict
+  up-to-date policy, a linear-history rule, squash as its one merge method and an approving
+  review until `Legion verification` is required, that no `merge_queue` or `workflows` rule or
+  classic branch protection applies to `main` beside it, and
+  that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
+  rollback needs.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
-- `github-groups` changes a separately named scratch repository to test merge-group behavior.
-  It refuses the production repository. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.

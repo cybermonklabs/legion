@@ -27,9 +27,24 @@ await_log() {
 start nats ./nats-server -js -a 0.0.0.0 -p 4222 -sd /tmp/nats
 await_log nats.log 'Server is ready'
 export NATS_URLS=nats://127.0.0.1:4222
-start issuer ./dev-oidc-issuer --token envoy-listener-e2e=system:serviceaccount:e2e:dispatch=/tmp/dispatch-listener-token
+start issuer ./dev-oidc-issuer \
+  --token envoy-listener-e2e=system:serviceaccount:e2e:dispatch=/tmp/dispatch-listener-token \
+  --token answer-kind-broker=system:serviceaccount:e2e:dispatch=/tmp/dispatch-broker-account \
+  --token answer-kind-exchange=system:serviceaccount:e2e:daemon=/rig/kind-daemon-subject
 await_log issuer.log 'issuer listening url='
 issuer=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' issuer.log)
+rig_ip=$(hostname -i)
+broker_url=http://$rig_ip:13380
+printf '%s\n' '{"secrets":[]}' >/tmp/broker-secrets.json
+BROKER_LISTEN_ADDR=0.0.0.0:13380 BROKER_PUBLIC_URL="$broker_url" BROKER_DRAIN_SECONDS=0 \
+  BROKER_SECRETS_STORE=memory BROKER_SECRETS_PREFIX=answer-kind/ \
+  BROKER_MEMORY_SECRETS_FILE=/tmp/broker-secrets.json \
+  BROKER_K8S_OIDC_ISSUER="$issuer" BROKER_K8S_OIDC_AUDIENCE=answer-kind-broker \
+  BROKER_EXCHANGE_K8S_AUDIENCE=answer-kind-exchange \
+  BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:e2e:dispatch \
+  BROKER_EXCHANGE_ACCOUNTS=system:serviceaccount:e2e:daemon=A27=kind-proof@example.test=legion-daemon:A27 \
+  start broker ./cipherd
+await_log broker.log 'broker listening'
 # RIG_ENVOY_TOKEN and RIG_DISPATCH_TOKEN are the tokens answer-runner-kind.sh mints for the run and
 # hands this container by name.
 ENVOY_API_TOKEN="$RIG_ENVOY_TOKEN" \
@@ -39,6 +54,8 @@ ENVOY_API_TOKEN="$RIG_ENVOY_TOKEN" \
 DISPATCH_AGENT_TOKEN="$RIG_DISPATCH_TOKEN" ENVOY_TOKEN="$RIG_ENVOY_TOKEN" \
   DISPATCH_PORT=8081 DISPATCH_LISTEN_HOST=0.0.0.0 DISPATCH_SERVER_URL=http://127.0.0.1:8081 \
   DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
+  DISPATCH_PROOF_ORIGINS="http://$rig_ip:8081" DISPATCH_AGENT_SECRETS_URL="$broker_url" \
+  DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/tmp/dispatch-broker-account \
   ENVOY_ACCOUNT_TOKEN_FILE=/tmp/dispatch-listener-token ENVOY_URL=http://127.0.0.1:8080 start dispatch ./dispatch
 
 # The wrapper changes only the memory-watch fixture answer. It execs the image's Oh My Pi,

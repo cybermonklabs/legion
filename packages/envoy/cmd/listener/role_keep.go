@@ -52,8 +52,9 @@ import (
 // role, and sends its sender a dead letter or Dispatch an expiry notice (judgeKeptRoleCopy).
 const roleKeepWindow = roleholder.KeptRoleWindow
 
-// maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for. It is the same
-// bound the bus applies when reading a kept copy (bus.KeptRoleWindowMax).
+// maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for; a Legion daemon's token
+// may ask for no more than roleKeepWindow (parseKeepFor). It is the same bound the bus applies when
+// reading a kept copy (bus.KeptRoleWindowMax).
 const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
 // keptCopyWindow returns the stored copy's requested keep time, or roleKeepWindow for an older
@@ -114,7 +115,9 @@ const roleKeepStaleAfter = time.Hour
 const (
 	keptByListener       = "listener"
 	keptByDispatchOutbox = "dispatch_outbox"
-	// keptByDispatchKeepFor labels a copy Dispatch asked the listener to keep for a chosen time.
+	// keptByDispatchKeepFor labels a copy Dispatch asked the listener to keep for a chosen time
+	// (bus.KeptCopyDispatchKept). A copy a Legion daemon's token asked a keep time for is the
+	// listener's, a session copy of the daemon's own session.
 	keptByDispatchKeepFor = "dispatch_keep_for"
 )
 
@@ -1925,7 +1928,8 @@ func (c leaderRoleClaims) RoleClaim(ctx context.Context, role string) (store.Rol
 // keptCopyKeptBy is who kept a copy of kind, as the kept_by label and attribute name it:
 // keptByDispatchOutbox for an outbox copy (bus.KeptCopyOutbox), keptByDispatchKeepFor for a
 // copy Dispatch asked the listener to keep for a chosen time, and keptByListener for every
-// other, a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery) among them.
+// other, a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery) and a copy a Legion
+// daemon asked a keep time for among them.
 func keptCopyKeptBy(kind bus.KeptCopyKind) string {
 	switch kind {
 	case bus.KeptCopyOutbox:
@@ -2097,7 +2101,9 @@ type keptCopyVerdict struct {
 //     its age: Dispatch settles the delivery attempt by the notice, however late the walk that
 //     reads the copy is. A copy kept for a time Dispatch chose (bus.KeptCopyDispatchKept) is
 //     owed a notice on the same terms, naming its dedupe key and the duration Dispatch asked
-//     for. A copy the listener kept whose publish named no sender session
+//     for. A copy kept for a time a Legion daemon's token chose names the daemon's own session as
+//     its sender, so it is a session copy owed a dead letter to that session. A copy the listener
+//     kept whose publish named no sender session
 //     (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its drop line is an
 //     ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total too.
 //  5. A walk with no holder stops at every other copy.

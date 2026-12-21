@@ -45,8 +45,7 @@ var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 // to an agent that is not running, from that agent's own conversation. Config.Answers is nil when
 // the file sets none, or sets one that names no model provider (answersOffWithNoProvider) or no
 // connection to the conversation store its runtime.kubernetes.session_store reads through
-// (answersOff), or sets one beside `dispatch_token_broker: true` (answersOffUnderBroker), and the
-// loop is then off.
+// (answersOff).
 type Answers struct {
 	// RoutesFile is `answers.routes_file`, the Oh My Pi model-routes file (models.yml) the
 	// deployment's agents read, an absolute path: an absolute one kept as written, and a relative
@@ -597,10 +596,7 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case cfg.DispatchTokenBroker:
-		off = answersOffUnderBroker(cfg.Project)
-	case len(read.providers) == 0:
+	if len(read.providers) == 0 {
 		// With no connection to the conversation store either, the line names both things to
 		// set, so an operator who follows it meets no second line at the next boot.
 		if off != "" {
@@ -777,15 +773,3 @@ const answersOffWithNoProvider = answersKey + " is set, but the answer loop is o
 // answersOffAndNoStore ends answersOffWithNoProvider for a Kubernetes file that names no
 // connection to the conversation store either.
 const answersOffAndNoStore = ", and " + conversationStoreKey + " to the daemon's connection to the conversation store as well"
-
-// answersOffUnderBroker is the warning for a file that sets `answers` beside
-// `dispatch_token_broker: true`. The broker's token proves only the daemon's own session,
-// legion-daemon:<project> (internal/dispatch's DaemonSession), so Dispatch refuses with it every
-// reply the loop writes there in a stopped agent's name; and the loop's dispatch tool has no
-// Dispatch token for an agent's session, since the broker leaves dispatch_token_file unset. No key
-// of the block turns the loop on then, so the line names none. A warning, not a refusal, for the
-// reason answersOff gives: such a deployment boots as it does without the block.
-func answersOffUnderBroker(project string) string {
-	return fmt.Sprintf("%s is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:%s; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without %s",
-		answersKey, project, answersKey)
-}

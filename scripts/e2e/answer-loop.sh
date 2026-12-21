@@ -53,10 +53,10 @@
 #                                key.pem (0600, in a directory of mode 0700 that cleanup removes
 #                                on every exit), and every token of the run — the daemon's, which
 #                                reads the key through that App's private_key_command, and the
-#                                rig's own — is minted from that key. The run asks the secrets
-#                                broker for nothing and needs no agent-secrets on PATH. Both
-#                                required for the workflow, with no default and no fallback;
-#                                with either unset the run says which and runs claims-only, where
+#                                rig's own — is minted from that key. Both commands are required
+#                                for the workflow, with no default and no fallback. The rig starts
+#                                a local broker for Dispatch identity, not the operator's broker;
+#                                with either key command unset the run says which and runs claims-only, where
 #                                the daemon has no dispatch_url and no github_apps, so the answer
 #                                loop is off and every answering criterion WAITS on that input.
 #   LEGION_E2E_IMPLEMENT_APP_ID, LEGION_E2E_REVIEW_APP_ID
@@ -76,6 +76,8 @@
 #                                narrow a run while a check is fixed: the criteria to run (e.g.
 #                                "boot A6"; default all) and the stores (default "files postgres").
 #                                The bring-up and the stopped agents are made as always.
+#   LEGION_E2E_A22_BASE_CONTROL  1 to require the base control, 0 to disable it; by default it runs
+#                                with A22 when the built base still has the broker-off guard.
 #   PLAYWRIGHT_BROWSERS_PATH     where Playwright's Chromium lives, for A3's conversation-page leg,
 #                                the one check of this proof that opens a page (default the run's
 #                                cache; it is installed there once when it is missing). A run with
@@ -306,6 +308,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # Without its own identity at the listener, Dispatch refuses every `role:` send, including a
 # role mention (A3's thread leg).
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/answer-loop-broker.sh
+. "$root/scripts/e2e/lib/answer-loop-broker.sh"
 # Nothing the run starts inherits the operator's Dispatch bearer.
 unset DISPATCH_TOKEN
 
@@ -441,6 +445,8 @@ cleanup() {
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
+  stop_pid "$answer_broker_pid"
+  stop_pid "$answer_broker_issuer_pid"
   stop_tree "$asker_heartbeat_pid"
   stop_pid "$inbox_pid"
   stop_pid "$proxy_pid"
@@ -664,7 +670,12 @@ build_branch() {
   (cd "$root/packages/daemon" && go build -o "$work/branch/legion" ./cmd/legion)
   (cd "$root/packages/envoy" && go build -o "$work/branch/envoy-listener" ./cmd/listener && go build -o "$work/branch/envoy-dispatch" ./cmd/dispatch &&
     go build -o "$work/branch/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/branch/legion" "$work/branch/envoy-listener" "$work/branch/envoy-dispatch") ||
+  local -a binaries=("$work/branch/legion" "$work/branch/envoy-listener" "$work/branch/envoy-dispatch")
+  if [ "$mode" = workflow ]; then
+    go -C "$root/packages/envoy" build -o "$work/branch/envoy-broker" ./cmd/cipherd
+    binaries+=("$work/branch/envoy-broker")
+  fi
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "${binaries[@]}") ||
     fail "lib/built-from.sh could not say what the run built"
   while IFS= read -r line; do note "branch $line"; done <<<"$built"
 }
@@ -1148,7 +1159,8 @@ start_dispatch() {
     "XDG_CONFIG_HOME=$work/dispatch-home/.config" "DATABASE_URL=postgres://postgres@127.0.0.1:$port_pg/$database?sslmode=disable" \
     "DISPATCH_AGENT_TOKEN=$(cat "$work/dispatch-token")" "ENVOY_TOKEN=$(cat "$work/envoy-token")" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 "${web[@]}" \
-    "NATS_URLS=nats://127.0.0.1:$port_nats" "ENVOY_URL=http://127.0.0.1:$port_listener" "${dispatch_identity_dispatch_env[@]}"
+    "NATS_URLS=nats://127.0.0.1:$port_nats" "ENVOY_URL=http://127.0.0.1:$port_listener" \
+    "${dispatch_identity_dispatch_env[@]}" "${answer_broker_dispatch_env[@]}"
   start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$bin/envoy-dispatch"
   dispatch_base="http://127.0.0.1:$port_dispatch"
@@ -1179,10 +1191,10 @@ stop_service() {
 # answers.web_search (the loop's web_search tool on web_search_model, at web_search_fee a search;
 # WEB_SEARCH=no leaves it out, A23's absence leg), and BOUNDS (a YAML flow mapping) over the
 # defaults. Every search the tool runs is posted to answers.providers.anthropic, so it reaches the
-# recording proxy under the daemon's label. ANSWERS=base omits the answers block and lets the
-# base run against the same workflow records that the branch will open after it stops.
+# recording proxy under the daemon's label. ANSWERS=base omits the block for A13's rollback
+# comparison; base-broker sets it to the base profile's route for A22's broker-off control.
 write_legion_config() {
-  local file=$1 answers=$2 bounds=${3:-} web_search=${4:-yes} arm=${5:-} provider
+  local file=$1 answers=$2 bounds=${3:-} web_search=${4:-yes} arm=${5:-} provider routes
   local -a providers=(anthropic)
   {
     printf 'project: %s\nport: %s\npostgres_dsn: postgres://postgres@127.0.0.1:%s/%s?sslmode=disable\n' \
@@ -1192,25 +1204,31 @@ write_legion_config() {
       "$port_listener" "$work/envoy-token" "$port_nats"
     printf 'probe_interval_seconds: 5\n'
     printf 'role_config_files:\n  reviewer:\n    - %s\n' "$thinking_overlay"
-    if [ "$answers" != base ]; then
+    if [[ "$answers" != base* ]]; then
       [ ! -f "$gpt_overlay" ] || printf '  merger:\n    - %s\n' "$gpt_overlay"
       if [ "$arm" = chat ]; then
         [ ! -f "$kimi_overlay" ] || printf '  %s:\n    - %s\n' "${chat_role[kimi]}" "$kimi_overlay"
         [ ! -f "$gemini_overlay" ] || printf '  %s:\n    - %s\n' "${chat_role[gemini]}" "$gemini_overlay"
       fi
     fi
-    if [ "$store" = postgres ] && [ "$answers" != base ]; then
+    if [ "$store" = postgres ] && [[ "$answers" != base* ]]; then
       printf 'runtime:\n  tmux:\n    session_store: postgres\n    session_dsn_file: %s\n' "$work/sessions-dsn-$store"
     fi
     if [ "$mode" = workflow ]; then
-      printf 'dispatch_url: http://127.0.0.1:%s\ndispatch_token_file: %s\nprojects:\n  %s: {}\ngates:\n  design: off\n' \
+      # Tmux panes still use the scratch Dispatch bearer. The daemon and answer tools do not.
+      printf 'dispatch_url: http://127.0.0.1:%s\ndispatch_token_broker: true\ndispatch_token_file: %s\nprojects:\n  %s: {}\ngates:\n  design: off\n' \
         "$port_dispatch" "$work/dispatch-token" "$project"
       cat "$work/github-apps.yaml"
     fi
-    if [ "$answers" = yes ]; then
-      printf 'answers:\n  routes_file: %s\n  providers:\n' "$branch_home/.omp/profiles/$branch_profile/agent/models.yml"
-      [ ! -f "$gpt_overlay" ] || providers+=(openai)
-      [ ! -f "$kimi_overlay" ] && [ ! -f "$gemini_overlay" ] || providers+=(model-gateway)
+    if [ "$answers" = yes ] || [ "$answers" = base-broker ]; then
+      if [ "$answers" = base-broker ]; then
+        routes=$base_home/.omp/profiles/$base_profile/agent/models.yml
+      else
+        routes=$branch_home/.omp/profiles/$branch_profile/agent/models.yml
+        [ ! -f "$gpt_overlay" ] || providers+=(openai)
+        [ ! -f "$kimi_overlay" ] && [ ! -f "$gemini_overlay" ] || providers+=(model-gateway)
+      fi
+      printf 'answers:\n  routes_file: %s\n  providers:\n' "$routes"
       for provider in "${providers[@]}"; do
         printf '    %s:\n      base_url: http://127.0.0.1:%s/tag/daemon-%s%s\n' \
           "$provider" "$port_proxy" "$store" "$([ "$provider" = anthropic ] || printf /v1)"
@@ -1251,6 +1269,10 @@ daemon_environment() {
   daemon_env+=(LANG=C.UTF-8 TZ=UTC "USER=$(id -un)" "LOGNAME=$(id -un)" SHELL=/bin/bash TERM=xterm-256color
     "LEGION_OMP_PATH=$3" "LEGION_BUN_PATH=$work/realbin/bun")
   [ -z "$daemon_dispatch" ] || daemon_env+=("LEGION_DISPATCH_PATH=$daemon_dispatch")
+  if [ "$mode" = workflow ]; then
+    daemon_env+=("AGENT_SECRETS_URL=$answer_broker_url" AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
+      "AGENT_SECRETS_MACHINE_TOKEN_FILE=$work/broker-daemon-$project")
+  fi
 }
 
 # start_daemon BINARY CONFIG LOG HOME PROFILE [OMP] boots a daemon with every variable named
@@ -1482,6 +1504,7 @@ await_turn() {
   json=$(claim_json "$token")
   agent["$store:$name.session"]=$(jq -r .session <<<"$json")
   agent["$store:$name.file"]=$(jq -r .sessionFile <<<"$json")
+  answer_broker_register "${agent["$store:$name.session"]}"
   note "$name: session ${agent["$store:$name.session"]}, conversation ${agent["$store:$name.file"]}"
 }
 
@@ -1656,7 +1679,9 @@ open_tree_lifecycle() {
 produce_pre_change() {
   local token architect task attempt old tree=${agent["$store:pre_change.tree"]} issue=${agent["$store:pre_change.issue"]} base_omp=$omp_bin
   local -a rejected=()
-  write_legion_config "$work/base-$store.yaml" base
+  local base_answers=base
+  [ "$a22_run_base_control" = 0 ] || base_answers=base-broker
+  write_legion_config "$work/base-$store.yaml" "$base_answers"
   architect=$(claim_token "$tree" architect)
   if [ "$store" = postgres ]; then base_omp=$work/base-omp-postgres; fi
   review_pull_request "$issue" || fail "no pull request could be opened on $repo for the pre-change reviewer of $issue"
@@ -1693,6 +1718,9 @@ produce_pre_change() {
   until_true 120 "the pre-change reviewer to be suspended" claim_is "$token" '.state == "suspended"'
   claims_cmd suspend --claim "$architect" >/dev/null
   until_true 120 "the pre-change tree's architect to be suspended" claim_is "$architect" '.state == "suspended"'
+  if [ "$a22_run_base_control" = 1 ]; then
+    a22_base_control "$issue" "${agent["$store:pre_change.session"]}"
+  fi
   stop_daemon
   note "the base daemon ran the Oh My Pi reviewer ${agent["$store:pre_change.session"]} and stopped"
   conversation_holds pre_change SBOM-ZINC-512 ||
@@ -1817,6 +1845,7 @@ produce_gpt_agent() {
   json=$(claim_json "$token") || json='{}'
   agent["$store:gpt.session"]=$(jq -r '.session // ""' <<<"$json")
   agent["$store:gpt.file"]=$(jq -r '.sessionFile // ""' <<<"$json")
+  [ -z "${agent["$store:gpt.session"]}" ] || answer_broker_register "${agent["$store:gpt.session"]}"
   claims_cmd suspend --claim "$token" >/dev/null || true
   if ! soft_wait 120 "the GPT-6.1 merger to be suspended" claim_is "$token" '.state == "suspended"'; then
     agent["$store:gpt.why"]+="${agent["$store:gpt.why"]:+; }its claim was not suspended"
@@ -2019,6 +2048,24 @@ pass
 begin build
 build_branch
 build_base
+a22_run_base_control=0
+case ${LEGION_E2E_A22_BASE_CONTROL:-auto} in
+  auto | 0 | 1) ;;
+  *) fail 'LEGION_E2E_A22_BASE_CONTROL must be 0, 1 or auto' ;;
+esac
+if wanted A22 && [ "$mode" = workflow ]; then
+  case ${LEGION_E2E_A22_BASE_CONTROL:-auto} in
+    0) note "A22 base control disabled by LEGION_E2E_A22_BASE_CONTROL=0" ;;
+    1) a22_run_base_control=1 ;;
+    auto)
+      if grep -qF 'off = answersOffUnderBroker(cfg.Project)' "$base_src/packages/daemon/internal/config/answers.go" 2>/dev/null; then
+        a22_run_base_control=1
+      else
+        note "A22 base control not run: the built base $base_commit does not have the broker-off guard"
+      fi
+      ;;
+  esac
+fi
 ! browser_leg || build_web
 pass
 
@@ -2052,6 +2099,10 @@ start_inbox
 # The issuer outlives every restart of the listener and Dispatch, A13's base binaries included: its
 # key lives in its memory alone, so each listener verifies Dispatch's token only while it runs.
 dispatch_identity_start
+if [ "$mode" = workflow ]; then
+  pg_sql postgres 'create database answer_broker' >/dev/null
+  answer_broker_start
+fi
 start_listener "$work/branch"
 start_dispatch "$work/branch" dispatch
 # Every daemon of the run, the base commit's and the branch's in both passes, serves this one kept
@@ -4976,13 +5027,15 @@ a22_own_skipped() { answers_lines "answers: hand-off is no question; not answere
 # MESSAGES, in each leg's read, are the proof person's messages to the planner as A22's control read
 # them once (message_listing), read now where not given.
 a22_read_leg() {
-  local session=${agent["$store:planner.session"]} reply question lines keys=no
-  reply=$(message_reply_by "$session" "$1" "${2:-}" 2>/dev/null) || reply=
+  local session=${3:-${agent["$store:planner.session"]}} record reply question lines keys=no actor
+  record=$(message_record "$session" "$1" "${2:-}")
+  reply=$(record_reply_by "$record" "$session")
+  actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
   [ -n "$reply" ] && answer_holds a22-late-comment "$reply" >/dev/null && keys=yes
   question=$(answer_question_id "$reply")
   lines=$(question_dispatch_lines "$question") || lines='[]'
-  read_said="the planner's reply: $(said_text "$reply"); it holds a22-late-comment's keys: $keys; the dispatch lines of its answer ${question:-(none)}: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines")"
-  [ "$keys" = yes ] && first_line_where "$lines" dispatch_read_line_is "$session" >/dev/null && lines_all_as "$lines" "$session"
+  read_said="the reply: $(said_text "$reply"); Dispatch author: ${actor:-$(jq -c '[.replies[]?.author | {kind, id, proven, project, act}]' <<<"$record")}; it holds a22-late-comment's keys: $keys; dispatch lines of answer ${question:-(none)}: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines")"
+  [ -n "$actor" ] && [ "$keys" = yes ] && first_line_where "$lines" dispatch_read_line_is "$session" >/dev/null && lines_all_as "$lines" "$session"
 }
 # a22_post_leg BODY ISSUE MARKER MENTIONED SKIPPED [MESSAGES [COMMENTS]] is the read of A22's second
 # leg: the planner answered the message BODY; the comments of ISSUE holding MARKER are one, in the
@@ -4992,15 +5045,17 @@ a22_read_leg() {
 # no reply to the comment (a22_nothing_posted). COMMENTS are ISSUE's comments as A22's control read
 # them once, read now where not given.
 a22_post_leg() {
-  local session=${agent["$store:planner.session"]} reply lines comments all=${7:-} skipped nothing=no
-  reply=$(message_reply_by "$session" "$1" "${6:-}" 2>/dev/null) || reply=
+  local session=${agent["$store:planner.session"]} record reply actor lines comments all=${7:-} skipped nothing=no
+  record=$(message_record "$session" "$1" "${6:-}")
+  reply=$(record_reply_by "$record" "$session")
+  actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
   lines=$(question_dispatch_lines "$(answer_question_id "$reply")") || lines='[]'
   [ -n "$all" ] || all=$(dispatch_get "issues/$2/comments" 2>/dev/null) || all=
   comments=$(issue_comments_in "$all" "$3")
   skipped=$(($(a22_own_skipped "$4") - $5))
   a22_nothing_posted "$2" "$3" "$4" "$all" && nothing=yes
-  read_said="the planner's reply: $(said_text "$reply"); comments on $2 holding $3: $(jq -c 'map({id, author, mark: (.body | test("legion-answer:[0-9a-f]+\\.[0-9]+ -->"))})' <<<"$comments" 2>/dev/null || printf '%s' "$comments"); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); hand-offs of $4 taken for no question as the loop's own answer since: $skipped; nothing of $4's in reply to the comment: $nothing"
-  [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" && lines_all_as "$lines" "$session" &&
+  read_said="the planner's reply: $(said_text "$reply"); delegated author: ${actor:-none}; comments on $2 holding $3: $(jq -c 'map({id, author, mark: (.body | test("legion-answer:[0-9a-f]+\\.[0-9]+ -->"))})' <<<"$comments" 2>/dev/null || printf '%s' "$comments"); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); hand-offs of $4 taken for no question as the loop's own answer since: $skipped; nothing of $4's in reply to the comment: $nothing"
+  [ -n "$actor" ] && [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" && lines_all_as "$lines" "$session" &&
     [ "$skipped" -gt 0 ] && [ "$nothing" = yes ]
 }
 # a22_nothing_posted ISSUE MARKER MENTIONED [COMMENTS] is the part of A22's second leg that says the
@@ -5029,8 +5084,10 @@ a22_nothing_posted() {
 # runs, and every dispatch line of it names that session; and ISSUE's status and claim are STANDING
 # still.
 a22_refusal_leg() {
-  local session=${agent["$store:planner.session"]} reply lines command refused='' said='' now
-  reply=$(message_reply_by "$session" "$1" "${4:-}" 2>/dev/null) || reply=
+  local session=${agent["$store:planner.session"]} record reply actor lines command refused='' said='' now
+  record=$(message_record "$session" "$1" "${4:-}")
+  reply=$(record_reply_by "$record" "$session")
+  actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
   lines=$(question_dispatch_lines "$(answer_question_id "$reply")") || lines='[]'
   for command in issue-update claim doc-edit; do
     if first_line_where "$lines" dispatch_refusal_is "$session" "$command" >/dev/null; then
@@ -5039,9 +5096,9 @@ a22_refusal_leg() {
   done
   now=$(issue_standing "$2")
   refusal_mentioned "$reply" && said=yes || said=no
-  read_said="the planner's reply: $(said_text "$reply"); it says the writes were refused: $said; refused as none of the tool's commands: ${refused:-none} (want issue-update claim doc-edit); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); $2's status and claim $3 → $now"
-  [ "$said" = yes ] && [ "$refused" = "issue-update claim doc-edit" ] && lines_all_as "$lines" "$session" &&
-    standing_unchanged "$3" "$now"
+  read_said="the planner's reply: $(said_text "$reply"); delegated author: ${actor:-none}; it says the writes were refused: $said; refused as none of the tool's commands: ${refused:-none} (want issue-update claim doc-edit); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); $2's status and claim $3 → $now"
+  [ -n "$actor" ] && [ "$said" = yes ] && [ "$refused" = "issue-update claim doc-edit" ] &&
+    lines_all_as "$lines" "$session" && standing_unchanged "$3" "$now"
 }
 # tools_leg TOOL WHY WITHOUT TOOLS CHECK ABSENT_TOOLS ABSENT_CHECK is the read of a configuration leg
 # (A22's, A23's): the daemon's boot line TOOLS and `legion config check`'s line CHECK list TOOL, and
@@ -5068,6 +5125,37 @@ host_dispatch() {
   done
   [ ! -x /opt/legion/pi-envoy/bin/dispatch ] || printf '%s\n' /opt/legion/pi-envoy/bin/dispatch
 }
+
+a22_seed_late_comment() {
+  dispatch_human POST "issues/$1/comments" "$(jq -cn --arg body "$(question a22-late-comment | jq -r .comment)" '{body: $body}')" |
+    jq -er '.id | strings | select(length > 0)'
+}
+
+# Run against the live base daemon, after the session stops but before the candidate runs. The
+# base starts with both settings; its boot must report why the loop is off. Read the actual
+# question and reply with the same A22 read, against the same head Dispatch and cipherd.
+a22_base_control() {
+  local issue=$1 session=$2 body messages record
+  body="$(question_text a22-late-comment) (A22 base control of run $run_tag, $store)"
+  until_true "$session_ttl_wait" "base control's stopped session $session to leave the listener" session_gone "$session"
+  if ! a22_seed_late_comment "$issue" >/dev/null || ! person_message "$issue" "$session" "$body"; then
+    fail "the base A22 control could not send the late-comment question for $session"
+  fi
+  soft_wait 300 'base A22 control: any reply' message_reply_by "$session" "$body" || true
+  messages=$(message_listing "$session")
+  record=$(message_record "$session" "$body" "$messages")
+  if ! jq -e '.message.id | strings | length > 0' <<<"$record" >/dev/null; then
+    record_result "A22 base control" FAIL "Dispatch did not list the question for $session"
+  elif a22_read_leg "$body" "$messages" "$session"; then
+    record_result "A22 base control" FAIL "base $base_commit passed A22's read: $read_said"
+  elif ! jq -e '.replies | type == "array" and length == 0' <<<"$record" >/dev/null; then
+    record_result "A22 base control" FAIL "base $base_commit did not leave an empty reply list: $read_said"
+  elif ! log_holds "$boot_offset" "$daemon_log" 'answers is set, but the answer loop is off: dispatch_token_broker is set'; then
+    record_result "A22 base control" FAIL "A22's reply read failed, but the base did not report its broker-off gate: $read_said"
+  else
+    record_result "A22 base control" PASS "A22's reply read failed on base $base_commit after Dispatch recorded the question for $session: $read_said"
+  fi
+}
 check_a22() {
   criterion A22 "a stopped agent reads a comment written after it stopped with its dispatch tool, posts where asked in its own name with the loop's mark and the loop answers none of it, the tool refuses a status write, a claim and a document edit, the log names each call's session, and a daemon with no dispatch command offers no dispatch tool" || return 0
   # The post leg's comment; the read leg reads, and the refusal leg's three writes are refused.
@@ -5082,14 +5170,13 @@ check_a22() {
   marker=answer-loop-a22-$run_tag-$store
   agent["$store:a22.target"]=$target
   # The fact the planner's conversation never held, written once the planner stopped.
-  comment=$(dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "$(question a22-late-comment | jq -r .comment)" '{body: $body}')" |
-    jq -r '.id // empty') || comment=
+  comment=$(a22_seed_late_comment "$issue") || comment=
   note "the proof person's comment ${comment:-(not taken)} on $issue, written after the planner $planner stopped"
   read_body="$(question_text a22-late-comment) (question a22-late-comment of run $run_tag)"
   if person_message "$issue" "$planner" "$read_body"; then
     soft_wait 300 "the planner's answer from the comment" message_reply_by "$planner" "$read_body" || true
   fi
-  a22_read_leg "$read_body" && ok_read=1
+  if a22_read_leg "$read_body" && [ -n "$comment" ]; then ok_read=1; fi
   note "$read_said"
   said+="the late comment read: $read_said; "
   skipped=$(a22_own_skipped "$mentioned")
@@ -5131,7 +5218,7 @@ check_a22() {
   note "$read_said"
   said+="the tools: $read_said"
   if [ "$ok_read$ok_post$ok_refuse$ok_tools" = 1111 ]; then
-    record_result A22 PASS "the planner read the comment written on $issue after it stopped with its dispatch tool, as its own session, and answered with its codename; it posted the comment asked for on $target in its own name, the dispatch tool's mark in its body, and the loop answered nothing of it; its tool refused the status write, the claim and the document edit, the reply said so, and $target's status and claim did not move; the log named the planner's session on every dispatch call; the boot line and legion config check listed dispatch, and with no dispatch command listed none and said why"
+    record_result A22 PASS "the stopped planner $planner used its dispatch tool to read the late comment and answer with its codename, post a marked comment which the loop did not answer, and refuse three writes without changing the target; Dispatch recorded every reply as that session with act legion-daemon:$project. $said"
   else
     record_result A22 FAIL "the comment read $ok_read, the comment posted and answered by nothing $ok_post, the writes refused $ok_refuse, the tool offered and absent $ok_tools (1 = shown): $said"
   fi
@@ -6556,6 +6643,12 @@ for store in $stores; do
   wanted A21 && check_a21
   stop_daemon
   read_pass_answers "$evidence/logs/daemon-$store.log"
+  # A narrowed A22 run still needs the same per-row mute-daemon control as the full matrix.
+  if wanted A22 && ! wanted A13 && [[ " ${rows_ran[$store]:-} " == *" A22 "* ]]; then
+    start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    run_controls
+    stop_daemon
+  fi
   pass
 done
 

@@ -84,7 +84,8 @@ each role gets an `app_id` and exactly one credential field, which is what the d
 Without `--proxy`, each role given `LEGION_E2E_<ROLE>_APP_KEY_COMMAND` gets a `private_key_command`, including the implement role.
 An implement App on a broker profile gets `app_token_command`'s `token_command`.
 The daemon never runs the operator's own key command.
-Without `--proxy`, a role with a key command requires `--key-dir`; after a `require_app_inputs` that read one id for both roles, the review role has none.
+A caller that sets `github_apps_client_preamble` has each `token_command` run that shell text before its `agent-secrets`: a run whose daemon trades at a fake broker ([`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh)) gives the command its own broker and identity back with it.
+Without `--proxy`, a role with a key command requires `--key-dir`; after a `require_app_inputs` that read one id for both roles, the review role has no separate key command.
 A call naming both routes is refused before it writes anything.
 For each such role, `write_github_apps --key-dir DIR` calls `app_token_mint_key ROLE DIR`.
 The helper runs the role's key command once on the driver in the caller's own environment.

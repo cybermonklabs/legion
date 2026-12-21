@@ -9,7 +9,7 @@ tags:
   - retro
   - skip-checks
 date: 2026-11-01
-status: superseded in part — An issue's steps now run in any order the plan validator allows, and a task may leave out any step but the implementer's, so a fixed order of steps here holds only for the default steps.
+status: superseded in part — An issue's steps now run in any order the plan validator allows, and a task may leave out any step but the implementer's, so a fixed order of steps here holds only for the default steps.; superseded in part by INFRA-3570's one-call completion — a worker no longer writes its handoff with `dispatch handoff-write` or names a record: `handoff_complete` carries the report and the daemon writes the record (no `handoffId`/`handoffVersion`, no `LastHandoff`, no `HANDOFF_NOT_NEW`); no reply line `WAITING` holds a reminder, a worker calls `declare_wait`; and a review carries no footer, the reviewer submits through `submit_review`
 module: skills/legion-worker
 related_issues:
   - "sjawhar/legion#2619"
@@ -29,11 +29,10 @@ post-retro head.
 - **Read the failing assertion before you choose, and triage by determinism at the merge commit,
   not by whether `main` has a fix.** A comparison that can go either way on the same tree (two
   clock stamps under `toBeLessThan`, an ordering race) is a flake: on a `pull_request` run,
-  `gh run rerun <run-id> --failed` once, push nothing, and complete when it settles. A flake in a
-  merge-group run is not re-run at all: every job of a re-run attempt of such a run skips, so the
-  implementer finishes its round and the pull request is tested again when it is queued again. A
-  failure that is deterministic at the run's
-  merge commit (a type error, a missing symbol, a fixture `main` changed) fails the same way on a
+  `gh run rerun <run-id> --failed` once, push nothing, and complete when it settles. A merge-group
+  run's failed jobs re-run the same way, on the same commit, while the queue still holds the
+  group, GitHub's standard retry. A failure that is deterministic at the run's merge commit (a
+  type error, a missing symbol, a fixture `main` changed) fails the same way on a
   re-run, since the re-run fetches the same merge sha; only a head push refreshes it, and that is
   the forward-merge trigger "a fix for its only red check" of `skill://legion-worker`.
 - **A green re-run is the flake landing the other way, not `main`'s fix arriving.** Say so in the

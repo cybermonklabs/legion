@@ -135,15 +135,16 @@ func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *test
 
 func TestAStoredSendThatOptedOutIsNotHandedOffAfterItsWait(t *testing.T) {
 	t.Parallel()
-	testStoredSendHandoff(t, true)
+	t.Run("without an idempotency key", func(t *testing.T) { testStoredSendHandoff(t, true, "") })
+	t.Run("with an idempotency key", func(t *testing.T) { testStoredSendHandoff(t, true, "send-opt-out") })
 }
 
 func TestAStoredSendWithoutAnOptOutIsHandedOffAfterItsWait(t *testing.T) {
 	t.Parallel()
-	testStoredSendHandoff(t, false)
+	testStoredSendHandoff(t, false, "")
 }
 
-func testStoredSendHandoff(t *testing.T, optedOut bool) {
+func testStoredSendHandoff(t *testing.T, optedOut bool, key string) {
 	t.Helper()
 	rig := newKnownSessionRig(t)
 	const target = "ses_waiting_legion_agent"
@@ -159,6 +160,9 @@ func testStoredSendHandoff(t *testing.T, optedOut bool) {
 		// Store the same send without an opt-out by having the project start
 		// answering only after the HTTP request. At the durable both projects answer.
 		stateAnswering(t, agents, false)
+	}
+	if key != "" {
+		fields["idempotency_key"] = key
 	}
 	answer := rig.send(t, target, fields)
 	answer.requireAnswer(t, "the send before the listener's durable decides it", sessionStateStopped, session.Gone)

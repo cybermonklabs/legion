@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/poolguard"
@@ -225,7 +227,11 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // a run reaching its deadline is stored at the moment the deadline passes and a context that
 // ended with the run could not store it. origin is the run's searches' (goingSearch): the
 // answerer, for the request that asked the question, and caller that request's live caller,
-// whose credential the searches read access by.
+// whose credential the searches read access by. Once the answerer returns, the run logs its one
+// run record (modelrun.Log), aid bar-card, beside Rewrite's and Define's: answered where its end
+// frame was stored, else failed, with when its first words and its end frame were stored on the
+// server's clock and the tokens its model calls used (going.Request.OnUsage), whatever the run
+// ended by. A server with no model configured runs no model, so its runs log none.
 func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
@@ -237,19 +243,35 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	}
 	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
 	defer endAnswering()
+	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.deps.BuildCommit, Started: s.clock().Now()}
 	emit := func(event going.Event) error {
 		if event.Terminal() {
 			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
+			if err == nil && event.Name == contracts.GoingEventEnd {
+				record.Outcome, record.Whole = "answered", s.clock().Now().Sub(record.Started)
+			}
 			return err
 		}
 		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
+		if err == nil && event.Name == contracts.GoingEventText && record.FirstText == 0 {
+			record.FirstText = s.clock().Now().Sub(record.Started)
+		}
 		return err
+	}
+	search := s.goingSearch(origin, request.Project, request.Author, caller)
+	if s.deps.GoingFrozenSearch != nil {
+		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
-		Search: s.goingSearch(origin, request.Project, request.Author, caller),
+		Search: search,
 		Bodies: s.goingBodies(request.ID),
+		OnUsage: func(used agentloop.Usage) {
+			record.InputTokens, record.OutputTokens = used.Input, used.Output
+			record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
+		},
 	}, emit)
+	modelrun.Log(s.log(), record)
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
@@ -257,8 +279,9 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		// run under the answer (going.go). The run has its one ending, which is the one every
 		// reader of it is written, so there is nothing to store and nothing to report.
 	default:
-		// The run holds no terminal frame, so whoever reads it past its ends_at ends it with the
-		// deadline's error, exactly as it ends a run whose pod died.
+		// The run holds no terminal frame, so whoever reads it past its ends_at by
+		// goingRunEndingGrace ends it with the deadline's error, exactly as it ends a run whose pod
+		// died.
 		slog.Warn("dispatch going: the answer's frames could not be stored", "request", request.ID, "error", err)
 	}
 }
@@ -289,12 +312,17 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
-		hits := make([]going.Hit, 0, len(found.Results))
-		for _, result := range found.Results {
-			hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
-		}
-		return hits, nil
+		return goingHits(found), nil
 	}
+}
+
+// goingHits is a search answer's hits as the answerer is given them.
+func goingHits(found displaymodel.SearchResponse) []going.Hit {
+	hits := make([]going.Hit, 0, len(found.Results))
+	for _, result := range found.Results {
+		hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
+	}
+	return hits
 }
 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the
@@ -330,12 +358,12 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 // record and not the process that took the POST, so the stream of a run this pod never ran is the
 // same stream, and a reader that drops resumes from the frame it holds (Last-Event-ID).
 //
-// A run past its ends_at with no terminal frame stored is ended by this reader, with the
-// deadline's error, and the stream ends on whatever terminal frame that write answers
-// (endGoingRun settles which one). That is how a stream ends when the pod that took the POST is
-// gone: nothing else stores that run's ending until the sweep reaches it (sweepGoingRequests,
-// once a maintenance pass). A run given a post that has since been deleted is written
-// goingWithdrawal's frame and nothing else.
+// A run past its ends_at by goingRunEndingGrace with no terminal frame stored is ended by this
+// reader, with the deadline's error, and the stream ends on whatever terminal frame that write
+// answers (endGoingRun settles which one). That is how a stream ends when the pod that took the
+// POST is gone: nothing else stores that run's ending until the sweep reaches it
+// (sweepGoingRequests, once a maintenance pass). A run given a post that has since been deleted is
+// written goingWithdrawal's frame and nothing else.
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	// Resolved once rather than through requireAuthenticated and a second resolution: the actor
 	// is what this route compares the run's author with, and a credential resolves at a cost -

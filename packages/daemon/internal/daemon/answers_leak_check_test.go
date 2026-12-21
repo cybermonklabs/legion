@@ -211,7 +211,7 @@ func openAnswerTool(t *testing.T, stateDir string, check ghtool.LeakChecker, log
 	t.Helper()
 	tools := ghTools{host: ghtool.Host{
 		GH: filepath.Join(t.TempDir(), "gh"), Legion: "/opt/legion/bin/legion", StateDir: stateDir, LeakCheck: check, Environ: []string{"PATH=/usr/bin:/bin"},
-		Credential: appauth.GitHubCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, nil, quietLogger()),
+		Credential: appauth.GitHubCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, quietLogger()),
 		Calls:      &answerCalls{}, Log: log, Now: time.Now,
 	}, bounds: config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 60000, GHCalls: 20}}
 	tool, err := tools.Open(context.Background(), ghtool.Agent{Issue: "LEGION-9", Role: claim.RoleImplementer, Session: "ses_implementer", Phase: "implement",

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -135,11 +136,11 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	}
 }
 
-// completion applies a handoff completion through the engine and admission in a fact of its own,
-// and answers the refusal it met, nil for one taken.
+// completion applies a handoff completion as the completion route does (complete), then
+// admission, in a fact of its own, and answers the refusal it met, nil for one taken.
 func (r *adoptionRig) completion(fact intake.HandoffComplete) *intake.Refusal {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", "complete-"+string(fact.Claim), fact, r.engine, r.admission)
+	result, err := complete(r.t, r.ctx, r.pool, "complete-"+string(fact.Claim), fact, r.engine, r.admission)
 	if err != nil {
 		r.t.Fatalf("apply the completion of %s: %v", fact.Claim, err)
 	}
@@ -212,7 +213,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	r.restoreClaims()
 
 	// Enter the tester's step, as the promotion of a mid-phase member does, which queues its start.
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fctx := r.engine.OpenFact(ctx)
 		issue := *readIssue(t, r.pool, crossRoleIssue)
 		scope, err := r.engine.PromotedScope(fctx, tx, issue, claim.RoleTester)
@@ -304,10 +305,9 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 const ownStepIssue = "LEGION-2613"
 
 // A numbered agent of a role is refused the completion and the move back of a step the role's own
-// claim works. Its completion is of no task of the plan: the task of a completion is the task of
-// its claim's stored run (Engine.completionScope, record.Store.RunOfClaim), and implementer-2 has
-// no run. Its report of the task that merges is refused HANDOFF_NOT_CURRENT_PHASE
-// (intake.NoStepOfPlan): the completion's task is judged before the step-worker fence is reached.
+// claim works. implementer-2 has no run, so the route names the task that merges as its
+// completion's task (api's completingTask), and the workflow core's step-worker fence refuses it
+// HANDOFF_NOT_THE_STEPS_WORKER: that task's implementing step is the role's own claim's.
 // The implementer's entry run names its own token (record.Run.Claim), so the step-worker fence
 // refuses any other claim of the role its move back (Engine.backward, BACKWARD_REFUSED).
 // The plan carries a planner, so implementing moves back to planning and the move reaches that
@@ -356,11 +356,9 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 	}
 	r.openTree(ownStepIssue)
 
-	// implementer-2's agent runs no step of the plan, so its completion is refused as of no task
-	// (HANDOFF_NOT_CURRENT_PHASE) before the step-worker fence judges its claim.
 	if refusal := r.completion(intake.HandoffComplete{Issue: ownStepIssue, Role: claim.RoleImplementer, Claim: numbered,
-		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"}); refusal == nil || refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("implementer-2's completion of the implementer's step = %+v, want HANDOFF_NOT_CURRENT_PHASE: its agent runs no step of the plan", refusal)
+		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"}); refusal == nil || refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" {
+		t.Fatalf("implementer-2's completion of the implementer's step = %+v, want HANDOFF_NOT_THE_STEPS_WORKER: the role's own claim works it", refusal)
 	}
 	if refusal := r.moveBack(intake.BackwardMove{Issue: ownStepIssue, Requester: claim.RoleImplementer, By: numbered,
 		To: phase.Planning, Reason: "the plan missed a case"}); refusal == nil || refusal.Code != "BACKWARD_REFUSED" {

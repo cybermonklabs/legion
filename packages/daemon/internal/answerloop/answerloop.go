@@ -339,6 +339,10 @@ type Config struct {
 	PassOn    PassOn
 	Decisions Decisions
 	Wakes     Wakes
+	// ReplyDispatch and ReplyEnvoy bind direct writes to their source session. With no
+	// delegation on that service, the loop uses Dispatch or Envoy as before.
+	ReplyDispatch func(session string) Dispatch
+	ReplyEnvoy    func(session string) Envoy
 	// DispatchTools opens each answer's dispatch tool; nil is a daemon that found no dispatch
 	// command (or no bun for it), whose answers are offered gh alone.
 	DispatchTools DispatchTools
@@ -718,7 +722,7 @@ func answeredNote(o Origin) string {
 // the message dropped, which keepForAsker answers (dropped): no later delivery of it would fare
 // better. Any other failure is an error, so the hand-off comes again.
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
-	err = l.cfg.Envoy.Send(ctx, notify.Message{
+	err = l.replyEnvoy(d.Sender).Send(ctx, notify.Message{
 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
 		IdempotencyKey: d.Identity, LiveOnly: true,
 	})
@@ -733,6 +737,13 @@ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.Ag
 	l.cfg.Log.Info("answers: the loop's own answer is sent to the asking agent's session again, for the listener to keep",
 		"delivery", d.Identity, "issue", conv.Issue, "role", conv.Role, "session", conv.Session)
 	return false, nil
+}
+
+func (l *Loop) replyEnvoy(session string) Envoy {
+	if l.cfg.ReplyEnvoy != nil {
+		return l.cfg.ReplyEnvoy(session)
+	}
+	return l.cfg.Envoy
 }
 
 // conversationFor is the conversation a hand-off is answered from: for a message to a role, the

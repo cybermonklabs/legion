@@ -110,7 +110,7 @@ release_resources() (
       k logs "$pod" -c "$name" --previous >"$evidence/$name-previous.log" 2>/dev/null
     done
   fi
-  for name in nats issuer listener dispatch model; do
+  for name in nats issuer broker listener dispatch model; do
     [ ! -f "$work/$name.log" ] || cp "$work/$name.log" "$evidence/$name.log"
   done
   kind_sandbox_teardown "$status" "$evidence"
@@ -287,7 +287,7 @@ missing=$(go_tests_passed "$model_test_log" \
   TestAnswerRunnerKindModelWatchReleasesOnlyPeers) ||
   fail "no --- PASS line for $missing"
 [ "$test_status" = 0 ] || fail "model fixture tests exited $test_status"
-for service in listener dispatch dev-oidc-issuer; do
+for service in listener dispatch dev-oidc-issuer cipherd; do
   CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/$service" "./cmd/$service"
 done
 CGO_ENABLED=0 GOBIN="$work" go -C "$root/packages/envoy" install github.com/nats-io/nats-server/v2@v2.15.1
@@ -310,7 +310,7 @@ docker run -d --rm --name "$pg" --network kind --cpus 2 --memory 2g \
 pg_exec() { docker exec -i "$pg" psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 pg_ready() { docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; }
 await 60 'PostgreSQL TCP' pg_ready
-for db in legion dispatch sessions; do pg_exec -c "CREATE DATABASE $db"; done
+for db in legion dispatch sessions broker; do pg_exec -c "CREATE DATABASE $db"; done
 pg_exec -d dispatch -c 'CREATE EXTENSION IF NOT EXISTS vector'
 container_ip() { docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"; }
 pg_base=postgres://postgres@$(container_ip "$pg"):5432
@@ -323,9 +323,10 @@ rig_entry=$root/scripts/e2e/lib/answer-runner-kind-rig.sh
 # DATABASE_URL goes to docker by name from its environment, as the two tokens do, since every
 # process of the host can read an argument (docs/lib/source-scan.md).
 mkdir -m 700 "$work/home"
-DATABASE_URL="$pg_base/dispatch?sslmode=disable" docker run -d --rm --name "$rig" --network kind --cpus 2 --memory 2g --user "$(id -u):$(id -g)" \
+DATABASE_URL="$pg_base/dispatch?sslmode=disable" BROKER_DATABASE_URL="$pg_base/broker?sslmode=disable" \
+  docker run -d --rm --name "$rig" --network kind --cpus 2 --memory 2g --user "$(id -u):$(id -g)" \
   -v "$work:/rig" -v "$rig_entry:/start-rig:ro" -e HOME=/rig/home \
-  -e DATABASE_URL -e RIG_ENVOY_TOKEN -e RIG_DISPATCH_TOKEN \
+  -e DATABASE_URL -e BROKER_DATABASE_URL -e RIG_ENVOY_TOKEN -e RIG_DISPATCH_TOKEN \
   -p 127.0.0.1::8080 -p 127.0.0.1::8081 -p 127.0.0.1::9080 \
   "$kind_busybox" sh /start-rig >/dev/null
 rig_ip=$(container_ip "$rig")
@@ -352,7 +353,7 @@ register_asker() {
 register_asker || fail 'Envoy did not give the asker a session consumer'
 dispatch_human POST projects '{"key":"A27","name":"Answer runner kind"}' >/dev/null
 dispatch_human PUT projects/A27/default-repository '{"repo":"acme/widgets"}' >/dev/null
-note "real Dispatch/listener/NATS on the kind network at $rig_ip; separate Dispatch, daemon and session databases"
+note "real Dispatch/listener/broker/NATS on the kind network at $rig_ip; separate Dispatch, broker, daemon and session databases"
 pass
 
 begin daemon-pod
@@ -383,6 +384,7 @@ envoy_url: http://$rig_ip:8080
 envoy_token_file: /etc/answer-kind/envoy-token
 nats_urls: [nats://$rig_ip:4222]
 dispatch_url: http://$rig_ip:8081
+dispatch_token_broker: true
 dispatch_token_file: /etc/answer-kind/dispatch-token
 projects: {A27: {}}
 gates: {design: off}
@@ -426,12 +428,14 @@ mkdir -m 700 "$work/credentials"
   rig_token >"$work/credentials/operator-token"
   printf '%s\n' "$RIG_ENVOY_TOKEN" >"$work/credentials/envoy-token"
   printf '%s\n' "$RIG_DISPATCH_TOKEN" >"$work/credentials/dispatch-token"
+  install -m 600 "$work/kind-daemon-subject" "$work/credentials/broker-daemon-subject"
   rig_token >"$work/credentials/model-key"
   printf '%s/sessions?sslmode=disable\n' "$pg_base" >"$work/credentials/sessions-dsn"
 )
 k create configmap answer-settings --from-file="$evidence/legion.yaml" --from-file="$work/models.yml" --from-file="$work/config.yml"
 k create secret generic daemon-tokens --from-file="$work/credentials/operator-token" \
-  --from-file="$work/credentials/envoy-token" --from-file="$work/credentials/dispatch-token"
+  --from-file="$work/credentials/envoy-token" --from-file="$work/credentials/dispatch-token" \
+  --from-file="$work/credentials/broker-daemon-subject"
 k create secret generic answer-files --from-file="$work/credentials/sessions-dsn" --from-file="$work/credentials/model-key"
 cat >"$evidence/service.yaml" <<EOF
 apiVersion: v1
@@ -522,6 +526,9 @@ cat <<EOF
       exec $daemon_entry proof-daemon
     env:
     - {name: ANSWER_KIND_CONFIG, value: $config}
+    - {name: AGENT_SECRETS_URL, value: "http://$rig_ip:13380"}
+    - {name: AGENT_SECRETS_MACHINE_IDENTITY, value: kubernetes}
+    - {name: AGENT_SECRETS_MACHINE_TOKEN_FILE, value: /etc/answer-kind/broker-daemon-subject}
     - {name: LEGION_GH_PATH, value: /usr/local/bin/gh}
     - {name: PUBLIC_LEAK_CHECK, value: /bin/false}
 EOF

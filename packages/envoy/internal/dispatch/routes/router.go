@@ -3,10 +3,8 @@ package routes
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -149,6 +148,7 @@ type AppContextOptions struct {
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    api.CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -179,6 +179,10 @@ type AppContextOptions struct {
 	// machine's identity token every listener call presents in EnvoyToken's place instead
 	// (cmd/dispatch); empty presents none.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline is DISPATCH_TEST_ENVOY_CALL_DEADLINE, the moment every Envoy listener call
+	// ends at in place of its window (cmd/dispatch); the zero value keeps the window. See
+	// api.DepsInput.
+	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
@@ -231,7 +235,7 @@ type AppContextOptions struct {
 	IssueCreateScope bool
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
-	ProjectRepositoryReaders []string
+	ProjectRepositoryReaders []api.ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
@@ -239,7 +243,9 @@ type AppContextOptions struct {
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
@@ -250,6 +256,9 @@ type AppContextOptions struct {
 	// DefineBound replaces how long one Define may run; zero keeps the server's 150 seconds. See
 	// api.Deps.DefineBound.
 	DefineBound time.Duration
+	// GoingFrozenSearch is the card's frozen seeding search, a test process's alone. See
+	// api.Deps.GoingFrozenSearch.
+	GoingFrozenSearch *api.GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -358,6 +367,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
 		AgentTokens:              opts.AgentTokens,
+		CIStamps:                 opts.CIStamps,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
@@ -369,6 +379,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		Docs:                     opts.Docs,
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
@@ -395,10 +406,12 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
+		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
 		DefineBound:              opts.DefineBound,
+		GoingFrozenSearch:        opts.GoingFrozenSearch,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
@@ -636,16 +649,10 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		signInUnconfigured(w)
 		return
 	}
-	state, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
-	nonce, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
+	// Two separate draws of 24 bytes: 192 bits make a state or a nonce nobody can guess, and
+	// nothing reads their length (verifyOAuthState checks only that each is not empty).
+	state := auth.RandomToken("", 24)
+	nonce := auth.RandomToken("", 24)
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
@@ -1540,8 +1547,8 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 // /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
-	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
-	// or a state cookie that could not be signed.
+	// codeSigninStartFailed is a sign-in /auth/start could not open: a state cookie that could
+	// not be signed.
 	codeSigninStartFailed = "SIGNIN_START_FAILED"
 	// codeAuthParamsInvalid is an /auth/callback that carries the issuer's error, lacks a code or
 	// a state, or carries a code longer than oidc.MaxCallbackCode.
@@ -1761,12 +1768,4 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 <p><a href="/auth/start">Sign in with a different account</a></p>
 </body></html>
 `, message)
-}
-
-func randomToken() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
 }

@@ -5,7 +5,6 @@ package bus
 
 import (
 	"context"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,12 +70,12 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 	c.subjectsRereadMu.Lock()
 	reading := c.subjectsRereading
 	switch {
-	case reading != nil && time.Since(c.subjectsRereadStarted) < c.subjectsRereadWait():
+	case reading != nil && c.rereadClock().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
 		c.subjectsRereadMu.Unlock()
 		return
 	case reading == nil:
 		conn := c.ConnectedConn()
-		if conn == nil || time.Since(c.subjectsRereadAt) < streamSubjectsRereadGap {
+		if conn == nil || c.rereadClock().Now().Sub(c.subjectsRereadAt) < streamSubjectsRereadGap {
 			c.subjectsRereadMu.Unlock()
 			return
 		}
@@ -113,19 +112,17 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // duplicate verdict alone: the sequence, the verdict, and whether the verdict answers a resend
 // (StoredAck.Resent), which can make a duplicate this call's own first copy. A core-transport topic
 // has no acknowledgement, so it answers the zero StoredAck beside PublishCoreContext's error. The
-// listener's send route publishes through PublishAckWithHeader, this publish with the keep
-// headers and the route's own (cmd/listener's messagePublish): its sender limit charges nothing
-// for a copy the stream already held, and one for a copy this call may have stored
-// (cmd/listener's senderCharge.published). It judges the transport (PublishTakesJetStream) and
-// then publishes on it (publishAckOn, through PublishAckWithinKeptFor).
+// listener's send route adds keep and hand-off headers. Its sender limit charges nothing for a
+// copy the stream already held, and one for a copy this call may have stored
+// (cmd/listener's senderCharge.published). The client judges the transport
+// (PublishTakesJetStream) and publishes on it (publishAckOnAs).
 //
 // The path is publishPathOf's, shared by the other publish functions. A
 // topic this build stores goes through JetStream while the deployed stream captures it and is
 // never sent over core NATS: while the deployed stream does not capture it, as a read of its
 // subjects that started after this call confirms, this returns the zero StoredAck and an error
 // wrapping ErrSubjectNotDeployed before anything is sent, so no core subscriber is handed a copy
-// the stream does not hold and no sender is answered as if it were stored (publishAckOn, through
-// PublishAckWithinKeptFor).
+// the stream does not hold and no sender is answered as if it were stored (publishAckOnAs).
 func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
 	return c.PublishAckWithinKeptFor(ctx, item, Keep{})
 }
@@ -133,7 +130,7 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 // PublishAckWithinKeptFor publishes on item's own topic like PublishAckWithin. On the stored
 // path a positive keep time writes both keep headers from keep.
 func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
-	return c.publishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep, nil)
+	return c.PublishAckWithHeader(ctx, item, keep, nil)
 }
 
 // PublishAckWithHeader is PublishAckWithin with keep's headers on the stored path, as
@@ -147,8 +144,8 @@ func (c *Client) PublishAckWithHeader(ctx context.Context, item contracts.Envelo
 // answering the stream's whole acknowledgement, and core NATS otherwise (PublishCoreContext),
 // answering the zero StoredAck. It is for a caller that decides something else of the publish by
 // the same judgement (PublishTakesJetStream), so the two cannot read the deployed subjects apart:
-// the listener's publish route uses PublishAckOnWithHeader after counting the message's recipients
-// on that transport (cmd/listener's recipientCounts), and charges the sender as the send route does.
+// the listener's publish route counts the message's recipients before publishing on that
+// transport (cmd/listener's recipientCounts), and charges the sender as the send route does.
 //
 // It reads the subjects for one case alone, before it sends anything: a topic this build stores
 // that the subjects the client holds leave uncaptured, which PublishTakesJetStream answers
@@ -161,21 +158,45 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 	return c.PublishAckOnWithHeader(ctx, item, jetStream, Keep{}, nil)
 }
 
-// PublishAckOnWithHeader is PublishAckOn with keep's headers on the stored path, as
-// PublishAckWithinKeptFor writes them, and caller-supplied NATS headers on either transport.
+// PublishAckOnWithHeader is PublishAckOn with keep's headers on the stored path and
+// caller-supplied NATS headers on either transport.
 func (c *Client) PublishAckOnWithHeader(ctx context.Context, item contracts.Envelope, jetStream bool, keep Keep, header nats.Header) (StoredAck, error) {
-	return c.publishAckOn(ctx, item, jetStream, keep, header)
+	return c.publishAckOnAs(ctx, item, jetStream, keep, header, "")
 }
 
-// publishAckOn publishes on the caller's chosen transport without judging it again. It writes
-// keep's headers on the stored path alone, as PublishAckWithinKeptFor says: a core publish carries
-// the caller's headers and no keep time, since the stream keeps no copy.
-func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, keep Keep, header nats.Header) (StoredAck, error) {
+// PublishAckByKeyWithinKeptFor publishes like PublishAckWithHeader, under the message id of
+// item's own dedupe key on its topic (ForwardMsgID), whatever that key's form. A caller that named
+// the key promises one message under it, so every repeat of it inside the stream's duplicate window
+// is stored once and answered as a duplicate of the first copy; under envelopeMsgID's rule only a
+// key that names its event earns that.
+func (c *Client) PublishAckByKeyWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep, header nats.Header) (StoredAck, error) {
+	return c.PublishAckByKeyOnWithHeader(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep, header)
+}
+
+// PublishAckByKeyOn publishes like PublishAckOn, under the message id of item's own dedupe key.
+func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
+	return c.PublishAckByKeyOnWithHeader(ctx, item, jetStream, Keep{}, nil)
+}
+
+// PublishAckByKeyOnWithHeader is PublishAckOnWithHeader under the message id of item's dedupe key.
+func (c *Client) PublishAckByKeyOnWithHeader(ctx context.Context, item contracts.Envelope, jetStream bool, keep Keep, header nats.Header) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item, jetStream, keep, header, ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
+// publishAckOnAs uses the chosen transport. On the stored path it adds keep's headers and uses
+// msgID, or the envelope's own message id when msgID is empty.
+func (c *Client) publishAckOnAs(ctx context.Context, item contracts.Envelope, jetStream bool, keep Keep, header nats.Header, msgID string) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
 		return StoredAck{}, c.publishCoreContext(ctx, item.Topic, item, header)
 	}
-	return c.publishJetStream(ctx, item, keep, header)
+	if msgID == "" {
+		return c.publishJetStream(ctx, item, keep, header)
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, keep, header)
 }

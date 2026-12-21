@@ -123,7 +123,7 @@ func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {
 			report := bootprobe.ImageReport{OmpVersion: agents}
 			var logs testlog.Buffer
 			w := workflowRuntime{log: slog.New(slog.NewJSONHandler(&logs, nil)), dispatch: dispatch.New("https://dispatch.example", dispatch.BearerTransport("test", nil))}
-			dispatch := answersDispatch(lookup, cfg.StateDir, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall)
+			dispatch := answersDispatch(lookup, cfg.StateDir, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall, cfg.DispatchTokenBroker)
 			w.checkAnswersHost(t.Context(), cfg, getenv, lookup, report, options)
 			stop, err := w.attachAnswers(t.Context(), cfg, plan{answers: answersReads{dispatch: dispatch}}, &supervision{answerGate: &answerGate{}, imageReport: report}, nil, env)
 			if err != nil {

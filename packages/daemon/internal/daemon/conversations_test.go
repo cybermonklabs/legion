@@ -17,11 +17,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -220,6 +222,28 @@ func TestADaemonWithoutAnswersSaysAtBootItDoesNotAnswer(t *testing.T) {
 	}
 }
 
+func TestTheDisabledAnswerLoopSendsItsHeartbeatThroughTheSettledListenerTransport(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	writes := registryListener(t, &cfg)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan{project: project, clock: supervise.RealClock{}, listener: listenerCredential{transport: dispatch.BearerTransport("from-transport", nil)}}
+	history := newConversationHistory(cfg, p, nil, nil, false, quietLogger())
+	stop := history.start(t.Context())
+	defer stop()
+	if bootHeartbeat(t, writes, cfg) {
+		t.Fatal("a daemon without answers says it answers")
+	}
+	writes.mu.Lock()
+	defer writes.mu.Unlock()
+	if !slices.Equal(writes.bearer, []string{"Bearer from-transport"}) {
+		t.Fatalf("heartbeat authorization = %q, want the credential from the settled transport", writes.bearer)
+	}
+}
+
 // answersOffKubernetesFile is a Kubernetes legion.yaml whose `answers` block the caller gives, with
 // its state directory, its kubeconfig and its session store lines left to the caller too; the
 // token files it names sit beside it.
@@ -232,7 +256,7 @@ envoy_url: http://envoy-listener.internal.example:9020
 envoy_token_file: ./envoy-token
 operator_token_file: ./operator-token
 dispatch_url: https://dispatch.internal.example
-dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true
 nats_urls: [nats://nats.internal.example:4222]
 projects:
   DEMO: {}
@@ -246,6 +270,10 @@ runtime:
     storage_class: gp2
     kubeconfig: %s
     context: test
+    agent_secrets:
+      url: https://secrets.internal.example
+      token_file: /var/run/legion/agent-secrets-token/token
+      exchange_audience: legion-broker-exchange
 %s%s`
 
 // A Kubernetes daemon whose `answers` the loop cannot run on, for want of a connection to the
@@ -279,7 +307,7 @@ func TestADaemonWhoseAnswersLeaveTheLoopOffSaysAtBootItDoesNotAnswer(t *testing.
 			body := fmt.Sprintf(answersOffKubernetesFile, filepath.Join(dir, "state"),
 				writeKubeconfig(t, "https://192.0.2.20:6443", "test"), tc.store, tc.answers)
 			for name, contents := range map[string]string{
-				path: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "dispatch-token": "dispatch\n", "models.yml": answerRoutesYAML,
+				path: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "models.yml": answerRoutesYAML,
 			} {
 				if !filepath.IsAbs(name) {
 					name = filepath.Join(dir, name)

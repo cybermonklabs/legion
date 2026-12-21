@@ -506,7 +506,7 @@ const legionHandoffGiveUpWindow = 10 * time.Second
 // or at least publishAckWait in a test build that set publishAckWaitBuild, whose stored publishes
 // wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
 // set an hour (aloneProcessWindow), past every guard that runs their rows, the 1800 s deadline of
-// //packages/envoy/cmd/listener:listener_test and its part listener_group1_test, and inside their
+// //packages/envoy/cmd/listener:listener_test and its parts, and inside their
 // durable's two-hour ack wait (consumerAckWaitBuild), as the window must stay inside the ack wait.
 func legionHandoffWindow() time.Duration {
 	return max(legionHandoffGiveUpWindow, publishAckWait())
@@ -531,13 +531,6 @@ func handoffHeaders(optedOut bool) nats.Header {
 
 func storedHandoffOptOut(header nats.Header) bool {
 	return header.Get(handoffHeader) == "false"
-}
-
-func messagePublish(client *bus.Client, keep bus.Keep, optedOut bool) storedPublish {
-	header := handoffHeaders(optedOut)
-	return func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-		return client.PublishAckWithHeader(ctx, item, keep, header)
-	}
 }
 
 // offerAgentDeliveryToLegion offers one agent-subject delivery this listener found no session

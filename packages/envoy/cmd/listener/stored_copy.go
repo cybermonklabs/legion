@@ -20,20 +20,19 @@ import (
 // refuses while an earlier one under the same message id is still in process
 // (bus.ErrDuplicateInProcess) is no such error: it is made again until the stream names the
 // earlier one's copy (publishPastInProcess, which publishHeld and startRoleForward take), and a
-// request that ends first is the 503 under earlierAttemptInProcessPrefix. A read's cause is named
-// in the text and not wrapped, so no comparison of a read's error (a denial, a refused subject) can
-// turn the answer into another one: writeBusUnavailable answers it 503 with Retry-After: 1 under
-// storedCopyUnreadablePrefix, whatever the read met. A copy that may be the request's own also
+// request that ends first is the 503 under earlierAttemptInProcessPrefix. The read's cause stays
+// wrapped so a caller holding a lock can release it and retry after a connection loss.
+// writeBusUnavailable answers it 503 with Retry-After: 1 under storedCopyUnreadablePrefix,
+// whatever the read met. A copy that may be the request's own also
 // wraps bus.ErrUnacknowledged (mayBeOwnUnread), which the 503 then says with
 // listenerwire.CodeMaybeStored (mayHaveStored). Every error wrapping errStoredCopyUnread is written
 // "<its text>: <reason>", so writeBusUnavailable writes the reason alone after the prefix.
 var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: bus.Client.PublishAckWithHeader for the send route (messagePublish),
-// bus.Client.PublishAckOnWithHeader bound to the transport the publish route decided for that
-// route, and a function of the test's own where a test stands in for an answer of the stream's,
-// as keptRolePublish is for a keep.
+// acknowledgement. The send and publish routes pass the hand-off header; they use a message id
+// derived from the dedupe key only when the request names an idempotency key. A test can supply
+// its own publish function to stand in for the stream's answer, as with keptRolePublish.
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
 // storedReader reads the message the stream holds on a subject at a sequence or after it:
@@ -217,7 +216,7 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {

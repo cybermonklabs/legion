@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // askBy is a Reader answering that askID was opened by session. It holds no comment's thread.
@@ -114,7 +115,7 @@ func decisionOnAskOf(t *testing.T, askOn string, control bool) {
 
 	// The parked-decision relay reads the same answer, keyed on the issue the ask lives on.
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Clock: func() time.Time { return now }}, quietLogger())
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	if result, err := intake.ApplyFact(ctx, pool, "dispatch", "dispatch-34", intake.DispatchAskClosed{
 		Key: report, Ask: "a-9", Kind: record.AskQuestion, State: "answered",
 		Actor: dispatch.Actor{Kind: "user", ID: "person@example.com"}, Mark: record.EventMark{Seq: 7, At: now},

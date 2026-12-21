@@ -22,7 +22,9 @@ The script reads that tag's digest and installs the pinned kind binary, unless `
 The daemon runs inside the worker image with the production `run` function in a tagged Go test binary.
 A ClusterIP Service on port 13370 selects the daemon pod and does not set `publishNotReadyAddresses`.
 The daemon driver substitutes GitHub's API and App tokens.
-The rig builds Envoy and Dispatch from the checkout and uses PostgreSQL with pgvector.
+The rig builds Envoy, Dispatch and the secrets broker from the checkout and uses PostgreSQL with pgvector.
+The daemon trades an isolated test identity at that broker to make its Dispatch calls.
+The memory checks deliver questions and read their replies through Envoy; they do not exercise Dispatch answer delegation.
 The daemon starts four Oh My Pi panes under tmux, runs one turn per pane, and suspends each claim.
 An Anthropic Messages fixture holds four requests open until the script releases them or their processes exit.
 For the watch leg, a test-only extension grows the marked answer's Oh My Pi process while the fixture holds all four replies.

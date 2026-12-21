@@ -29,6 +29,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/ci-test-results",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/programfile",
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
@@ -46,17 +47,22 @@ go_binary(
 go_test(
     name = "ci-test-results_test",
     srcs = [
+        "adapter_test.go",
         "measurement_test.go",
         "reading_test.go",
         "reports_test.go",
         "runs_test.go",
         "samesuite_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # The reading test runs this repository's check-private-names.sh over a summary, read from its
+    # runfiles (reading_test.go's realPrivateNamesScript).
+    data = glob(["testdata/**"]) + ["//.github/scripts:check-private-names.sh"],  # keep
     embed = [":ci-test-results_lib"],
+    env = {"CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)"},  # keep
     # The reader converts each test.log with `go tool test2json`.
     tools = ["go"],  # keep
     deps = [
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/testexec",
         "//tools/bazelci/bep",
     ],

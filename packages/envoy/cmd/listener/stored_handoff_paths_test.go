@@ -158,14 +158,35 @@ func TestASessionRelayRoleCopyKeepsItsHandoffOptOut(t *testing.T) {
 
 func TestATopicPublishStoresItsHandoffOptOutOutsideTheEnvelope(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
-	const subject = "notifications.team.handoff-flag"
-	response, _ := publishThrough(rig.deps, `{"topic":"`+subject+`","message":"a topic message","handoff":false}`)
-	if response.Code != http.StatusOK {
-		t.Fatalf("the topic publish answered %d %s, want 200", response.Code, response.Body)
-	}
-	stored := assertStoredHandoffHeader(t, rig.deps.client, subject, true)
-	if err := contracts.ValidateWire(stored.Data); err != nil {
-		t.Fatalf("the stream did not store a valid envelope: %v", err)
+	for _, row := range []struct {
+		name string
+		key  string
+	}{
+		{name: "without an idempotency key"},
+		{name: "with an idempotency key", key: `,"idempotency_key":"topic-opt-out"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newKnownSessionRig(t)
+			const subject = "notifications.team.handoff-flag"
+			body := `{"topic":"` + subject + `","message":"a topic message","handoff":false` + row.key + `}`
+			response, _ := publishThrough(rig.deps, body)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the topic publish answered %d %s, want 200", response.Code, response.Body)
+			}
+			stored := assertStoredHandoffHeader(t, rig.deps.client, subject, true)
+			if err := contracts.ValidateWire(stored.Data); err != nil {
+				t.Fatalf("the stream did not store a valid envelope: %v", err)
+			}
+			if row.key == "" {
+				return
+			}
+			repeat, _ := publishThrough(rig.deps, `{"topic":"`+subject+`","message":"a retry"`+row.key+`}`)
+			if repeat.Code != http.StatusOK {
+				t.Fatalf("the keyed retry answered %d %s, want 200", repeat.Code, repeat.Body)
+			}
+			if last := assertStoredHandoffHeader(t, rig.deps.client, subject, true); last.Sequence != stored.Sequence {
+				t.Fatalf("the keyed retry stored sequence %d, want only sequence %d", last.Sequence, stored.Sequence)
+			}
+		})
 	}
 }

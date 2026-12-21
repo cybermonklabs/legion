@@ -6,6 +6,8 @@ body: |-
   Previously, it refused that entry with `400` and refused batches that contained it.
   Tokens for another role, issue or project stay invalid.
   Numbered names start at 2 and have no leading zero.
+  A verified Legion daemon can use its broker token to write only its own project's agent entries and answering record.
+  A batch that names another project writes nothing.
 time: 2026-12-01T18:17:23Z
 custom:
     Issue: INFRA-7150

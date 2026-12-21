@@ -483,6 +483,66 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 	}
 }
 
+// A call that names no limit of its own, such as the App identity read, reads GitHub's answer
+// within responseLimit: an answer of exactly that size decodes, and one byte more is refused.
+func TestACallThatNamesNoLimitReadsWithinTheDefaultBound(t *testing.T) {
+	const prefix = `{"id":1,"slug":"dispatch","pad":"`
+	for _, tc := range []struct {
+		name    string
+		size    int
+		refused bool
+	}{
+		{"an answer of exactly the bound", responseLimit, false},
+		{"an answer one byte past the bound", responseLimit + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := prefix + strings.Repeat("x", tc.size-len(prefix)-2) + `"}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, answer)
+			}))
+			t.Cleanup(server.Close)
+			_, pemText := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+			id, slug, err := client.AppIdentity(t.Context())
+			var tooLarge *ResponseTooLargeError
+			if tc.refused {
+				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
+					t.Fatalf("AppIdentity of %d bytes = %d, %q, %v; want a *ResponseTooLargeError with limit %d", tc.size, id, slug, err, responseLimit)
+				}
+				return
+			}
+			if err != nil || id != 1 || slug != "dispatch" {
+				t.Fatalf("AppIdentity of %d bytes = %d, %q, %v; want 1, \"dispatch\"", tc.size, id, slug, err)
+			}
+		})
+	}
+}
+
+// A blob answer is read within 2 MiB, not the 1 MiB default, since base64 of a file at the bound
+// is a third larger than the file; an answer past 2 MiB is refused at that bound, not a larger one.
+func TestABlobReadsWithinItsOwnTwoMiBBound(t *testing.T) {
+	answer := fmt.Sprintf(`{"encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString(make([]byte, 1_600_000)))
+	if len(answer) <= 2<<20 {
+		t.Fatalf("the answer is %d bytes, not past 2 MiB", len(answer))
+	}
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/git/blobs/abc" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, answer)
+	}})
+	client := pageTestClient(t, base)
+	_, err := client.blob(t.Context(), "token", client.base+RepoPath("acme", "widgets"), "f.txt", "abc")
+	var tooLarge *ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != 2<<20 {
+		t.Fatalf("a %d-byte answer: %v; want a ResponseTooLargeError at %d bytes", len(answer), err, 2<<20)
+	}
+}
+
 func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
 	const wantStatus = http.StatusGatewayTimeout
 	for _, tc := range []struct {
@@ -1401,7 +1461,7 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, "ghs_rate_7_1", "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the refused token: status %d, %v", status, err)
 		}
-		if core, graphql, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
+		if core, graphql, _, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
 			t.Fatalf("installation 7's own calls after a read with the refused token are core %v and GraphQL %v, want none", core, graphql)
 		}
 		fake.answerPermissions(`{"contents":"read","metadata":"read"}`)
@@ -1412,7 +1472,7 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if core, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
+		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
 			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", core)
 		}
 	})

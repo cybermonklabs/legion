@@ -51,7 +51,7 @@ func CheckAnswerStatus(ctx context.Context, cfg config.Config, lookup func(strin
 	if s.answers == nil {
 		return s
 	}
-	s.tools = loopToolsOf(answersDispatch(lookup, cfg.StateDir, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall), *s.answers)
+	s.tools = loopToolsOf(answersDispatch(lookup, cfg.StateDir, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall, cfg.DispatchTokenBroker), *s.answers)
 	if s.answers.RunnerSocket != "" {
 		return s
 	}

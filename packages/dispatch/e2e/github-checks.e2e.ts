@@ -1,6 +1,6 @@
 /** @stack real the checks pill is the server's evaluation of fake GitHub runs */
 import { createIssue, createProject, patchIssue } from "./api";
-import { seedFakeGithub } from "./fake-github-helpers";
+import { type FakeGithubRepo, seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
@@ -18,14 +18,8 @@ async function expectChecksPill(
   number: string,
   headSHA: string,
   title: string,
-  checkRuns: {
-    check_suite_id: number;
-    conclusion: string | null;
-    id: number;
-    name: string;
-    status: string;
-  }[],
-  workflowRuns: { check_suite_id: number; event: string; id: number; name: string }[],
+  checkRuns: NonNullable<FakeGithubRepo["check_runs"]>[string],
+  workflowRuns: NonNullable<FakeGithubRepo["workflow_runs"]>[string],
   checks: string
 ): Promise<void> {
   await seedFakeGithub({
@@ -60,8 +54,7 @@ async function expectChecksPill(
 
 // GitHub's merge reads the newest run of each check, workflow and event: a PR Title run that a
 // newer PR Title run of the same event replaced no longer counts.
-// @pr: Live delivery: the checks pill has to read the newest run of each check, as GitHub's own merge does.
-test("the checks pill ignores a cancelled run its newer run of the same event passed @pr", async ({
+test("the checks pill ignores a cancelled run its newer run of the same event passed", async ({
   browser,
 }) => {
   await expectChecksPill(
@@ -164,5 +157,73 @@ test("the checks pill ignores checks of events GitHub does not evaluate for a pu
       { check_suite_id: 703, event: "workflow_dispatch", id: 903, name: "Build" },
     ],
     "success"
+  );
+});
+
+// The workflow-run listing can lack a check run's suite (it lags behind the check runs, or is cut
+// short). A run of no App in such a suite may be GitHub Actions', whose runs all carry one App, so
+// it is its name and suite: nothing says two such suites are one workflow's runs, and the newer
+// pass of one does not hide the older failure of the other.
+test("the checks pill keeps a check of no App that failed in one unlisted suite beside a newer pass in another", async ({
+  browser,
+}) => {
+  await expectChecksPill(
+    browser,
+    "10",
+    "4444444444444444444444444444444444444444",
+    "A title check of no App failed in one suite",
+    [
+      { check_suite_id: 1000, conclusion: "success", id: 9301, name: "lint", status: "completed" },
+      {
+        app_id: null,
+        check_suite_id: 1001,
+        conclusion: "failure",
+        id: 9302,
+        name: "pr-title",
+        status: "completed",
+      },
+      {
+        app_id: null,
+        check_suite_id: 1002,
+        conclusion: "success",
+        id: 9303,
+        name: "pr-title",
+        status: "completed",
+      },
+    ],
+    [{ check_suite_id: 1000, event: "pull_request", id: 1100, name: "CI" }],
+    "failure"
+  );
+});
+
+// Every GitHub Actions run carries one App, the fake's default, so two unlisted Actions suites are
+// two checks only by their suites.
+test("the checks pill keeps a GitHub Actions check that failed in one unlisted suite beside a newer pass in another", async ({
+  browser,
+}) => {
+  await expectChecksPill(
+    browser,
+    "11",
+    "5555555555555555555555555555555555555555",
+    "A GitHub Actions title check failed in one suite",
+    [
+      { check_suite_id: 1010, conclusion: "success", id: 9401, name: "lint", status: "completed" },
+      {
+        check_suite_id: 1011,
+        conclusion: "failure",
+        id: 9402,
+        name: "pr-title",
+        status: "completed",
+      },
+      {
+        check_suite_id: 1012,
+        conclusion: "success",
+        id: 9403,
+        name: "pr-title",
+        status: "completed",
+      },
+    ],
+    [{ check_suite_id: 1010, event: "pull_request", id: 1200, name: "CI" }],
+    "failure"
   );
 });

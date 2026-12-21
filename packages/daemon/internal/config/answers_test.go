@@ -403,31 +403,29 @@ func TestAnswersThatNameNoProviderLeaveTheLoopOff(t *testing.T) {
 	}
 }
 
-// Under `dispatch_token_broker: true` the daemon's Dispatch credential acts only as its own
-// session, legion-daemon:<PROJECT>, so Dispatch refuses a reply the loop writes in a stopped
-// agent's name, and the loop's dispatch tool has no Dispatch token for an agent's session. A
-// Kubernetes file that sets the broker and a complete `answers` block loads with the loop off, as
-// with no block, and one warning, the broker line, which stands alone where the block names no
-// provider and no store either. Its control, the same file with dispatch_token_file in place of
-// the broker, turns the loop on and warns of nothing.
-func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
-	const answersOffBroker = "answers is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:LEGSMOKE; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without answers"
+// The broker is not a reason to disable answers. Incomplete answers settings still get the
+// same warning they would without the broker.
+func TestAnswersBesideTheDispatchTokenBrokerStayOn(t *testing.T) {
 	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
 	complete := answersBlock(anthropicByFile, opusPrice, daemonDSNFile)
-	for name, block := range map[string]string{
-		"a complete block":                      complete,
-		"a block with no provider and no store": "answers:\n  providers: {}\n",
+	for _, tc := range []struct {
+		name, block string
+		on          bool
+		warnings    []string
+	}{
+		{"a complete block", complete, true, nil},
+		{"a block with no provider and no store", "answers:\n  providers: {}\n", false, []string{answersOffNoModel + answersOffNoStoreEither}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeAnswersFile(t, broker+block), noEnv)
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeAnswersFile(t, broker+tc.block), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
-			if !cfg.DispatchTokenBroker || cfg.Answers != nil {
-				t.Errorf("DispatchTokenBroker = %t, Answers = %+v; want the broker on and nil: under the broker, no loop", cfg.DispatchTokenBroker, cfg.Answers)
+			if !cfg.DispatchTokenBroker || (cfg.Answers != nil) != tc.on {
+				t.Errorf("broker on = %t, answers on = %t; want true, %t", cfg.DispatchTokenBroker, cfg.Answers != nil, tc.on)
 			}
-			if !reflect.DeepEqual(cfg.Warnings, []string{answersOffBroker}) {
-				t.Errorf("Warnings = %#v, want the one line %q", cfg.Warnings, answersOffBroker)
+			if strings.Join(cfg.Warnings, "\n") != strings.Join(tc.warnings, "\n") {
+				t.Errorf("warnings = %q; want %q", cfg.Warnings, tc.warnings)
 			}
 		})
 	}

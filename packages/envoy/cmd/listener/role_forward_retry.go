@@ -196,8 +196,9 @@ func frameRole(frame contracts.Envelope, fallback string) string {
 	return fallback
 }
 
-// errLateFrameUnsettled means a stored forward cannot be confirmed for the requested
-// role. Wrap only this sentinel so the response remains 503 maybe_stored even if the
+// errLateFrameUnsettled means a stored forward cannot be confirmed for the requested role. The
+// recovery reads of lateFrameWithdrawn wrap their cause with it, so a caller holding a guard can
+// let it go and retry a loss of the connection; the response remains 503 maybe_stored even if the
 // recovery operation was refused.
 var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
@@ -253,7 +254,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.Keep, storedHandoffOptOut(stored.Header))
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 	}
 	withdrawn := false
 	if ack.Duplicate {
@@ -266,7 +267,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
 		}
 		if err != nil {
-			return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}
 		if withdrawn && role != requestedRole {
 			return false, errLateFrameKeyConflict

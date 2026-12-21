@@ -118,7 +118,10 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		now:                 time.Now,
 		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at
 		// each call: the rig opens no session delivery, whose answer main.go wires.
-		consumerGrant: answeredBy(func(ctx context.Context) bool { return d.client.ProbeConsumerCalls(ctx) == nil }),
+		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
+			err := d.client.ProbeConsumerCalls(ctx)
+			return err == nil, err
+		}),
 	}
 	return d
 }

@@ -783,7 +783,8 @@ func replacedMarker(text string) string {
 
 // fixtureServer is the URL of the server DISPATCH_TEST_DATABASE_URL names, at its postgres
 // database, which testdb.DatabaseOn makes a test's own database from, and skips the test with
-// skip when that variable is unset. It does not call testpg.URL, which starts a container when
+// skip when that variable is unset, or fails it so on GitHub Actions (testdb.SkipOutsideCI). It
+// does not call testpg.URL, which starts a container when
 // the variable is unset. It makes nothing and connects to nothing, so a test that splits into
 // subtests skips at its start and makes its database in the subtest that uses it
 // (TestRedactionAgainstServerOutcomes).
@@ -791,7 +792,7 @@ func fixtureServer(t *testing.T, skip string) string {
 	t.Helper()
 	raw := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if raw == "" {
-		t.Skip(skip)
+		testdb.SkipOutsideCI(t, "%s", skip)
 	}
 	adminURL, err := url.Parse(raw)
 	if err != nil {

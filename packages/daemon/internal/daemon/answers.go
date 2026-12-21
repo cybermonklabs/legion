@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
@@ -194,11 +195,11 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 			return on
 		}
 	}
-	return answerloop.Config{
+	loop := answerloop.Config{
 		Project: p.project, SessionTableURL: p.answers.sessionTableURL,
 		Answers: *cfg.Answers, Store: st, Dispatch: client,
-		Envoy: notify.New(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]), Gate: s.answerGate,
-		Issues: recordFacts{w}, Tools: tools, DispatchTools: answersDispatchTools(cfg, p.answers.dispatch, st, w.log),
+		Envoy: p.listener.publisher(cfg.EnvoyURL), Gate: s.answerGate,
+		Issues: recordFacts{w}, Tools: tools, DispatchTools: answersDispatchTools(cfg, p.answers.dispatch, p.answerDelegations, st, w.log),
 		WebSearchTools: answersWebSearchTools(*cfg.Answers, st, w.log),
 		PassOn:         controllerPassOn{pool: w.pool, records: w.records, now: time.Now, log: w.log},
 		Decisions:      routedDecisions{outbox: w.outbox, now: time.Now, log: w.log},
@@ -217,6 +218,17 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 		},
 		Answer: runAnswer, Paused: paused, Now: time.Now, Log: w.log,
 	}
+	if cfg.DispatchTokenBroker {
+		loop.ReplyDispatch = func(session string) answerloop.Dispatch {
+			return dispatch.New(cfg.DispatchURL, p.answerDelegations.transport(session), dispatch.Logs(w.log))
+		}
+		if cfg.ListenerPresentsBrokerToken() {
+			loop.ReplyEnvoy = func(session string) answerloop.Envoy {
+				return notify.NewWithTransport(cfg.EnvoyURL, p.answerDelegations.transport(session))
+			}
+		}
+	}
+	return loop
 }
 
 // answersTools is the answer loop's gh tool (ghTools): the daemon's host every answer opens under,
@@ -272,17 +284,12 @@ func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p
 	} else {
 		w.log.Info("answers: the gh tool's leak guard runs the machine's shared public leak check, resolved at each call", "check", p.answers.leakCheck)
 	}
-	// Credential builds a role's bundle as a pane's is built: over the daemon's token source whole
-	// (w.apps), since a bundle reads the owners each App is installed on, the role's App on its
-	// issue (w.roleApps), and the repositories the daemon records for the claim
-	// (claimRepositoriesOf), so an answer reaches the repositories its agent's claim works and no
-	// others. It records what it read in no record of the daemon's (plan.installed, plan.left):
-	// those are what the daemon's launches and its drift check read, and an answer's bundle is
-	// neither.
+	// Use the App the role acts as on its issue and the same repository routing as a live role.
+	// The answer does not update the launch and drift ledgers.
 	host := ghtool.Host{
 		GH: p.answers.gh, Git: p.tools["git"], Legion: legion, StateDir: cfg.StateDir,
 		LeakCheck: check, LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256, PrivateNameRules: p.secrets[leakguard.RulesSecret], Environ: environ,
-		Credential: appauth.GitHubCredential(w.apps, p.repositories.servesRepository, cfg.RepositoryRenames, nil, nil, w.roleApps, claimRepositoriesOf(st, cfg.Project), w.log),
+		Credential: appauth.GitHubCredential(w.apps, p.repositories.servesRepository, cfg.RepositoryRenames, nil, nil, w.roleApps, w.log),
 		Calls:      st, Log: w.log, Now: time.Now,
 	}
 	return ghTools{host: host, bounds: cfg.Answers.Bounds}, stop, nil
@@ -458,19 +465,21 @@ func (t ghTool) Lookup(ctx context.Context, seq int) (ghtool.Found, error) {
 func (t ghTool) Close() error { return t.Answer.Close() }
 
 // answersDispatchTools is the answer loop's dispatch tool where boot found the dispatch command
-// (answersDispatch): each answer's opens under the daemon's host, which runs that command with
-// bun's directory on its PATH against the daemon's own Dispatch, dispatch_url, with its own token,
-// dispatch_token_file, the one it gives each agent's pane or pod, under cfg's answers.bounds, and
-// records each call in the daemon's store. Where boot found none it is nil, and the loop offers
-// no dispatch tool.
-func answersDispatchTools(cfg config.Config, found dispatchFound, st *store.Store, log *slog.Logger) answerloop.DispatchTools {
+// (answersDispatch). It runs the command against Dispatch under each answer's own delegation
+// transport, or with dispatch_token_file in standalone mode. Where boot found no command the
+// loop offers no dispatch tool.
+func answersDispatchTools(cfg config.Config, found dispatchFound, delegations *answerDelegations, st *store.Store, log *slog.Logger) answerloop.DispatchTools {
 	if found.dispatch == "" {
 		return nil
 	}
-	return dispatchTools{host: dispatchtool.Host{
+	host := dispatchtool.Host{
 		Dispatch: found.dispatch, BunDir: found.bunDir, URL: cfg.DispatchURL, TokenFile: found.tokenFile, StateDir: cfg.StateDir,
 		Bounds: cfg.Answers.Bounds, Calls: st, Log: log, Now: time.Now,
-	}}
+	}
+	if cfg.DispatchTokenBroker {
+		host.Transport = delegations.transport
+	}
+	return dispatchTools{host: host}
 }
 
 // dispatchTools opens the dispatch tool of one answer (dispatchtool.Open) under the daemon's host,

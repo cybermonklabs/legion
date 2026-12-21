@@ -68,17 +68,28 @@ func standInModel(url string) reviewer.Model {
 	}
 }
 
-// servedAs is the URL of a proxy in front of the stand-in at standIn that answers each reply as
-// served by served: it writes served, as its JSON string, in place of named, the model each
-// request names, as its JSON string too, as an Azure deployment or a gateway alias answers with
-// the model behind it. Its requests go on a transport of its own, never http.DefaultTransport,
-// whose idle connections another test's server can close under it.
-func servedAs(t *testing.T, standIn, named, served string) string {
+// standInProxy is a reverse proxy to the stand-in at standIn. Its requests go on a transport of its
+// own, never http.DefaultTransport, whose idle connections another test's server can close under
+// it.
+func standInProxy(t *testing.T, standIn string) *httputil.ReverseProxy {
 	t.Helper()
 	target, err := url.Parse(standIn)
 	if err != nil {
 		t.Fatalf("read the stand-in's URL: %v", err)
 	}
+	transport := &http.Transport{}
+	testcleanup.Add(t, transport.CloseIdleConnections)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = transport
+	return proxy
+}
+
+// servedAs is the URL of a proxy in front of the stand-in at standIn that answers each reply as
+// served by served: it writes served, as its JSON string, in place of named, the model each
+// request names, as its JSON string too, as an Azure deployment or a gateway alias answers with
+// the model behind it.
+func servedAs(t *testing.T, standIn, named, served string) string {
+	t.Helper()
 	from, err := json.Marshal(named)
 	if err != nil {
 		t.Fatal(err)
@@ -88,10 +99,7 @@ func servedAs(t *testing.T, standIn, named, served string) string {
 		t.Fatal(err)
 	}
 	from, to = append([]byte(`"model":`), from...), append([]byte(`"model":`), to...)
-	transport := &http.Transport{}
-	testcleanup.Add(t, transport.CloseIdleConnections)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = transport
+	proxy := standInProxy(t, standIn)
 	proxy.ModifyResponse = func(response *http.Response) error {
 		body, err := io.ReadAll(response.Body)
 		_ = response.Body.Close()
@@ -292,7 +300,8 @@ func keptRewrite(t *testing.T) string {
 // deployment's pacer the model group calls through (nil paces nothing) with its call bound, the
 // stand-in's rules before its defaults, the model the provider says served each reply (""
 // is the deployment the request names, as the stand-in answers; else servedAs), and where the
-// server writes its lines (nil is the default logger) with the commit it says it was built from.
+// server writes its lines (nil is the default logger) with the commit it says it was built from,
+// and the kind of the group's endpoint ("" is standInModel's Chat Completions).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -304,6 +313,7 @@ type rewriteRigOptions struct {
 	defineBound time.Duration
 	logger      *slog.Logger
 	buildCommit string
+	kind        agentloop.Kind
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -332,6 +342,9 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.timeout > 0 {
 		group.Timeout = options.timeout
 	}
+	if options.kind != "" {
+		group.Model.Endpoint.Kind = options.kind
+	}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
@@ -340,6 +353,46 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
 	return rig
+}
+
+// On Rewrite and Define's anthropic group, whose effort is off, a Rewrite asks for thinking
+// disabled with no output_config effort, and a Define asks for thinking disabled at effort low
+// (dispatch://INFRA-1588/artifact/effort-low-quality-md).
+func TestARewriteAsksForThinkingDisabledWithNoEffortAndADefineAtEffortLow(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{kind: agentloop.AnthropicMessages})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	rig.define("alice", map[string]any{"ask_id": id, "words": []string{"store"}})
+	calls := map[string]map[string]any{}
+	for _, request := range rig.stand.Requests() {
+		var body map[string]any
+		if err := json.Unmarshal(request.Body, &body); err != nil {
+			t.Fatalf("a request to the stand-in is no JSON object: %v", err)
+		}
+		switch {
+		case strings.Contains(request.Text, rewriteMarker):
+			calls["rewrite"] = body
+		case strings.Contains(request.Text, defineMarker):
+			calls["define"] = body
+		}
+	}
+	for _, name := range []string{"rewrite", "define"} {
+		body, made := calls[name]
+		if !made {
+			t.Fatalf("the stand-in got no %s request", name)
+		}
+		if thinking, _ := body["thinking"].(map[string]any); thinking["type"] != "disabled" {
+			t.Errorf("the %s request's thinking is %v, want disabled", name, body["thinking"])
+		}
+	}
+	if config, _ := calls["rewrite"]["output_config"].(map[string]any); config["effort"] != nil {
+		t.Errorf("the rewrite request's output_config is %v, want no effort", config)
+	}
+	if config, _ := calls["define"]["output_config"].(map[string]any); config["effort"] != "low" {
+		t.Errorf("the define request's output_config is %v, want effort low", config)
+	}
 }
 
 // ask opens a question as the writer session and answers its id.
@@ -1229,23 +1282,28 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 }
 
 // A Define and a Rewrite call one model group through one share of its deployment's pacer
-// (modelpace): a quota that serves one call a minute at once makes the second call wait for the
-// tokens the first spent, whichever of the two each is.
+// (modelpace): a quota that serves one call a minute at once makes a call wait while the other
+// still holds its charge, whichever of the two each is.
 func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	t.Parallel()
 	var (
 		mu    sync.Mutex
+		now   = time.Now()
 		waits []time.Duration
 	)
-	start := time.Now()
 	pacer := modelpace.New(modelpace.Config{
-		// The pacer's clock stands still, so no tokens come back between the two calls, and its
-		// wait is recorded rather than slept.
-		Now: func() time.Time { return start },
+		// The pacer's clock moves only by the waits it asks for, which are recorded rather than
+		// slept.
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
 		Sleep: func(_ context.Context, d time.Duration) error {
 			mu.Lock()
 			defer mu.Unlock()
 			waits = append(waits, d)
+			now = now.Add(d)
 			return nil
 		},
 	})
@@ -1254,26 +1312,29 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 		Deployment:      modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"},
 		TokensPerMinute: 2 * reviewer.DefaultOutputTokens,
 	})
-	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{pace: share, timeout: 10 * time.Minute})
+	// The rewrite's reply never comes during the test, so its call holds its charge throughout.
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{pace: share, timeout: 10 * time.Minute, rules: []modeltest.Rule{
+		{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: testwait.PastTheRun}},
+	}})
 	recorded := func() []time.Duration {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(waits)
 	}
+	rig.rewrite(rig.ask(rewriteQuestion))
+	pollUntil(t, 20*time.Second, "the rewrite's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
+	if got := recorded(); len(got) != 0 {
+		t.Fatalf("the first call of the group waited %v, want no wait", got)
+	}
 	id := rig.ask(rewriteQuestion + " The store holds it.")
 	if defined := rig.define("alice", map[string]any{"ask_id": id, "words": []string{"store"}}); defined.Failure != "" {
 		t.Fatalf("the Define failed: %s", defined.Failure)
 	}
-	if got := recorded(); len(got) != 0 {
-		t.Fatalf("the first call of the group waited %v, want no wait", got)
-	}
-	rig.rewrite(rig.ask(rewriteQuestion))
-	pollUntil(t, 20*time.Second, "the rewrite's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
 	if got := recorded(); len(got) != 1 || got[0] <= 0 {
-		t.Fatalf("the second call of the group waited %v, want one wait for the tokens the Define spent", got)
+		t.Fatalf("the second call of the group waited %v, want one wait for the tokens the rewrite holds", got)
 	}
 	if requests := len(rig.stand.Requests()); requests != 2 {
-		t.Fatalf("the stand-in got %d requests, want the Define's and the rewrite's", requests)
+		t.Fatalf("the stand-in got %d requests, want the rewrite's and the Define's", requests)
 	}
 }
 

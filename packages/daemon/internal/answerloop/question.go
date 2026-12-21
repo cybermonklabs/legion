@@ -185,7 +185,7 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	// The answer is handed the project's pause flag, so its tools refuse every write while the
 	// project is paused (answer.Request.Paused).
 	req := answer.Request{
-		Agent:         answer.Agent{Token: conv.Token, Role: conv.Role, Issue: conv.Issue, Session: conv.Session, Phase: facts.Phase, GHUsage: agent.Usage()},
+		Agent:         answer.Agent{Token: conv.Token, Role: conv.Role, Session: conv.Session, Phase: facts.Phase, GHUsage: agent.Usage()},
 		Store:         sessionStore,
 		ChangeNote:    changeNote(conv.Issue, facts),
 		Question:      answer.Question{ID: q.ID, Text: origin.Text, Asker: origin.Asker, Where: origin.Where},
@@ -689,15 +689,15 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	var err error
 	switch origin.Kind {
 	case KindMessage:
-		err = l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+		err = l.replyDispatch(q.Session).ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
 	case KindMention:
-		err = l.cfg.Dispatch.ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
+		err = l.replyDispatch(q.Session).ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
 	case KindAskReply:
 		err = l.postOnAsk(ctx, q, origin, body)
 	case KindThreadReply:
 		err = l.postInThread(ctx, q, origin, body)
 	case KindEnvoy:
-		err = l.cfg.Envoy.Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
+		err = l.replyEnvoy(q.Session).Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
 	default:
 		err = fmt.Errorf("no route posts a %s", origin.Kind)
 	}
@@ -872,7 +872,7 @@ func (l *Loop) postOnAsk(ctx context.Context, q store.AnswerQuestion, origin Ori
 	if l.holdsAnswer(q, ask.Replies, "the ask's thread") {
 		return nil
 	}
-	return l.cfg.Dispatch.ReplyOnAsk(ctx, origin.Issue, origin.AskID, q.Session, body)
+	return l.replyDispatch(q.Session).ReplyOnAsk(ctx, origin.Issue, origin.AskID, q.Session, body)
 }
 
 // postInThread replies to the question in its comment thread, unless the thread already holds
@@ -886,7 +886,14 @@ func (l *Loop) postInThread(ctx context.Context, q store.AnswerQuestion, origin 
 	if l.holdsAnswer(q, thread.Replies, "the comment thread") {
 		return nil
 	}
-	return l.cfg.Dispatch.ReplyInThread(ctx, origin.Issue, origin.CommentID, q.Session, body)
+	return l.replyDispatch(q.Session).ReplyInThread(ctx, origin.Issue, origin.CommentID, q.Session, body)
+}
+
+func (l *Loop) replyDispatch(session string) Dispatch {
+	if l.cfg.ReplyDispatch != nil {
+		return l.cfg.ReplyDispatch(session)
+	}
+	return l.cfg.Dispatch
 }
 
 // holdsAnswer is whether replies, those of where, hold the agent's reply carrying q's marker.

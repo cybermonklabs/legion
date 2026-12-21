@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  `skill://legion-fast-feedback` runs no local build, test, type check or lint for a change that edits only comments or prose, and leaves it to the pull request's CI.
+time: 2026-12-19T23:32:35Z
+custom:
+    Issue: comment-only-push

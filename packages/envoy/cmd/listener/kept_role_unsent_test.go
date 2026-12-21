@@ -401,16 +401,17 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	client := setupPublishTestClientOn(t, hold.URL())
 	harness, _ := heldSessionHarness(t, client)
 	rig := &unsentWriteRig{hold: hold, client: client, harness: harness, clk: clocktest.New(time.Now()), role: role, holder: "ses_" + role}
+	rig.cfg = harness.config
+	rig.cfg.clock = rig.clk
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
 	item.SourceSession = "ses_" + role + "_sender"
-	kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{}, false)
+	// The keep's publish window runs on the test clock, so load cannot end the rig's setup.
+	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{}, false)
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	rig.kept = kept
 	claimRoleWith(t, harness, rig.holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	rig.cfg = harness.config
-	rig.cfg.clock = rig.clk
 	start := forward(client, rig.clk)
 	rig.cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, optedOut bool) (func() (bus.StoredAck, error), error) {
 		rig.forwards.Add(1)

@@ -360,7 +360,38 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 // too is handed to its daemon rather than refused; the loop's own marker, which the body ends
 // with, is what keeps that hand-off from being answered.
 func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) { testEachAnswerIsPostedWhereItWasAsked(t, false) })
+	t.Run("delegation", func(t *testing.T) { testEachAnswerIsPostedWhereItWasAsked(t, true) })
+}
+
+func testEachAnswerIsPostedWhereItWasAsked(t *testing.T, delegated bool) {
+	t.Helper()
 	r := newRig(t)
+	var dispatchReplies, envoyReplies atomic.Int64
+	if delegated {
+		// The old loop has no per-session writers: the same route matrix still runs on
+		// that baseline and fails the writer counts rather than failing to compile.
+		fields := reflect.ValueOf(&r.cfg).Elem()
+		if field := fields.FieldByName("ReplyDispatch"); field.IsValid() {
+			field.Set(reflect.ValueOf(func(session string) Dispatch {
+				if session != "ses_tester" {
+					t.Errorf("Dispatch reply session = %q, want ses_tester", session)
+				}
+				dispatchReplies.Add(1)
+				return dispatch.New(r.dispatch.URL, dispatch.BearerTransport("fixture-dispatch-delegation", nil))
+			}))
+		}
+		if field := fields.FieldByName("ReplyEnvoy"); field.IsValid() {
+			field.Set(reflect.ValueOf(func(session string) Envoy {
+				if session != "ses_tester" {
+					t.Errorf("Envoy reply session = %q, want ses_tester", session)
+				}
+				envoyReplies.Add(1)
+				return notify.New(r.listener.URL, "fixture-envoy-delegation")
+			}))
+		}
+		r.restart()
+	}
 	r.conversation("ses_tester", testerToken, 0)
 	pageMessage := dispatchHandoff("ses_tester", frame("message.created", person, nil,
 		map[string]any{"id": "m-page", "issue_key": nil, "body": "Hi?", "target": "session:ses_tester"}, map[string]any{"attempt": 3, "mode": "btw"}))
@@ -399,6 +430,9 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 		"message": "Plum, from Which?" + marker("agent.ses_tester.k9"), "in_reply_to": "evt-9", "idempotency_key": ids["agent.ses_tester.k9"]}}
 	if len(sends) != 1 || !reflect.DeepEqual(sends[0], wantSend) {
 		t.Fatalf("listener posts = %s; want %s", describe(sends), describe([]request{wantSend}))
+	}
+	if delegated && (dispatchReplies.Load() != int64(len(want)) || envoyReplies.Load() != 1) {
+		t.Errorf("replies delegated to Dispatch/Envoy = %d/%d; want %d/1", dispatchReplies.Load(), envoyReplies.Load(), len(want))
 	}
 	if len(r.rec.decisions) != 1 || r.rec.decisions[0].ID != "dispatch:c-2" {
 		t.Fatalf("decisions = %+v; want the person's reply on the agent's ask", r.rec.decisions)

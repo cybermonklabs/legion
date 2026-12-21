@@ -4,7 +4,12 @@
 
   stopped Oh My Pi agents answer on their own sessions under file and PostgreSQL stores.
 
-This proof runs the daemon, Envoy, Dispatch and real Oh My Pi panes under tmux.
+This proof runs the daemon, Envoy, Dispatch, a secrets broker and real Oh My Pi panes under tmux.
+The proof builds Dispatch and the broker from the same checkout and starts each with its own PostgreSQL database.
+The test issuer supplies signed project daemon and worker identities.
+The rig registers Legion's actual session IDs through the broker's pod-registration endpoint.
+The broker delegates Dispatch writes to the stopped session, with the project's daemon recorded as the delegate.
+Only the tmux panes and the test driver use the scratch Dispatch bearer.
 The daemon answers for stopped agents on their own sessions, under file and PostgreSQL stores.
 The PostgreSQL pass includes a session written by a pane that the base daemon launched.
 The rig asks the questions in [`answer-loop/questions.json`](../answer-loop/questions.json).
@@ -27,6 +32,8 @@ The files `model-calls.jsonl.<label>.started` list the ordinals the proxy assign
 The proxy redacts credential headers.
 Treat the conversation and request evidence as run data.
 Every workflow row must pass.
+A22 reads the author of each reply back from Dispatch and requires the exact stopped session and the proven `act.session` `legion-daemon:<rig-project>`.
+The daemon log alone does not satisfy that check.
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
 A8 waits through the listener's default retry window plus one acknowledgement timeout before checking that the daemon sent the reply just once and did not treat it as another question.
 A10 reports each of its five legs in one row.
@@ -51,5 +58,10 @@ After both base probes, the rig restores the unmodified NATS snapshot and probes
 It logs each probe's age since the architect last registered and fails A13 if the ages are missing or differ by more than 10 minutes for either store.
 
 For debugging, `LEGION_E2E_ANSWER_LOOP_ONLY` selects criteria and `LEGION_E2E_ANSWER_LOOP_STORES` selects stores.
+Use `LEGION_E2E_ANSWER_LOOP_ONLY=A22 LEGION_E2E_ANSWER_LOOP_STORES='files postgres' bash scripts/e2e/answer-loop.sh` with the same App and model inputs to run A22 and its no-answer controls locally.
+Also set `LEGION_E2E_A22_BASE_CONTROL=1` and `LEGION_E2E_BASE_REV` to the main commit before answer-loop wiring to test the base daemon.
+That run sends the late-comment question to a real stopped session while the base daemon is running with both the `answers` block and the broker enabled.
+It requires the base daemon's warning that the broker disables its answer loop.
+The base-control row checks that Dispatch recorded the question and applies the same reply read used by A22.
 A narrowed run or a key-file route serving only Anthropic does not prove the full matrix.
 Set `LEGION_E2E_ANSWER_LOOP_EVIDENCE_DIR` to retain the transcript, logs, session snapshots and table.

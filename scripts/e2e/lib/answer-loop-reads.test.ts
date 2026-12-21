@@ -1819,6 +1819,8 @@ reviewer_state=idle
 architect_state=ready
 expected_task=$(jq -er .agents.pre_change.task "$questions_file")
 write_legion_config() { :; }
+a22_run_base_control=0
+answer_broker_register() { :; }
 claim_token() { printf '%s-%s\\n' "$1" "$2"; }
 daemon_up=no
 start_daemon() { daemon_up=yes; }
@@ -3622,6 +3624,30 @@ host.describe("Dispatch", () => {
     expect(read(`record_reply_by '${record}' session-planner`)).toEqual({ code: 0, text: "" });
     expect(read(`record_reply_by '{}' session-tester`)).toEqual({ code: 0, text: "" });
     expect(read(`record_reply_by '' session-tester`)).toEqual({ code: 0, text: "" });
+  });
+
+  test("A22 accepts only the stopped session's reply delegated by this project's daemon", () => {
+    const author = {
+      kind: "session",
+      id: "session-planner",
+      proven: true,
+      project: "ALF12345",
+      act: { session: "legion-daemon:ALF12345", session_proven: true },
+    };
+    const verdict = (actors: unknown[]) => {
+      const record = { replies: actors.map((a) => ({ body: "cobalt", author: a })) };
+      return run(`a22_delegated_reply ${shq(JSON.stringify(record))} session-planner ALF12345`)
+        .code;
+    };
+    expect(verdict([author])).toBe(0);
+    expect(verdict([{ ...author, act: undefined }])).toBe(1);
+    expect(
+      verdict([{ ...author, act: { ...author.act, session: "legion-daemon:ALP12345" } }])
+    ).toBe(1);
+    expect(verdict([{ ...author, act: { ...author.act, session_proven: false } }])).toBe(1);
+    expect(verdict([{ ...author, id: "session-other" }])).toBe(1);
+    expect(verdict([author, author])).toBe(1);
+    expect(verdict([])).toBe(1);
   });
 
   // A22: the comment the stopped agent's dispatch tool posted where it was asked is the one

@@ -410,8 +410,8 @@ func startUnplaceableDurable(t *testing.T, harness listenerDeliveryHarness, hand
 	// how long a delivery's work takes: every redelivery a row reads is one its handler asks for by
 	// NAK, or one the row asks for itself (ackWatch.redeliverNow). An hour is past every guard that
 	// runs these rows, today the 1800 s deadline of the race targets that run the package's untagged
-	// tests, //packages/envoy/cmd/listener:listener_test and its part listener_group1_test
-	// (BUILD.bazel); a guard raised to reach the value moves the value.
+	// tests, //packages/envoy/cmd/listener:listener_test and its parts listener_group1_test to
+	// listener_group4_test (BUILD.bazel); a guard raised to reach the value moves the value.
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config, []string{subject})
 	config.AckWait = time.Hour
@@ -648,6 +648,10 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		if len(reports) != 1 || reports[0].Level != "INFO" || reports[0].SessionID != target || reports[0].EventID != run.item.EventID || reports[0].Topic != run.item.Topic {
 			t.Fatalf("want one INFO wake line naming %s, event %s and topic %s, got %+v:\n%s", target, run.item.EventID, run.item.Topic, reports, logs)
 		}
+		refused := linesIn(logs, agentWaitUnheldLine, map[string]any{"session_id": target, "event_id": run.item.EventID, "reason": "deferral_cap", "level": "WARN"})
+		if len(refused) != 1 {
+			t.Fatalf("want one WARN %q naming %s, event %s and the cap, got %v:\n%s", agentWaitUnheldLine, target, run.item.EventID, refused, logs)
+		}
 		if got := held.size(); got != unplaceableDeferralCap {
 			t.Fatalf("the set holds %d slots after the report, want the %d it started with - a message that did not wait takes no slot", got, unplaceableDeferralCap)
 		}
@@ -681,6 +685,9 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		logs := harness.logs.String()
 		if got := len(deliveryRecords(t, logs, "listener agent wake reported")); got != 0 {
 			t.Fatalf("%d wake lines one slot under the cap, want none - the message waits:\n%s", got, logs)
+		}
+		if refused := linesIn(logs, agentWaitUnheldLine, nil); len(refused) != 0 {
+			t.Fatalf("one slot under the cap the listener wrote %v, want no cap refusal - the message waits:\n%s", refused, logs)
 		}
 		if got := counterValue(t, metricsBody(t, harness), deliveredSeries("wake_reported")); got != -1 {
 			t.Fatalf("%s = %d while the message waits, want no series at all", deliveredSeries("wake_reported"), got)

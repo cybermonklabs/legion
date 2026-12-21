@@ -68,6 +68,22 @@ func ParseNATSAccount(raw string) (string, error) {
 	return "", fmt.Errorf("%s must be %s or one subject token of at most %d letters, digits, '_' and '-' that holds no nkey seed; the value it holds is not printed", NATSAccountVariable, GlobalNATSAccount, maxNATSAccountLength)
 }
 
+// NATSClickHouseIssuerVariable is the setting ParseNATSClickHouseIssuer reads.
+const NATSClickHouseIssuerVariable = "BROKER_NATS_CLICKHOUSE_ISSUER"
+
+// ParseNATSClickHouseIssuer is the issuer BROKER_NATS_CLICKHOUSE_ISSUER names: the public key of
+// the account key whose seed the deployment holds and signs ClickHouse's NATS user JWTs with, which
+// the NATS auth service admits with natsgrant.ClickHouse (natscallout.Deps.ClickHouseIssuer).
+// Unset, it is "", which admits none. Any value but an account public key (A and 55 base32
+// characters with a valid checksum) is refused, naming the setting and never the value: a seed
+// pasted where the public key goes would otherwise reach the pod's log.
+func ParseNATSClickHouseIssuer(raw string) (string, error) {
+	if raw == "" || nkeys.IsValidPublicAccountKey(raw) {
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s must be the public key of an account key (A and 55 base32 characters with a valid checksum), never its seed; the value it holds is not printed", NATSClickHouseIssuerVariable)
+}
+
 // loadNATSCallout reads the NATS auth service's settings (Config.NATS). BROKER_NATS_SERVICES is
 // parsed first (ParseNATSServices, each entry's issuer names read by the identity provider of its
 // account's kind, of identities), so an entry of no form is refused for its form before any rule
@@ -92,12 +108,17 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	clickHouseIssuer, err := ParseNATSClickHouseIssuer(strings.TrimSpace(getenv(NATSClickHouseIssuerVariable)))
+	if err != nil {
+		return NATSCallout{}, err
+	}
 	settings := NATSCallout{
-		SeedFile:       strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
-		IssuerSeedFile: strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
-		XKeySeedFile:   strings.TrimSpace(getenv("BROKER_NATS_XKEY_SEED_FILE")),
-		Services:       services,
-		Account:        account,
+		SeedFile:         strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
+		IssuerSeedFile:   strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
+		XKeySeedFile:     strings.TrimSpace(getenv("BROKER_NATS_XKEY_SEED_FILE")),
+		Services:         services,
+		Account:          account,
+		ClickHouseIssuer: clickHouseIssuer,
 	}
 	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
 		entry = strings.TrimSpace(entry)
@@ -110,7 +131,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		settings.URLs = append(settings.URLs, entry)
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
 		// No service: only edge listeners' entries are read without one. Any other entry is
 		// the auth service's alone, which this broker would not run, so it is refused rather than
 		// silently admitting nothing.

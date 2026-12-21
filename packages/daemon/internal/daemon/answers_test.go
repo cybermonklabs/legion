@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type noTool struct{}
@@ -393,7 +394,7 @@ func TestADecisionOnAParkedTreeIsLeftToTheRelayThatOwnsIt(t *testing.T) {
 	// The parked-decision relay receives the person's reply to the stopped tester's ask.
 	// Nobody in the parked tree hears it. A repeat Dispatch event writes nothing more (ApplyFact).
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Clock: func() time.Time { return now }}, quietLogger())
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	for range 2 {
 		result, err := intake.ApplyFact(ctx, pool, "dispatch", "dispatch-41", intake.DispatchAskReply{Key: child, Ask: "a-1", WaitingOn: "agent",
 			Actor: dispatch.Actor{Kind: "user", ID: "person@example.com"}, Mark: record.EventMark{Seq: 7, At: now}, Comment: "c-1"}, engine)
@@ -450,7 +451,7 @@ func TestADecisionTheRelayLeavesAloneOnAParkedTreeGoesOnceToTheController(t *tes
 	// whose own is one this daemon does not know (intake's askKind), and the relay answers for a
 	// question alone.
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Clock: func() time.Time { return now }}, quietLogger())
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	if result, err := intake.ApplyFact(ctx, pool, "dispatch", "dispatch-42", intake.DispatchAskClosed{Key: child, Ask: "a-2", Kind: "",
 		State: "answered", Actor: dispatch.Actor{Kind: "user", ID: "person@example.com"}, Mark: record.EventMark{Seq: 7, At: now}}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the person's answer = %#v, %v", result, err)
@@ -520,7 +521,7 @@ func TestTheLoopsOwnAnswerOnAnAskLeavesTheAdmittedRootItsSlot(t *testing.T) {
 			if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
 				t.Fatalf("persist the architect's claim: %v", err)
 			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()

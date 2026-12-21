@@ -29,9 +29,9 @@ import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 /** Where the reminder's rhythm stands:
  * - `active`: a turn that settles now earns a reminder, if the daemon answers that the claim
  *   owes work;
- * - `waiting`: the worker's last reply said with a WAITING line what it waits on, or its turn
- *   ended with background work of its own still running; both buy the longer quiet wait
- *   `LEGION_STALL_WAITING_MS` before the next reminder;
+ * - `waiting`: the worker's turn ended with background work of its own still running, which buys
+ *   a quiet wait of the reminder's own interval (`LEGION_STALL_REMINDER_MS`) before the next
+ *   reminder, unless that work's result starts a turn first;
  * - `awaiting-update`: the worker has answered the daemon's update message (`ready_for_update`),
  *   so it is to start nothing until the daemon comes back to it. This wait earns no reminder and
  *   no wait of any length, because the daemon is what wakes the worker: a round, once opened,
@@ -99,9 +99,6 @@ export interface PhaseStallStep {
  * the daemon relaunches with `--resume` restores it from its branch. */
 export const PHASE_STALL_ENTRY = "legion-phase-stall";
 
-/** A line of the final message that starts with WAITING (after any markdown emphasis or quoting). */
-const WAITING_REPLY = /^\W*WAITING\b/m;
-
 /** The opening of a tool call written as text in the Anthropic invoke markup, with or without a
  * namespace prefix: the shape the Stage 3 model emitted in place of a `tool_use` block. */
 const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|parameter\s+name\s*=)/;
@@ -116,8 +113,10 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the four sentences
  * on a refusal cover a phase and a check. A phase's completion is refused
  * `HANDOFF_NOT_CURRENT_PHASE` when the role no longer works that phase
- * (`packages/daemon/internal/api/handoff.go`). The refusal moves nothing, and the daemon sends any
- * next task itself, so the role does nothing more for that work.
+ * (`packages/daemon/internal/api/handoff.go`), and `HANDOFF_NOT_CURRENT_STEP` when it is not of
+ * its task's own current run at the step the task stands at (the workflow core's rule 9a,
+ * `packages/daemon/internal/core/workflow/doc.go`). Neither moves anything, and the daemon sends
+ * any next task itself, so the role does nothing more for that work.
  *
  * A report on a production check is refused `CHECK_NOT_OPEN` with one of two answers, and neither
  * moves anything. The route gives them (`checkReport`, `packages/daemon/internal/api/handoff.go`),
@@ -163,21 +162,22 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * event unspent), and a taken one ends the retro, after which the owed answer says that the claim
  * owes nothing.
  *
- * A completion's key holds the handoff record it names (`reported`, `eventID` in
- * `answerCompletion`), and each `dispatch handoff-write` makes a record with a new id, so a new
- * version of the handoff is a new key: the role reads its record with `read_record` and the
- * refusal its first completion got, writes a new version of its handoff and completes naming it.
- * A call that names no handoff record has a commit in its key instead (retro, the merger), a look
+ * A completion's key holds the phase entry, the commit and the verdict (`eventID` in
+ * `answerCompletion`) and no report, so a completion sent again at the same commit is the same
+ * key whatever report it carries: Dispatch keeps the first report under it, another report is
+ * refused `HANDOFF_RETRY_CHANGED`, and the intake answers `HANDOFF_ALREADY_RECORDED`. No new
+ * report makes a new key, so the reminder's last instruction tells every role to tell its
+ * architect. A call that carries no report has a commit in its key too (retro, the merger), a look
  * and its verdict (a check's report, `eventID` in `checkReport`), or the issue and its run (the
- * report of the retro after a close), so no new handoff makes it a new key, and the reminder's last
- * instruction tells such a role to tell its architect. That instruction rests on the key holding a
- * commit or a look and on the cases above, not on a kept refusal of a check's report: for retro
- * and the merger it follows a kept refusal of their completion, and for a check's report and the
- * retro after a close the case does not occur (dispatch://INFRA-2746 R4).
+ * report of the retro after a close). That instruction rests on the key and on the cases above,
+ * not on a kept refusal of a check's report: for a step's completion it follows a kept refusal of
+ * that completion, and for a check's report and the retro after a close the case does not occur
+ * (dispatch://INFRA-2746 R4).
  *
  * The opening names the work, and the last sentence is the needle the live proof matches
- * (`scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
- * dispatch://INFRA-2040's to change. This is the one copy, read by both hosts: the Claude Code
+ * (`scripts/e2e/lib/claude-transcript.sh`): keep both word for word. A worker that waits declares
+ * its wait once with `declare_wait`, which quiets this reminder while the wait stands
+ * (`src/phase-reminder.ts`). This is the one copy, read by both hosts: the Claude Code
  * bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220)
  * until the bridge became pure transport. */
 export function owedReminder(work: string): string {
@@ -185,9 +185,10 @@ export function owedReminder(work: string): string {
     `Your turn ended with ${work} still owed: the Legion daemon's record holds it open for your ` +
     "role. If that work is done, call the `legion` tool now with op `handoff_complete` and the " +
     "fields your role's instructions give. If you are waiting on something (CI, a review, a " +
-    "person), reply with a line starting WAITING that names what you are waiting on: that buys a " +
-    "quiet wait, and then this reminder comes again. If the daemon refuses your " +
-    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, do nothing more for that work: the daemon " +
+    "person), call the `legion` tool once with op `declare_wait`, naming what you wait on in " +
+    "`waiting_on` and when to look again in `wake_at`: the wait ends at that time or when new " +
+    "work comes, and this reminder does not come while it stands. If the daemon refuses your " +
+    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP`, do nothing more for that work: the daemon " +
     "sends you any next task itself. If it refuses your check report `CHECK_NOT_OPEN`, read its " +
     "answer: when the answer says that the issue has no open production check, do nothing more " +
     "for that report, and when the answer names an open check that opened at another time than " +
@@ -200,12 +201,10 @@ export function owedReminder(work: string): string {
     "`look_id` other than the one you gave, report again with `check_opened_at` and `look_id` " +
     "from that task, and otherwise do nothing more for that report, since the daemon sends you " +
     "any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while this " +
-    "reminder still comes, it " +
-    "keeps the refusal of an earlier completion under that key and took none: read your record " +
-    "with the `legion` tool's `read_record` and the refusal your first completion got, write a " +
-    "new version of your handoff and complete naming it, or, if your phase writes no handoff, " +
-    "tell your architect. This reminder repeats at the end of every turn for as long as the " +
-    "daemon's record holds that work open."
+    "reminder still comes, it keeps the refusal of an earlier completion at the same commit and " +
+    "took none: read your record with the `legion` tool's `read_record` and the refusal your " +
+    "first completion got, and tell your architect. This reminder repeats at the end of every " +
+    "turn for as long as the daemon's record holds that work open."
   );
 }
 
@@ -257,11 +256,11 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // instead, and a claim the daemon has failed by then is reminded of nothing. The daemon
       // fails one at once for a refusal whose status cannot clear, of a prompt's turn or of a
       // reminder's own (which it judges from the turn-outcome report, since no prompt ran it),
-      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which ends only its own
-      // turn whatever the status (`classifyProviderError` in the daemon's supervise package),
-      // and never for any other refusal, however long the run: at six in a row the daemon sends
-      // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
-      // daemon says to whom).
+      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which fails nothing
+      // whatever the status, since Oh My Pi keeps nothing of it past the request it answers
+      // (`classifyProviderError` in the daemon's supervise package), and never for any other
+      // refusal, however long the run: at six in a row the daemon sends the `provider-errors`
+      // notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the daemon says to whom).
       return { state };
     case "reminded":
       return { state: { state: "active", count: state.count + 1 } };
@@ -269,10 +268,9 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // Either wait stands as it is until whatever ends that wait ends it.
       if (state.state !== "active") return { state };
       // A worker waiting on its own background job is not stalled: the job's own result starts
-      // the next turn. It buys the same quiet wait a WAITING line does, which is also what bounds
-      // it — a job that never finishes is a wait the host's waiting delay ends, and the reminder
-      // comes again then rather than never.
-      if (input.backgroundWork === true || WAITING_REPLY.test(input.lastAssistantText)) {
+      // the next turn. Its quiet wait is bounded by the reminder's own interval, so a job that
+      // never finishes meets a reminder rather than none.
+      if (input.backgroundWork === true) {
         return { state: { state: "waiting", count: state.count } };
       }
       return { state, remind: true };

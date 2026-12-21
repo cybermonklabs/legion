@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -33,11 +34,14 @@ func newConversationHistory(cfg config.Config, p plan, st *store.Store, environ 
 		log:      log,
 	}
 	registry := agenthistory.MirrorConfig{
-		BaseURL: cfg.EnvoyURL, Token: p.secrets["ENVOY_TOKEN"], Project: p.project, Answering: answering,
+		BaseURL: cfg.EnvoyURL, Token: p.listener.bearer, Project: p.project, Answering: answering,
 		Clock: agenthistory.RealClock{}, Log: log,
 	}
+	if p.listener.transport != nil {
+		registry.Client = &http.Client{Transport: p.listener.transport, Timeout: 10 * time.Second}
+	}
 	if cfg.Answers == nil {
-		if registry.BaseURL != "" && registry.Token != "" {
+		if registry.BaseURL != "" && (registry.Token != "" || registry.Client != nil) {
 			h.mirror = agenthistory.NewMirror(registry)
 		}
 		return h

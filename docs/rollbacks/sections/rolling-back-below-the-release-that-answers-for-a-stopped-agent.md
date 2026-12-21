@@ -1,6 +1,6 @@
 # Rolling back below the release that answers for a stopped agent
 
-The release with daemon API contract entry `20261201073238` (`questions-for-controller`) answers for a stopped agent; `legion version --contracts` lists a build's entries.
+The release with daemon API contract entry `20261221064404` (`questions-for-controller`) answers for a stopped agent; `legion version --contracts` lists a build's entries.
 Before you start an older image without the answer loop, stop the listener from handing it questions and remove the outbox rows that the older daemon cannot decode.
 Use the connection procedure in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand) for the SQL of steps 2 and 3.
 

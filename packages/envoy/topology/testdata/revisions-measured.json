@@ -2,7 +2,7 @@
   "stream": "KV_envoy_ci_state",
   "readings": [
     {
-      "name": "size",
+      "name": "revision.size",
       "takenByLimit": true,
       "source": "Managed Prometheus",
       "meaning": "the largest mean value size of KV_envoy_ci_state, in bytes, in the 7 days before the reading",
@@ -12,7 +12,7 @@
       "value": "11652.436880503144"
     },
     {
-      "name": "rate",
+      "name": "revision.rate",
       "takenByLimit": true,
       "source": "Managed Prometheus",
       "meaning": "the busiest hour's write rate of KV_envoy_ci_state, in writes a second, in the 7 days before the reading",
@@ -22,7 +22,7 @@
       "value": "84.73025210084033"
     },
     {
-      "name": "meanRate",
+      "name": "revision.meanRate",
       "takenByLimit": false,
       "source": "Managed Prometheus",
       "meaning": "the mean write rate of KV_envoy_ci_state, in writes a second, over the 7 days before the reading",
@@ -32,7 +32,7 @@
       "value": "18.241171215880893"
     },
     {
-      "name": "meanSize",
+      "name": "revision.meanSize",
       "takenByLimit": false,
       "source": "Managed Prometheus",
       "meaning": "the mean value size of KV_envoy_ci_state over time, in bytes, over the 7 days before the reading",

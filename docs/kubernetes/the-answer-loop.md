@@ -88,8 +88,10 @@ answers:
   When that provider is configured, `prices` must price the search model as well.
 
 The loop stays off if `answers` is absent, if the block has no providers, or if the Kubernetes store has no connection setting.
-It also stays off with `dispatch_token_broker: true`.
-That credential cannot post as a stopped agent.
+With `dispatch_token_broker: true`, the daemon trades for a short-lived delegation token of the stopped session it registered.
+Dispatch records the stopped session as the actor and the daemon as the delegate that made the request.
+A refused trade posts no reply; the daemon logs the session and the refusal without trying another credential.
+An Envoy reply uses that delegated identity unless the deployment specifies `envoy_token_file`.
 In a Kubernetes pod, the loop also stays off if `runner_socket` is absent.
 For a block that leaves the loop off, the loader reports why.
 `legion config check` prints the same warning.
@@ -303,12 +305,13 @@ An answer's bundle is removed when the tool closes.
 
 ## The `dispatch` tool
 
-The daemon offers `dispatch` if it finds the command and Bun and has the Dispatch URL and token file (`answersDispatch`).
+The daemon offers `dispatch` if it finds the command and Bun and can reach Dispatch under the configured credential.
 Set `LEGION_DISPATCH_PATH` and `LEGION_BUN_PATH` for absolute overrides.
 Otherwise it uses `PATH`, with `/opt/legion/pi-envoy/bin/dispatch` as an additional fallback for `dispatch`.
 
-The tool runs with the stopped agent's session identity and the deployment's Dispatch credential (`dispatchtool.Answer.Run`).
-It permits reads and four write commands: `comment`, `message`, `send-to-agent` and `resolve-comment`.
+Under the broker, the tool uses the stopped session's delegation token, not the daemon's own Dispatch token.
+The tool permits reads and four write commands: `comment`, `message`, `send-to-agent` and `resolve-comment`.
+A write the broker's delegated identity cannot make, such as `send-to-agent`, fails without retrying under a different identity.
 It rejects options that read files on the host and writes that would duplicate the daemon's reply at the original destination.
 The tool marks the posts it makes so the loop does not answer them.
 
@@ -326,5 +329,5 @@ The daemon sends an `agent-question` notice when it passes a question to the con
 `legion state` also lists up to 100 questions passed on in the last seven days, newest first.
 Use `legion state --json` to read `questionsForController`, including the reason and any recorded `gh` writes.
 The state lists no answer text or tool outputs (`questionsForController`).
-The daemon API entry is `20261201073238` (`questions-for-controller`).
+The daemon API entry is `20261221064404` (`questions-for-controller`).
 Use `legion version --contracts` to see that entry's number in the installed release.

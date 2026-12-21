@@ -8,10 +8,10 @@ package main
 //
 // It is the one credential that says who is calling. The shared token and the OIDC pair say only
 // that the caller holds a credential this listener trusts, so a request under either names its
-// own session in its body and is believed; a broker token names the session the broker issued it
-// to, so a write that acts as a session is held to that one (sessionNotBound), and the Legion agent
-// registry's writes, which the daemon makes under a bearer, are refused to it
-// (registryWriteBySession). A session that presents the daemon's bearer instead is not refused.
+// own session in its body and is believed. A broker token names the session the broker issued
+// it to, so a write that acts as a session is held to that one (sessionNotBound). Only a daemon's
+// own broker token can write the Legion agent registry, and only for its project
+// (registryWriteProject). The legacy bearer rules do not change.
 
 import (
 	"bufio"
@@ -294,10 +294,11 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: b.config.BrokerURL,
-		Account:   b.config.account(),
-		Origins:   b.config.origins(),
-		Replay:    spentProofs{kv: kv},
+		BrokerURL:        b.config.BrokerURL,
+		Account:          b.config.account(),
+		Origins:          b.config.origins(),
+		Replay:           spentProofs{kv: kv},
+		ServesDelegation: true,
 		// The listener trusts a forwarding header for this only from a forwarding proxy
 		// (forwardingProxies: ENVOY_TRUSTED_PROXY_RANGES, and Google's front ends at the edge),
 		// which apiAuth's readForwardedCaller reads: a bucket keyed on a header any caller writes
@@ -670,12 +671,8 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 //     ciphertoken.Options.ServesReadOnly), so a token narrowed to reading, which keeps the
 //     projects of the same trade, reaches no route.
 //
-// What it lets a daemon do beyond its own session is what the shared bearer it replaces did, and
-// no more: make the clean stop of another session's registration (deleteSessionHandler), and send
-// its notices uncounted by the sender limit (senderLimit.take), since they have no sender. It also
-// takes something away: a daemon's publish gets no recipient count, and costs none
-// (publishHandler), since the daemon reads only the holder of its answer. Each route that reads it
-// says which of the three it is.
+// The caller uses this identity for the clean stop of another session's registration, daemon
+// notices and writes to its own project's agent registry. Each route enforces its own limits.
 func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
@@ -726,28 +723,9 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
-// registryWriteBySession is the refusal a write to the Legion agent registry gets from a
-// credential that names a session: empty when the request presented no broker token, and
-// otherwise the message the route answers 403 with. It logs that refusal where it decides it, one
-// line naming the session and the path and never the token, as sessionNotBound does.
-//
-// The registry's writes - an entry (PUT /v1/legion/agents, PUT /v1/legion/agents/sessions/
-// <session_id>) and a project's answering record (PUT /v1/legion/projects/<legion_project>) -
-// decide which messages the listener hands to a Legion daemon (handOffToLegion): a session that
-// wrote answering: true for a project and an entry naming another session S would have a send
-// to a gone S answered by that daemon instead of stored for S. The daemon writes them under a
-// bearer, the shared token or a service account's OIDC token
-// (packages/daemon/internal/registrywrite sends envoy_token_file's token as Authorization:
-// Bearer), neither of which names a session. A broker token always names one
-// (ciphertoken.Caller.Session), so every broker token is refused here, the token of the very
-// session an entry names included.
-//
-// That closes the broker token's way in, and no other. Every launch also carries the daemon's
-// Envoy bearer, envoy_token_file's token, as its ENVOY_TOKEN launch secret
-// (packages/daemon/internal/daemon/launchsecrets.go, launchSecrets), which each runtime hands the
-// agent as a file behind ENVOY_TOKEN_FILE (packages/daemon/internal/runtime/paneenv.go). That
-// bearer names no session, so a session that presents it passes this check and writes the
-// registry as the daemon does.
+// registryWriteBySession rejects a broker token that registryWriteProject did not admit as a
+// daemon. A credential with no broker caller keeps its existing access. The refusal logs the
+// session and the path, never the token.
 func registryWriteBySession(r *http.Request, logger *logging.Logger) string {
 	caller, ok := brokerCaller(r)
 	if !ok {

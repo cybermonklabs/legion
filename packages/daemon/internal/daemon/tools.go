@@ -280,12 +280,11 @@ type dispatchFound struct {
 
 // answersDispatch finds the pane's Dispatch command and the Bun its shim runs, past the launcher
 // directory under stateDir (resolveTool).
-// Under broker login the daemon cannot post in a stopped agent's name.
-func answersDispatch(lookupEnv func(string) (string, bool), stateDir, dispatchURL, tokenFile, install string) dispatchFound {
+func answersDispatch(lookupEnv func(string) (string, bool), stateDir, dispatchURL, tokenFile, install string, broker bool) dispatchFound {
 	if dispatchURL == "" {
 		return dispatchFound{absent: "no dispatch_url, so no Dispatch to run it against"}
 	}
-	if tokenFile == "" {
+	if !broker && tokenFile == "" {
 		return dispatchFound{absent: "no dispatch_token_file, so no Dispatch token for an agent's session"}
 	}
 	dispatch, err := resolveTool(lookupEnv, stateDir, "dispatch")
@@ -304,6 +303,9 @@ func answersDispatch(lookupEnv func(string) (string, bool), stateDir, dispatchUR
 	}
 	if bun == "" {
 		return dispatchFound{absent: fmt.Sprintf("no bun for %s, which runs on it (set %s, or put bun on PATH)", dispatch, toolEnv("bun"))}
+	}
+	if broker {
+		return dispatchFound{dispatch: dispatch, bunDir: filepath.Dir(bun)}
 	}
 	token, err := filepath.Abs(tokenFile)
 	if err != nil {

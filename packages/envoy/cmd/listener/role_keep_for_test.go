@@ -269,9 +269,10 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	})
 }
 
-// TestAKeepForFromAnotherCallerThanDispatchIsRefused checks the principal, duration and route
-// restrictions before either route writes a frame or keeps a copy.
-func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
+// TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused checks the principal, duration and route
+// restrictions before either route writes a frame or keeps a copy; a Legion daemon's own token is
+// TestADaemonsTokenAsksForAKeepTime's.
+func TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	useDispatchPrincipal(d, rigDispatchPrincipal)

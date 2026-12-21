@@ -2,12 +2,14 @@
 # What the Dispatch browser suite's stacks get from the image they run in, read once per job
 # before the suite starts, and what the provider that makes those stacks costs.
 #
-# The alone job of .github/workflows/dispatch-browser.yaml runs this before its browser step.
+# The alone and layout jobs of .github/workflows/dispatch-browser.yaml run this before their
+# browser steps.
 # The browser group targets start their own databases.
 #
 #   .github/scripts/dispatch-browser-postgres.sh <stack count>
 #
-# <stack count> is how many data directories the provider copies for the run.
+# <stack count> is how many data directories the provider copies for the run: one on an alone
+# leg, which runs one worker, and four on the layout job, which runs four.
 #
 # What it prints, in order, and why each line is wanted:
 #
@@ -45,7 +47,7 @@
 # so the checkout stays clean and nothing is left for the suite to find.
 #
 # Run from anywhere: it reads nothing of the checkout and writes only inside that directory.
-# CI runs it in the alone job of dispatch-browser.yaml.
+# CI runs it in the alone and layout jobs of dispatch-browser.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
