@@ -308,11 +308,64 @@ func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 	if notices := r.ownerNotices(); len(notices) != 0 {
 		t.Fatalf("owner notices a second before the work point of %+v (%s) = %+v, want none", point.ref, point.due, notices)
 	}
-	if !testwait.Holds(time.Until(point.due.Add(runnerAllowance)), 50*time.Millisecond, func() bool { return len(r.ownerNotices()) > 0 }) {
-		t.Fatalf("no owner notice for %+v by %s, the runner's allowance of %s past its work point (%s): the running daemon delivers no point when it comes due",
-			point.ref, point.due.Add(runnerAllowance), runnerAllowance, point.due)
+	var written time.Time
+	testwait.Holds(time.Until(point.due.Add(runnerAllowance)), 50*time.Millisecond, func() bool {
+		written = r.firstOwnerNoticeWrite()
+		return !written.IsZero()
+	})
+	if !workPointNoticeOnTime(point.due, written) {
+		t.Fatalf("owner notice for %+v (due %s) written at %s; want it by %s",
+			point.ref, point.due, written, point.due.Add(runnerAllowance))
 	}
 	r.requireOwnerTold(point, r.ownerNotices())
+}
+
+func workPointNoticeOnTime(due, observed time.Time) bool {
+	return !observed.IsZero() && !observed.Before(due) && !observed.After(due.Add(runnerAllowance))
+}
+
+func (r *obligationSweepRig) firstOwnerNoticeWrite() time.Time {
+	r.t.Helper()
+	var written *time.Time
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select min(written_at) from outbox_written
+		where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		r.key, string(record.OutboxKindNotice), string(record.CoreObligationOwnerNotice)).Scan(&written); err != nil {
+		r.t.Fatalf("read the first owner notice write: %v", err)
+	}
+	if written == nil {
+		return time.Time{}
+	}
+	return *written
+}
+
+func TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck(t *testing.T) {
+	t.Parallel()
+	r := newObligationSweepRig(t, bootOnlySweepPeriod, supervise.RealClock{}, func(o *overrides) {
+		o.coreLimits = shortDeliverLimits
+		o.outboxSweep = time.Hour
+		holdStart := o.holdOutbox
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			return holdStart(row) || row.Kind == record.OutboxKindCorePoint
+		}
+	})
+	point := implementerWorkPoint(r.stepRecordsRig)
+	time.Sleep(time.Until(point.due.Add(runnerAllowance)) + time.Millisecond)
+	if written := r.firstOwnerNoticeWrite(); !written.IsZero() {
+		t.Fatalf("the held point already wrote a notice at %s", written)
+	}
+	pointLane(r.stepRecordsRig, time.Now)
+	r.requireOwnerTold(point, r.ownerNotices())
+	written := r.firstOwnerNoticeWrite()
+	if !written.After(point.due.Add(runnerAllowance)) {
+		t.Fatalf("control did not write a notice after the allowance: %s", written)
+	}
+	if workPointNoticeOnTime(point.due, written) {
+		t.Fatalf("the timing check accepted the late notice written at %s", written)
+	}
+	cutoff := point.due.Add(runnerAllowance)
+	if !workPointNoticeOnTime(point.due, cutoff) || workPointNoticeOnTime(point.due, cutoff.Add(time.Nanosecond)) {
+		t.Fatal("the timing check must accept the exact cutoff and reject a notice one nanosecond later")
+	}
 }
 
 // The control of the tests above, on the same walk: the core-point lane of the issue, run as the

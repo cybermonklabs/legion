@@ -53,24 +53,40 @@ func EnvoyBinary(t testing.TB, command string) string {
 	if !shared.main {
 		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
 	}
-	built := memo(command)
-	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
+	built := resolvedEnvoy(command)
 	if built.err != nil {
 		t.Fatal(built.err)
 	}
 	return built.path
 }
 
+func resolvedEnvoy(command string) *build {
+	built := memo(command)
+	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
+	return built
+}
+
 // Main runs a package's tests and removes the directory their binaries were built into, answering
 // run's code — 1 instead of 0 when the removal failed, so a directory left behind is a red run.
+// It resolves prebuild commands before run starts the test binary's timeout.
 //
 // It takes run rather than *testing.M so a package that has a TestMain of its own composes the
 // two:
 //
 //	func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testnats.Main(m) })) }
-func Main(run func() int) int {
+func Main(run func() int, prebuild ...string) int {
 	shared.main = true
-	code := run()
+	code := 0
+	for _, command := range prebuild {
+		if err := resolvedEnvoy(command).err; err != nil {
+			fmt.Fprintf(os.Stderr, "testbuild: prebuild %s: %v\n", command, err)
+			code = 1
+			break
+		}
+	}
+	if code == 0 {
+		code = run()
+	}
 	shared.mu.Lock()
 	dir := shared.dir
 	shared.mu.Unlock()

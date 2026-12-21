@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -116,10 +118,17 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	// Build Dispatch before m.Run starts the test binary's deadline for the
+	// due-work test. Leave the build lazy for unrelated selections.
+	var prebuild []string
+	flag.Parse()
+	if processDSN != "" && dueWorkTestSelected() {
+		prebuild = []string{"./cmd/dispatch"}
+	}
 	status := testpg.Main("legion_daemon_test", func() int {
 		return testbuild.Main(func() int {
 			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
-		})
+		}, prebuild...)
 	})
 	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" {
 		if err := checkStepModelsEvidence(evidence); err != nil {
@@ -128,6 +137,19 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(status)
+}
+
+func dueWorkTestSelected() bool {
+	if flag.Lookup("test.list").Value.String() != "" {
+		return false
+	}
+	run, _, _ := strings.Cut(flag.Lookup("test.run").Value.String(), "/")
+	matched, err := regexp.MatchString(run, "TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance")
+	if err == nil && matched {
+		return true
+	}
+	matched, _ = regexp.MatchString(run, "TestADueWorkPointAfterTheRunnersAllowanceFailsTheTimingCheck")
+	return matched
 }
 
 // checkStepModelsEvidence keeps a skipped chain or an empty -test.run match from passing its

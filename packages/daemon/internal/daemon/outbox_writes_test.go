@@ -18,7 +18,7 @@ import (
 func recordOutboxWrites(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	for _, statement := range []string{
-		`create table outbox_written (id bigint, issue text, kind text, payload jsonb)`,
+		`create table outbox_written (id bigint, issue text, kind text, payload jsonb, written_at timestamptz not null default clock_timestamp())`,
 		`create function record_outbox_write() returns trigger language plpgsql as $$
 			begin insert into outbox_written (id, issue, kind, payload) values (new.id, new.issue, new.kind, new.payload); return null; end $$`,
 		`create trigger record_outbox_write after insert on outbox for each row execute function record_outbox_write()`,
