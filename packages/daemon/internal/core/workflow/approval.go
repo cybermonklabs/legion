@@ -24,14 +24,8 @@ func placesFrom(keep func(LineStep) bool, line []LineStep) []int64 {
 	return places
 }
 
-// mergePlace is the place of t's merge, 0 where its line holds none.
 func mergePlace(t Task) int64 {
-	for i, step := range t.Line {
-		if step.Phase == Merging {
-			return int64(i + 1)
-		}
-	}
-	return 0
+	return int64(slices.IndexFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })) + 1
 }
 
 // beforeMerge is the places of places before t's merge.
@@ -200,10 +194,11 @@ func (st *stepping) afterEntry(t Task, step LineStep) {
 		return
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	if len(t.Reruns) > 0 {
+	hasReruns := len(t.Reruns) > 0
+	if hasReruns {
 		st.oweRerun(ti, st.s.PullRequest.ResetWhy)
-		st.tellMerger(ti)
-	} else if st.checkMergerApproval(ti) {
+	}
+	if st.checkMergerApproval(ti) || hasReruns {
 		st.tellMergerApproval(ti)
 	}
 }
@@ -394,17 +389,19 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	st.s.Linked[li] = pr
 }
 
-// A forward merge can carry a completion from its starting head, not one from its destination.
-func (st *stepping) carryLegacyApproval(ti int, from string, discarded bool) {
+func (st *stepping) carryLegacyApproval(ti int, preMergeHead string, discarded bool) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
+	if pr.State != PullRequestOpen || pr.Approval.Yes {
+		return
+	}
 	place, atMerge := rolePlace(t, Reviewer), standing(t) == Merging
-	if !isStepPlace(t, place) || place >= t.At || pr.State != PullRequestOpen || pr.Approval.Yes ||
+	if !isStepPlace(t, place) || place >= t.At ||
 		!discarded && (!atMerge || pr.ResetWhy != "" || len(t.Reruns) != 0) ||
 		!atMerge && t.At >= mergePlace(t) {
 		return
 	}
-	if completionApproves(rowAt(st.s.Rows, t.ID, place, Reviewer), from) {
-		st.s.PullRequest.Approval = Approval{Yes: true, Head: from}
+	if completionApproves(rowAt(st.s.Rows, t.ID, place, Reviewer), preMergeHead) {
+		st.s.PullRequest.Approval = Approval{Yes: true, Head: preMergeHead}
 		return
 	}
 	if slices.Contains(t.Reruns, place) {

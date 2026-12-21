@@ -77,7 +77,6 @@ func machineOf(t *testing.T, c liveClaim) *supervise.Machine {
 	return machine
 }
 
-// Claim work follows the workflow's recorded completions, even when a worker restarts.
 func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	h, engine, _ := newEntryHarness(t)
 	owedIssue(t, h)

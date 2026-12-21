@@ -419,7 +419,6 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 	switch r.outcome {
 	case roundRejected:
 		if onMain(t) {
-			// A pull request observation must not advance a step in place of its completion.
 			st.tellRejection(t, row, r.other, by)
 			if by != byCompletion {
 				return
@@ -437,7 +436,6 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			return
 		}
 		if reviewRerun(t) {
-			// A failure returns from the merge. Normal entry will run the invalidated steps in order.
 			st.clearReruns(ti)
 		}
 		st.returnWork(ti, returnTo, carried, r.body, ended, worked)
@@ -596,17 +594,17 @@ func (st *stepping) clearRound(ti int) int64 {
 	return episode
 }
 
-// An incomplete review cannot spend its obligation waiting on GitHub.
 func roundWaits(s State, t Task) bool {
-	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if !roundStands(t) || !reviewRerunDecisionCurrent(s, t, row) {
+	pr := s.PullRequest
+	if pr.State == "" && len(s.Linked) == 0 {
 		return false
 	}
-	if pr := s.PullRequest; pr.State != "" &&
+	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	if pr.State != "" &&
 		(deferredFor(row, pr) || completionDecided(row, row.Decision) && roundWaitsOnMergeState(row.Decision, pr, true)) {
-		return true
+		return reviewRerunDecisionCurrent(s, t, row)
 	}
-	if !worksLinks(t) {
+	if len(s.Linked) == 0 || !worksLinks(t) || !reviewRerunDecisionCurrent(s, t, row) {
 		return false
 	}
 	entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)

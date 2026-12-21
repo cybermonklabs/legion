@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// workBackEngine is the engine the work-back proofs drive with the hooks each proof configures.
 func workBackEngine(hooks ...Hook) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
@@ -63,7 +62,6 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
-// reviewerRequestsChanges starts a fresh reviewing entry before the reviewer returns the work.
 func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	startWorkBackReview(t, pool)
@@ -79,7 +77,6 @@ func startWorkBackReview(t *testing.T, pool *pgxpool.Pool) {
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 }
 
-// reviewAppRequestsChanges sends the failing completion of the reviewing run that is already open.
 func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	report := reviewCompletion(t, pool, "LEGION-208", head, "fail")
@@ -123,10 +120,6 @@ func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head str
 	applyRefusingNothing(t, pool, engine, read)
 }
 
-// asksMergeAfterTechnicalReview gets the implementer's merge request for a confirmed conflict.
-// The approving completion asks for a fresh merge-state read (technicalReadOwed). The read
-// finds the head still conflicting and missing a required check, so it asks the implementer
-// to merge main forward without moving the issue.
 func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	if held := recordedPR(t, pool, "LEGION-208").ConflictingHead; held != head {
@@ -158,25 +151,6 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 	}
 }
 
-// Every move back is counted under its own "<from>-<to>" pair, and the pass the daemon has always
-// kept rises with all of them.
-//
-// Four moves are driven here, each of a different pair: a tester's fail (testing-implementing),
-// the reviewer's failing completion (reviewing-implementing), the architect's own move back to
-// the implementer (accepting-implementing) and the architect's move back to the plan
-// (accepting-planning). Each pair's count is read on its own, so a build that kept one number for
-// every move back reads 4 under the first pair and nothing under the others, and a build that
-// counted only the moves that end in implementing reads nothing under accepting-planning. The
-// architect's two moves are the same role's, made from the same phase: what tells them apart is
-// the phase they send the work to, which is half of what a pair is.
-//
-// The fifth move is the reviewer's failing completion while the daemon's merge request of the
-// head is open: the approving completion at the confirmed conflict asked for a read, and that
-// read asked the implementer to merge main forward (asksMergeAfterTechnicalReview).
-// It raises no pair (recordPass). The pass still rises because the phase completion key uses it.
-//
-// A review that requests changes sends the work back as any other move does, and the daemon
-// counts no review rounds of its own.
 func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

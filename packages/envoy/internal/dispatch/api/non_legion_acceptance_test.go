@@ -95,8 +95,6 @@ func TestNonLegionPullRequestUsesOnlyIssueAcceptance(t *testing.T) {
 	}
 }
 
-// The operation's name is not its authority: an independently addressed pull request or a head
-// decision in the registered arguments is still a side review under another name.
 func noSideReviewRegistration(routes []apiRoute, tools []toolspec.DispatchTool) error {
 	var unexpected []string
 	var acceptanceMounts, resultMounts int

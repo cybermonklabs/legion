@@ -1453,7 +1453,6 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	})
 }
 
-// A late report belongs to the review run the task left, not to the configured step now running.
 func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

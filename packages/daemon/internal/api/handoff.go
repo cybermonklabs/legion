@@ -379,7 +379,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	deploymentRole := claim.IsDeploymentRole(role)
 	reviewType := plan.Type(reviewRun.Kept.Type)
-	if reviewType == "" && deploymentRole && reviewRun.Ref.Kind() == record.PlaceStep {
+	if reviewType == "" && deploymentRole {
 		step, _ := record.StepAt(position.steps, reviewRun.Ref.Place().TaskPlace())
 		reviewType = step.Type
 	}
@@ -592,14 +592,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if review && works {
-		given := reviewRun.Entry.GivenPull
-		pull := reviewRun.PullRequest
-		if given.Known && (pull == nil && given.Number != 0 ||
-			pull != nil && (pull.Number != given.Number || !s.renames.Same(pull.Repo, given.Repo))) {
-			s.writeFailure(w, r, http.StatusConflict, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
-			return
-		}
+	if review && works && s.reviewPullRequestMoved(reviewRun) {
+		s.writeFailure(w, r, http.StatusConflict, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
+		return
 	}
 	var proof *intake.AttestationRead
 	githubUnread := false
@@ -806,33 +801,48 @@ func recordedSession(recorded dispatch.Handoff, session string) string {
 	return session
 }
 
-// A review report may omit its head, but a head it names must agree with the verdict's commit:
-// Dispatch keeps the report independently of the workflow decision.
+func (s *server) reviewPullRequestMoved(run *record.Run) bool {
+	given := run.Entry.GivenPull
+	if !given.Known {
+		return false
+	}
+	pull := run.PullRequest
+	if pull == nil {
+		return given.Number != 0
+	}
+	return pull.Number != given.Number || !s.renames.Same(pull.Repo, given.Repo)
+}
+
 func reportInvalid(report, reviewCommit string) *intake.Refusal {
 	stored := dispatch.StoredHandoffBody(report)
 	if length := len(stored); length > dispatch.DispatchHandoffBodyMax {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: fmt.Sprintf(
 			"the report is %d bytes, over the %d-byte limit of a handoff: shorten it and complete again; nothing was recorded", length, dispatch.DispatchHandoffBodyMax)}
 	}
-	if strings.HasPrefix(strings.TrimLeft(stored, " \t\n"), "{") {
-		if reviewCommit == "" {
-			if json.Valid([]byte(stored)) {
-				return nil
-			}
-		} else {
-			var fields struct {
-				Head json.RawMessage `json:"head,case:strict"`
-			}
-			if json.Unmarshal([]byte(stored), &fields) == nil {
-				var head string
-				if fields.Head != nil && (json.Unmarshal(fields.Head, &head) != nil || head != reviewCommit) {
-					return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID",
-						Message: "the review report's head must match the commit in the completion. Nothing was recorded."}
-				}
-				return nil
-			}
-		}
+	if !strings.HasPrefix(strings.TrimLeft(stored, " \t\n"), "{") {
+		return reportNotJSONObject()
 	}
+	if reviewCommit == "" {
+		if !json.Valid([]byte(stored)) {
+			return reportNotJSONObject()
+		}
+		return nil
+	}
+	var fields struct {
+		Head json.RawMessage `json:"head,case:strict"`
+	}
+	if json.Unmarshal([]byte(stored), &fields) != nil {
+		return reportNotJSONObject()
+	}
+	var head string
+	if fields.Head != nil && (json.Unmarshal(fields.Head, &head) != nil || head != reviewCommit) {
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID",
+			Message: "the review report's head must match the commit in the completion. Nothing was recorded."}
+	}
+	return nil
+}
+
+func reportNotJSONObject() *intake.Refusal {
 	return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: "the report is not one JSON object: send the handoff as one JSON object written as text and complete again; nothing was recorded"}
 }
 

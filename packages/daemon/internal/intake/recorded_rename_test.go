@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Intake forwards the observed repository and pull request to the daemon's comparison reader.
 func TestASynchronizeIdentifiesThePullRequestForTheHeadComparison(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

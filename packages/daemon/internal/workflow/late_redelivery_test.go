@@ -20,13 +20,8 @@ import (
 )
 
 // Dispatch's redelivery sweep asks GitHub for a failed delivery again for up to 72 hours, so a
-// webhook can reach the daemon that long after the events that followed it. A redelivery of a
-// delivery the daemon applied carries that delivery's id and is dropped as a duplicate; the tests
-// here apply a late event whose newer state came from another delivery or an independent read,
-// or whose review decision came from a worker's completion, and show that redelivery changes no
-// workflow record.
+// webhook can reach the daemon that long after the events that followed it.
 
-// recordTables records the workflow rows, not intake bookkeeping that tracks the delivery itself.
 func recordTables(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	return tablesText(t, pool, "issues", "phases", "plan_tasks", "step_starts", "pull_requests", "pull_request_settled_heads", "production_checks", "outbox")
@@ -225,8 +220,6 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// Keep the review order a pre-cutover pull request can still have. A late raw review must
-// neither rewrite that order nor replace the decision from the actual reviewer completion.
 func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -261,8 +254,6 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	}
 }
 
-// A raw review changes no part of the later round, whether the delivery names an earlier
-// entry, a different commit, no entry or no time. Only the later run's completion can decide it.
 func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)

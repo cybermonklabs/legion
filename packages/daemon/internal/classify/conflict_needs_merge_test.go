@@ -306,9 +306,6 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 	}
 }
 
-// The read that confirms a conflict and later reads of the same conflict both need the head's
-// checks where the base's rules decide. An open review round needs them after a technical handoff
-// or approving completion at that head, but not after a completion that requests changes.
 func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 	const head = "h2"
 	handoff := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: head}

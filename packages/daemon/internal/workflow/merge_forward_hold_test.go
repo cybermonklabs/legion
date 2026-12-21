@@ -62,14 +62,11 @@ func mergerAsked() record.MergeForwardMessage {
 		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext}
 }
 
-// approvesConflictHead reports the review a minute before the first conflicting read.
 func approvesConflictHead(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), conflictHead)
 }
 
-// waitingOnTheMergeState is a pull request whose CI settled green on conflictHead but whose
-// unanswered merge state still holds the review open.
 func waitingOnTheMergeState() record.PullRequest {
 	pr := settledGreen("ci")
 	pr.MergeState = record.MergeStateUnknown
@@ -80,10 +77,6 @@ func waitingOnTheMergeState() record.PullRequest {
 // merges, with every check it requires green on the head.
 var requiresCurrent = &record.BaseRules{Required: []string{"ci"}, Strict: true}
 
-// The plan `implementer reviewer tester`: a legacy ask holds the reviewer after a conflict. When
-// GitHub later reports the approved head clean, entering testing withdraws that request and holds
-// nobody. A merge that still lands tells neither tester nor reviewer, but a completion at the
-// replaced head is refused.
 func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Reviewing, waitingOnTheMergeState(), "implementer", "reviewer", "tester")
@@ -428,14 +421,6 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	}
 }
 
-// The plan `implementer reviewer planner`: a merge forward asked in reviewing lands, the head it
-// left conflicts in its turn, and a second merge forward of that head is asked, still in
-// reviewing; a daemon before this one made both asks (legacyRoundAsk). The reviewer's approval
-// waits for a clean answer, which starts the planner while the second merge is still owed. The
-// planner is held and must not complete at the head the pull request stands at. Its completion at
-// the head the first merge replaced is refused HANDOFF_HEAD_MERGED_FORWARD. A tester started
-// there is held by nothing: its round withdraws the ask
-// (TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk).
 func TestAPlannerHeldAtItsStartIsRefusedAtTheReplacedHead(t *testing.T) {
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
@@ -499,12 +484,6 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	}
 }
 
-// On the default steps a legacy merge request at a conflicting reviewed head holds the reviewer.
-// A clean answer lets the approval move the issue into accepting without withdrawing the request.
-// The architect writes no workspace, the implementer completes the retro, and the merger waits
-// for the implementer's merge. No other role is asked, and no move back is counted. The landing
-// tells the merger and starts no new review.
-// If the merger starts again while the merge is owed, its ready sends the hold once more.
 func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", waitingOnTheMergeState())

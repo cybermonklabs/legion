@@ -68,14 +68,8 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 	}
 }
 
-// A review completion that approves the head of a pull request that already merged ends the
-// round and moves the issue to accepting. If the completion comes first while the open pull
-// request's merge state is still blocked, the round stays in reviewing until the merge. The
-// merge sends its pr-merged notice first; it needs no subsequent check result or merge-state read.
-//
-// Each of those rows also carries GitHub's deletion of the merged branch, which a repository that
-// deletes a merged pull request's branch sends as a push from the head to no commit
-// (record.NoCommit). The deletion names no head, so it takes no approval back, whether it arrives
+// When a repository deletes a merged pull request's branch, GitHub sends a push from the head
+// to no commit (record.NoCommit). The deletion takes no approval back, whether it arrives
 // after the merge, before the approval, or while the pull request is still open.
 //
 // The record can hold a push from the head too, and what that push does to the approval is
@@ -90,10 +84,6 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 //
 // The merge can be the first observation of its head. A comparison must prove a forward move
 // before the prior approval can end the round there.
-//
-// A completion that approves the head of a pull request closed without merging ends no round,
-// even on a merge state GitHub would merge from: the architect has the one pr-closed-unmerged
-// notice and decides.
 func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

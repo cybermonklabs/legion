@@ -14,10 +14,7 @@ import { staleGitLockNote } from "./git-lock";
  * The phase a completion is of is the one the daemon's record of the issue names for the
  * session's claim (`completionPhase`: the phase of the stored run that claim runs or last ran,
  * else for an architect's claim the phase its task stands in), which the daemon's completion route
- * reads the completion against. A later step can already hold the task when an earlier step
- * reports. Use the recorded `completionPhase`, not the current phase or the caller's role,
- * to select that report's kind. A record without `completionPhase` cannot identify which
- * report the daemon expects, so `completionPhaseOf` refuses it before reading the workspace.
+ * reads the completion against.
  * A file-backed phase of the role's own (`FILE_BACKED`) ends with a handoff record on the issue,
  * and a claim still working that phase must send its report. The report supplies `commit`: every
  * file-backed role's report carries `head`, the 40-character lower-case commit the work it reports
@@ -65,12 +62,6 @@ import { staleGitLockNote } from "./git-lock";
  * completion of that phase already stands, or no role works the issue's phase) and
  * `409 HANDOFF_REPORT_REQUIRED` where it would. So no worker is told here to write a report the
  * daemon would not read, and the daemon never records a sibling's `@-` beside a report.
- *
- * For non-reporting phases that use the workspace commit, the daemon refuses a report with
- * `HANDOFF_REPORT_UNEXPECTED` and a replaced head with `HANDOFF_HEAD_MERGED_FORWARD`.
- * `legion-phase-ops.ts` handles configured review completions separately so a workspace change
- * cannot replace the head they reviewed. It also handles production check reports and retros
- * of no phase separately because they name no commit.
  *
  * The module also reads the head of the step's branch at origin that a `ready_for_update` signal
  * reports (`findPushedBranchHead`): `legion/<issue>@origin` for the task that holds the issue's own

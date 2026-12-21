@@ -80,6 +80,7 @@ func TestInvalidWebhookHeadsDoNotReachTheOwnPullRequest(t *testing.T) {
 		t.Fatalf("the valid opening stored head %v, want %s", got, priorHead)
 	}
 
+	const firstUnopenedNumber = 101
 	for _, tc := range []struct{ label, head string }{
 		{"empty", ""}, {"malformed", strings.Repeat("g", 40)},
 	} {
@@ -87,8 +88,7 @@ func TestInvalidWebhookHeadsDoNotReachTheOwnPullRequest(t *testing.T) {
 			t.Run(action+"/"+tc.label, func(t *testing.T) {
 				number := 100
 				if action == "opened" {
-					// An opened delivery of an existing number is ignored even with a valid head.
-					number = 101 + i
+					number = firstUnopenedNumber + i
 				}
 				event := drainPullRequestEvent(action+"-"+tc.label, number, action, branch, tc.head, at.Add(time.Minute))
 				deliver(t, event)

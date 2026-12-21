@@ -148,9 +148,6 @@ const (
 	reasonLabel      = "Reason"
 )
 
-// A shared worker cannot infer the next phase from its role alone. Keep the verdict attributed
-// to the worker who gave it, so the recipient does not read it as a verdict of its own.
-//
 // The task names its own pull request from the standing its caller read (standingPart), or a
 // fresh read when the caller held none, including a start told after a wait. pullRequestNotes
 // tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's

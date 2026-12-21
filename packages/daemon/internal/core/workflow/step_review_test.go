@@ -700,7 +700,6 @@ func reviewSequences() []sequence {
 			control: "the told mark is not read, so the same finding is told again",
 			start:   behind,
 			steps: []step{
-				// GitHub's merge-state wait does not need a review-round obligation.
 				{NewReport(200, report), with(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 2 }),
 					mergeStuck(1, behindWords)},
 				{NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: behind.PullRequest, Cause: CauseMergeState}),

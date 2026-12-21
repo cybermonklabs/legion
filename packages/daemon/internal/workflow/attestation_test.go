@@ -932,6 +932,9 @@ func TestReviewCompletionReturnsOnlyTheFailedInputWithItsReport(t *testing.T) {
 		!strings.Contains(starts[0].Task, report.Report) || !strings.Contains(starts[0].Task, report.Commit) {
 		t.Fatalf("A's implementation did not receive the review report and its head: %+v", starts)
 	}
+	if !strings.Contains(starts[0].Task, " Reviewer's verdict: changes.") {
+		t.Fatalf("A's implementation did not receive the reviewer's changes verdict: %q", starts[0].Task)
+	}
 	row := reviewerRowOf(t, f.pool, key, "c")
 	if row.HandoffRecord != report.HandoffRecord || row.HandoffVersion != 1 || row.HandoffCommit != "head-c" {
 		t.Fatalf("the valid report was not preserved: %+v", row)

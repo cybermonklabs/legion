@@ -1170,14 +1170,6 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 	})
 }
 
-// The acceptance of cybermonklabs/legion#4979: an issue whose pull request conflicts with its base
-// after the review reaches the merge through the merger, and the work never goes back to the
-// implementer. The approval stays at the reviewed head through a conflicting answer and a clean
-// answer. When the same head conflicts again during retro, the conflict is recorded but nothing is
-// asked: after sign-off and retro the merger owns the merge.
-// Entering merging asks the merger once to merge the base forward. The landing tells it the new
-// head, starts no review, and GitHub then merges that head. Across the run the implementer gets no
-// merge-forward message, is started for no phase but retro, and counts no move back.
 func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"ci", "pr-title"}}
@@ -1208,8 +1200,6 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	// read, which the workflow judges again (rootsSignOff).
 	apply(3*time.Minute, rootsSignOff(t, pool, readsAfter(3*time.Minute), "LEGION-208"))
 	nothingAskedIn(phase.Retro)
-	// The base can conflict again before retro ends. The same head now needs the merger, not
-	// the implementer or another review.
 	apply(4*time.Minute, conflictingRead(every))
 	apply(4*time.Minute+conflictConfirmWait, conflictingRead(every))
 	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead {
@@ -1308,10 +1298,7 @@ func queuedStatuses(t *testing.T, pool *pgxpool.Pool) []string {
 // GitHub's refusal of rulesets to a plan that has none is no failed read: it reads as no rules, and
 // so records only. A classic protection rule is read as not strict, so its contexts decide; and a
 // required context is green by a success status the record keeps for the head as well as by a
-// check run. In testing and reviewing the conflict is recorded and nothing is sent: the tester's
-// next completion moves the issue as before. A review with no verdict is refused. An approving
-// review records its verdict but waits for a mergeable answer; a repeat answer still asks for no
-// merge while every required check ran. Accepting likewise asks nothing.
+// check run.
 func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 	t.Parallel()
 	greenStatus := settledGreen("lint")
@@ -1552,17 +1539,6 @@ func readingEngine(asked *[]string) *Engine {
 // basePushOntoMain is a push onto main, the base #42 sits on.
 var basePushOntoMain = intake.BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-2"}
 
-// A merge forward keeps the issue in its phase, so the work a role did at the head the merge
-// replaced is work on code the pull request no longer stands on. Once
-// the merge lands, a completion of testing, reviewing or retro at the replaced head is refused
-// HANDOFF_HEAD_MERGED_FORWARD, naming the new head, and records and moves nothing. Without a head,
-// a reviewer has no valid verdict; the tester's and retro's completions reach the merge fence.
-// A completion at the new head goes on as usual: the tester's pass to reviewing, the reviewer's
-// approval to the merge-state wait, and retro to merging. The merger's completion changes no
-// phase; neither does a landing in accepting. Retro and accepting land asks made by an older daemon
-// (askedBeforeTheMerger).
-// Testing and reviewing ask nothing either, so their rows land the round's ask a daemon before this
-// one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T) {
 	t.Parallel()
 	rules := requiresCurrent
@@ -1683,10 +1659,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 	})
 }
 
-// A forward merge fences the completion of the current step, not a late report from a review
-// run that already ended. Seed the run that can remain after the task left reviewing without
-// its report. The late report must keep the reviewed head and receipt without deciding a new
-// round or moving the task.
 func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

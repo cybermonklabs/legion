@@ -441,9 +441,6 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 // time, and writes todo again: the second release runs as the first did, because the first
 // recorded the event it took with the recorded status kept rather than leaving the record to
 // say the issue is todo.
-//
-// When a completed review can advance on release, the status written is that of the phase the
-// issue ends in, even when the move itself queues no status write.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -566,7 +563,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				t.Fatalf("release restarted the reviewer despite the existing completion: %+v", start)
 			}
 		}
-		// Reviewing and accepting share a status, so only the release writes it over todo.
 		want := []record.StatusWrite{record.OrdinaryStatusWrite("needs_review", "todo", "")}
 		if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
 			t.Fatalf("status writes = %+v, want the one %+v: the status of the phase the issue ends in", got, want)
@@ -656,9 +652,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	}
 }
 
-// A raw request for changes, before or after the release, must not increment the counters.
-// The issue keeps its generation and admission slot; only the retried reviewer's completion
-// returns the work and counts another pass and backward move.
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

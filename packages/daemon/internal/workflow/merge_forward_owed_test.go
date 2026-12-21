@@ -472,14 +472,6 @@ func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testi
 	}
 }
 
-// On the default steps a daemon before this one asked the implementer in testing (legacyRoundAsk)
-// and its merge lands, and then the branch moves back to the head the merge replaced, as a forced
-// push moves it: the record's ask has landed, and its confirmed conflict is of the head the pull
-// request stands at again. A landed ask is owed to nobody (record.OpenMergeForward), so the
-// tester's completion moves the issue on with nobody held. The reviewer approves that head and
-// a clean answer ends the round. If the conflict returns, the move into merging asks the merger
-// to merge the base forward onto that head once and holds it for no other ask. A later conflicting
-// read asks nothing more because the merger already owes the merge.
 func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))

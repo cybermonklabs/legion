@@ -165,11 +165,14 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords(d))
 	}
 	if r.ReturnTo > 0 {
-		site := stepOfRole(t, r.Role)
-		if rerun && reviews && r.Verdict == VerdictFail {
+		var site int64
+		switch {
+		case rerun && reviews && r.Verdict == VerdictFail:
 			site = place
-		} else if current {
+		case current:
 			site = t.At
+		default:
+			site = stepOfRole(t, r.Role)
 		}
 		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)

@@ -289,9 +289,6 @@ func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.
 	}
 }
 
-// A review approval at a conflicting head waits for a clean read. If the same head conflicts
-// again after the review, no merge request is made in accepting (with a tester still to run) or
-// in retro. Every required check ran, so the conflict waits for merging and the merger is asked.
 func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"lint"}}

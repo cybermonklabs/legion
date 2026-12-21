@@ -345,9 +345,8 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 		name                    string
 		lowerDraft, higherDraft bool
 		wantPhase               phase.Phase
-		// The same head on both links must not hide which ready pull request held the round.
-		wantStuck int
-		ready     int
+		wantStuck               int
+		ready                   int
 	}{
 		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing, wantStuck: 1, ready: 44},
 		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing, wantStuck: 1, ready: 43},

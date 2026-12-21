@@ -1021,8 +1021,6 @@ func (st *stepping) settleAttestations() {
 	}
 }
 
-// An attester can need to read corrected inputs even after its own work merged. A task that has
-// not started has no existing join to replace.
 func (st *stepping) settlePass() {
 	if !st.s.Attests || st.s.Lingers {
 		return
@@ -1031,10 +1029,10 @@ func (st *stepping) settlePass() {
 	settled := st.s
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
-		_, ready := joinInputs(settled.Tasks, t)
+		inputs, ready := joinInputs(settled.Tasks, t)
 		if !implements(t) && ready && t.At != 0 &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
-			!joinedCurrent(settled.Tasks, t) {
+			!joinHolds(t, inputs) {
 			st.rejoinAttester(ti)
 			continue
 		}
@@ -1046,20 +1044,9 @@ func (st *stepping) settlePass() {
 		if row.Completed == 0 {
 			continue
 		}
-		if !implements(t) {
-			rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-			if rejected && step.Phase == Reviewing && onMain(t) && completionDecided(row, row.Decision) {
-				// A failure recorded on main starts no rework. An input already revoked before the
-				// merge still needs to be read again when it passes.
-				rejected = slices.ContainsFunc(settled.Evidence, func(a Attestation) bool {
-					return a.Attester == t.ID && a.Position == t.At && a.Entry == row.Decision.Entry &&
-						a.Attempt == t.JoinAttempt && a.Verdict == VerdictFail
-				})
-			}
-			if rejected || unreported(row) || !joinedCurrent(settled.Tasks, t) {
-				st.rejoinAttester(ti)
-				continue
-			}
+		if !implements(t) && (rejectedJoin(settled.Evidence, t, step.Phase, row) || unreported(row) || !joinHolds(t, inputs)) {
+			st.rejoinAttester(ti)
+			continue
 		}
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		approved := step.Phase == Reviewing && ran && row.Decision.Entry == entry.Entry &&
@@ -1074,7 +1061,6 @@ func (st *stepping) settlePass() {
 				continue
 			}
 		}
-		// Taking the merge here would skip still-owed work at the changed head.
 		if step.Phase == Merging && len(t.Reruns) > 0 {
 			continue
 		}
@@ -1090,6 +1076,19 @@ func (st *stepping) settlePass() {
 		st.moveOnWithApproval(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, approvedHead, entry.PullRequest)
 	}
+}
+
+func rejectedJoin(evidence []Attestation, t Task, phase Phase, row Row) bool {
+	if row.Verdict != VerdictFail && row.Decision.State != DecisionChangesRequested {
+		return false
+	}
+	if phase != Reviewing || !onMain(t) || !completionDecided(row, row.Decision) {
+		return true
+	}
+	return slices.ContainsFunc(evidence, func(a Attestation) bool {
+		return a.Attester == t.ID && a.Position == t.At && a.Entry == row.Decision.Entry &&
+			a.Attempt == t.JoinAttempt && a.Verdict == VerdictFail
+	})
 }
 
 // finishAttested makes done, until a round makes none, each passed task whose needs are done, whose
@@ -1210,12 +1209,12 @@ func inputsDone(tasks []Task, t Task) bool {
 	return true
 }
 
-// joinedCurrent says whether t's join holds each head its join takes now.
 func joinedCurrent(tasks []Task, t Task) bool {
 	inputs, ready := joinInputs(tasks, t)
-	if !ready {
-		return false
-	}
+	return ready && joinHolds(t, inputs)
+}
+
+func joinHolds(t Task, inputs []Input) bool {
 	for _, in := range inputs {
 		if headOf(t.JoinedInputs, in.Key) != in.Head && t.JoinedHead != in.Head {
 			return false

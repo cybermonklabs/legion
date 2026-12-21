@@ -100,7 +100,6 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	}
 }
 
-// A settlement can leave statuses for an earlier head on the pull request record.
 func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 	t.Parallel()
 	const earlier = "0000000000000000000000000000000000000abc"

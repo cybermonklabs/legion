@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// Each case checks the raw step's round episode and the order of its obligation effects,
-// approval bindings, merge-state reads, and rejoins.
-
 const rSubject = "LEG-7/a/" + Reviewer + "/round"
 
 type rView struct {

@@ -4766,18 +4766,18 @@ function forwardClauses(
       break;
     }
     case "word-test-new": {
-      const grants = new Set(
-        after.flatMap((call) => {
-          if (!isCall(call, ROUTES.grant) || call.status !== 200) return [];
-          if (text(call.body, "sessionId") !== ready.session) return [];
-          const grant = text(call.answer, "grantId");
-          return grant === "" ? [] : [grant];
-        })
-      );
+      const grants = new Set<string>();
+      for (const call of after) {
+        if (!isCall(call, ROUTES.grant) || call.status !== 200) continue;
+        if (text(call.body, "sessionId") !== ready.session) continue;
+        const grant = text(call.answer, "grantId");
+        if (grant !== "") grants.add(grant);
+      }
       const reviews = after.flatMap((call) => {
         if (!isCall(call, ROUTES.review) || call.status !== 200) return [];
+        if (!grants.has(text(call.body, "grantId"))) return [];
         const request = LegionReviewSubmitRequest.safeParse(call.body);
-        if (!request.success || !grants.has(request.data.grantId)) return [];
+        if (!request.success) return [];
         const { event, body, comments, pullRequest } = request.data;
         if (
           pullRequest !== undefined &&

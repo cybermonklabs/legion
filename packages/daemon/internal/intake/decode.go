@@ -1624,19 +1624,16 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
 			draft = new(flag == "true")
 		}
-	}
-	switch action {
-	case "opened", "reopened":
 		if !record.IsCommitID(sha) {
 			return nil, nil
 		}
+	}
+	switch action {
+	case "opened", "reopened":
 		url, _ := rawString(raw, "url")
 		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
 			Reopened: action == "reopened", Draft: draft}, nil
 	case "synchronize":
-		if !record.IsCommitID(sha) {
-			return nil, nil
-		}
 		before, _ := rawString(raw, "before")
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,

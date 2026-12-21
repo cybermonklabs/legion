@@ -397,7 +397,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .refine((value) => value.trim() !== "", { error: DEFECT_CHECK_REFUSAL })
         .optional(),
     }),
-    // Keep the tool narrower than the daemon's wire schema, which accepts old review receipts.
     operation("submit_review", {
       event: z.enum(["approve", "comment"], {
         error:

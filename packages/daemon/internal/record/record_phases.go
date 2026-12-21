@@ -138,13 +138,10 @@ type PhaseRow struct {
 	Verdict       string
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
-	Summary string
-	// Decision belongs to this review step; the run's number identifies its pull request.
+	Summary  string
 	Decision *ReviewDecision
-	// ReviewedHead outlives the verdict. The next review reads from the same agent's last
-	// reviewed commit on this task. A new generation clears it and Reviews.
-	// A carried hand-over keeps its rows, commits and history. Empty until such a review, and on
-	// every row written before the column existed.
+	// A carried hand-over keeps its rows, commits and history. Empty until the first review,
+	// and on every row written before the column existed.
 	ReviewedHead string
 	// Reviews keeps the heads each explicit stored worker claim reviewed at this place, with
 	// each review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and

@@ -131,8 +131,6 @@ func assertRenamedMergeState(t *testing.T, after recordSnapshot) {
 	}
 }
 
-// A configured rename lets GitHub's new spelling find an issue recorded under its old name.
-// Without the pair, the same facts apply only under the old name.
 func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -227,8 +225,6 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 	}
 }
 
-// If the pull request itself still uses the old spelling, facts under the new spelling
-// must find it through the configured pair, not require it to be opened again.
 func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
