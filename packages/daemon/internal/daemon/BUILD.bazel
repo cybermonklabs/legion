@@ -712,7 +712,7 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
 # it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
 # them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
-# the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
+# the pinned Oh My Pi, whose only Linux build is linux-x64), and the inner's data
 # (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
 # changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
 # timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl

@@ -4,6 +4,7 @@ go_library(
     name = "workflowstore",
     srcs = [
         "acceptance.go",
+        "attestations.go",
         "plans.go",
         "read.go",
         "workflowstore.go",
@@ -28,6 +29,7 @@ go_test(
     name = "workflowstore_test",
     timeout = "long",  # keep
     srcs = [
+        "attestations_test.go",
         "commits_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",

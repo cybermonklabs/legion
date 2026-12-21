@@ -9,7 +9,7 @@ package api
 // /legion/v1/reviews/submit`, the review-submission entry) takes a pull request whose recorded head
 // is a full commit id of either format, where one of 64 digits answered `409
 // REVIEW_NO_PULL_REQUEST`. The daemon's own tables take either (migration
-// `20261218221850_commit_id_formats`, which is no part of this number). Why: a SHA-256
+// `20261221012142_commit_id_formats`, which is no part of this number). Why: a SHA-256
 // repository's heads are 64 digits, and a role or an architect working one could name none of
 // them. A caller below this entry may still refuse a 64-digit head before it sends: the contracts'
 // LegionReviewAssignRequest and LegionReviewSubmitRequest of a release below it hold `head` to 40

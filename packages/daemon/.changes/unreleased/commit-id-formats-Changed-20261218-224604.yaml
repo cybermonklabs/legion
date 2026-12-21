@@ -8,7 +8,7 @@ body: >-
   shim's start-at-branch and workspace-read frames, the merged heads a workspace read leaves out,
   `legion tree-waits`, `legion review-read` and the build a NATS connection name carries. Each
   reads the form from `packages/envoy/commitid`, and the workflow core's Lean copy reads it from
-  the module `scripts/gen-go.ts` generates beside it. Migration `20261218221850_commit_id_formats`
+  the module `scripts/gen-go.ts` generates beside it. Migration `20261221012142_commit_id_formats`
   widens the head checks of `defects`, `review_assignments` and `submitted_reviews` to either
   format; its way back
   deletes its version row alone, since the release before reads and writes 40-digit heads, which

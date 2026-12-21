@@ -8,13 +8,12 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
 ## Forward control labels
 
 A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies three complete controls:
+This checkout supplies two complete controls:
 
 | Label | Manifest in `controls/` | Removed rule |
 | --- | --- | --- |
 | `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
 | `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
-| `ctl-lane` | `forward-lane.txt` | Add the labels that the repository requires for held-back jobs. |
 
 The other fixed-path forward labels have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
@@ -29,12 +28,12 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+Every cut of `forward-take-back.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
 Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
 That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
 Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
-The targets of `forward-take-back.txt` and `forward-lane.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`, `skills/legion-architect/SKILL.md` and `skills/legion-worker/references/ci-checks.md`, and rewrote `roles/core/implementer.md` without the sentence `forward-lane-implementer.txt` cuts.
-So those two manifests build at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses them at this checkout, naming the first cut that does not apply.
+The targets of `forward-take-back.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`.
+So that manifest builds at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses it at this checkout, naming the first cut that does not apply.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
@@ -55,9 +54,6 @@ The label directory records the manifest, its checksum, the label commit and `di
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
 | `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
-| `forward-lane.txt` | `forward-lane-implementer.txt` | Follow the repository's instructions for held-back jobs and their labels. |
-| | `forward-lane-ci-checks-rule.txt`, `forward-lane-ci-checks-name.txt` | Add the required job label and start its run as the repository directs. |
-| | `forward-lane-acceptance.txt` | A held-back job without its label has no pass standing. |
 
 The architect role keeps step 6 of the parent acceptance procedure, "If the parent already merged before its last round, move nothing back merely for that round": it is no instruction to return work.
 

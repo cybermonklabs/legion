@@ -36,6 +36,11 @@ import (
 
 const winitRepo = "acme/widgets"
 
+// provisionToken is the provisioning token the issue volume's token file holds (newIssueVolume).
+// holdsNoToken seeks it under the volume and fails first when the file holds another, and the tests
+// that follow where the token went compare with it.
+const provisionToken = "ghs_test"
+
 // winitHelper is the credential helper every provisioned clone gets; a test function's local
 // `workspace` path shadows the package where the clone is checked.
 const winitHelper = workspace.GitHubCredentialHelper
@@ -174,7 +179,7 @@ func newIssueVolume(t *testing.T) *issueVolume {
 		}
 	}
 	token := filepath.Join(dir, "provision-token")
-	if err := os.WriteFile(token, []byte("ghs_test\n"), 0o600); err != nil {
+	if err := os.WriteFile(token, []byte(provisionToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(dir, "legion")
@@ -888,7 +893,7 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 	if calls := v.codegraphCalls(t); calls != nil {
 		t.Fatalf("workspace-init called codegraph %q, want it to build no index on the pod's registration path", calls)
 	}
-	holdsNoToken(t, v.root, "after provisioning")
+	v.holdsNoToken(t, "after provisioning")
 }
 
 // A repository whose default branch is not main, and holds a slash, provisions at that branch: the
@@ -1374,24 +1379,193 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 	}
 }
 
-// holdsNoToken fails when any file under dir contains the provisioning token.
-func holdsNoToken(t *testing.T, dir, when string) {
+// holdsNoToken fails when any file under the volume's root contains the provisioning token
+// (tokenWalk), and first when the volume's token file holds any token but provisionToken, the one
+// the walk seeks: a walk for a token the fixture no longer writes would pass on a volume that holds
+// the one it does. It walks the root again while a walk passes over an entry that was gone when it
+// came to read it, as a file renamed after the walk listed its directory would be
+// (walkUntilComplete), and fails on the last walk's failure.
+func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	t.Helper()
-	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if bytes.Contains(body, []byte("ghs_test")) {
-			t.Errorf("%s, %s holds the provisioning token", when, path)
-		}
-		return nil
+	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
+		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
+	}
+	walk := walkUntilComplete(testwait.Bounded(t, 1<<60, 30*time.Second), func() *tokenWalk {
+		w := &tokenWalk{dir: v.root}
+		w.err = filepath.WalkDir(v.root, w.visit)
+		return w
 	})
-	if err != nil {
-		t.Fatalf("walk %s: %v", dir, err)
+	for _, path := range walk.found {
+		t.Errorf("%s, %s holds the provisioning token", when, path)
+	}
+	if failure := walk.failure(when); failure != "" {
+		t.Fatal(failure)
+	}
+}
+
+// walkUntilComplete takes walks (walkOnce) until one ends with an error, finds the token or passes
+// over nothing, asking at testwait.Poll's pace and once more when bound has passed. It answers the
+// last walk, with the number of walks taken and whether that one ended the wait.
+func walkUntilComplete(bound time.Duration, walkOnce func() *tokenWalk) *tokenWalk {
+	var last *tokenWalk
+	walks := 0
+	complete := testwait.Holds(bound, testwait.Poll, func() bool {
+		last, walks = walkOnce(), walks+1
+		return last.err != nil || len(last.found) > 0 || len(last.gone) == 0
+	})
+	last.walks, last.complete = walks, complete
+	return last
+}
+
+// tokenWalk is one walk of dir by holdsNoToken: the number of files it read, each file that holds
+// the provisioning token, each entry it passed over, and the error that ended it; walkUntilComplete
+// adds how many walks it took and whether this one ended its wait. The process under test may still
+// be writing dir while the walk reads it: a serving cache makes the directory of each history check
+// beside its clone (repocache's streamedRepository) and removes it once the check ends
+// (historyChecked), git makes, renames and removes files of its own in that directory and in the
+// clone, and a walk passes only on what it read.
+type tokenWalk struct {
+	dir         string
+	read        int
+	found, gone []string
+	err         error
+	walks       int
+	complete    bool
+}
+
+// failure is why the walk fails holdsNoToken beside each token it found, or "" when it passes: an
+// error that ended it, an entry passed over on every walk until the bound passed, or no file read,
+// which would show nothing.
+func (w *tokenWalk) failure(when string) string {
+	switch {
+	case w.err != nil:
+		return fmt.Sprintf("%s, walk %s: %v", when, w.dir, w.err)
+	case !w.complete:
+		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until the test binary's deadline less 30 s; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
+	case w.read == 0:
+		return fmt.Sprintf("%s, the walk of %s read no file, so it shows nothing about the token", when, w.dir)
+	}
+	return ""
+}
+
+// visit is the walk's filepath.WalkDirFunc. An entry below dir that is gone when the walk comes to
+// read it is passed over and kept in gone; dir itself must exist, and any other error ends the
+// walk.
+func (w *tokenWalk) visit(path string, entry os.DirEntry, err error) error {
+	if err == nil && entry.Type().IsRegular() {
+		var body []byte
+		if body, err = os.ReadFile(path); err == nil {
+			w.read++
+			if bytes.Contains(body, []byte(provisionToken)) {
+				w.found = append(w.found, path)
+			}
+		}
+	}
+	if path != w.dir && errors.Is(err, os.ErrNotExist) {
+		w.gone = append(w.gone, path)
+		return nil
+	}
+	return err
+}
+
+// holdsNoToken's walk passes over an entry it listed that the process under test then removed, and
+// keeps it as passed over: a file, as git removes the probe file it makes in a history check's new
+// repository (CI run 50618330370 failed on one), and a directory, as the cache removes the check's
+// own. The same walk still reports a file at the root and a file in a sibling of the removed
+// directory that hold the token, and a walk still ends on a root that is not there and on any other
+// error. Each listing is taken before the removal, as filepath.WalkDir takes each directory's.
+func TestHoldsNoTokenPassesOverWhatIsRemovedMidWalk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	check := filepath.Join(dir, ".legion-history-check-1")
+	probe := filepath.Join(check, "repo.git", "tDnT5lw")
+	inSibling, atRoot := filepath.Join(dir, "acme", "widgets.git", "config"), filepath.Join(dir, "planted")
+	for path, body := range map[string]string{probe: "", inSibling: "token = " + provisionToken + "\n", atRoot: provisionToken + "\n"} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func(path string) os.DirEntry {
+		entries, err := os.ReadDir(filepath.Dir(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() == filepath.Base(path) {
+				return entry
+			}
+		}
+		t.Fatalf("%s is not listed", path)
+		return nil
+	}
+	steps := []struct {
+		what, path string
+		entry      os.DirEntry
+		err        error
+	}{
+		{"git's probe file, listed and then removed", probe, listed(probe), nil},
+		{"the check's directory, listed and then removed", check, listed(check), nil},
+		{"the token in a sibling of the check's directory", inSibling, listed(inSibling), nil},
+		{"the token at the root", atRoot, listed(atRoot), nil},
+	}
+	if err := os.RemoveAll(check); err != nil {
+		t.Fatal(err)
+	}
+	_, steps[1].err = os.ReadDir(check)
+	walk := &tokenWalk{dir: dir}
+	for _, step := range steps {
+		if err := walk.visit(step.path, step.entry, step.err); err != nil {
+			t.Errorf("%s: the walk ended with %v, want it to go on", step.what, err)
+		}
+	}
+	if want := []string{inSibling, atRoot}; !slices.Equal(walk.gone, []string{probe, check}) || !slices.Equal(walk.found, want) || walk.read != 2 {
+		t.Errorf("the walk passed over %q, found the token in %q and read %d files; want %q passed over and the token found in %q", walk.gone, walk.found, walk.read, []string{probe, check}, want)
+	}
+	missing := filepath.Join(t.TempDir(), "gone")
+	if err := filepath.WalkDir(missing, (&tokenWalk{dir: missing}).visit); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the walk of a root that is not there ended with %v, want it to fail", err)
+	}
+	if err := walk.visit(filepath.Dir(inSibling), listed(filepath.Dir(inSibling)), os.ErrPermission); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("a refused read ended the walk with %v, want the refusal", err)
+	}
+}
+
+// holdsNoToken walks again while a walk passes over an entry, so a token renamed during a walk is
+// found by the next: it stops at a walk that passed over nothing, found the token or ended with an
+// error, and fails when every walk passed over an entry until its bound, on an error, and on a walk
+// that read no file.
+func TestHoldsNoTokenWalksAgainUntilAWalkReadAllItListed(t *testing.T) {
+	t.Parallel()
+	passedOver := tokenWalk{dir: "root", read: 1, gone: []string{"root/config.lock"}}
+	whole := tokenWalk{dir: "root", read: 2}
+	renamed := tokenWalk{dir: "root", read: 2, found: []string{"root/config"}}
+	for _, tc := range []struct {
+		name      string
+		bound     time.Duration
+		walks     []tokenWalk
+		wantWalks int
+		wantFound []string
+		failure   string
+	}{
+		{"a walk that passed over an entry, then a whole one", time.Minute, []tokenWalk{passedOver, whole}, 2, nil, ""},
+		{"a walk that passed over a token renamed during it, then one that finds it", time.Minute, []tokenWalk{passedOver, renamed}, 2, []string{"root/config"}, ""},
+		{"walks that pass over an entry until the bound", 0, []tokenWalk{passedOver}, 1, nil, `each of 1 walks of root passed over an entry`},
+		{"a whole walk that read no file", time.Minute, []tokenWalk{{dir: "root"}}, 1, nil, "read no file"},
+		{"a walk that ended with an error", time.Minute, []tokenWalk{{dir: "root", err: os.ErrPermission}}, 1, nil, "walk root: permission denied"},
+	} {
+		next := 0
+		walk := walkUntilComplete(tc.bound, func() *tokenWalk {
+			w := tc.walks[min(next, len(tc.walks)-1)]
+			next++
+			return &w
+		})
+		failure := walk.failure("when")
+		if walk.walks != tc.wantWalks || !slices.Equal(walk.found, tc.wantFound) || (tc.failure == "") != (failure == "") || !strings.Contains(failure, tc.failure) {
+			t.Errorf("%s: %d walks, found %q, failure %q; want %d walks, found %q, failure holding %q", tc.name, walk.walks, walk.found, failure, tc.wantWalks, tc.wantFound, tc.failure)
+		}
 	}
 }
 
@@ -1472,7 +1646,7 @@ func TestWorkspaceInitProvisionUsesTheProvisioningToken(t *testing.T) {
 	if _, err := os.Stat(v.clone()); err != nil {
 		t.Fatalf("provision did not make the clone: %v", err)
 	}
-	if credential, err := os.ReadFile(v.credentialLog); err != nil || !strings.Contains(string(credential), " ghs_test") {
+	if credential, err := os.ReadFile(v.credentialLog); err != nil || !strings.Contains(string(credential), " "+provisionToken) {
 		t.Fatalf("GitHub credential log %q (%v), want the provisioning token", credential, err)
 	}
 	if entries, err := os.ReadDir(v.tmp); err != nil || len(entries) != 0 {
@@ -1887,7 +2061,7 @@ func TestWorkspaceInitProvisionLogsNoToken(t *testing.T) {
 	if code != workspace.InitExitOutsideVolume {
 		t.Fatalf("exit %d, stderr %q; want %d", code, stderr, workspace.InitExitOutsideVolume)
 	}
-	if strings.Contains(stdout+stderr, "ghs_test") {
+	if strings.Contains(stdout+stderr, provisionToken) {
 		t.Fatalf("provision logged the provisioning token:\nstdout %q\nstderr %q", stdout, stderr)
 	}
 	// The user name git's URL carries, which the rule removes with the token.

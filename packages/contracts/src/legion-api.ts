@@ -2848,9 +2848,8 @@ export const LegionControllerSecretResponse = z.object({
 });
 
 /** `api.ControllerCredentialResponse`, the answer of `POST /legion/v1/controller/github-credential`:
- * the review App's read-only token for every GitHub owner that App is installed on that a
- * repository of the project's live issues is of, each naming those repositories, and for each
- * owner a configured rename moved such a repository away from, each rendered as the two
+ * the review App's read-only installation token for each installed owner, and any configured
+ * rename alias. Each token reaches every repository its installation holds, rendered as the two
  * files gh reads (`ghconfig.Rendered`) and keyed by lowercased owner, the owner whose directory
  * `GH_CONFIG_DIR` names, the soonest of the tokens' expiries, `renames`, the configured pairs the
  * bundle routes a moved repository by, each `<owner>/<name>` as GitHub spells it, which a project
@@ -3957,7 +3956,10 @@ export const LegionReviewAssignRequest = z.strictObject({
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
  * one the daemon has not recorded yet while Dispatch shows it triage, backlog, icebox or todo
- * (`ISSUE_ALREADY_RELEASED` otherwise). */
+ * (`ISSUE_ALREADY_RELEASED` otherwise). Since contract entry 20261219151642 (plan-before-adoption)
+ * it may also be one the daemon records in another tree that the architect's `release_children`
+ * would adopt into a run starting at a first step, as Dispatch's parent chain shows: the plan
+ * waits for that step, as for an issue not recorded (`ISSUE_OUTSIDE_TREE` otherwise). */
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

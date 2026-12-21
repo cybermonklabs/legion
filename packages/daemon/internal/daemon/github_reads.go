@@ -255,14 +255,10 @@ func githubTrouble(err error) bool {
 // thousand pull requests of the size GitHub usually answers, and every base's rules beside them.
 const etagBytes = 16 << 20
 
-// implementClient is the client for repository's REST API on the implement App's installation
-// token naming that repository alone: the App every read of an issue's own repository is made as,
-// the per-issue reads' and the outbox rows' alike. The mint failure is returned bare, so each
-// caller says in its own words what it was minting the token for. Its Scope (implementScope)
-// names that App, its write permissions and the owner, which the conditional reads key what they
-// keep by (githubrest.Client.Scope), each beside the repository's own path.
+// implementClient is the implement App's client for repository's REST API. Its installation
+// token reaches every repository on that owner, at the App's write permissions.
 func implementClient(ctx context.Context, tokens appauth.Tokens, githubAPI string, repository ghrepo.Repository) (githubrest.Client, error) {
-	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
+	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
 		return githubrest.Client{}, err
 	}

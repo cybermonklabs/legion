@@ -2,7 +2,7 @@
 
 The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel targets, which the test
 legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
-class, since they run the pinned Oh My Pi, whose release ships linux-x64 alone
+class, since they run the pinned Oh My Pi, whose only Linux build is linux-x64
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
 The last two sections are the record of the legs the job ran, which the pinned copies of
 go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the groups of

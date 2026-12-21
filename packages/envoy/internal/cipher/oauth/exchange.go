@@ -103,7 +103,7 @@ const (
 	ClaimProjects = "projects"
 	// ClaimAccountIssuer and ClaimAccountSubject are the Google account the credential behind a
 	// token naming a person records, written onto the token's own session when it is minted and
-	// read nowhere else (Provider.Introspect): for a person's sign-in on a machine, the `iss` (as
+	// read nowhere else (Provider.IntrospectAs): for a person's sign-in on a machine, the `iss` (as
 	// oidc.CanonicalIssuer spells it) and `sub` of the person token that made the trade
 	// (personSignIn); for a token exchanged from a machine login's own, the account that approved
 	// that login (launcher_credentials' approver columns, read once in the exchange's transaction,
@@ -117,19 +117,19 @@ const (
 	// (person_signins.created_at, personSignIn) or the machine login a token was exchanged from
 	// (launcher_credentials.created_at, approverAccount), not the token's own iat, which every
 	// refresh renews. It is written onto the token's own session when it is minted, read nowhere
-	// else (Provider.Introspect), and absent for a token naming no person and for one minted
+	// else (Provider.IntrospectAs), and absent for a token naming no person and for one minted
 	// before the broker recorded it. A resource server holds a token recording no account to it.
 	ClaimCredentialCreatedAt = "credential_created_at"
 	// ClaimAsOf is a narrowed token's cut, the past time it reads at (oauthwire.FormAsOf), in UTC
 	// to the microsecond (cutLayout). It is absent from every token whose trade named no cut, and
 	// only a trade that asks for oauthwire.ScopeRead may name one (readCut).
 	ClaimAsOf = "as_of"
-	// ClaimIntrospectors is the listed callers (BROKER_API_ACCOUNTS) the token's entry is bound to
-	// (ExchangeConfig.Introspectors), each spelled by introspectorName and joined by one space, in
-	// the order the setting names them: the introspection route answers the token live to them
-	// alone (Provider.IntrospectAs), and answers this claim to nobody. It is a string for the
-	// reason ClaimProjects is, and it is absent from every token whose entry no account is bound
-	// to.
+	// ClaimIntrospectors is the readers the token's entry is bound to (ExchangeConfig.Introspectors):
+	// listed callers (BROKER_API_ACCOUNTS), and the NATS auth service's reader where the entry names
+	// nats, each spelled by introspectorName and joined by one space, in the order the setting names
+	// them. The introspection route and the NATS auth service answer the token live to them alone
+	// (Provider.IntrospectAs), and answer this claim to nobody. It is a string for the reason
+	// ClaimProjects is, and it is absent from every token whose entry no account is bound to.
 	ClaimIntrospectors = "introspectors"
 )
 
@@ -217,9 +217,10 @@ type ExchangeConfig struct {
 	// clock, which every deployment uses; a test sets a fake one.
 	Clock clock.Clock
 	// Introspectors is BROKER_EXCHANGE_INTROSPECTORS: the account of each exchange entry it binds,
-	// answering the listed callers (BROKER_API_ACCOUNTS) that alone read that entry's tokens back.
-	// decide writes them onto the token of the entry whose principal the account's provider spells
-	// (ClaimIntrospectors). Nil binds no entry, and every listed caller reads every token back.
+	// answering the readers that alone read that entry's tokens back, listed callers
+	// (BROKER_API_ACCOUNTS) and the NATS auth service's reader. decide writes them onto the token of
+	// the entry whose principal the account's provider spells (ClaimIntrospectors). Nil binds no
+	// entry, and every reader reads every token back.
 	Introspectors map[identity.Account][]identity.Account
 }
 
@@ -278,9 +279,9 @@ func (c ExchangeConfig) introspectorsOf(principal string) string {
 	return ""
 }
 
-// introspectorName spells a listed caller's account as ClaimIntrospectors stores it and the
-// introspection's refusal line names it: its kind, a colon and its address, so accounts of two
-// kinds never spell one string.
+// introspectorName spells a reader as ClaimIntrospectors stores it and the introspection's refusal
+// line names it, a listed caller's account or the NATS auth service's reader alike: its kind, a
+// colon and its address, so readers of two kinds never spell one string.
 func introspectorName(account identity.Account) string {
 	return string(account.Kind) + ":" + account.Address
 }
@@ -1405,7 +1406,7 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 		}
 		word = oauthwire.ProjectScopeResults
 		// The run itself, which the store keeps as the JSON object its tags spell and an
-		// introspection reads back through the same declaration (Introspect).
+		// introspection reads back through the same declaration (IntrospectAs).
 		session.Extra[oauthwire.ClaimCI] = *claims.CI
 		request.GrantScope(oauthwire.ScopeResults)
 	case exchange.ProjectScopePublic:

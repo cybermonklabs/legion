@@ -60,6 +60,34 @@ func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil, nil
 }
 
+// releasedToFirstStep says whether a release by tree would take issue, which the record holds in
+// another tree, into a run there that starts at a first step, the step that takes the newest plan
+// an owner of the issue gave (planFirstStep, record.OwnersNewestPlan). An architect of tree gives
+// such an issue its plan before that release (register_plan, at generation 0, intake.PlanGiven's
+// Adopting), as it gives one to an issue the daemon has not recorded. Each adoption writes the
+// issue at its next generation (moveIntoTree), so no plan of the generation the record holds now
+// is the one that run keeps. It decides as the release does. The release adopts the issue
+// (AdoptionRefusal), and the issue is no next change of its own. A record of status todo enters
+// the tree admitted (enterChild), and its first step is the line's. Every other record is parked
+// at done, and the release's todo is a request for new work on it, which RouteRequest routes: it
+// runs it again at a first step (ReenterChild) only where that request runs as today
+// (record.RequestRunsToday), and starts a next change, whose first step takes no earlier generation's
+// plan (ownersPlanForFirstStep), or waits for the read of its merge otherwise. It is false for
+// tree "" and for an issue the record holds in tree already.
+func (e *Engine) releasedToFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (bool, error) {
+	if tree == "" || issue.Tree == tree || record.OnNextChange(issue) {
+		return false, nil
+	}
+	refusal, err := e.AdoptionRefusal(ctx, tx, issue, tree)
+	if err != nil || refusal != nil {
+		return false, err
+	}
+	if issue.Status == "todo" {
+		return true, nil
+	}
+	return record.RequestRunsToday(ctx, e.store, tx, issue)
+}
+
 // closedTreesMember says whether member is the member C4 of dispatch://INFRA-3107 lets another
 // tree take: it stands at phase.Admitted, so it never started a phase, and its own tree's root is
 // recorded, finished (record.DoneStatus) and has no linger left to run (record.Lingering, read

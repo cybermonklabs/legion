@@ -19,7 +19,7 @@ const reviewAssignmentsVersion = 20261213104702
 // body. So the way back (migrations.WayBack) writes `launch_refused`, the word this release serves
 // such a caller in its place (api's failureCauseStandIn), over that word, and leaves every other
 // cause as it stands; it also drops the table and the migration's version row. A rollback runs the
-// way back of 20261218221850_commit_id_formats first, which replaced the table's head check. The
+// way back of 20261221012142_commit_id_formats first, which replaced the table's head check. The
 // negative control is the way back without that statement: the claim keeps the word.
 func TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses(t *testing.T) {
 	t.Parallel()
