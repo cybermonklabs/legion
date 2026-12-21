@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -106,14 +105,16 @@ func readinessFact(r Readiness) string {
 }
 
 // readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
-// of its base branch. In stage, drain and land mode, the bot reads the design gate itself
-// unless the ruleset requires a verification check that already carries the gate.
+// of its base branch. In stage, drain and land mode it reads the issue's design gate first while
+// required, the base ruleset's required checks, does not name Legion verification: that check
+// carries the gate once the ruleset requires it, and the bot then holds no gate of its own. Print
+// mode reads no design gate. A gate read that fails answers its error, as a failed results read
+// does.
 func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string, required []string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	requiresVerification := slices.Contains(required, contracts.DispatchVerificationCheck) || slices.Contains(required, LegionVerificationCheck)
-	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !requiresVerification {
+	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, LegionVerificationCheck) {
 		open, err := b.designGateReady(ctx, pr.Rank.IssueKey)
 		if err != nil {
 			return IssueResults{}, err

@@ -90,6 +90,7 @@ var sharedFiles = []string{
 	"internal/contracts/normalize_pushed_at_test.go",
 	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
+	"internal/contracts/self_dependent_check_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
 	"internal/contracts/verdict_app_test.go",
 }

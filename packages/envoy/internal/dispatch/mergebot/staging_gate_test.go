@@ -78,19 +78,11 @@ func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 }
 
 func requireLegionVerification(r *stagingRig) {
-	requireVerification(r, mergebot.LegionVerificationCheck)
-}
-
-func requireDispatchVerification(r *stagingRig) {
-	requireVerification(r, "Dispatch verification")
-}
-
-func requireVerification(r *stagingRig, name string) {
-	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), name)
+	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), mergebot.LegionVerificationCheck)
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
-		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), name)
-		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), name)
+		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), mergebot.LegionVerificationCheck)
+		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.LegionVerificationCheck)
 	}
 }
 
@@ -148,21 +140,12 @@ func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 // or when a staging concludes. Without the requirement the same publication holds the head (the
 // control, beside the cases above).
 func TestMergeBotReadyReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(t *testing.T) {
-	checkDesignGateWhenVerificationRequired(t, requireLegionVerification)
-}
-
-func TestMergeBotReadyReadsNoDesignGateOnceTheRulesetRequiresDispatchVerification(t *testing.T) {
-	checkDesignGateWhenVerificationRequired(t, requireDispatchVerification)
-}
-
-func checkDesignGateWhenVerificationRequired(t *testing.T, requireVerification func(*stagingRig)) {
-	t.Helper()
 	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
 		for _, required := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/required=%t/group", gc.name, required), func(t *testing.T) {
 				r := gatedLandingRig(t, gc, 2)
 				if required {
-					requireVerification(r)
+					requireLegionVerification(r)
 				}
 				recheckGroup(t, r)
 				group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
@@ -176,7 +159,7 @@ func checkDesignGateWhenVerificationRequired(t *testing.T, requireVerification f
 			t.Run(fmt.Sprintf("%s/required=%t/conclusion", gc.name, required), func(t *testing.T) {
 				r := gatedLandingRig(t, gc, 1)
 				if required {
-					requireVerification(r)
+					requireLegionVerification(r)
 				}
 				r.step(t)
 				want := map[bool]mergebot.StagingVerdict{false: mergebot.StagingNotReady, true: mergebot.StagingPassed}[required]

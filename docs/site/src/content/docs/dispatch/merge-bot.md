@@ -166,14 +166,14 @@ A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
 
-In stage and land mode the issue's design gate is a readiness fact until `main` requires
-`Dispatch verification` or `Legion verification`. When either check is required, the bot reads
-no separate design gate. Otherwise, it reads the verdict the issue's Legion daemon published
-when it builds a group, when a staging run ends and before each merge. A head whose gate
-does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
-out rather than testing the same group again. A gate with no publication, a publication from a
-daemon older than the verdict, or an unknown verdict holds the head too; a gate read that fails
-leaves the issue's facts not read, which holds the head as well.
+In stage, drain and land modes the bot reads the issue's design gate when it builds a group,
+when a staging run ends, and before each merge.
+Only the legacy `Legion verification` requirement replaces that read.
+Requiring `Dispatch verification` does not replace it.
+A head whose gate does not read open stays out of the group as `design_gate_not_open`.
+The next staging omits it instead of testing the same group again.
+No publication, a publication from a daemon older than the verdict, or an unknown verdict holds the head.
+A failed read also holds the head because the issue's facts are unread.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
 absent, a shared token that names the daemon's session included.
