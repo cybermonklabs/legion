@@ -196,24 +196,26 @@ def heldBefore (t : Task) : String × Bool :=
 def mergedToMain (pr : PullRequest) : Bool :=
   pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
 
-def childrenAreTaskInputs (s : State) : Bool :=
-  !s.explicitPlan && !mergedToMain s.pullRequest
+def childrenAreTaskInputs (s : State) (ownMerged : Bool := mergedToMain s.pullRequest) : Bool :=
+  !s.explicitPlan && !ownMerged
 
 /-- The first of the three holds on the issue's acceptance, in R8's order, with the issues it names (the engine's
 `acceptanceHeld`, `workflow/engine.go:3704-3731`): the one reader of the holds the sign-off reads, the settle's pass
 (`signOffHeld`) and the sign-off event alike. -/
-def acceptanceHoldOf (s : State) : String × String × Bool :=
-  if childrenAreTaskInputs s && !s.beneath.isEmpty then
+def acceptanceHoldOf (s : State) (ownMerged : Bool := mergedToMain s.pullRequest) : String × String × Bool :=
+  if childrenAreTaskInputs s ownMerged && !s.beneath.isEmpty then
     (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
   else if !s.resting.isEmpty then (signOffRestingRoot, restingNames s.resting, true)
-  else if childrenAreTaskInputs s && !s.openChildren.isEmpty then
+  else if childrenAreTaskInputs s ownMerged && !s.openChildren.isEmpty then
     (signOffChildOpen, openChildNames s.openChildren, true)
   else ("", "", false)
 def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   let (before, at_) := heldBefore t
   if !at_ then (default, false)
   else
-    let (code, names, holds) := acceptanceHoldOf s
+    -- An existing legacy hold keeps its release condition until the row is translated.
+    let merged := t.state != TaskHeldForChildren && mergedToMain s.pullRequest
+    let (code, names, holds) := acceptanceHoldOf s merged
     if holds then ({ code, names, before }, true) else (default, false)
 
 def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do

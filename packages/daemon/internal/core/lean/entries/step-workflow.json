@@ -9544,6 +9544,12 @@
       "refutes": "TestChildBoundariesAgreeWithLean"
     },
     {
+      "id": "go-legacy-child-hold-reads-current-merge",
+      "kind": "go",
+      "test": "TestLegacyChildHoldAfterOwnMerge/retro",
+      "refutes": "TestLegacyChildHoldAfterOwnMerge"
+    },
+    {
       "id": "go-child-wait-owner-reserves-agent",
       "kind": "go",
       "test": "TestChildWaitOwnerDoesNotReserveAgent",
