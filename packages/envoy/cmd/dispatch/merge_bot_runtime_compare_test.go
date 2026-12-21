@@ -90,6 +90,7 @@ func TestMergeBotRuntimeBToHComparison(t *testing.T) {
 			}
 			reportRuntimeVariation(t, runs)
 			for pair, result := range compareRuntimePairs(t, runs, false) {
+				result.Bindings = append(result.Bindings, wtobWB43Records(slices.Collect(maps.Keys(runs[0][pair].Dump.Tables)))...)
 				if out := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); out != "" {
 					runtimeWrite(t, filepath.Join(out, "merge-bot-runtime-compare", fmt.Sprintf("%s-pair-%d.json", name, pair+1)), runtimeJSON(t, result))
 				}

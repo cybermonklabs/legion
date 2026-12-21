@@ -1331,13 +1331,14 @@ func TestIdentifierTreeDumpsCompareBToH(t *testing.T) {
 				t.Fatal(err)
 			}
 			res := compareIdentifierTreeDumps(sides[0], sides[1], identifierTreeOwnerConfig(name, sides[0], sides[1]))
+			res.Bindings = append(res.Bindings, wtobWB43Records(slices.Collect(maps.Keys(sides[0].Dump.Tables)))...)
 			kinds := map[string]int{}
 			for _, binding := range res.Bindings {
 				kinds[binding.Kind]++
 			}
 			t.Logf("tree-compare %s equal=%t bindings=%v differences=%d", name, res.Equal, kinds, len(res.Differences))
 			for _, binding := range res.Bindings {
-				if binding.Kind == "taken-out" || strings.HasPrefix(binding.Kind, "r4-") {
+				if binding.Kind == "taken-out" || binding.Kind == "w-absence" || strings.HasPrefix(binding.Kind, "r4-") {
 					t.Logf("tree-compare %s %s %s: %s", name, binding.Kind, binding.Path, binding.Source)
 				}
 			}

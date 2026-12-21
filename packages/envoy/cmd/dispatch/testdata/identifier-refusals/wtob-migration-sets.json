@@ -1,0 +1,496 @@
+{
+ "b": {
+  "commit": "b0f189f087cc6a8e06f080e4431783a66110d63a",
+  "migrations": {
+   "20261110214252_issue_design_gates.up.sql": {
+    "creates": [
+     "design_gates"
+    ]
+   },
+   "20261114020013_design_gates_holds.up.sql": {
+    "adds": [
+     "design_gates.holds"
+    ]
+   },
+   "20261129073229_merge_window_merge_groups.up.sql": {
+    "creates": [
+     "merge_window_merge_groups"
+    ]
+   },
+   "20261129073547_merge_window_repositories.up.sql": {
+    "creates": [
+     "merge_window_repositories"
+    ]
+   },
+   "20261129073743_pull_request_window_facts.up.sql": {
+    "creates": [
+     "pull_request_window_facts"
+    ]
+   },
+   "20261129143843_merge_window_verdicts.up.sql": {
+    "creates": [
+     "merge_window_verdicts"
+    ]
+   },
+   "20261129191113_merge_window_passes.up.sql": {
+    "creates": [
+     "merge_window_passes",
+     "merge_window_post_attempts"
+    ]
+   },
+   "20261129192543_pull_request_window_checks.up.sql": {
+    "creates": [
+     "pull_request_window_checks"
+    ]
+   },
+   "20261202010919_merge_window_publication_intents.up.sql": {
+    "adds": [
+     "merge_window_verdicts.confirmed",
+     "merge_window_post_attempts.repo",
+     "merge_window_post_attempts.head_sha",
+     "merge_window_post_attempts.unresolved",
+     "merge_window_post_attempts.creates_run",
+     "merge_window_post_attempts.received_run_id",
+     "merge_window_post_attempts.observe_after"
+    ]
+   },
+   "20261202010920_pull_request_window_facts_closed_head.up.sql": {
+    "adds": [
+     "pull_request_window_facts.closed_head"
+    ]
+   },
+   "20261205120502_merge_window_passes_watched_at.up.sql": {
+    "adds": [
+     "merge_window_passes.watched_at"
+    ]
+   },
+   "20261205141619_merge_window_queues.up.sql": {
+    "creates": [
+     "merge_window_queues"
+    ]
+   },
+   "20261206113015_pull_request_window_facts_conflicting_head.up.sql": {
+    "adds": [
+     "pull_request_window_facts.conflicting_head",
+     "pull_request_window_facts.conflicting_base_ref"
+    ]
+   },
+   "20261206125702_merge_window_passes_mint_retry.up.sql": {
+    "adds": [
+     "merge_window_passes.mint_retry_at",
+     "merge_window_passes.mint_give_way_since"
+    ]
+   },
+   "20261206131500_pull_request_window_approval_history.up.sql": {
+    "adds": [
+     "pull_request_window_facts.approval_history",
+     "pull_request_window_facts.approval_history_at"
+    ]
+   },
+   "20261207014407_pull_request_window_facts_approval_check.up.sql": {
+    "adds": [
+     "pull_request_window_facts.approval_check_head",
+     "pull_request_window_facts.approval_check_name",
+     "pull_request_window_facts.approval_check_run_id",
+     "pull_request_window_facts.approval_check_app_id",
+     "pull_request_window_facts.approval_check_conclusion",
+     "pull_request_window_facts.approval_check_completed_at",
+     "pull_request_window_facts.approval_check_answered",
+     "pull_request_window_facts.approval_check_asked",
+     "pull_request_window_facts.approval_check_asked_at"
+    ]
+   },
+   "20261207200400_merge_bot_groups.up.sql": {
+    "creates": [
+     "merge_bot_groups",
+     "merge_bot_judgements",
+     "merge_bot_outcome_claims"
+    ]
+   },
+   "20261207200415_merge_bot_outcomes.up.sql": {
+    "creates": [
+     "merge_bot_outcomes"
+    ]
+   },
+   "20261207200433_merge_bot_queue_reads.up.sql": {
+    "creates": [
+     "merge_bot_queue_reads"
+    ]
+   },
+   "20261207204505_pull_request_window_facts_mergeable_head.up.sql": {
+    "adds": [
+     "pull_request_window_facts.mergeable_head",
+     "pull_request_window_facts.mergeable_base_ref"
+    ]
+   },
+   "20261208014858_merge_bot_run_causes.up.sql": {
+    "creates": [
+     "merge_bot_run_causes"
+    ]
+   },
+   "20261208135834_merge_window_stack_lending.up.sql": {
+    "creates": [
+     "merge_window_stack_lending"
+    ]
+   },
+   "20261210061216_pull_request_window_mergeable_read_at.up.sql": {
+    "adds": [
+     "pull_request_window_facts.mergeable_read_at"
+    ]
+   },
+   "20261212195151_pull_request_window_unread_causes.up.sql": {
+    "adds": [
+     "pull_request_window_facts.unread_causes"
+    ]
+   },
+   "20261212234330_merge_bot_stagings.up.sql": {
+    "creates": [
+     "merge_bot_stagings"
+    ]
+   },
+   "20261212234331_merge_bot_staging_pushes.up.sql": {
+    "creates": [
+     "merge_bot_staging_pushes"
+    ]
+   },
+   "20261212234332_merge_bot_staging_cancels.up.sql": {
+    "creates": [
+     "merge_bot_staging_cancels"
+    ]
+   },
+   "20261212234333_merge_bot_staging_left.up.sql": {
+    "creates": [
+     "merge_bot_staging_left"
+    ]
+   },
+   "20261212234334_merge_bot_tells.up.sql": {
+    "creates": [
+     "merge_bot_tells"
+    ]
+   },
+   "20261212234335_merge_bot_staging_claims.up.sql": {
+    "creates": [
+     "merge_bot_staging_claims"
+    ]
+   },
+   "20261212234336_merge_bot_tree_checks.up.sql": {
+    "creates": [
+     "merge_bot_tree_checks"
+    ]
+   },
+   "20261212234337_merge_bot_staging_prefixes.up.sql": {
+    "adds": [
+     "merge_bot_stagings.tree_heads_recorded_at"
+    ],
+    "creates": [
+     "merge_bot_staging_prefixes"
+    ]
+   },
+   "20261212234338_merge_bot_check_claims.up.sql": {
+    "adds": [
+     "merge_bot_tree_checks.claimant",
+     "merge_bot_tree_checks.number",
+     "merge_bot_tree_checks.check_runs",
+     "merge_bot_tree_checks.reconcile_active",
+     "merge_bot_tree_checks.reconciled_at"
+    ]
+   },
+   "20261212234340_merge_bot_unknown_stagings.up.sql": {
+    "adds": [
+     "merge_bot_stagings.unknown_reason",
+     "merge_bot_stagings.hold_count",
+     "merge_bot_stagings.unit_count"
+    ]
+   },
+   "20261212234341_merge_bot_run_completion.up.sql": {
+    "adds": [
+     "merge_bot_staging_pushes.completed_at"
+    ]
+   },
+   "20261212234342_merge_bot_tree_claims.up.sql": {
+    "creates": [
+     "merge_bot_tree_claims"
+    ]
+   },
+   "20261212234345_merge_bot_pending_halves.up.sql": {
+    "adds": [
+     "merge_bot_stagings.consumed_halves"
+    ]
+   },
+   "20261212234346_merge_bot_staging_end_mode.up.sql": {
+    "adds": [
+     "merge_bot_stagings.ended_mode"
+    ]
+   },
+   "20261212234347_merge_bot_infrastructure_cooldowns.up.sql": {
+    "adds": [
+     "merge_bot_stagings.cooldown_count"
+    ]
+   },
+   "20261212234348_merge_bot_pending_walk_and_told_markers.up.sql": {
+    "adds": [
+     "merge_bot_staging_claims.half_cursor_at",
+     "merge_bot_staging_claims.half_cursor_id",
+     "merge_bot_staging_claims.half_cursor_ordinal",
+     "merge_bot_staging_left.told_at",
+     "merge_bot_stagings.told_members"
+    ]
+   },
+   "20261212234350_merge_bot_staging_dispatch.up.sql": {
+    "adds": [
+     "merge_bot_staging_pushes.dispatch_started_at"
+    ]
+   },
+   "20261212234351_merge_bot_staging_dispatch_refusals.up.sql": {
+    "adds": [
+     "merge_bot_staging_pushes.dispatch_refusals",
+     "merge_bot_staging_pushes.dispatch_refusal"
+    ]
+   },
+   "20261212234352_merge_bot_staging_dispatch_intent.up.sql": {
+    "adds": [
+     "merge_bot_staging_pushes.dispatch_intent"
+    ]
+   },
+   "20261213070000_pull_request_window_checks_cause.up.sql": {
+    "adds": [
+     "pull_request_window_checks.version"
+    ]
+   },
+   "20261213171915_merge_bot_staging_tested_at.up.sql": {
+    "adds": [
+     "merge_bot_stagings.tested_at"
+    ]
+   },
+   "20261213172823_design_gate_publications.up.sql": {
+    "creates": [
+     "design_gate_publications"
+    ]
+   },
+   "20261213174558_merge_bot_queue_actions.up.sql": {
+    "creates": [
+     "merge_bot_queue_actions"
+    ]
+   },
+   "20261213175309_merge_bot_revocation.up.sql": {
+    "adds": [
+     "merge_bot_stagings.discarded_at",
+     "merge_bot_stagings.discard_reason",
+     "merge_bot_tree_checks.revoked_at",
+     "merge_bot_tree_checks.revoked_reason"
+    ]
+   },
+   "20261213180643_merge_bot_landing_failure.up.sql": {
+    "adds": [
+     "merge_bot_stagings.landing_failure"
+    ]
+   },
+   "20261213191810_merge_bot_person_order_journal.up.sql": {
+    "creates": [
+     "merge_bot_person_order_journal"
+    ]
+   },
+   "20261214022613_design_gate_publications_published_by.up.sql": {
+    "adds": [
+     "design_gate_publications.published_by"
+    ]
+   },
+   "20261215074101_merge_window_post_attempts_success_hold.up.sql": {
+    "adds": [
+     "merge_window_post_attempts.success_held_until"
+    ]
+   },
+   "20261215124727_merge_bot_staging_started_mode.up.sql": {
+    "adds": [
+     "merge_bot_stagings.started_mode"
+    ]
+   },
+   "20261217000531_merge_bot_foreign_dequeues.up.sql": {
+    "creates": [
+     "merge_bot_foreign_dequeues"
+    ]
+   },
+   "20261217083607_merge_bot_tree_check_refs_deleted.up.sql": {
+    "adds": [
+     "merge_bot_tree_checks.refs_deleted_at"
+    ]
+   },
+   "20261217165231_design_gate_changes.up.sql": {
+    "creates": [
+     "design_gate_changes"
+    ]
+   },
+   "20261217165232_merge_window_events.up.sql": {
+    "creates": [
+     "merge_window_events",
+     "merge_window_decisions",
+     "merge_window_decision_inputs",
+     "merge_window_dispatch_changes"
+    ]
+   },
+   "20261218084040_merge_bot_consumed_half_reasons.up.sql": {
+    "adds": [
+     "merge_bot_stagings.consumed_half_reasons"
+    ]
+   },
+   "20261218084107_merge_window_repositories_branch_rules.up.sql": {
+    "adds": [
+     "merge_window_repositories.required_check_apps",
+     "merge_window_repositories.merge_queue"
+    ]
+   },
+   "20261218084108_merge_bot_groups_waits.up.sql": {
+    "adds": [
+     "merge_bot_groups.waits"
+    ]
+   },
+   "20261218172425_merge_bot_drop_queue_tables.up.sql": {
+    "drops": [
+     "merge_bot_queue_actions",
+     "merge_bot_foreign_dequeues"
+    ]
+   },
+   "20261218172426_merge_bot_merges.up.sql": {
+    "creates": [
+     "merge_bot_merges"
+    ]
+   },
+   "20261219115016_merge_window_code_owners.up.sql": {
+    "adds": [
+     "merge_window_repositories.required_approving_review_count",
+     "merge_window_repositories.require_code_owner_review",
+     "merge_window_repositories.require_last_push_approval",
+     "merge_window_repositories.required_review_thread_resolution",
+     "merge_window_repositories.required_reviewers",
+     "merge_window_repositories.reviews_read",
+     "pull_request_window_facts.review_decision",
+     "pull_request_window_facts.review_decision_head"
+    ],
+    "creates": [
+     "merge_window_code_owners",
+     "pull_request_window_files"
+    ]
+   },
+   "20261219225547_window_reconcile_attempts.up.sql": {
+    "creates": [
+     "merge_window_reconcile_attempts",
+     "merge_window_mergeable_attempts"
+    ]
+   },
+   "20261220122548_window_file_failures.up.sql": {
+    "creates": [
+     "merge_window_file_failures"
+    ]
+   },
+   "20261220151619_merge_bot_staging_left_log.up.sql": {
+    "adds": [
+     "merge_bot_staging_left.log"
+    ]
+   }
+  }
+ },
+ "source": "each side's migrations, read with git ls-tree and git show at its commit under packages/envoy/internal/dispatch/store/migrations: each .up.sql file that creates, drops or adds a column to a table named merge_bot_*, merge_window_*, pull_request_window_* or design_gate*, with those statements alone",
+ "w": {
+  "commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+  "migrations": {
+   "20261110214252_issue_design_gates.up.sql": {
+    "creates": [
+     "design_gates"
+    ]
+   },
+   "20261114020013_design_gates_holds.up.sql": {
+    "adds": [
+     "design_gates.holds"
+    ]
+   },
+   "20261129073229_merge_window_merge_groups.up.sql": {
+    "creates": [
+     "merge_window_merge_groups"
+    ]
+   },
+   "20261129073547_merge_window_repositories.up.sql": {
+    "creates": [
+     "merge_window_repositories"
+    ]
+   },
+   "20261129073743_pull_request_window_facts.up.sql": {
+    "creates": [
+     "pull_request_window_facts"
+    ]
+   },
+   "20261129143843_merge_window_verdicts.up.sql": {
+    "creates": [
+     "merge_window_verdicts"
+    ]
+   },
+   "20261129191113_merge_window_passes.up.sql": {
+    "creates": [
+     "merge_window_passes",
+     "merge_window_post_attempts"
+    ]
+   },
+   "20261129192543_pull_request_window_checks.up.sql": {
+    "creates": [
+     "pull_request_window_checks"
+    ]
+   },
+   "20261202010919_merge_window_publication_intents.up.sql": {
+    "adds": [
+     "merge_window_verdicts.confirmed",
+     "merge_window_post_attempts.repo",
+     "merge_window_post_attempts.head_sha",
+     "merge_window_post_attempts.unresolved",
+     "merge_window_post_attempts.creates_run",
+     "merge_window_post_attempts.received_run_id",
+     "merge_window_post_attempts.observe_after"
+    ]
+   },
+   "20261202010920_pull_request_window_facts_closed_head.up.sql": {
+    "adds": [
+     "pull_request_window_facts.closed_head"
+    ]
+   },
+   "20261205120502_merge_window_passes_watched_at.up.sql": {
+    "adds": [
+     "merge_window_passes.watched_at"
+    ]
+   },
+   "20261205141619_merge_window_queues.up.sql": {
+    "creates": [
+     "merge_window_queues"
+    ]
+   },
+   "20261206113015_pull_request_window_facts_conflicting_head.up.sql": {
+    "adds": [
+     "pull_request_window_facts.conflicting_head",
+     "pull_request_window_facts.conflicting_base_ref"
+    ]
+   },
+   "20261206125702_merge_window_passes_mint_retry.up.sql": {
+    "adds": [
+     "merge_window_passes.mint_retry_at",
+     "merge_window_passes.mint_give_way_since"
+    ]
+   },
+   "20261206131500_pull_request_window_approval_history.up.sql": {
+    "adds": [
+     "pull_request_window_facts.approval_history",
+     "pull_request_window_facts.approval_history_at"
+    ]
+   },
+   "20261207014407_pull_request_window_facts_approval_check.up.sql": {
+    "adds": [
+     "pull_request_window_facts.approval_check_head",
+     "pull_request_window_facts.approval_check_name",
+     "pull_request_window_facts.approval_check_run_id",
+     "pull_request_window_facts.approval_check_app_id",
+     "pull_request_window_facts.approval_check_conclusion",
+     "pull_request_window_facts.approval_check_completed_at",
+     "pull_request_window_facts.approval_check_answered",
+     "pull_request_window_facts.approval_check_asked",
+     "pull_request_window_facts.approval_check_asked_at"
+    ]
+   }
+  }
+ }
+}

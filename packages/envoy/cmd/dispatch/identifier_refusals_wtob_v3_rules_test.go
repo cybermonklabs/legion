@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +41,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-40", wtobV3TestWB40)
 	t.Run("WB-41", wtobV3TestWB41)
 	t.Run("WB-42", wtobV3TestWB42)
+	t.Run("WB-43", wtobV3TestWB43)
 }
 
 func wtobV3TestWB1(t *testing.T) {
@@ -1313,4 +1316,66 @@ func wtobV3TestWB10a(t *testing.T) {
 		wtobFxR4(compareWToB, observe(legacy, envelope(1, project, bus.ForwardMsgID("dispatch-7", project), map[string]any{"id": "c-1", "body": "another"})), wtobWB10aObservation))
 	wtobV3ExpectNamed(t, "a copy whose Nats-Msg-Id names the key-only subject", "Nats-Msg-Id is not its event's on its subject",
 		wtobFxR4(compareWToB, observe(legacy, envelope(1, project, "dispatch-7", payload)), wtobWB10aObservation))
+}
+
+// wtobV3MigrationSets is W's and B's migration sets as testdata/identifier-refusals/
+// wtob-migration-sets.json records them, read from W's signed build's commit and from B's.
+func wtobV3MigrationSets(t *testing.T) (w, b wtobMigrationSet) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "identifier-refusals", "wtob-migration-sets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sets struct{ W, B wtobMigrationSet }
+	if err := json.Unmarshal(data, &sets); err != nil {
+		t.Fatal(err)
+	}
+	if sets.W.Commit != "6cece6d2631cdcae657df24b08c873a9acc6e08d" || sets.B.Commit != "b0f189f087cc6a8e06f080e4431783a66110d63a" {
+		t.Fatalf("the migration sets are W %s and B %s, want W's signed build 6cece6d2 and B b0f189f0", sets.W.Commit, sets.B.Commit)
+	}
+	return sets.W, sets.B
+}
+
+// with is s with one more migration.
+func (s wtobMigrationSet) with(name string, statements wtobMigrationStatements) wtobMigrationSet {
+	out := wtobMigrationSet{Commit: s.Commit, Migrations: maps.Clone(s.Migrations)}
+	out.Migrations[name] = statements
+	return out
+}
+
+func wtobV3TestWB43(t *testing.T) {
+	w, b := wtobV3MigrationSets(t)
+	if unexplained, err := wtobWB43Judge(compareWToB, w, b); err != nil || len(unexplained) != 0 {
+		t.Fatalf("W's and B's migration sets: unexplained %v, error %v; want WB-43 to explain every absence", unexplained, err)
+	}
+	if absences := wtobSchemaAbsences(w, b); len(absences) == 0 {
+		t.Fatal("with no rule, W's lack of the merge bot's tables must be named")
+	} else {
+		t.Logf("no-rule control: %d absences named, among them %v", len(absences), absences[:3])
+	}
+	if _, err := wtobWB43Judge(compareBToH, w, b); err == nil || !strings.Contains(err.Error(), "not a b-to-h comparison") {
+		t.Fatalf("the same rule in B-to-H must fail by name, got %v", err)
+	}
+	created := w.with("20261201000000_merge_bot_groups_early.up.sql", wtobMigrationStatements{Creates: []string{"merge_bot_groups"}})
+	if _, err := wtobWB43Judge(compareWToB, created, b); err == nil || !strings.Contains(err.Error(), "creates merge_bot_groups, a table the entry says W's schema lacks") {
+		t.Fatalf("a W migration that creates one of the tables must fail by name, got %v", err)
+	}
+	extraTable := b.with("20261221000000_merge_bot_extra.up.sql", wtobMigrationStatements{Creates: []string{"merge_bot_extra"}})
+	if unexplained, err := wtobWB43Judge(compareWToB, w, extraTable); err != nil || !slices.Equal(unexplained, []string{"merge_bot_extra"}) {
+		t.Fatalf("a table outside the set must be named, got %v %v", unexplained, err)
+	}
+	extraColumn := b.with("20261221000001_merge_window_repositories_extra.up.sql", wtobMigrationStatements{Adds: []string{"merge_window_repositories.extra"}})
+	if unexplained, err := wtobWB43Judge(compareWToB, w, extraColumn); err != nil || !slices.Equal(unexplained, []string{"merge_window_repositories.extra"}) {
+		t.Fatalf("a column outside the set must be named, got %v %v", unexplained, err)
+	}
+	missing := wtobMigrationSet{Commit: b.Commit, Migrations: maps.Clone(b.Migrations)}
+	delete(missing.Migrations, "20261218172426_merge_bot_merges.up.sql")
+	if _, err := wtobWB43Judge(compareWToB, w, missing); err == nil || !strings.Contains(err.Error(), "20065cea41's migration 20261218172426_merge_bot_merges.up.sql is not in B's set less W's") {
+		t.Fatalf("a migration of the entry missing from B's set must fail by name, got %v", err)
+	}
+	records := wtobWB43Records([]string{"merge_bot_groups", "merge_window_post_attempts", "merge_bot_staging_left"})
+	if len(records) != 2 || records[0].Path != "table:merge_bot_groups" || !strings.HasPrefix(records[0].Source, "WB-43: W's schema lacks the table (67d27b26a9") ||
+		records[1].Path != "table:merge_bot_staging_left" {
+		t.Fatalf("the records must name WB-43 for the tables W lacks alone, got %+v", records)
+	}
 }
