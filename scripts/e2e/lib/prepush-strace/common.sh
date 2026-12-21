@@ -64,7 +64,8 @@ ps_setup() {
   local recipe=.github/actions/install-strace patch
   ps_base_dir=$ps_work/base
   mkdir -p "$ps_base_dir/$recipe" "$ps_base_dir/.github/scripts"
-  cp "$root/.github/scripts/ci-tools.sh" "$ps_base_dir/.github/scripts/"
+  cp "$root/.github/scripts"/{ci-tools.sh,ci-log-guard.sh,ci-log-command.sh,ci-log-command,ci_log_command.py} \
+    "$ps_base_dir/.github/scripts/"
   cp "$root/$recipe/install.sh" "$ps_base_dir/$recipe/"
   [ "$(jq '.patches | length' "$root/$recipe/source.json")" -gt 0 ] ||
     ps_fail "the checkout's $recipe/source.json lists no patch to take out"

@@ -64,6 +64,7 @@ Substitution output and input data are approximated by the words of their comman
 All scanned files share one variable namespace; a variable declared `local` is its function's own.
 The same walk reads literal shell programs after `bash -c` or `sh -c`, after their `--`, in `trap` or `mapfile -C` text, and in quoted declaration assignments.
 It follows `builtin`, `command` (including `command -p`), and the command positions of `env`, `exec`, `nice`, `nohup`, `setsid` and `timeout`.
+It follows the log guard's `ci_log_guard` and `ci_log_guard_stderr` (`.github/scripts/ci-log-guard.sh`) the same way, since each runs its words as one command: a function that command names gets the words after it as its arguments, and the guard's own `"$@"` gets none of them.
 It also reads a shell's literal `-c` text among a wrapper's arguments.
 A function argument that names a shell keeps that fact even beside `-c`, since the function may reorder its arguments.
 Parameter defaults and array splices carry the variable's settings.

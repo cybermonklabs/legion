@@ -1304,13 +1304,16 @@ function commandAt(literals: readonly (string | undefined)[]): number | undefine
 /** The commands that run the command their arguments name, with the options each reads before
  *  it, as getopts reads them: the letters that take an argument and those that take none, the
  *  long options that take one and those that take none, and the operands before the command
- *  (timeout's duration). env also takes `NAME=value` words before its command. */
+ *  (timeout's duration). env also takes `NAME=value` words before its command. The log guard's
+ *  wrappers (logGuards) read no option. */
 const runners: Readonly<
   Record<
     string,
     { takes: string; flags: string; longTakes: string[]; long: string[]; operands: number }
   >
 > = {
+  ci_log_guard: { takes: "", flags: "", longTakes: [], long: [], operands: 0 },
+  ci_log_guard_stderr: { takes: "", flags: "", longTakes: [], long: [], operands: 0 },
   env: {
     takes: "uCS",
     flags: "i0v",
@@ -1338,6 +1341,21 @@ const runners: Readonly<
     operands: 1,
   },
 };
+
+/** The log guard's two wrappers, `ci_log_guard CMD…` and `ci_log_guard_stderr CMD…`
+ *  (.github/scripts/ci-log-guard.sh): functions of the scan that run their words as one command,
+ *  unchanged. The reader reads that command where the call stands, as a runner's (runners), and
+ *  a function it names is called with the words after it (calledAt), so the wrappers' own `"$@"`
+ *  carries no caller's words. */
+const logGuards: readonly string[] = ["ci_log_guard", "ci_log_guard_stderr"];
+
+/** The index of the word a simple command calls as a function: its first word, or the word past
+ *  each log guard wrapper before it (logGuards). */
+function calledAt(literals: readonly (string | undefined)[]): number {
+  let at = 0;
+  while (logGuards.includes(literals[at] ?? "")) at++;
+  return at;
+}
 
 /** The index of the command a runner at `at` runs: past its options, its operands and, for env,
  *  its settings. `split` where env's literal option prefix names string splitting (`-S`), even
@@ -1706,10 +1724,14 @@ function writes(
       if (literalWord(word) !== "--") absorb(taint, taintOfWord(reading, unit, word, scope));
     write(scope, taint);
   }
-  if (name !== undefined && first === 0 && reading.functions.has(name)) {
+  // A call through the log guard's wrappers gives its words to the function they run (calledAt).
+  const called = first === 0 ? calledAt(args.map(literalWord)) : undefined;
+  const callee = called === undefined ? undefined : literalWord(args[called]);
+  if (called !== undefined && callee !== undefined && reading.functions.has(callee)) {
+    const words = args.slice(called);
     const channel = channelOf(
-      args,
-      args.map(literalWord),
+      words,
+      words.map(literalWord),
       (array) => shapeOf(reading, array, scope),
       (each) => citedChannel(reading, each)
     );
@@ -1717,17 +1739,17 @@ function writes(
     // (positionsRead): `#N` where the words before it each make one word, else `#*`.
     const taint = clean();
     let placed = true;
-    rest.forEach((word, index) => {
+    words.slice(1).forEach((word, index) => {
       if (!oneWord(word)) placed = false;
       if (channel.has(index + 1)) return;
       // A function may reorder its arguments, so a shell beside `-c` still marks a possible
       // unread program even though programsOf reads the text where it stands in this call.
       const own = taintOfWord(reading, unit, word, scope);
       absorb(taint, own);
-      write(`function ${name}#${placed ? index + 1 : "*"}`, own);
+      write(`function ${callee}#${placed ? index + 1 : "*"}`, own);
     });
-    write(`function ${name}`, taint);
-    write(`stdin function ${name}`, inputOf(reading, unit, node, scope, input));
+    write(`function ${callee}`, taint);
+    write(`stdin function ${callee}`, inputOf(reading, unit, node, scope, input));
   }
   return changed;
 }
@@ -1823,13 +1845,15 @@ function readWrites(units: readonly Unit[]): Reading {
       if (call?.Type === "CallExpr") {
         const args = nodes(call, "Args");
         const literals = args.map(literalWord);
-        if (args[0] !== undefined) commandWords.add(args[0]);
-        const command = literals[0];
+        // A call through the log guard's wrappers calls the command they run (calledAt).
+        const called = calledAt(literals);
+        for (const word of args.slice(0, called + 1)) commandWords.add(word);
+        const command = literals[called];
         if (command !== undefined) {
           // Past a word that may make no word or many, no argument's position is known.
           let placed = true;
-          const named = args.slice(1).map((word, at) => {
-            const literal = placed ? literals[at + 1] : undefined;
+          const named = args.slice(called + 1).map((word, at) => {
+            const literal = placed ? literals[called + at + 1] : undefined;
             if (!oneWord(word)) placed = false;
             return literal !== undefined && /^[A-Za-z_]\w*$/.test(literal) ? literal : undefined;
           });
@@ -1960,8 +1984,9 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
  *  the kind binary to run (lib/kind-sandbox.sh), so `"$kind_bin" create cluster` is that program
- *  and not `source` of a file named create. */
-const assumptions = { programs: ["LEGION_E2E_KIND"] } as const;
+ *  and not `source` of a file named create; CI_LOG_STEP_WRITER names the step's command writer,
+ *  which .github/scripts/ci-log-command.sh runs. */
+const assumptions = { programs: ["LEGION_E2E_KIND", "CI_LOG_STEP_WRITER"] } as const;
 
 /** The source scan of `tree` (`./source-scan`), once per tree: every script of its scripts/e2e and
  *  scripts/e2e/lib, and every file a source in one of them reaches, wherever in the tree, read as
@@ -4115,6 +4140,49 @@ describe("start settings controls", () => {
           `scripts/e2e/sourced-write.sh:4: ${secret} (through \${lib_settings[@]})`,
         ]);
         expect(unreadableStarts(tree)).toEqual([]);
+      }
+    );
+  });
+
+  // The log guard's wrappers run their words as one command (logGuards), so the reader reads that
+  // command where the call stands, a runner's command among them, and calls a function it names
+  // with the words after it. The real guard is planted: its own `"$@"`, which runs every guarded
+  // command of the scan, carries none of the callers' words, and the guarded docker run with its
+  // container's /bin/sh is read as docker.
+  test("control: a command under the log guard is read as the command it wraps", () => {
+    const guard = ".github/scripts/ci-log-guard.sh";
+    const path = "scripts/e2e/guarded.sh";
+    inTree(
+      [
+        { path: guard, text: readFileSync(join(repoRoot, guard), "utf8") },
+        {
+          path,
+          text: [
+            bindRoot,
+            `. "$root/${guard}"`,
+            'run() { "$@"; }',
+            "shell=bash",
+            `ci_log_guard_stderr docker run --rm --entrypoint /bin/sh "$image" -c 'true'`,
+            `ci_log_guard "$shell" -c 'env ${secret}="$t" true'`,
+            `ci_log_guard bash <<<"env ${secret}=$t true"`,
+            `ci_log_guard timeout 5 env ${secret}="$t" true`,
+            'ci_log_guard run "$shell" -c true',
+          ].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(unreadable(tree)).toEqual([]);
+        expect([...startsWithSecretArguments(tree)].sort()).toEqual([
+          `${path}:7: ${secret}`,
+          `${path}:9: ${secret}`,
+        ]);
+        expect(unreadableStarts(tree)).toEqual(
+          [
+            `${path}:4: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read`,
+            `${path}:7: ""$shell"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read`,
+            `${path}:8: bash: a shell that reads its program from standard input, which this reader does not read`,
+          ].sort()
+        );
       }
     );
   });

@@ -1,11 +1,14 @@
 # shellcheck shell=bash
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 two_tree_resolve() {
   local root=$1 ref=$2 resolved tag=${2#refs/tags/}
   if git -C "$root" check-ref-format "refs/tags/$tag" >/dev/null 2>&1 &&
     { git -C "$root" show-ref --verify --quiet "refs/tags/$tag" ||
       ! git -C "$root" rev-parse --verify --end-of-options "$ref^{commit}" >/dev/null 2>&1; }; then
-    git -C "$root" fetch origin "refs/tags/$tag:refs/tags/$tag" >&2 || {
+    ci_log_guard git -C "$root" fetch origin "refs/tags/$tag:refs/tags/$tag" || {
       printf 'FAIL server-ref: cannot fetch selected tag %s; no local-tag fallback\n' "$tag" >&2
       return 2
     }
@@ -115,9 +118,9 @@ two_tree_build() {
   git -C "$root" ls-tree -r --name-only "$commit" packages/daemon/internal/api >"$dest/source-api-paths.txt" || return 1
   if [ "$source" = archive ]; then
     mkdir -p "$dest/source"
-    git -C "$root" archive "$commit" | tar -xf - -C "$dest/source" || return 1
+    ci_log_guard_stderr git -C "$root" archive "$commit" | tar -xf - -C "$dest/source" || return 1
     source=$dest/source
-    (cd "$source" && bun install --frozen-lockfile) >&2 || return 1
+    (cd "$source" && ci_log_guard bun install --frozen-lockfile) || return 1
   else
     source=$root
     two_tree_require_clean "$root" || return $?
@@ -126,7 +129,7 @@ two_tree_build() {
     printf 'client working copy based on %s; build source %s\n' "$revision" "$source" >&2
   fi
   source_contract=$(bash "$root/scripts/daemon-contract.sh" "$commit") || return 1
-  go -C "$source/packages/daemon" build -buildvcs=false \
+  ci_log_guard go -C "$source/packages/daemon" build -buildvcs=false \
     -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
     -o "$dest/legion" ./cmd/legion || return 1
   "$dest/legion" version >"$dest/version.txt" || return 1
@@ -162,7 +165,7 @@ two_tree_build() {
   if [ "$source" != "$root" ]; then
     seed_source=$(two_tree_seed_prepare "$root" "$commit" "$source" "$dest") || return 1
     seed=$dest/seed
-    go -C "$source/packages/daemon" build -buildvcs=false -o "$seed" ./cmd/two-tree-seed || {
+    ci_log_guard go -C "$source/packages/daemon" build -buildvcs=false -o "$seed" ./cmd/two-tree-seed || {
       printf 'FAIL release-owned-seed-prerequisite: %s cannot build its native fixture (compiler output above)\n' "$ref" >&2
       return 1
     }
@@ -221,14 +224,14 @@ two_tree_prepare() {
   if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
     fetch+=(--unshallow)
   fi
-  "${fetch[@]}" origin refs/heads/main:refs/remotes/origin/main >&2 || return 1
+  ci_log_guard "${fetch[@]}" origin refs/heads/main:refs/remotes/origin/main || return 1
   git -C "$root" rev-parse refs/remotes/origin/main >"$evidence/main-basis.txt" || return 1
   git -C "$root" ls-tree -r --name-only "$server_commit" packages/daemon/internal/api >"$evidence/server-api-paths.txt" || return 1
   printf 'Selected server %s (%s) holds these completion entries:\n' "$server_ref" "$server_commit" >&2
   grep 'contract_' "$evidence/server-api-paths.txt" >&2 || true
   for entry in 20261203053525_defect-calls 20261208050656_unread-merger-completion; do
     if grep -Fq "contract_$entry.go" "$evidence/server-api-paths.txt"; then
-      git -C "$root" show "$server_commit:packages/daemon/internal/api/contract_$entry.go" >&2 || return 1
+      ci_log_guard git -C "$root" show "$server_commit:packages/daemon/internal/api/contract_$entry.go" || return 1
     else
       printf 'PAIRING FAILURE: %s lacks %s\n' "$server_ref" "$entry" >&2
       return 1

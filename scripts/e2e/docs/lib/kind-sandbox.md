@@ -57,7 +57,9 @@ Each item below names a function, then what it does.
 - `kind_sandbox_worker_image COMMIT`
 
   prints the worker image of `COMMIT` by digest: the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of COMMIT>`, which `worker-image.yaml` publishes, read with an anonymous pull token that reaches `curl` on its standard input, never on an argv.
-  It fails where ghcr.io gives no token, and returns 1, printing nothing, where the registry has no such tag, so the caller fails naming the tag and what publishes it:
+  It fails where ghcr.io gives no token.
+  It returns 1, with nothing on standard output, where the request for that tag gives no digest, as for a tag the registry does not hold or a request that fails; curl's words go to standard error inside a stop-commands block of `.github/scripts/ci-log-guard.sh`.
+  The caller then fails naming the tag and what publishes it:
   `shared-clone-kind.sh`, `shared-review-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit.
   `claude-plugin-layout-kind.sh` always asks it for `HEAD` and accepts no image override.
 

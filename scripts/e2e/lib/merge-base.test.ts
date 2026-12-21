@@ -8,6 +8,10 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 const { test } = hostGate({ programs: ["bash", "git"] });
 const lib = join(import.meta.dir, "merge-base.sh");
 const scratch = temporaryDirectories("merge-base-test");
+// merge_base_with_main runs its fetch through .github/scripts/ci-log-guard.sh's ci_log_guard, which
+// writes a stop-commands block on stderr around whatever the fetch says. A quiet fetch that
+// succeeds says nothing, so stderr holds the block alone: its open and close, naming one token.
+const emptyBlock = /^\n::stop-commands::([0-9a-f]{32})\n\n::\1::\n$/;
 
 /** A git command in HOME's own environment, which throws on failure. */
 function git(home: string, args: readonly string[], input?: string): string {
@@ -102,7 +106,11 @@ function mergeBase(home: string, root: string, head: string, work: string) {
 test("prints where a shallow checkout's head leaves main, not main's tip", () => {
   const { home, checkout, work, m2, topic } = fixture();
   expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
-  expect(mergeBase(home, checkout, topic, work)).toEqual({ code: 0, out: `${m2}\n`, err: "" });
+  expect(mergeBase(home, checkout, topic, work)).toEqual({
+    code: 0,
+    out: `${m2}\n`,
+    err: expect.stringMatching(emptyBlock),
+  });
   // The checkout is left as it was: still shallow, and still without the merge base.
   expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
   expect(() => git(home, ["-C", checkout, "cat-file", "-e", `${m2}^{commit}`])).toThrow();
@@ -126,7 +134,11 @@ test("fetches commits without their trees", () => {
 
 test("prints main's own commit as its merge base, which each proof refuses", () => {
   const { home, checkout, work, m4 } = fixture();
-  expect(mergeBase(home, checkout, m4, work)).toEqual({ code: 0, out: `${m4}\n`, err: "" });
+  expect(mergeBase(home, checkout, m4, work)).toEqual({
+    code: 0,
+    out: `${m4}\n`,
+    err: expect.stringMatching(emptyBlock),
+  });
 });
 
 test("refuses a head that origin does not have, with git's words and nothing on stdout", () => {

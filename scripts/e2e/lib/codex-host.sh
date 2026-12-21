@@ -14,6 +14,9 @@
 # refuse, note, wait_for, isolated, close_held_fifos, register_session, told, withholds and
 # clients.sh's client_fifo, client_ready and send.
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 declare -A codex_transcript=()
 
 # codex_pack: release.yaml's claude_envoy_build, scripts/build.ts --codex-out then `bun pm pack`
@@ -104,8 +107,10 @@ codex_start_standins() {
   # server's environment is kept first, while the server waits for that record: a server that then
   # fails to dial exits, and its environment with it.
   for label in "${codex_labels[@]}"; do
-    wait_for 120 client_ready "$label" ||
-      refuse "the $label Codex client did not start: $(tail -n 10 "$work/logs/$label.err") $(tail -n 10 "$work/logs/$label-server.err" 2>/dev/null)"
+    wait_for 120 client_ready "$label" || {
+      ci_log_guard tail -n 10 "$work/logs/$label.err" "$work/logs/$label-server.err" || :
+      refuse "the $label Codex client did not start (the last lines of its logs are above)"
+    }
     codex_keep_server_env "$label"
     send "$label" "$(jq -cn --arg s "${codex_session[$label]}" '{op: "start", session: $s}')"
   done
@@ -168,8 +173,10 @@ codex_start_real() {
   done
   for label in "${codex_labels[@]}"; do
     sock=$codex_tmux_dir/$label
-    wait_for 120 codex_composer "$sock" ||
-      refuse "Codex showed no prompt for $label: $("$tmux_bin" -S "$sock" capture-pane -p -t codex 2>&1 | tail -n 15)"
+    wait_for 120 codex_composer "$sock" || {
+      "$tmux_bin" -S "$sock" capture-pane -p -t codex 2>&1 | ci_log_guard tail -n 15 || :
+      refuse "Codex showed no prompt for $label (the last lines of its pane are above)"
+    }
     # Codex has started the plugin's server, which waits for the record the first prompt writes.
     codex_keep_server_env "$label"
     # One turn of its own first: Codex runs SessionStart at a session's first prompt.
@@ -178,8 +185,10 @@ codex_start_real() {
     "$tmux_bin" -S "$sock" send-keys -t codex Enter
   done
   for label in "${codex_labels[@]}"; do
-    wait_for 120 codex_record "$label" >/dev/null ||
-      refuse "Codex's SessionStart hook recorded no session for $label: $("$tmux_bin" -S "$codex_tmux_dir/$label" capture-pane -p -t codex 2>&1 | tail -n 15)"
+    wait_for 120 codex_record "$label" >/dev/null || {
+      "$tmux_bin" -S "$codex_tmux_dir/$label" capture-pane -p -t codex 2>&1 | ci_log_guard tail -n 15 || :
+      refuse "Codex's SessionStart hook recorded no session for $label (the last lines of its pane are above)"
+    }
     record=$(codex_record "$label" | head -n 1)
     # shellcheck disable=SC2004 # codex_session is the script's associative array, keyed by label
     codex_session[$label]=$(jq -r '.session_id' "$record")

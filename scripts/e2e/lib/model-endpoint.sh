@@ -7,6 +7,9 @@
 # with model_base_url_refusal, and by nats-callout-sessions.sh, which also holds Codex's OpenAI
 # Responses-compatible endpoint to its key with responses_key_preflight.
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 # anthropic_base_url is the endpoint when no base URL is named.
 anthropic_base_url=https://api.anthropic.com
 
@@ -32,7 +35,7 @@ model_get() {
   local code
   local -a args=(-sS --max-time 30 -o "$3" -w '%{http_code}' -H 'anthropic-version: 2023-06-01')
   [ -z "$2" ] || args+=(-H "@$2")
-  code=$(curl "${args[@]}" "$1") || code="unreachable (curl exited $?)"
+  code=$(ci_log_guard_stderr curl "${args[@]}" "$1") || code="unreachable (curl exited $?)"
   printf '%s\n' "$code"
 }
 
@@ -73,7 +76,7 @@ model_key_preflight() {
     [ "$code" != 200 ] || alias=$(jq -r '(.key_alias // .info.key_alias) | strings' "$header.key-info" 2>/dev/null) || alias=
     rm -f "$header.key-info"
     if [[ $alias =~ ^[[:graph:]][[:print:]]*$ ]]; then
-      note "the model key is $alias: the endpoint's name for the key in $what (GET /key/info)"
+      ci_log_guard note "the model key is $alias: the endpoint's name for the key in $what (GET /key/info)"
     else
       note "the model endpoint $endpoint names no key alias for the key in $what: GET /key/info answered $code"
     fi
