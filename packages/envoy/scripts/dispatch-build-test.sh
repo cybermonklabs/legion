@@ -10,10 +10,13 @@
 #                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
 #                          <inner> [<argument>...]
 #
-# --build prepares <build> (previous or first-rollout, as
-#   packages/envoy/scripts/dispatch-build-prepare.sh names them) into $TEST_TMPDIR/dispatch-<build>
-#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD and
-#   DISPATCH_FIRST_ROLLOUT_BUILD are what cmd/dispatch's twobuild tests read.
+# --build prepares <build> (previous, first-rollout, release-one-base, release-one-listener or
+#   release-one-daemon, as packages/envoy/scripts/dispatch-build-prepare.sh names them) into
+#   $TEST_TMPDIR/dispatch-<build> and exports <VARIABLE> naming that directory:
+#   DISPATCH_PREVIOUS_BUILD and DISPATCH_FIRST_ROLLOUT_BUILD are what cmd/dispatch's twobuild tests
+#   read. A release-one build whose <VARIABLE> the caller set (a run of named rows on a build Job
+#   passes a build it made with --test_env) is kept as the caller set it and not prepared: the
+#   test's pin check is the one check of its commit.
 # --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
 #   a file or a directory the target holds, or a path in such a directory), as its absolute path,
 #   and fails unless it exists: a build the target holds, or a file of this tree's current side.
@@ -52,7 +55,7 @@ test=
 while (($# > 0)); do
   case "$1" in
   --build)
-    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout)$ ]] || usage
+    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout|release-one-base|release-one-listener|release-one-daemon)$ ]] || usage
     builds+=("$2")
     shift 2
     ;;
@@ -157,8 +160,10 @@ if ((${#builds[@]} > 0)); then
     fi
   }
   for pair in ${builds[@]+"${builds[@]}"}; do
-    prepare_build "${pair#*=}"
-    export "${pair%%=*}=$TEST_TMPDIR/dispatch-${pair#*=}"
+    variable=${pair%%=*} build=${pair#*=}
+    [[ "$build" != release-one-* || -z "${!variable:-}" ]] || continue
+    prepare_build "$build"
+    export "$variable=$TEST_TMPDIR/dispatch-$build"
   done
 fi
 

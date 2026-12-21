@@ -9,6 +9,9 @@
 # needing no object fetch, a HEAD older than the floor, a shallow checkout whose floor is present,
 # unpushed HEAD, a retried fetch, inaccessible origin, partial remote-query output, a local-only
 # tag, an incomplete successful fetch, token-free errors and lock serialization.
+# The release-one builds' rows cover their pins: one of main's history taken, an interim one
+# refused unless DISPATCH_RELEASE_ONE_INTERIM admits it, and a pin line not written refused; a
+# cache entry copied only for its own kind.
 #
 # A remote ref query is required even for a current checkout. The fixture's `file://` origin
 # supplies that snapshot; an unreachable origin must fail rather than use potentially stale refs.
@@ -23,7 +26,7 @@ readonly work
 trap 'rm -rf "$work"' EXIT
 
 # The fixture's git and the scripts' read no repository and no configuration of the machine's.
-unset "${!GIT_@}" TWO_BUILDS_PREVIOUS DISPATCH_BUILD_CACHE LEGION_BASE_SHA DISPATCH_RELEASE_BASE
+unset "${!GIT_@}" TWO_BUILDS_PREVIOUS DISPATCH_BUILD_CACHE LEGION_BASE_SHA DISPATCH_RELEASE_BASE DISPATCH_RELEASE_ONE_INTERIM
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.com
 export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.com
@@ -51,6 +54,12 @@ commit() {
   git -C "$origin" commit -q -m "$1"
   git -C "$origin" rev-parse HEAD
 }
+# The directories release 1's listener and daemon builds run go build in, so a build from the
+# archive of any fixture commit finds them.
+mkdir -p "$origin/packages/envoy/cmd/listener" "$origin/packages/daemon/cmd/legion"
+printf 'package main\n' >"$origin/packages/envoy/cmd/listener/main.go"
+printf 'package main\n' >"$origin/packages/daemon/cmd/legion/main.go"
+git -C "$origin" add packages
 before=$(commit before)
 floor=$(commit floor)
 git -C "$origin" tag legion-envoy-v30.11.0
@@ -67,7 +76,7 @@ readonly before floor first_rollout newest tip
 place_scripts() {
   local scripts="$1/packages/envoy/scripts"
   mkdir -p "$scripts"
-  cp "$here/dispatch-build-prepare.sh" "$here/build-dispatch-build.sh" "$scripts/"
+  cp "$here/dispatch-build-prepare.sh" "$here/build-dispatch-build.sh" "$here/build-release-one-binary.sh" "$scripts/"
   cat >"$scripts/dispatch-build-pins.txt" <<EOF
 FIRST_ROLLOUT_COMMIT=$first_rollout
 FIRST_ROLLOUT_TAG=legion-envoy-v30.12.0
@@ -554,3 +563,109 @@ resolved main-moves "$newest" || fail "a push to origin's main during the fetch 
 [[ "$(git -C "$work/main-moves" rev-parse refs/dispatch-build/main)" == "$tip" ]] ||
   fail "the fetch stored a main other than the one the ref read saw" main-moves
 printf 'PASS: a push to main between the ref read and the fetch stores the main the read saw\n'
+
+# --- Release 1's builds: each pin names a commit of main's history. ---
+# release_one_pins <clone> <base commit> <listener commit> [<daemon commit>]: the clone's pins file
+# with release 1's lines; with no daemon commit it has no RELEASE_ONE_DAEMON_COMMIT line.
+release_one_pins() {
+  local pins="$work/$1/packages/envoy/scripts/dispatch-build-pins.txt"
+  printf 'RELEASE_ONE_BASE_COMMIT=%s\nRELEASE_ONE_LISTENER_COMMIT=%s\n' "$2" "$3" >>"$pins"
+  [[ -z "${4:-}" ]] || printf 'RELEASE_ONE_DAEMON_COMMIT=%s\n' "$4" >>"$pins"
+}
+
+whole_clone release-one yes yes
+release_one_pins release-one "$newest" "$newest" "$first_rollout"
+for build in release-one-base release-one-listener release-one-daemon; do
+  want_commit=$newest
+  [[ "$build" != release-one-daemon ]] || want_commit=$first_rollout
+  resolve "release-one-$build" release-one "$build"
+  resolved "release-one-$build" "$want_commit" ||
+    fail "resolve $build of a pin in main's history exited $status, not 0 with $want_commit" "release-one-$build"
+  LEGION_BASE_SHA="$tip" resolve "release-one-ci-$build" release-one "$build"
+  resolved "release-one-ci-$build" "$want_commit" ||
+    fail "resolve $build of a pin in the history of LEGION_BASE_SHA exited $status, not 0 with $want_commit" "release-one-ci-$build"
+done
+printf 'PASS: each release-one build resolves to its pin where the pin is in the history of origin'"'"'s main or of LEGION_BASE_SHA\n'
+
+# A pin of HEAD's history that the release base lacks, as the commit of an open pull request: a
+# development run admits it with DISPATCH_RELEASE_ONE_INTERIM, and every other run refuses it.
+whole_clone interim yes yes
+git -C "$work/interim" commit -q --allow-empty -m interim
+interim=$(git -C "$work/interim" rev-parse HEAD)
+release_one_pins interim "$interim" "$interim" "$interim"
+for build in release-one-base release-one-listener release-one-daemon; do
+  for base in main ci; do
+    name="interim-$base-$build"
+    base_sha=
+    [[ "$base" == main ]] || base_sha=$tip
+    LEGION_BASE_SHA="$base_sha" resolve "$name" interim "$build"
+    refused "$name" "is not in the history of the release base" ||
+      fail "resolve $build of an interim pin, release base $base, was not refused" "$name"
+    LEGION_BASE_SHA="$base_sha" DISPATCH_RELEASE_ONE_INTERIM=1 resolve "$name-admitted" interim "$build"
+    resolved "$name-admitted" "$interim" ||
+      fail "resolve $build of an interim pin under DISPATCH_RELEASE_ONE_INTERIM, release base $base, exited $status, not 0 with $interim" "$name-admitted"
+  done
+done
+printf 'PASS: an interim release-one pin is refused against origin'"'"'s main and against LEGION_BASE_SHA, and taken under DISPATCH_RELEASE_ONE_INTERIM\n'
+
+# A pin line not yet written, as the daemon's before its commit is on main, is refused by name.
+whole_clone no-daemon yes yes
+release_one_pins no-daemon "$newest" "$newest"
+resolve no-daemon no-daemon release-one-daemon
+refused no-daemon "gives RELEASE_ONE_DAEMON_COMMIT no single value" ||
+  fail "resolve release-one-daemon with no RELEASE_ONE_DAEMON_COMMIT line was not refused by name" no-daemon
+printf 'PASS: a release-one build whose pin line is not written is refused, naming the pin\n'
+
+# --- A cache entry serves only its own kind: the base and the listener share one pin. ---
+whole_clone kind yes yes
+release_one_pins kind "$newest" "$newest"
+mkdir -p "$work/kind-bin" "$work/kind-cache/dispatch-release-one-base" "$work/kind-cache/dispatch-release-one-listener"
+# The go the listener's builder runs: it records where it ran and with what, and writes the binary.
+cat >"$work/kind-bin/go" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "$PWD" "$*" >>"$GO_LOG"
+out=
+while (($# > 0)); do
+  [[ "$1" != -o ]] || out=$2
+  shift
+done
+[[ -n "$out" ]] || exit 3
+printf '#!/bin/sh\n' >"$out"
+chmod +x "$out"
+EOF
+chmod +x "$work/kind-bin/go"
+# The base's entry at the shared pin, as a leg restores it.
+printf '%s\n' "$newest" >"$work/kind-cache/dispatch-release-one-base/COMMIT"
+printf '#!/bin/sh\n' >"$work/kind-cache/dispatch-release-one-base/envoy-dispatch"
+chmod +x "$work/kind-cache/dispatch-release-one-base/envoy-dispatch"
+# prepare_kind <name> <build> <cache entries>: prepare <build> into $work/<name>-out with that
+# DISPATCH_BUILD_CACHE and the recording go; sets status, and leaves the log in $work/<name>.err.
+prepare_kind() {
+  status=0
+  : >"$work/$1.go"
+  PATH="$work/kind-bin:$PATH" GO_LOG="$work/$1.go" DISPATCH_BUILD_CACHE="$3" \
+    "$work/kind/packages/envoy/scripts/dispatch-build-prepare.sh" prepare "$2" "$work/$1-out" \
+    >"$work/$1.out" 2>"$work/$1.err" || status=$?
+}
+prepare_kind kind-base-entry release-one-listener "$work/kind-cache/dispatch-release-one-base"
+[[ "$status" -eq 0 && -x "$work/kind-base-entry-out/listener" && "$(<"$work/kind-base-entry-out/COMMIT")" == "$newest" ]] ||
+  fail "prepare release-one-listener beside the base's entry exited $status without a listener build of $newest" kind-base-entry
+! grep -qF 'copied the release-one-listener build' "$work/kind-base-entry.err" ||
+  fail "prepare release-one-listener copied the base's cache entry" kind-base-entry
+! grep -qF 'holds no complete build' "$work/kind-base-entry.err" ||
+  fail "prepare release-one-listener copied the base's cache entry and then refused it" kind-base-entry
+go_calls=$(<"$work/kind-base-entry.go")
+[[ "$go_calls" != *$'\n'* && "$go_calls" == "$work/kind-base-entry-out/src/packages/envoy build "*" ./cmd/listener" ]] ||
+  fail "prepare release-one-listener beside the base's entry did not build ./cmd/listener in packages/envoy once: $go_calls" kind-base-entry
+# The listener's own entry at the pin is copied and builds nothing.
+printf '%s\n' "$newest" >"$work/kind-cache/dispatch-release-one-listener/COMMIT"
+printf '#!/bin/sh\n' >"$work/kind-cache/dispatch-release-one-listener/listener"
+chmod +x "$work/kind-cache/dispatch-release-one-listener/listener"
+prepare_kind kind-own-entry release-one-listener \
+  "$work/kind-cache/dispatch-release-one-base:$work/kind-cache/dispatch-release-one-listener"
+[[ "$status" -eq 0 && -x "$work/kind-own-entry-out/listener" ]] ||
+  fail "prepare release-one-listener with its own cache entry exited $status without the listener" kind-own-entry
+grep -qF "copied the release-one-listener build ($newest) from the cache entry $work/kind-cache/dispatch-release-one-listener" "$work/kind-own-entry.err" ||
+  fail "prepare release-one-listener did not copy its own cache entry" kind-own-entry
+[[ ! -s "$work/kind-own-entry.go" ]] || fail "prepare release-one-listener built though its own entry was copied" kind-own-entry
+printf 'PASS: the base'"'"'s cache entry at the shared pin does not serve the listener, which builds; the listener'"'"'s own entry does\n'

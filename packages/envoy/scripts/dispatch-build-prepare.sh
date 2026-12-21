@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Prepares one earlier Dispatch build for a two-build target, in a directory of that target's own,
-# with build-dispatch-build.sh beside it: the commit the build is resolved to, then a verified copy
-# of a cache entry of that commit where the caller restored one, else the build itself.
+# Prepares one earlier build for a two-build target, in a directory of that target's own, with the
+# builders beside it: the commit the build is resolved to, then a verified copy of a cache entry of
+# that build and commit where the caller restored one, else the build itself.
 #
 #   packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 #   packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
@@ -14,9 +14,19 @@
 #                  history (build-dispatch-build.sh --previous-release).
 #   first-rollout  FIRST_ROLLOUT_COMMIT of dispatch-build-pins.txt; FIRST_ROLLOUT_TAG of that file
 #                  must name the same commit, since the tag can move and the commit is the pin.
+#   release-one-base, release-one-listener, release-one-daemon
+#                  release 1's builds: the Dispatch build at RELEASE_ONE_BASE_COMMIT of
+#                  dispatch-build-pins.txt, the edge listener at RELEASE_ONE_LISTENER_COMMIT and the
+#                  Legion daemon at RELEASE_ONE_DAEMON_COMMIT, the last two built by
+#                  build-release-one-binary.sh. A pin names a commit of main, so resolve refuses one
+#                  outside the history of the release base (LEGION_BASE_SHA where it is set, else
+#                  origin's main) unless DISPATCH_RELEASE_ONE_INTERIM is set, which only a development
+#                  run of an interim pin sets and no CI workflow does.
 # The other pinned builds (the base release, the keyed-write rollback build, the rank-first build)
 # and this tree's own are Bazel outputs a cacheable target holds (packages/envoy/scripts/defs.bzl),
-# never prepared here.
+# never prepared here. Release 1's three are prepared here and not held: the listener and the
+# daemon are no Dispatch builds, the only builds dispatch_release_build makes, and a release-1 pin
+# can name a commit main does not hold yet, which dispatch_release_source refuses.
 #
 # resolve prints the full sha, with every refusal build-dispatch-build.sh --resolve makes (in the
 # history of HEAD, no older than its floor release), so a leg can key a cache entry by it before
@@ -24,11 +34,14 @@
 #
 # prepare writes the build into <dir>, which must be absent or empty. Where DISPATCH_BUILD_CACHE
 # names directories (a colon-separated list: the entries a leg restored of
-# .github/workflows/ci-caches.yaml's dispatch-builds fill), it copies the first whose COMMIT names
-# the resolved commit and lets build-dispatch-build.sh check the copy: the script leaves a complete
-# build of that commit as it is and refuses anything else, and a refused copy is removed and built
-# instead. A cache entry's key carries the hash of build-dispatch-build.sh, so a leg restores no
-# entry an older script built. With no entry of the commit it builds.
+# .github/workflows/ci-caches.yaml's dispatch-builds fill), it copies the first that is an entry of
+# this build, a directory named dispatch-<build>, as the restores name each build's entry, and whose
+# COMMIT names the resolved commit: the base and the listener share one pin, so a commit alone does
+# not say which build an entry holds. It lets the build's builder (build-dispatch-build.sh, or
+# build-release-one-binary.sh for the listener and the daemon) check the copy: the builder leaves a
+# complete build of that commit as it is and refuses anything else, and a refused copy is removed
+# and built instead. A cache entry's key carries the hash of its builder, so a leg restores no entry
+# an older builder built. With no entry of the build and commit it builds.
 #
 # builder is the step of //packages/envoy/scripts:dispatch_previous_build and
 # :dispatch_first_rollout_build. Where the build's output variable is set (DISPATCH_PREVIOUS_BUILD,
@@ -49,7 +62,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous or first-rollout\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, release-one-base, release-one-listener or release-one-daemon\n' "$0" >&2
   exit 2
 }
 
@@ -65,6 +78,7 @@ note() {
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 readonly here
 readonly build_script=$here/build-dispatch-build.sh
+readonly release_one_builder=$here/build-release-one-binary.sh
 readonly pins=$here/dispatch-build-pins.txt
 
 # pin <name>: the one value dispatch-build-pins.txt gives <name>.
@@ -274,7 +288,24 @@ release_history() {
 
 # known_build <build>: refuses a build name the commands do not know.
 known_build() {
-  case "$1" in previous | first-rollout) ;; *) usage ;; esac
+  case "$1" in previous | first-rollout | release-one-base | release-one-listener | release-one-daemon) ;; *) usage ;; esac
+}
+
+# release_one_commit <build>: the pin of one of release 1's builds, with build-dispatch-build.sh
+# --resolve's refusals, refused outside the history of the release base, as dispatch_release_source
+# refuses a pin that is no commit of main, unless DISPATCH_RELEASE_ONE_INTERIM admits it. With
+# LEGION_BASE_SHA set, release_history fetches no main, so the release base is that commit.
+release_one_commit() {
+  local name=${1#release-one-} resolved
+  name=RELEASE_ONE_${name^^}_COMMIT
+  resolved=$(commit_pin "$name")
+  resolved=$("$build_script" --commit "$resolved" --resolve)
+  if ! git_read merge-base --is-ancestor "$resolved" "$release_base"; then
+    [[ -n "${DISPATCH_RELEASE_ONE_INTERIM:-}" ]] ||
+      fail "$name ($resolved) is not in the history of the release base $release_base (LEGION_BASE_SHA where it is set, else origin's main): a release-1 pin names a commit of main. Only a development run of an interim pin sets DISPATCH_RELEASE_ONE_INTERIM to take it."
+    note "$name ($resolved) is not in the history of the release base $release_base; DISPATCH_RELEASE_ONE_INTERIM takes it for this development run"
+  fi
+  printf '%s\n' "$resolved"
 }
 
 resolve() {
@@ -297,13 +328,24 @@ resolve() {
       fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit, and firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
     printf '%s\n' "$commit"
     ;;
+  release-one-base | release-one-listener | release-one-daemon) release_one_commit "$1" ;;
   *) usage ;;
   esac
 }
 
+# builder_of <build>: sets builder to the command that builds <build>, less its --commit and --out.
+builder_of() {
+  case "$1" in
+  release-one-listener) builder=("$release_one_builder" listener) ;;
+  release-one-daemon) builder=("$release_one_builder" daemon) ;;
+  *) builder=("$build_script") ;;
+  esac
+}
+
 prepare() {
-  local build=$1 dir=$2 sha entry entries=()
+  local build=$1 dir=$2 sha entry name entries=() builder=()
   sha=$(resolve "$build")
+  builder_of "$build"
   if [[ -e "$dir" && -n "$(ls -A -- "$dir")" ]]; then
     fail "$dir is not empty. Give an absent or empty directory."
   fi
@@ -311,10 +353,12 @@ prepare() {
     IFS=: read -r -a entries <<<"$DISPATCH_BUILD_CACHE"
   fi
   for entry in ${entries[@]+"${entries[@]}"}; do
-    [[ -n "$entry" && -f "$entry/COMMIT" && "$(<"$entry/COMMIT")" == "$sha" ]] || continue
+    name=${entry%/}
+    name=${name##*/}
+    [[ -n "$entry" && "$name" == "dispatch-$build" && -f "$entry/COMMIT" && "$(<"$entry/COMMIT")" == "$sha" ]] || continue
     mkdir -p -- "$dir"
     cp -R -- "$entry/." "$dir/"
-    if "$build_script" --commit "$sha" --out "$dir"; then
+    if "${builder[@]}" --commit "$sha" --out "$dir"; then
       note "copied the $build build ($sha) from the cache entry $entry into $dir"
       return 0
     fi
@@ -322,7 +366,7 @@ prepare() {
     rm -rf -- "$dir"
     break
   done
-  "$build_script" --commit "$sha" --out "$dir"
+  "${builder[@]}" --commit "$sha" --out "$dir"
 }
 
 builder() {

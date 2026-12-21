@@ -106,20 +106,49 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 // the build from, holds the same commit.
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
-// previousBuildParts is every part of a previous build's directory a row reads, as
-// build-dispatch-build.sh lays it out.
-var previousBuildParts = []struct {
+// releaseOneRelease is the commit of the base build release 1 of the comment-backed posts serves
+// beside, which its two-build rows read from DISPATCH_RELEASE_ONE_BASE_BUILD. RELEASE_ONE_BASE_COMMIT
+// in packages/envoy/scripts/dispatch-build-pins.txt, which the target that runs those rows prepares
+// the build from, holds the same commit, and so does RELEASE_ONE_LISTENER_COMMIT there.
+const releaseOneRelease = "e0882b47e26cbfdded33bdaeeb9491ac746f46ae"
+
+// buildPart is one part of an earlier build's directory a row reads.
+type buildPart struct {
 	path string
 	dir  bool
-}{
-	{"COMMIT", false},
-	{"envoy-dispatch", false},
-	{"dispatch.js", false},
-	{"web/index.html", false},
-	{"pmdoc/testdata/corpus", true},
-	{"pmdoc/schema/blocks.json", false},
-	{"text/testdata/dispatch-text-references.json", false},
-	{"text/testdata/dispatch-href-references.json", false},
+}
+
+// buildLayout is what one kind of earlier build's directory holds, as the script that builds it
+// lays it out, and that script with its first arguments.
+type buildLayout struct {
+	builder string
+	parts   []buildPart
+}
+
+// dispatchBuild is a Dispatch build, build-dispatch-build.sh's directory: every part of it a row
+// reads. The previous, first-rollout, rank-first and release-one base builds are Dispatch builds.
+var dispatchBuild = buildLayout{
+	builder: "packages/envoy/scripts/build-dispatch-build.sh",
+	parts: []buildPart{
+		{"COMMIT", false},
+		{"envoy-dispatch", false},
+		{"dispatch.js", false},
+		{"web/index.html", false},
+		{"pmdoc/testdata/corpus", true},
+		{"pmdoc/schema/blocks.json", false},
+		{"text/testdata/dispatch-text-references.json", false},
+		{"text/testdata/dispatch-href-references.json", false},
+	},
+}
+
+// releaseOneDaemonBuild is the Legion daemon release 1 answers beside, build-release-one-binary.sh
+// daemon's directory: the daemon's binary and COMMIT alone.
+var releaseOneDaemonBuild = buildLayout{
+	builder: "packages/envoy/scripts/build-release-one-binary.sh daemon",
+	parts: []buildPart{
+		{"COMMIT", false},
+		{"legion", false},
+	},
 }
 
 // previousBuild is the directory of the previous build and the commit it was built from.
@@ -141,42 +170,49 @@ func openPreviousBuild(t *testing.T) previousBuild {
 // (openPinnedBuild).
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
+	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, dispatchBuild, "first-rollout", "firstRolloutRelease")
 }
 
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, dispatchBuild, "rank-first", "rankFirstRelease")
 }
 
-// openPinnedBuild reads the build variable names (openBuild), and fails the test when its COMMIT
-// is another commit than release: the commit of the build what, which the constant pin holds.
-func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
+// openPinnedBuild reads the build of layout the variable names (openBuildOf), and fails the test
+// when its COMMIT is another commit than release: the commit of the build what, which pin holds (a
+// constant, or a line of dispatch-build-pins.txt).
+func openPinnedBuild(t *testing.T, variable, release string, layout buildLayout, what, pin string) previousBuild {
 	t.Helper()
 	buildArguments := "--commit " + release
-	build := openBuild(t, variable, buildArguments)
+	build := openBuildOf(t, variable, layout, buildArguments)
 	if build.commit != release {
-		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			variable, build.dir, build.commit, what, release, pin, buildArguments)
+		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with %s %s --out <dir>.",
+			variable, build.dir, build.commit, what, release, pin, layout.builder, buildArguments)
 	}
 	return build
 }
 
-// openBuild reads the build the variable names. It skips the test when the variable is unset,
-// naming the build-dispatch-build.sh arguments that build it, and fails it when the directory the
-// variable names lacks any part a row reads.
+// openBuild reads the Dispatch build the variable names (openBuildOf).
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
+	t.Helper()
+	return openBuildOf(t, variable, dispatchBuild, buildArguments)
+}
+
+// openBuildOf reads the build of layout the variable names. It skips the test when the variable is
+// unset, naming the builder's arguments that build it, and fails it when the directory the
+// variable names lacks any part of layout.
+func openBuildOf(t *testing.T, variable string, layout buildLayout, buildArguments string) previousBuild {
 	t.Helper()
 	dir, set := os.LookupEnv(variable)
 	if !set {
-		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
-			variable, buildArguments, variable)
+		t.Skipf("%s is unset. Build it with %s %s --out <dir>, then set %s=<dir>.",
+			variable, layout.builder, buildArguments, variable)
 	}
 	if dir == "" {
-		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
+		t.Fatalf("%s is set but empty. Set it to the directory %s wrote.", variable, layout.builder)
 	}
 	var missing []string
-	for _, part := range previousBuildParts {
+	for _, part := range layout.parts {
 		info, err := os.Stat(filepath.Join(dir, part.path))
 		switch {
 		case err != nil:
@@ -190,12 +226,12 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 		}
 	}
 	if len(missing) > 0 {
-		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with packages/envoy/scripts/build-dispatch-build.sh %s.",
-			variable, dir, strings.Join(missing, ", "), buildArguments)
+		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with %s %s.",
+			variable, dir, strings.Join(missing, ", "), layout.builder, buildArguments)
 	}
 	commit, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 	if err != nil {
-		t.Fatalf("read the previous build's COMMIT: %v", err)
+		t.Fatalf("read %s's COMMIT: %v", variable, err)
 	}
 	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
 }

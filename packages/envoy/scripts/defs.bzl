@@ -75,9 +75,11 @@ build the same app twice on every change to it.
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 
-# The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
-# in main's history, which no pin names.
-_PREPARED = ["previous"]
+# The builds a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
+# in main's history, which no pin names, and release 1's base, listener and daemon builds: the
+# listener and the daemon are no Dispatch builds, the only builds dispatch_release_build makes, and
+# a release-1 pin can name a commit main does not hold yet, which dispatch_release_source refuses.
+_PREPARED = ["previous", "release-one-base", "release-one-listener", "release-one-daemon"]
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
@@ -117,8 +119,10 @@ def dispatch_build_test(
         scenario's build tag; several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to the build: the
         label of a build output the target holds (dispatch_release_build, dispatch_tree_build),
-        or previous, the newest release in main's history, which the runner prepares from git
-        history (dispatch-build-prepare.sh).
+        or one the runner prepares from git history (dispatch-build-prepare.sh): previous, the
+        newest release in main's history, or release-one-base, release-one-listener or
+        release-one-daemon, release 1's pinned builds, which the runner prepares only where the
+        caller leaves the variable unset.
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.

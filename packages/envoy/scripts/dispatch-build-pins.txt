@@ -1,13 +1,16 @@
-# The earlier Dispatch builds the two-build tests pin by commit, one NAME=value a line. Three readers
-# take them from here, so all name the same build:
+# The earlier builds the two-build tests pin by commit, one NAME=value a line. Four readers take
+# them from here, so all name the same build:
 # - packages/envoy/scripts/dispatch-build-prepare.sh, which the two-build targets that build from
-#   git history run (//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test, the
-#   cross-build pair of //packages/dispatch and the two builders of this package);
+#   git history run (//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test, release
+#   1's targets, the cross-build pair of //packages/dispatch and the two builders of this package);
 # - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
 #   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry;
 # - @dispatch_build_pins (bazel/dispatch_pins.bzl), through which this package's BUILD file fetches
 #   and builds each release a cacheable two-build target holds (dispatch_release_source and
-#   dispatch_release_build, defs.bzl).
+#   dispatch_release_build, defs.bzl);
+# - the tests that hold a release-1 build or copy to its pin: TestTheFrozenBaseCopiesNameThePin
+#   (packages/envoy/internal/dispatch/releaseonepin) and the listener's pin check
+#   (packages/envoy/cmd/listener, TestTheReleaseOneListenerBuildMustBeAtItsPin).
 #
 # PREVIOUS_RELEASE_COMMIT: the previous release the cacheable two-build targets run beside this tree
 # (//packages/envoy/scripts:dispatch_previous_release). release-envoy-listener.yaml's
@@ -48,5 +51,14 @@ FLOOR_COMMIT=0fde2dcff6e4eb08a172d6fe7309151dabe011b1
 # commit its branch stands on. Each frozen copy of a base reader in
 # packages/envoy/internal/dispatch/releaseonepin and packages/contracts/fixtures/base-dispatch-frame-schema.json
 # is that commit's file, and TestTheFrozenBaseCopiesNameThePin holds each to it, so moving the pin
-# means copying those files again from the new commit.
+# means copying those files again from the new commit. releaseOneRelease in
+# packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Like every release-1
+# pin, dispatch-build-prepare.sh refuses it outside main's history unless
+# DISPATCH_RELEASE_ONE_INTERIM admits it for a development run.
 RELEASE_ONE_BASE_COMMIT=e0882b47e26cbfdded33bdaeeb9491ac746f46ae
+# RELEASE_ONE_LISTENER_COMMIT: the edge listener of the base build, which release 1 sends its
+# direct posts' frames through, built alone (build-release-one-binary.sh listener) since
+# build-dispatch-build.sh builds only Dispatch: the same commit as RELEASE_ONE_BASE_COMMIT, moved
+# with it. The listener's pin check in packages/envoy/cmd/listener reads it, and refuses a listener
+# build of another commit before any row starts it.
+RELEASE_ONE_LISTENER_COMMIT=e0882b47e26cbfdded33bdaeeb9491ac746f46ae

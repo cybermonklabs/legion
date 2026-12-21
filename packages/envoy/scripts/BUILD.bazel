@@ -108,7 +108,8 @@ harness_test(
 )
 
 # Job test-arm64: dispatch-build-prepare.sh's ref check and release-base choice in fixture checkouts
-# (CI-pinned, shallow, by-sha, stale and current), against a file:// origin (no network, no build).
+# (CI-pinned, shallow, by-sha, stale and current), against a file:// origin (no network, no build),
+# and its release-one pins and cache entries.
 harness_test(
     name = "dispatch_build_prepare_test",
     src = "dispatch-build-prepare.test.sh",
@@ -972,16 +973,18 @@ exports_files(
     ],
 )
 
-# What a two-build target runs to prepare an earlier Dispatch build in a directory of its own
-# (dispatch-build-prepare.sh, the previous or the first-rollout build): the script, the build script
-# it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
-# (dispatch-build-prepare.sh resolve). The newest-release scenario of
+# What a two-build target runs to prepare an earlier build in a directory of its own
+# (dispatch-build-prepare.sh, the previous, the first-rollout or a release-one build): the script,
+# the builders it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds
+# fill reads too (dispatch-build-prepare.sh resolve). The newest-release scenario of
 # //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
-# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
+# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout;
+# listener_test reads the pins file's RELEASE_ONE_LISTENER_COMMIT from it.
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
         "build-dispatch-build.sh",
+        "build-release-one-binary.sh",
         "dispatch-build-pins.txt",
         "dispatch-build-prepare.sh",
     ],
@@ -989,6 +992,7 @@ filegroup(
         "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
     ],
 )
 
