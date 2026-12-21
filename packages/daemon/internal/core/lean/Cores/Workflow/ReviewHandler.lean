@@ -785,7 +785,7 @@ theorem handler_leaves_unstood :
     (rowAt afterReview.rows "m" 1 Reviewer).decision.person = false ∧
     (rowAt afterReview.rows "m" 1 Reviewer).reviewedHead = "m1" ∧
     (rowAt afterReview.rows "m" 1 Reviewer).reviews = [{ claim := "LEG-9/reviewer", head := "m1", entry := 1 }] ∧
-    ¬ WorkStandsDoc afterReview (afterReview.tasks.getD 1 default) ∧
+    ¬ WorkStandsDoc afterReview afterReview (afterReview.tasks.getD 1 default) ∧
     (afterReview.tasks.getD 0 default).state = TaskRunning ∧ (afterReview.tasks.getD 0 default).«at» = 1 ∧
     (evidenceOf afterReview.evidence "a" "m" 1).1.verdict = VerdictFail ∧
     afterReview.movedAt = 200 := by
