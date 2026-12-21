@@ -67,20 +67,22 @@ func TestTheDocumentSearchCutoverWaitsForThePreviousBuildAndBothBuildsNameADocum
 
 	project := uniqueProjectKey(t, "DSCH")
 	previous.createProject(t, project, "Document search roll")
-	// documents answers the documents the related check of p names for word, in id order, and
-	// whether it answered at all.
+	// documents answers the documents the keyword search of p for word in the project finds, in id
+	// order, and whether it answered at all. The documents are issue specs, which this tree's related
+	// check names by their issues (a spec's words find its issue, and an owner keeps its issue row
+	// over its document), so the builds are compared by their search of documents alone.
 	documents := func(p *dispatchProcess, word string) ([]string, bool) {
 		t.Helper()
-		answer := p.send(t, http.MethodGet, "/api/v1/projects/"+project+"/related?title="+word, "", asUser(dispatchTestLogin))
+		answer := p.send(t, http.MethodGet, "/api/v1/search?q="+word+"&keywords_only=true&kind=document&project="+project, "", asUser(dispatchTestLogin))
 		if answer.status != http.StatusOK {
 			return nil, false
 		}
-		var page struct{ Related []struct{ Kind, ID string } }
+		var page struct{ Results []struct{ Kind, ID string } }
 		if err := json.Unmarshal(answer.body, &page); err != nil {
-			t.Fatalf("read the %s's related check for %s: %v", builds.buildName(p), word, err)
+			t.Fatalf("read the %s's search for %s: %v", builds.buildName(p), word, err)
 		}
 		ids := []string{}
-		for _, item := range page.Related {
+		for _, item := range page.Results {
 			if item.Kind == "document" {
 				ids = append(ids, item.ID)
 			}
@@ -100,10 +102,10 @@ func TestTheDocumentSearchCutoverWaitsForThePreviousBuildAndBothBuildsNameADocum
 		if err := database.Pool.QueryRow(ctx, `select count(*) from document_search where artifact_id = $1::uuid`, document).Scan(&legacy); err != nil || earlier && legacy != 1 {
 			t.Fatalf("before the cutover the save of %s left %d document_search rows (%v); want its own", document, legacy, err)
 		}
-		testwait.Eventually(t, "the "+builds.previousName()+"'s related check to name "+document+" by its word "+word, func() bool {
+		testwait.Eventually(t, "the "+builds.previousName()+"'s search to find "+document+" by its word "+word, func() bool {
 			return names(previous, word, document)
 		})
-		testwait.Eventually(t, "both builds' related checks to name the same documents by "+word, func() bool {
+		testwait.Eventually(t, "both builds' searches to find the same documents by "+word, func() bool {
 			was, answered := documents(previous, word)
 			is, answeredToo := documents(current, word)
 			return answered && answeredToo && slices.Contains(is, document) && slices.Equal(was, is)
@@ -129,7 +131,7 @@ func TestTheDocumentSearchCutoverWaitsForThePreviousBuildAndBothBuildsNameADocum
 	if err := database.Pool.QueryRow(ctx, `select count(*) from document_search where artifact_id = $1::uuid`, later).Scan(&legacy); err != nil || legacy != 0 {
 		t.Fatalf("after the cutover the save of %s left %d document_search rows (%v); want its owed row alone", later, legacy, err)
 	}
-	testwait.Eventually(t, "this tree's related check to name "+later+" once its build swaps", func() bool {
+	testwait.Eventually(t, "this tree's search to find "+later+" once its build swaps", func() bool {
 		return names(current, "quadrant", later)
 	})
 }
