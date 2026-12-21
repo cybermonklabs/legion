@@ -190,6 +190,10 @@ type Credential struct {
 	// hand-on of that person's ask, and the close of another session's approval request
 	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
 	PersonPod bool
+	// BoxMachine is the box's Google machine identity on a person's box sign-in token
+	// (ciphertoken.Caller.BoxMachine): the proof that the session is the one on that box. Only such
+	// a token may reserve the move of its session's id (createSessionMove). Empty on a pod's token.
+	BoxMachine string `json:"-"`
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, and
 	// nil for every other credential until a later slice sets a personal token's
 	// agent_tokens.projects. Empty is a credential that names none. What a list decides is

@@ -223,6 +223,11 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
+	// SessionMoveConsumers are the verified service-account tokens that may consume a session move
+	// at POST /api/v2/session-moves/consume, each a subject bound to its issuer: the session watch
+	// (cmd/dispatch: DISPATCH_SESSION_MOVE_CONSUMERS; consumesSessionMoves). Empty refuses every
+	// caller.
+	SessionMoveConsumers []ServiceSubject
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -558,6 +563,8 @@ type DepsInput struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
+	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
+	SessionMoveConsumers []ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -727,6 +734,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
+		SessionMoveConsumers:     input.SessionMoveConsumers,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,

@@ -129,6 +129,8 @@ function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: S
             status: 502,
             headers: { "Content-Type": "text/html" },
           });
+        case "/api/v2/session-moves":
+          return Response.json({ session_id: "example", sandbox_uid: "example" }, { status: 201 });
         case "/api/v1/foreign":
           return Response.json(FOREIGN_JSON, { status: 503 });
         case "/api/v1/nothing":
@@ -343,6 +345,32 @@ describe("a request", () => {
     expect(proof.jti).not.toBe(trade?.proof.jti);
     // One request, no key: a script that repeats it decides that itself.
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
+  });
+
+  test("POST /api/v2/session-moves carries stdin and the caller's Dispatch credential", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = sessionEnvironment(broker.url, server.url, tempDir());
+    const body = '{"sandbox_uid":"019a0000-1234-7000-8000-000000000003"}';
+    const ran = await dispatch(
+      ["api", "--method", "POST", "--path", "/api/v2/session-moves", "--body-file", "-"],
+      env,
+      body
+    );
+    expect(ran.code, ran.stdout).toBe(0);
+    expect(ran.stdinReads).toBe(1);
+    expect(server.sent.map((sent) => [sent.url.pathname, sent.body])).toEqual([["/api/v2/session-moves", body]]);
+    const [sent] = server.sent;
+    expect(sent?.method).toBe("POST");
+    expect(sent?.headers.get("Authorization")).toStartWith("DPoP ");
+    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htu).toBe(`${server.url}/api/v2/session-moves`);
+    const consume = await dispatch(
+      ["api", "--method", "POST", "--path", "/api/v2/session-moves/consume", "--body-file", "-"],
+      env,
+      body
+    );
+    expect(consume.code).toBe(2);
+    expect(server.sent).toHaveLength(1);
   });
 
   test("a GET with a query sends the query and signs the URL without it", async () => {

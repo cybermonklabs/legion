@@ -175,6 +175,10 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS",
+		strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS")), boot.OIDCIssuers); err != nil {
+		return bootConfig{}, err
+	}
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {

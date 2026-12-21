@@ -507,7 +507,7 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
-	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
+	// NoRequestKey keeps a route out of the person-wide cache, including when only an exact session may act.
 	NoRequestKey bool
 	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
 	// one project, so the project check (withinProjectScope) answers before the handler: a key of

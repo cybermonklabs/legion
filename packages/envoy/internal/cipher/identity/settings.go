@@ -36,11 +36,28 @@ type Shared struct {
 
 // PersonPods is the broker's decision of whom a person's pod acts for (podperson.Persons):
 // Rostered reports whether subject, the account of a token of the issuer named issuer, is a
-// person's pod's, which no setting names, and PersonOfPod answers the person the pod's own token
-// proves, asking the pod's cluster about token (the raw token) and pod (its verified claims).
+// person's pod's, which no setting names, and PersonOfPodForExchange answers the person the pod's
+// own token proves, with the Sandbox the pod belongs to and the session the session watch recorded
+// on it, where the cluster proves them, asking the cluster about the actual token.
 type PersonPods interface {
 	Rostered(issuer, subject string) bool
-	PersonOfPod(ctx context.Context, token string, pod PodClaims) (string, error)
+	PersonOfPodForExchange(ctx context.Context, token string, pod PodClaims) (person string, sandbox SandboxAssignment, err error)
+}
+
+// SandboxAssignment is what the pod's cluster proves of the session a pod runs: the UID of the
+// controller-owned Sandbox the reviewed pod belongs to, and the session id the session watch
+// recorded on that Sandbox, which a move keeps as the moving session's own. It is empty wherever
+// the cluster does not prove both, and never holds a value the pod's own trade asked for.
+type SandboxAssignment struct {
+	UID     string
+	Session string
+}
+
+// Attested reports whether the cluster proved the Sandbox of a pod trading under session: the
+// broker attests nothing for a trade under another name, since the watch's record, not the pod's
+// request, says which session a pod runs.
+func (a SandboxAssignment) Attested(session string) bool {
+	return a.UID != "" && a.Session != "" && a.Session == session
 }
 
 // NATSService is one listed service of the NATS auth service: the kind of account its token

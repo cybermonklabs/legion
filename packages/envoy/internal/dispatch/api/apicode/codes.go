@@ -979,6 +979,15 @@ var (
 	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
 	// readsProjectRepositories (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
+	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume, served at /api/v2
+	// alone, to an authenticated caller other than a verified service-account token whose subject
+	// DISPATCH_SESSION_MOVE_CONSUMERS lists: the session watch, which alone records an id on a
+	// Sandbox. The rule is the api package's consumesSessionMoves (session_moves.go).
+	SessionMoveConsumerRequired = v2Only("SESSION_MOVE_CONSUMER_REQUIRED", http.StatusForbidden)
+	// SessionMoveNotFound is a consume of a Sandbox uid no reservation holds unconsumed and
+	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
+	// reservation serves.
+	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's

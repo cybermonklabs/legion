@@ -417,6 +417,9 @@ type testServerOptions struct {
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
+	// sessionMoveConsumers is Deps.SessionMoveConsumers; none refuses every consume of a session
+	// move.
+	sessionMoveConsumers []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -697,6 +700,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Metrics:                  options.metrics,
 		IssueCreateScope:         options.issueCreateScope,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
+		SessionMoveConsumers:     options.sessionMoveConsumers,
 		SearchHedgeAfter:         options.searchHedgeAfter,
 		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached:   options.listenerRosterUncached,

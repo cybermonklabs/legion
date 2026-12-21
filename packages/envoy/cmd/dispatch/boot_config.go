@@ -324,6 +324,10 @@ type bootConfig struct {
 	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
 	// Nil, unset or blank, admits none.
 	ProjectRepositoryReaders []api.ServiceSubject
+	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS, read as ProjectRepositoryReaders is:
+	// the verified service-account tokens, the session watch's, that consume a session move
+	// (api.Deps.SessionMoveConsumers). Nil, unset or blank, admits none.
+	SessionMoveConsumers []api.ServiceSubject
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected

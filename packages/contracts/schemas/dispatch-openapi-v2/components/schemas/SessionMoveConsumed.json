@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "person": {
+      "description": "The person whose box session made the reservation; the Sandbox's owner must be that person.",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "The session id the reservation names, which the watch records on the Sandbox.",
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "session_id",
+    "person"
+  ],
+  "type": "object"
+}

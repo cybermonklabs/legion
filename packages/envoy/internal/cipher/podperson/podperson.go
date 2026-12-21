@@ -20,6 +20,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -35,6 +38,20 @@ const LoginService = "person"
 // OwnerLabel is the pod label that names the person a pod acts for, by the local part of their
 // address in BROKER_PERSON_DOMAIN: a label value cannot hold "@".
 const OwnerLabel = "agent-session/owner"
+
+// SandboxAPIVersion is the one API version of the Sandbox kind a pod's controller owner reference
+// may name: the custom resource the session controller manages a person's pod through.
+const SandboxAPIVersion = "agents.x-k8s.io/v1beta1"
+
+// SandboxKind is the one owner kind an attested pod has, beside SandboxAPIVersion.
+const SandboxKind = "Sandbox"
+
+// RecordedSessionAnnotation is the Sandbox annotation the session watch writes with the Oh My Pi
+// session the Sandbox's pod runs, which a move keeps as the moving session's own id. The broker
+// reads it rather than taking a session name from the pod; admission lets only the watch's own
+// accounts write it, as it lets only the controller own the pod. The launcher's proposal of a
+// move is a different annotation, which the broker never reads.
+const RecordedSessionAnnotation = "agent-session/recorded-omp-session"
 
 // RosterSetting is the variable the roster groups are read from: whitespace-separated
 // <namespace>=<group address> entries, each role namespace of the person pods' cluster and the
@@ -87,10 +104,32 @@ type Review struct {
 	Username, PodName, PodUID string
 }
 
-// Pod is what the broker reads of a pod: its UID and its labels.
+// Pod is what the broker reads from the Kubernetes API for the reviewed token.
 type Pod struct {
-	UID    string
-	Labels map[string]string
+	UID               string
+	Labels            map[string]string
+	CreationTimestamp string
+	OwnerReferences   []podOwner
+}
+
+type podOwner struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+	Controller bool   `json:"controller"`
+}
+
+// Sandbox is what the broker reads of the Sandbox a pod's controller owner reference names: its
+// identity, whether it is being deleted, and the session watch's own annotations.
+type Sandbox struct {
+	APIVersion  string
+	Kind        string
+	Name        string
+	Namespace   string
+	UID         string
+	Deleting    bool
+	Annotations map[string]string
 }
 
 // Cluster is the person pods' cluster's API server, as the broker reads it (APIServer).
@@ -99,6 +138,8 @@ type Cluster interface {
 	ReviewToken(ctx context.Context, token string, audiences []string) (Review, error)
 	// Pod reads the pod namespace/name, ErrPodNotFound where there is none.
 	Pod(ctx context.Context, namespace, name string) (Pod, error)
+	// Sandbox reads the Sandbox namespace/name, ErrPodNotFound where there is none.
+	Sandbox(ctx context.Context, namespace, name string) (Sandbox, error)
 }
 
 // Persons is the broker's decision of whom a person's pod acts for. Issuer is the name, in
@@ -118,6 +159,9 @@ type Persons struct {
 	Cluster   Cluster
 	Groups    record.Groups
 	Named     map[string]string
+	// SandboxAttestedAfter names only namespaces of Issuer where admission protects Pod
+	// controller references. Pods created at or before the cutover cannot attest a Sandbox.
+	SandboxAttestedAfter map[string]time.Time
 }
 
 // Namespace is the namespace of the ServiceAccount subject,
@@ -240,17 +284,26 @@ func SessionName(podUID string) string {
 // The token login, each enrollment and each renewal of a person's pod ask it, so every path that
 // lets such a pod in by its token keys on one decision.
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
-	return p.personOfPod(ctx, token, pod, nil)
+	return p.personOfPod(ctx, token, pod, nil, nil)
+}
+
+// PersonOfPodForExchange returns the same person decision, with the pod's Sandbox and the session
+// the session watch recorded on it where the configured namespace cutover makes the reviewed pod's
+// controller reference authoritative and the cluster proves both.
+func (p *Persons) PersonOfPodForExchange(ctx context.Context, token string, pod identity.PodClaims) (string, identity.SandboxAssignment, error) {
+	var sandbox identity.SandboxAssignment
+	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox)
+	return person, sandbox, err
 }
 
 // PersonOfPodWithSnapshot verifies the pod against a roster snapshot already taken for this
 // decision. It refuses a snapshot for another issuer, account or owner and never rereads the
 // roster. The caller cannot use another person's membership to authorize the pod.
 func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, error) {
-	return p.personOfPod(ctx, token, pod, &snapshot)
+	return p.personOfPod(ctx, token, pod, &snapshot, nil)
 }
 
-func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot) (string, error) {
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
@@ -296,7 +349,73 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	if err := snapshot.Err(); err != nil {
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
+	if sandbox != nil {
+		*sandbox = p.assignment(ctx, held, namespace, p.SandboxAttestedAfter[namespace])
+	}
 	return person, nil
+}
+
+// assignment is what the cluster proves of the Sandbox the pod belongs to and the session it runs,
+// or the empty assignment where it proves either not. A missing proof is never a refusal of the
+// trade: it mints a token that carries no Sandbox evidence.
+//
+// The pod must have been created after the namespace's cutover, since only from then does
+// admission keep a writer other than the Sandbox controller from setting a controller reference,
+// and it must have exactly one such reference, to a Sandbox of SandboxAPIVersion. The Sandbox
+// itself must still be there, under that name, namespace and UID, and not be deleting, so a
+// replaced Sandbox proves nothing. Its session watch annotation, which admission lets only the
+// watch write, names the session.
+func (p *Persons) assignment(ctx context.Context, held Pod, namespace string, cutoff time.Time) identity.SandboxAssignment {
+	owner := held.controllerSandboxAfter(cutoff)
+	if owner == nil {
+		return identity.SandboxAssignment{}
+	}
+	box, err := p.Cluster.Sandbox(ctx, namespace, owner.Name)
+	if err != nil || box.APIVersion != SandboxAPIVersion || box.Kind != SandboxKind ||
+		box.Name != owner.Name || box.Namespace != namespace || box.UID != owner.UID || box.Deleting {
+		return identity.SandboxAssignment{}
+	}
+	session := box.Annotations[RecordedSessionAnnotation]
+	if !sessionID(session) {
+		return identity.SandboxAssignment{}
+	}
+	return identity.SandboxAssignment{UID: owner.UID, Session: session}
+}
+
+// sessionID reports whether an annotation holds an Oh My Pi session id in the one form Dispatch
+// keeps an ask's author under: a canonical lowercase UUID. A session the watch has not written
+// yet is empty and fails here, as does any other text a writer could leave behind.
+func sessionID(value string) bool {
+	parsed, err := uuid.Parse(value)
+	return err == nil && parsed != uuid.Nil && parsed.String() == value
+}
+
+// controllerSandboxAfter is the pod's one controller owner reference to a Sandbox, where the pod
+// was created after cutoff, and nil otherwise. An unset cutoff attests nothing: a namespace whose
+// admission has not been proven to refuse an untrusted reference answers for no pod of it.
+func (p Pod) controllerSandboxAfter(cutoff time.Time) *podOwner {
+	if cutoff.IsZero() {
+		return nil
+	}
+	created, err := time.Parse(time.RFC3339, p.CreationTimestamp)
+	if err != nil || !created.After(cutoff) {
+		return nil
+	}
+	var owner *podOwner
+	for i := range p.OwnerReferences {
+		ref := &p.OwnerReferences[i]
+		if !ref.Controller {
+			continue
+		}
+		if owner != nil {
+			return nil
+		}
+		owner = ref
+	}
+	if owner == nil || owner.APIVersion != SandboxAPIVersion || owner.Kind != SandboxKind || owner.Name == "" || owner.UID == "" {
+		return nil
+	}
+	return owner
 }
 
 // owner is the person the owner label of the pod namespace/name names: the label's value as the

@@ -152,6 +152,17 @@ func (c *Cluster) Pod(_ context.Context, namespace, name string) (podperson.Pod,
 	return podperson.Pod{UID: pod.UID, Labels: labels}, nil
 }
 
+// Sandbox answers podperson.Cluster's Sandbox read. This fixture holds no Sandbox, so a pod of it
+// attests no move: the exchange's own tests cover the attested reads.
+func (c *Cluster) Sandbox(_ context.Context, _, _ string) (podperson.Sandbox, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.down != nil {
+		return podperson.Sandbox{}, c.down
+	}
+	return podperson.Sandbox{}, podperson.ErrPodNotFound
+}
+
 // Serve answers the cluster over HTTP as the Kubernetes API server answers a create of
 // authentication.k8s.io/v1 TokenReview and a get of a pod, each only with the bearer token bearer,
 // and 401 otherwise; a cluster that is Down answers 503. A review of an accepted token answers

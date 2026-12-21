@@ -252,7 +252,8 @@ func TestDelegationTokenShape(t *testing.T) {
 			}{
 				{name: "named_person", answer: named, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: "named"}},
 				{name: "named_service", answer: jobToken(caller.jkt, time.Hour, "named", "ACME"), want: ciphertoken.Caller{Session: "ses_job", Service: jobService, Projects: []string{"ACME"}, ProjectScope: "named"}},
-				{name: "person_machine_trade", answer: machinePerson, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", ProjectScope: "person", Approve: true}},
+				{name: "person_machine_trade", answer: machinePerson, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", ProjectScope: "person", Approve: true,
+					BoxMachine: "example-machine@example.iam.gserviceaccount.com"}},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					token := "delegation-ordinary-control-" + row.name

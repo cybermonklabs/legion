@@ -283,8 +283,8 @@ type claimsPersonPods struct{}
 
 func (claimsPersonPods) Rostered(_, subject string) bool { return subject == claimsPersonPodAccount }
 
-func (claimsPersonPods) PersonOfPod(context.Context, string, identity.PodClaims) (string, error) {
-	return claimsPerson, nil
+func (claimsPersonPods) PersonOfPodForExchange(context.Context, string, identity.PodClaims) (string, identity.SandboxAssignment, error) {
+	return claimsPerson, identity.SandboxAssignment{}, nil
 }
 
 // decideOn runs provider's decide for subject on session, as an exchange of that kind would, and

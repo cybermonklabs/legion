@@ -760,10 +760,15 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 			t.Fatalf("the golden answer %s carries the project scope %q, which is no narrowed word", kind, answer.ProjectScope)
 		}
 		narrowedWords[answer.ProjectScope] = true
-		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: ciphertoken.Caller{
+		want := ciphertoken.Caller{
 			Session: session, Person: answer.Person, Service: answer.Service, Projects: answer.Projects,
 			ProjectScope: base, ReadOnly: true, Cut: cuts[kind],
-		}})
+		}
+		if answer.Person != "" && !answer.PersonPod {
+			// A person's token that is not a pod's carries the machine its sign-in traded on.
+			want.BoxMachine = answer.Machine
+		}
+		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: want})
 	}
 	if len(narrowedWords) != len(bases) {
 		t.Fatalf("the golden answers carry the narrowed words %v, want each of %v", slices.Sorted(maps.Keys(narrowedWords)), slices.Sorted(maps.Keys(bases)))

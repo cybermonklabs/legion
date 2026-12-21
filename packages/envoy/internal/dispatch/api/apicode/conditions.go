@@ -846,6 +846,13 @@ var (
 	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
 	// it reads anything.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerConsumesNoSessionMoves is a consume of a session move by an authenticated caller that
+	// is no listed consumer: POST /api/v2/session-moves/consume. The handler decides it from the
+	// caller it resolves, by the api package's consumesSessionMoves, before it reads anything.
+	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// SessionMoveUnheld is a consume naming a Sandbox uid that no unexpired, unconsumed session
+	// move reservation names.
+	SessionMoveUnheld = Condition{"no live session move names the Sandbox"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
