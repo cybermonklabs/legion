@@ -59,8 +59,9 @@ go_test(
 # declared go and module proxy, in the tree of the files declared here (loadListing, source_tree,
 # testcheckout): the module's Go files (go_tree: each package's non-test Go files and what its Go
 # targets embed) and the root go.work, in the sandbox. It reads each package's non-test imports
-# alone, so a change to any other file of packages/envoy does not run it. It runs as a part of its
-# own, so the store contract tests above do not start on every change under packages/envoy.
+# alone, so its data holds no other file of packages/envoy but this package's own (test_files,
+# which a part adds). It runs as a part of its own, so the store contract tests above do not start
+# on every change under packages/envoy.
 # keep
 go_test_part(
     name = "backends_listing_test",
