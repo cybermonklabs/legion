@@ -1,37 +1,70 @@
 package store
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+const dispatchBacklogVersion = 20261221073240
+const legacyOwnerStopBacklogVersion = 20261221073241
 
 func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 	t.Parallel()
-	const cut = 20261221073241
+	const cut = legacyOwnerStopBacklogVersion
 	st := emptyStore(t)
 	migrateThrough(t, st, cut-1)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-		repo, github_repo, default_branch) values
-		('LEGION-201', 'LEGION-201', 'LEGION', 'owner stopped work', 'implementing', 1, 'in_progress', 'A', 1, 'acme/widgets', 'acme/widgets', 'main'),
-		('LEGION-202', 'LEGION-202', 'LEGION', 'step failed', 'implementing', 1, 'in_progress', 'B', 1, 'acme/widgets', 'acme/widgets', 'main'),
-		('LEGION-203', 'LEGION-203', 'LEGION', 'closed', 'done', 1, 'done', 'C', 1, 'acme/widgets', 'acme/widgets', 'main'),
-		('LEGION-204', 'LEGION-204', 'LEGION', 'unavailable role', 'implementing', 1, 'in_progress', 'D', 1, 'acme/widgets', 'acme/widgets', 'main')`)
-	for _, key := range []string{"LEGION-201", "LEGION-202", "LEGION-204"} {
+		repo, github_repo, default_branch, held_from, hold_reason) values
+		('LEGION-201', 'LEGION-201', 'LEGION', 'owner stopped work', 'held', 1, 'in_progress', 'A', 7, 'acme/widgets', 'acme/widgets', 'main', 'implementing', 'task-stopped'),
+		('LEGION-202', 'LEGION-202', 'LEGION', 'step failed', 'held', 1, 'in_progress', 'B', 1, 'acme/widgets', 'acme/widgets', 'main', 'implementing', 'task-stopped'),
+		('LEGION-203', 'LEGION-203', 'LEGION', 'closed', 'done', 1, 'done', 'C', 1, 'acme/widgets', 'acme/widgets', 'main', null, null),
+		('LEGION-204', 'LEGION-204', 'LEGION', 'unavailable role', 'held', 1, 'in_progress', 'D', 1, 'acme/widgets', 'acme/widgets', 'main', 'implementing', 'task-stopped'),
+		('LEGION-205', 'LEGION-205', 'LEGION', 'another hold', 'held', 1, 'in_progress', 'E', 1, 'acme/widgets', 'acme/widgets', 'main', 'implementing', 'escalated'),
+		('LEGION-206', 'LEGION-206', 'LEGION', 'new generation', 'implementing', 2, 'in_progress', 'F', 1, 'acme/widgets', 'acme/widgets', 'main', null, null)`)
+	for _, key := range []string{"LEGION-201", "LEGION-202", "LEGION-204", "LEGION-206"} {
 		execAll(t, st, planSQL(key, "a:stopped:step:1")...)
 	}
 	execAll(t, st, planSQL("LEGION-203", "a:left:step:1")...)
+	execAll(t, st, planSQL("LEGION-205", "a:held:step:1")...)
 	execAll(t, st,
 		`update plan_tasks set stopped_reason = 'task a of LEGION-201 was stopped by its owner' where issue = 'LEGION-201'`,
 		`update plan_tasks set stopped_reason = 'step 1 (tester) failed and no earlier step of the type implementation can take the work' where issue = 'LEGION-202'`,
 		`update plan_tasks set stopped_reason = 'task a of LEGION-203 was stopped by its owner' where issue = 'LEGION-203'`,
-		`update plan_tasks set stopped_reason = 'step 1 names the role formatter, which the deployment no longer defines' where issue = 'LEGION-204'`)
-	migrateThrough(t, st, cut)
+		`update plan_tasks set stopped_reason = 'step 1 names the role formatter, which the deployment no longer defines' where issue = 'LEGION-204'`,
+		`update plan_tasks set hold_reason = 'escalated' where issue = 'LEGION-205'`,
+		`update plan_tasks set stopped_reason = 'task a of LEGION-206 was stopped by its owner' where issue = 'LEGION-206'`,
+		`insert into slots (issue, index, admitted_at) values ('LEGION-205', 3, now())`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+			('supervise', 'LEGION-201', '{"op":"step_stop","tree":"LEGION-201","role":"implementer","generation":1}', 0, now(), ''),
+			('notice', 'LEGION-201', '{"kind":"task-stopped","role":"implementer","stoppedBy":"legion-legion-legion-201-architect"}', 0, now(), ''),
+			('controller_notice', 'LEGION-202', '{"kind":"task-stopped","role":"tester"}', 0, now(), ''),
+			('supervise', 'LEGION-205', '{"op":"end_session","tree":"LEGION-205","role":"implementer","generation":1}', 0, now(), ''),
+			('notice', 'LEGION-205', '{"kind":"phase-finished","role":"implementer"}', 0, now(), '')`)
+	if applied := migrateThrough(t, st, cut); applied != 1 {
+		t.Fatalf("first migration run applied %d migrations, want 1", applied)
+	}
+	const queueRows = `select issue || ' ' || generation::text from stopped_task_backlogs order by issue`
+	if got, want := rowsAsText(t, st, queueRows), []string{"LEGION-201 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the conversion queue = %q, want %q: only the owner stop in the current generation qualifies", got, want)
+	}
+	const queueIDs = `select write_id::text from stopped_task_backlogs order by issue`
+	queued := rowsAsText(t, st, queueIDs)
+	if applied := migrateThrough(t, st, cut); applied != 0 {
+		t.Fatalf("second migration run applied %d migrations, want 0", applied)
+	}
+	if got := rowsAsText(t, st, queueIDs); !slices.Equal(got, queued) {
+		t.Fatalf("the conversion queue after the second migration run = %q, want the same write identity %q", got, queued)
+	}
 
 	for _, tc := range []struct {
 		issue, wantState string
-		queued           bool
 	}{
-		{"LEGION-201", "running", true},
-		{"LEGION-202", "running", false},
-		{"LEGION-203", "left", false},
-		{"LEGION-204", "running", false},
+		{"LEGION-201", "running"},
+		{"LEGION-202", "running"},
+		{"LEGION-203", "left"},
+		{"LEGION-204", "running"},
+		{"LEGION-205", "held"},
+		{"LEGION-206", "left"},
 	} {
 		var state string
 		var position int
@@ -41,13 +74,68 @@ func TestOnlyLegacyOwnerStopsAreQueuedForBacklogAtMigration(t *testing.T) {
 		if state != tc.wantState || position != 1 {
 			t.Errorf("%s after migration: state %q at position %d, want %q at position 1", tc.issue, state, position, tc.wantState)
 		}
+	}
+	if got, want := rowsAsText(t, st, `select key || ' ' || phase || ' ' || status || ' ' || coalesce(held_from, '-') || ' ' || coalesce(hold_reason, '-')
+		from issues order by key`), []string{
+		"LEGION-201 implementing in_progress - -", "LEGION-202 implementing in_progress - -",
+		"LEGION-203 done done - -", "LEGION-204 implementing in_progress - -",
+		"LEGION-205 held in_progress implementing escalated", "LEGION-206 implementing in_progress - -",
+	}; !slices.Equal(got, want) {
+		t.Fatalf("issues after migration = %q, want %q: only retired stop holds are cleared; Dispatch status stays unchanged", got, want)
+	}
+	if got, want := rowsAsText(t, st, `select s.issue || ' ' || s.index::text || ' ' || t.hold_reason
+		from slots s join plan_tasks t on t.issue = s.issue and t.generation = 1`), []string{"LEGION-205 3 escalated"}; !slices.Equal(got, want) {
+		t.Fatalf("the held task and its slot after migration = %q, want %q", got, want)
+	}
+	if got, want := rowsAsText(t, st, `select kind || ' ' || issue || ' ' || coalesce(payload->>'op', payload->>'kind') from outbox order by id`),
+		[]string{"supervise LEGION-205 end_session", "notice LEGION-205 phase-finished"}; !slices.Equal(got, want) {
+		t.Fatalf("the outbox after migration = %q, want %q: only obsolete stop rows go", got, want)
+	}
+	if shape := columnShape(t, st, "plan_tasks", "stopped_reason"); shape != "" {
+		t.Fatalf("plan_tasks.stopped_reason after migration = %q, want it dropped", shape)
+	}
+	if _, err := st.Pool().Exec(t.Context(), `update plan_tasks set state = 'stopped' where issue = 'LEGION-201' and task = 'a'`); !refusedBy(err, "23514", "plan_tasks_state_check") {
+		t.Fatalf("writing the retired task state after migration = %v, want plan_tasks_state_check to refuse it", err)
+	}
+}
 
-		var queued bool
-		if err := st.Pool().QueryRow(t.Context(), `select exists(select 1 from stopped_task_backlogs where issue = $1)`, tc.issue).Scan(&queued); err != nil {
-			t.Fatal(err)
+func TestTheDispatchBacklogWayBackDropsOnlyItsStateAndRows(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, dispatchBacklogVersion)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank, last_dispatch_seq,
+			ancestor_in_backlog, backlog_at, backlog_stopped) values
+			('LEGION-208', 'LEGION-208', 'LEGION', 'backlogged root', null, 'implementing', 1, 'backlog', 'backlog', 'A', 4, false, now(), true),
+			('LEGION-209', 'LEGION-208', 'LEGION', 'stopped child', 'LEGION-208', 'implementing', 1, 'in_progress', 'in_progress', 'B', 1, true, now(), false)`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+			('backlog_stop', 'LEGION-209', jsonb_build_object('tree', 'LEGION-208', 'generation', 1, 'at', now()), 0, now(), ''),
+			('supervise', 'LEGION-209', '{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}', 0, now(), '')`)
+	const rows = `select kind from outbox order by id`
+	if got, want := rowsAsText(t, st, rows), []string{"backlog_stop", "supervise"}; !slices.Equal(got, want) {
+		t.Fatalf("outbox before the way back = %q, want %q", got, want)
+	}
+
+	block := wayBackOf(t, dispatchBacklogVersion, "the release that stops an issue tree in Dispatch backlog")
+	for run := range 2 {
+		if err := runWayBack(t, st, block); err != nil {
+			t.Fatalf("run the backlog way back (attempt %d): %v", run+1, err)
 		}
-		if queued != tc.queued {
-			t.Errorf("%s queued for backlog = %t, want %t", tc.issue, queued, tc.queued)
+	}
+	for _, column := range []string{"ancestor_in_backlog", "backlog_at", "backlog_stopped"} {
+		if shape := columnShape(t, st, "issues", column); shape != "" {
+			t.Errorf("issues.%s after the way back = %q, want it dropped", column, shape)
 		}
+	}
+	if got, want := rowsAsText(t, st, rows), []string{"supervise"}; !slices.Equal(got, want) {
+		t.Errorf("outbox after the way back = %q, want %q: the ordinary start is still owed", got, want)
+	}
+	if applied := migrateThrough(t, st, dispatchBacklogVersion); applied != 1 {
+		t.Fatalf("roll forward applied %d migrations, want the backlog columns' migration again", applied)
+	}
+	if got, want := rowsAsText(t, st, `select key || ' ' || status || ' ' || dispatch_status || ' ' || ancestor_in_backlog::text
+		|| ' ' || (backlog_at is null)::text || ' ' || backlog_stopped::text from issues order by key`),
+		[]string{"LEGION-208 backlog backlog false true false", "LEGION-209 in_progress in_progress false true false"}; !slices.Equal(got, want) {
+		t.Errorf("the issue at roll-forward = %q, want %q: Dispatch status remains and the local stop episode is gone", got, want)
 	}
 }

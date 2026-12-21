@@ -97,7 +97,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
+			SessionStoreFault SignOff TaskJoined VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -145,10 +145,9 @@ var stepPlaces = map[phase.Phase]record.StepPlace{
 
 // standsAt is the place of the step issue stands in, as the end rule states it (workflow's
 // standingStep): the step of the phase it stands in (record.StandsAt) on the task default, and none
-// for an issue its plan holds, a stopped task's or a parent held for its children, or for a phase
-// that runs no step.
+// for a parent held for its children, or for a phase that runs no step.
 func standsAt(issue record.Issue) (record.StepPlace, bool) {
-	if issue.Hold != nil && (issue.Hold.Reason == record.HoldTaskStopped || issue.Hold.Reason == record.HoldForChildren) {
+	if record.HeldFor(issue, record.HoldForChildren) {
 		return record.StepPlace{}, false
 	}
 	place, ok := stepPlaces[record.StandsAt(issue)]
@@ -379,14 +378,10 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"SignOff": {{name: "the architect accepts a child", arrange: none, fact: intake.SignOff{Issue: inAccepting, By: ownersArchitect(t, finishedRoot), Generation: 1,
 			Entry: record.StepEntry{Place: stepPlaces[phase.Accepting], Starts: 1}}, leaves: inAccepting}},
 		// A first plan is taken only before the issue's work (workflow's planGiven), so a plan of a
-		// child whose step runs is refused, and the child keeps its step. The stop of the task a
-		// child of this release runs, the task default its seed wrote as its first step writes it
-		// (seedPut), holds the child for the stopped task, which stands in no step.
+		// child whose step runs is refused, and the child keeps its step.
 		"PlanGiven": {{name: "an owner's plan of a child whose work started is refused and keeps its step", arrange: none,
 			fact: intake.PlanGiven{Issue: planning, Generation: 1, GivenBy: ownersArchitect(t, finishedRoot), Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 1,
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
-		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: none,
-			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
 		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)

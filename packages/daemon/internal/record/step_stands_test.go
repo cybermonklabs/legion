@@ -15,16 +15,16 @@ import (
 
 // StandingRun read with no task, role or entry is what a start or a delivery queued for a phase on
 // a run reads of its claim's work: the claim runs one open run of the issue at that generation whose
-// place's phase is that phase, and whose task is neither held nor stopped. A start of the phase its
-// claim's open run stands at stands; a start of a phase that run has left, or has not reached, stands
-// no longer, and neither does one on an earlier run, one of a claim whose run there has ended, or one
-// whose task is held or stopped. It reads the runs and the task rows and never the copy of the
-// issue's phase, so a copy that names another phase moves no answer.
+// place's phase is that phase, and whose task is not held. A start of the phase its claim's open run
+// stands at stands; a start of a phase that run has left, or has not reached, stands no longer, and
+// neither does one on an earlier run, one of a claim whose run there has ended, or one whose task is
+// held. It reads the runs and the task rows and never the copy of the issue's phase, so a copy that
+// names another phase moves no answer.
 //
 // The faults it catches are a check of the copy of the issue's phase (its control: standingRunSQL
 // joined to issues on `issues.phase = $4`, under which the start of testing stands no longer once
 // the copy names reviewing), and a check that leaves the task's hold out (its control: the run
-// fence's eligibility without its `not exists` clause, under which the held and the stopped task's
+// fence's eligibility without its `not exists` clause, under which the held task's
 // start stands).
 func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 	ctx := context.Background()
@@ -74,10 +74,6 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 		must(t, records.ReleaseTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, plan.DefaultTask).ID))
 		if !stands(t, tx, tester, issue.Generation, phase.Testing) {
 			t.Errorf("the tester's start of testing stands no longer after its task's release; want it standing again")
-		}
-		must(t, records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, plan.DefaultTask).ID, "task default of "+issue.Key+" was stopped by its owner"))
-		if stands(t, tx, tester, issue.Generation, phase.Testing) {
-			t.Errorf("the tester's start of testing stands while its task is stopped; want it standing no longer")
 		}
 	})
 }

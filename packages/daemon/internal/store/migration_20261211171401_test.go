@@ -49,6 +49,9 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 		given_task, branch, pr_repo, pr_number, role, start_commit, end_commit)
 		values ('LEGION-804', 1, 'a', 'step', 1, 1, 'legion-legion-legion-804-implementer', '2026-12-10T11:00:00Z',
 		'ended', 2, 'the entry task', 'the kept given task', 'legion/LEGION-804', 'acme/widgets', 42, 'implementer', 'head-x', 'end-x')`)
+	// These later columns are required by the current Issue reader, not by the legacy fixture.
+	applyVersion(t, st, 20261214111712) // newest_next_change
+	applyVersion(t, st, dispatchBacklogVersion)
 	before := rowsAsText(t, st, savedStartRows)
 	assertRows := func() {
 		t.Helper()

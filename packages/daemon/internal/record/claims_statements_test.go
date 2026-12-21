@@ -26,15 +26,14 @@ import (
 // name agents of the fixture's claims, the claims each read of plan steps probes by token
 // (pods.AgentRoleSQL). The first, filled
 // with its repository and its GitHub spelling, runs task a at its tester's step and task b at its
-// implementer's, whose handoff no pull request holds. The second, filled with its repository but not
-// its GitHub spelling, runs task b at its implementer's step, and its task a stopped at its
+// implementer's, whose handoff no pull request holds. LEGION-8, filled with its repository but not
+// its GitHub spelling, runs task b at its implementer's step, and its task a left at its
 // reviewer's. In both plans the implementer, the tester and the reviewer are keyed agents, each one
 // agent across both tasks, and the acceptance is the key owner's. The third, a queued root under
 // another issue and with no repository, runs task a at its keyed implementer's step, task b's step waits for
 // that implementer, and task c runs at the step of an implementer of its own, implementer-2, the
 // name NameAgents gives a second agent of the role. Each step whose start was delivered has its
-// open run, a stop ended its run, and each key holds its name, as PutPlan, StartRun and StopTask
-// write them.
+// open run, the run of the task left at its step ended, and each key holds its name.
 // recordSeed adds slot and session fixtures and kept rows held by a claim of another tree. The
 // kept rows make both ClaimKeptDecisions plans execute their claims lookup.
 const recordSeed = `insert into slots (issue, index, admitted_at) values ('LEGION-7', 0, now());
@@ -49,15 +48,15 @@ update issues set generation = 1 where key in ('LEGION-7', 'LEGION-8', 'LEGION-4
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 	select key, generation, 1, 'owner', 'doc-' || lower(key), 'legion-legion-' || lower(key) || '-architect', now()
 	from issues where key in ('LEGION-7', 'LEGION-8', 'LEGION-41');
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state, stopped_reason, running_kind, position,
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position,
 	step_wait, step_wait_since) values
-	('LEGION-7', 1, 'a', 1, 'Build the widget.', 'running', '', 'step', 2, '', null),
-	('LEGION-7', 1, 'b', 1, 'Document the widget.', 'running', '', 'step', 1, '', null),
-	('LEGION-8', 1, 'a', 1, 'Build the gadget.', 'stopped', 'the operator stopped it', 'step', 3, '', null),
-	('LEGION-8', 1, 'b', 1, 'Document the gadget.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', '', 'step', 1, 'agent', now()),
-	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', '', 'step', 1, '', null);
+	('LEGION-7', 1, 'a', 1, 'Build the widget.', 'running', 'step', 2, '', null),
+	('LEGION-7', 1, 'b', 1, 'Document the widget.', 'running', 'step', 1, '', null),
+	('LEGION-8', 1, 'a', 1, 'Build the gadget.', 'left', 'step', 3, '', null),
+	('LEGION-8', 1, 'b', 1, 'Document the gadget.', 'running', 'step', 1, '', null),
+	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', 'step', 1, '', null),
+	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', 'step', 1, 'agent', now()),
+	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', 'step', 1, '', null);
 insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 	select t.issue, t.generation, t.task, s.position, s.role, s.type, s.agent_key, s.agent from plan_tasks t
 	cross join (values (1, 'implementer', 'implementation', 'impl', 'implementer'), (2, 'tester', 'testing', 'test', 'tester'),

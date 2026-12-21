@@ -394,27 +394,6 @@ func slotRuleReaders() []slotRuleReader {
 			why:     "an unbound issue in accepting is at work under main, or unclassified if its phase keeps a slot it does not hold",
 		},
 		slotRuleReader{
-			reader:  "record.HeldReasonOf: the word of a stopped task",
-			changes: []string{"BindsPastReview"},
-			rule:    keepingByPhaseAlone(),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const key = "ACME-45"
-				acmeRoot(t, pool, key, phase.Held, "needs_review", "a", nil, func(root *record.Issue) {
-					root.Hold = &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
-				})
-				approvedGate(t, pool, key)
-				tickThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "the pass")
-				_, held, _ := lineUnder(t, pool, rule)
-				return heldWord(held, key)
-			},
-			main:    "ACME-45 is held as task_stopped",
-			changed: "ACME-45 is held as unclassified",
-			why: "an unbound issue stopped in accepting reads task_stopped under main; when accepting keeps a slot by phase alone, " +
-				"an issue with no slot there is unclassified",
-		},
-		slotRuleReader{
 			reader:  "admit's slotFor",
 			changes: []string{"BindsPastReview"},
 			rule:    keepingByPhaseAlone(),

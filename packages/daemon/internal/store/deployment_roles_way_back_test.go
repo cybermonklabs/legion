@@ -249,6 +249,20 @@ type deploymentRolesQueued struct {
 	waiting bool
 }
 
+// Only these historical rows bypass today's writer and decoder, which reject step_stop.
+func legacyDeploymentRoleStop(payload record.OutboxPayload) bool {
+	request, ok := payload.(record.SuperviseRequest)
+	return ok && request.Op == "step_stop"
+}
+
+func deploymentRolesWayBackRow(key string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
+	if legacyDeploymentRoleStop(payload) {
+		body, err := json.Marshal(payload)
+		return record.OutboxRow{Kind: record.OutboxKindSupervise, Issue: key, Payload: body, NextAt: at}, err
+	}
+	return record.NewOutboxRow(key, payload, at)
+}
+
 // The project that rolls back, and another project on the same database whose daemon stays on
 // this release; the role of the deployment the rows name, LEGION-241's checker, and a second one
 // on another issue of the tree; and the daemon run the state rows name.
@@ -451,9 +465,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
 	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, legacyOwnerStopBacklogVersion-1)
 	queuedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	const retryError = "publish the merge-forward review: the listener answered 503"
@@ -463,7 +475,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	for _, project := range projects {
 		queued[project] = deploymentRolesWayBackRows(project)
 		for _, q := range queued[project] {
-			row, err := record.NewOutboxRow(q.keyed, q.payload, queuedAt)
+			row, err := deploymentRolesWayBackRow(q.keyed, q.payload, queuedAt)
 			if err != nil {
 				t.Fatalf("queue %s of project %s: %v", q.name, project, err)
 			}
@@ -526,7 +538,14 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 						"every attempt: %v", q.name, project, err))
 				}
 			}
-			decoded, err := record.DecodeOutboxPayload(row)
+			var decoded record.OutboxPayload
+			if legacyDeploymentRoleStop(want) && row.Kind == record.OutboxKindSupervise {
+				var request record.SuperviseRequest
+				err = decodedStrictly(row.Payload, &request)
+				decoded = request
+			} else {
+				decoded, err = record.DecodeOutboxPayload(row)
+			}
 			switch {
 			case err != nil:
 				problems = append(problems, fmt.Sprintf("this release's decode of %s of project %s after the way back: %v", q.name, project, err))
@@ -572,7 +591,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	for _, q := range deploymentRolesWayBackRows(deploymentRolesRollingBack) {
-		row, err := record.NewOutboxRow(q.keyed, q.payload, time.Now())
+		row, err := deploymentRolesWayBackRow(q.keyed, q.payload, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s: %v", q.name, err)
 		}
@@ -584,7 +603,7 @@ func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 		if q.left == nil || !cleared {
 			continue
 		}
-		left, err := record.NewOutboxRow(q.keyed, q.left, time.Now())
+		left, err := deploymentRolesWayBackRow(q.keyed, q.left, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s with its role of the deployment taken out: %v", q.name, err)
 		}

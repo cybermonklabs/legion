@@ -146,24 +146,22 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 // that started after the migration, on the line of the retro beside the merge, and LEGION-209 from
 // retro on a run that started before it, on the line of the release before; the record's own
 // writers write both, the task's move (record.Postgres.MoveTask), its hold
-// (record.Postgres.HoldTask) and the issue's seed over its task (recordtest.SeedAt). The store holds
-// every migration of this release, 20261204000100_task_held's plan_tasks_hold_reason_held_check
-// among them, as a rollback to the release of that migration keeps it, so the way back runs
-// against that check, which a move that wrote the task running with its hold reason kept would
-// break. After the way back LEGION-208's issue and task rows are LEGION-209's. LEGION-208 stands
+// (record.Postgres.HoldTask) and the issue's seed over its task (recordtest.SeedAt). The store has
+// the schema immediately before the stopped-task cutover, including the hold constraint that the
+// rollback must honor. The older release's LEGION-211 owner stop is seeded with historical SQL.
+// The constraint rejects a move that writes a task running with its hold reason kept.
+// After the way back LEGION-208's issue and task rows are LEGION-209's. LEGION-208 stands
 // in its second generation, and the task of its first, left at its merge's place, is a row of
 // another run, which the release before writes itself, so it keeps its place. A hold from merging
 // for another reason is one the release before writes itself, so LEGION-210, escalated, and
-// LEGION-211, whose task its owner stopped at its merge, keep theirs.
+// LEGION-211, owner-stopped at its merge, keep theirs.
 func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleaseBeforeDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, retroBesideMergeVersion-1)
 	insertRun(t, store, "LEGION-209")
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the retro beside the merge: %v", err)
-	}
+	migrateThrough(t, store, legacyOwnerStopBacklogVersion-1)
 	records := record.NewStore()
 	given := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	seeds := []struct {
@@ -175,7 +173,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		{"LEGION-208", 2, record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, record.TaskPlace{Kind: record.PlaceMerge}},
 		{"LEGION-209", 1, record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, record.TaskPlace{Kind: record.PlaceRetro}},
 		{"LEGION-210", 1, record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, record.TaskPlace{Kind: record.PlaceMerge}},
-		{"LEGION-211", 1, record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}, record.TaskPlace{Kind: record.PlaceMerge}},
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := putTaskAt(ctx, tx, records, "LEGION-208", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
@@ -186,17 +183,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 			if err != nil {
 				return err
 			}
-			switch seed.hold.Reason {
-			case record.HoldTaskStopped:
-				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge."); err != nil {
-					return err
-				}
-			default:
-				// The issue's hold holds its task for the same reason, as the move into the hold
-				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
-				if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
-					return err
-				}
+			// The issue's hold holds its task for the same reason, as the move into the hold
+			// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
+			if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
+				return err
 			}
 			hold := seed.hold
 			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Hold: &hold,
@@ -211,6 +201,12 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	}); err != nil {
 		t.Fatalf("seed the held issues: %v", err)
 	}
+	execAll(t, store,
+		`insert into issues (key, tree, project, title, phase, held_from, hold_reason, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-211', 'LEGION-211', 'LEGION', 'LEGION-211', 'held', 'merging', 'task-stopped', 1, 'in_progress', 'D', 1)`,
+		`insert into run_retros (issue, generation, tree, started_at) values ('LEGION-211', 1, 'LEGION-211', now())`)
+	execAll(t, store, planSQL("LEGION-211", "a:stopped:merge:0")...)
+	execAll(t, store, `update plan_tasks set stopped_reason = 'task a of LEGION-211 was stopped by its owner' where issue = 'LEGION-211'`)
 	if got, want := rowsAsText(t, store, retroBesideMergeMarks), []string{"LEGION-208 true", "LEGION-209 false", "LEGION-210 true", "LEGION-211 true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the lines of the runs = %v, want %v: LEGION-209's run started before the migration, every other run after it", got, want)
 	}

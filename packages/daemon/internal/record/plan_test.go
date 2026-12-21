@@ -51,7 +51,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
 	v, tasks, steps := ownersPlan(planIssue, issue.Generation, 4, planOwner, planGivenAt)
-	tasks[0].State, tasks[0].StoppedReason = TaskStopped, "task a of LEGION-208 was stopped by its owner"
+	tasks[0].State = TaskHeld
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 3}
 	steps[1].Together = true
@@ -548,7 +548,7 @@ func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
 }
 
 // DeleteTasks deletes each task it names with its steps, the act of a later version that removes a
-// waiting or a stopped task, and leaves the plan's version and every other task as they were.
+// waiting task, and leaves the plan's version and every other task as they were.
 func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -647,12 +647,9 @@ func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
 }
 
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
-// (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A move takes
-// a stopped task's reason away, since the task is no longer stopped: the one move of a stopped
-// task that keeps it in the workflow is its start again at step 1 (workflow's startAtFirstStep). A stop
-// is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
-// plan has and a stop without its reason are refused.
-func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
+// (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A task the
+// plan does not hold and a place no plan has are refused.
+func TestMoveTaskWritesWhereATaskStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -673,14 +670,9 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		if got := stands(tx); got.State != TaskRunning || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its move = %s at %+v, want running at step 2", got.State, got.Place)
 		}
-		const why = "task a of LEGION-208 was stopped by its owner"
-		must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
-		if got := stands(tx); got.State != TaskStopped || got.StoppedReason != why || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
-			t.Fatalf("task a after its stop = %s (%q) at %+v, want stopped at step 2 with its reason", got.State, got.StoppedReason, got.Place)
-		}
 		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
-		if got := stands(tx); got.State != TaskRunning || got.StoppedReason != "" || got.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) {
-			t.Fatalf("task a after its start again at step 1 = %s (%q) at %+v, want running at step 1 with no reason", got.State, got.StoppedReason, got.Place)
+		if got := stands(tx); got.State != TaskRunning || got.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) {
+			t.Fatalf("task a after its move back to step 1 = %s at %+v, want running at step 1", got.State, got.Place)
 		}
 		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
 		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceRetro}, TaskRunning))
@@ -701,15 +693,6 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		{"a retro at a place", func(tx pgx.Tx) error {
 			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceRetro, Position: 1}, TaskRunning)
 		}},
-		{"a stop by a move", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskStopped)
-		}},
-		{"a stop without its reason", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "")
-		}},
-		{"a stop of a task the plan does not hold", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "stopped")
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -723,10 +706,10 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 }
 
 // A task whose issue leaves the workflow before the task is done is left where it stands: MoveTask
-// writes the state left at its place, and nothing starts it again, neither a stop (StopTask) nor a
-// move to any other state, since a todo opens a new run with rows of its own. The same stop and the
-// same move of the task while it still runs are written: that is the control, which shows each
-// refusal is the state's and not a write the task could not take.
+// writes the state left at its place, and no move to any other state starts it again, since a todo
+// opens a new run with rows of its own. The same moves of the task while it still runs are
+// written: that is the control, which shows each refusal is the state's and not a write the task
+// could not take.
 func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -741,9 +724,6 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 		name string
 		act  func(tx pgx.Tx) error
 	}{
-		{"a stop", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "stopped by its owner")
-		}},
 		{"a restart at its first step", func(tx pgx.Tx) error {
 			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
 		}},
@@ -774,41 +754,6 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 			if err := try(t, a.act); err == nil {
 				t.Fatalf("%s of a task that left the workflow was written, want it refused", a.name)
 			}
-		})
-	}
-}
-
-// A stopped task whose issue then leaves the workflow is left where it stands and keeps the
-// reason it was stopped for: the state left says the run is over before the task was done, and
-// the reason is the only record of why it was not done. The control is the same leave of a task
-// that still runs, which had no reason and is left with none.
-func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
-	const why = "task a of LEGION-208 was stopped by its owner"
-	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
-	for _, tc := range []struct {
-		name    string
-		stopped bool
-		want    string
-	}{
-		{name: "a stopped task", stopped: true, want: why},
-		{name: "a running task, the control", want: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := migratedStore(t)
-			ctx := context.Background()
-			v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
-			records := NewStore()
-			inTx(t, st, func(tx pgx.Tx) {
-				putPlan(t, tx, v, tasks, steps)
-				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
-				if tc.stopped {
-					must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
-				}
-				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskLeft))
-				if got := readPlan(t, tx, planIssue, 1).Tasks[0]; got.State != TaskLeft || got.StoppedReason != tc.want || got.Place != step2 {
-					t.Fatalf("task a after its issue left = %s (%q) at %+v, want left at step 2 with the reason %q", got.State, got.StoppedReason, got.Place, tc.want)
-				}
-			})
 		})
 	}
 }
@@ -1109,25 +1054,18 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 	}
 }
 
-// An owner's plan holds an issue for two more reasons: its owner stopped its task, and it waits
-// before its retro for the issues beneath it. Each is written and read back as any reason of a
-// hold is, each issue seeded with its task stopped or held at its retro for that reason (seedAt).
-func TestAHoldKeepsEachNewReason(t *testing.T) {
+// A parent held before retro for its children keeps that hold in the issue record.
+func TestAHoldForChildrenKeepsItsReason(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
-	for key, reason := range map[string]HoldReason{"LEGION-720": HoldTaskStopped, "LEGION-721": HoldForChildren} {
-		issue := issueFixture(key)
-		issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: reason}
-		inTx(t, st, func(tx pgx.Tx) {
-			seedAt(t, tx, issue, issue.Phase)
-			got, err := NewStore().Issue(ctx, tx, issue.Key)
-			must(t, err)
-			if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {
-				t.Fatalf("the hold of %s = %+v, want %+v", issue.Key, got, issue.Hold)
-			}
-		})
-	}
-	if HoldTaskStopped != "task-stopped" || HoldForChildren != "children" {
-		t.Fatalf("the reasons are %q and %q, want task-stopped and children, the values the state serves", HoldTaskStopped, HoldForChildren)
-	}
+	issue := issueFixture("LEGION-721")
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: HoldForChildren}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		got, err := NewStore().Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if got == nil || got.Hold == nil || *got.Hold != (Hold{From: phase.Retro, Reason: "children"}) {
+			t.Fatalf("the hold of %s = %+v, want held from retro for children", issue.Key, got)
+		}
+	})
 }

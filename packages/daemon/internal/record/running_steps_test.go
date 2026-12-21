@@ -58,8 +58,8 @@ func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, plac
 
 // oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
 // held by hold where it is held, its one task in state at place, and the running steps the issue
-// reads (want). A held issue's task is held for the hold's reason (TaskHeld), or stopped for a
-// stop, so the step a held task stands at reads as held (RunningStep.Held).
+// reads (want). A held issue's task is held for the hold's reason (TaskHeld), so the step a held
+// task stands at reads as held (RunningStep.Held).
 type oneTaskStanding struct {
 	name  string
 	phase phase.Phase
@@ -69,9 +69,8 @@ type oneTaskStanding struct {
 	want  []RunningStep
 }
 
-// oneTaskStandings is one row for each phase of phase.All, and one for each hold an issue of one
-// task takes: a failed claim's, an escalation's, the hold for its children before its retro and
-// its owner's stop of its task.
+// oneTaskStandings is one row for each phase of phase.All, one for each hold an issue of one task
+// takes: a failed claim's, an escalation's and the hold for its children before its retro.
 func oneTaskStandings() []oneTaskStanding {
 	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
@@ -110,7 +109,6 @@ func oneTaskStandings() []oneTaskStanding {
 			want: held(running(step(5), "checker", phase.Step, "checker"))},
 		{name: "held for its children", phase: phase.Held, hold: &Hold{From: phase.Retro, Reason: HoldForChildren}, state: TaskHeld, place: retro,
 			want: held(running(retro, claim.RoleImplementer, phase.Retro, "implementer"))},
-		{name: "held for its stopped task", phase: phase.Held, hold: &Hold{From: phase.Testing, Reason: HoldTaskStopped}, state: TaskStopped, place: step(3)},
 	}
 }
 
@@ -118,9 +116,8 @@ func oneTaskStandings() []oneTaskStanding {
 // of phase.All and in each hold it can take, reads with the issue exactly the step it stands at,
 // read from its plan rows: at step the step's role, a role the deployment defines. An issue that
 // stands at no step (admitted, awaiting_person, awaiting_children, verifying and done) reads none,
-// whatever place its task keeps, and so does one its stopped task holds, whose step is no running
-// step. A held issue reads the step its held task keeps. Which of those steps take work is
-// workflow.OpenStepsOf's to say, and internal/workflow's
+// whatever place its task keeps. A held issue reads the step its held task keeps. Which of those
+// steps take work is workflow.OpenStepsOf's to say, and internal/workflow's
 // TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole holds it. Each
 // issue is seeded where its task's rows put it (seedAt over the plan the row writes).
 //
@@ -173,7 +170,7 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 // fiveTasks is a plan of issue at generation with five tasks, each with the steps `implementer
 // reviewer` but c, whose steps are `tester reviewer`, and each with its own agents: a running at
 // step 1, the implementer's step, whose agent is implementer; b running at step 2, the reviewer's
-// step, whose agent is r; c stopped at step 1, the tester's step, a role neither running step
+// step, whose agent is r; c left at step 1, the tester's step, a role neither running step
 // works, so a read that took c's step for a running one names an agent no running step names; d
 // waiting at no act; and e done at its merge.
 func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
@@ -195,7 +192,7 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 	}{
 		"a": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}},
 		"b": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}},
-		"c": {TaskStopped, TaskPlace{Kind: PlaceStep, Position: 1}},
+		"c": {TaskLeft, TaskPlace{Kind: PlaceStep, Position: 1}},
 		"d": {TaskWaiting, TaskPlace{}},
 		"e": {TaskDone, TaskPlace{Kind: PlaceMerge}},
 	}
@@ -213,17 +210,18 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 }
 
 // An issue reads each of its running steps with the issue, from its plan rows: of five tasks, a at
-// the implementer's step, b at the reviewer's, c stopped, d waiting and e done, the issue reads a
-// and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
+// the implementer's step, b at the reviewer's, c left at the tester's, d waiting and e done, the
+// issue reads a and b in task id order, with the role, the phase and the agent of each, through
+// Issue, Issues,
 // LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing, its two running
 // tasks held for its hold's reason, reads the same two steps, each marked held as its task is.
 // RunningAt(implementing) holds a alone. Each step names two agents (PlaceAgents): the plan's name
 // of its agent (Agent) and the agent of the claim it runs on (RunsAsAgent), which is the step's
 // stored name: b's are r and r. So the running step whose plan agent is "r" is b, and "reviewer",
 // the role of b's step and no plan's name of a running step's agent, names none, nor does
-// "tester": the stopped task c stands at the tester's step, and a stopped task's step is no
+// "tester": the left task c stands at the tester's step, and a left task's step is no
 // running step. The run of r's claim, which b's run starts on, is b's (RunOfClaim), the reviewer's
-// own claim runs none, and the agent of the stopped task c runs no step, so its claim has no run.
+// own claim runs none, and the agent of the left task c runs no step, so its claim has no run.
 // An issue on the default plan of today's line (seedAt) holds one
 // step of the task default, at the place of its phase on that line, with the role of that phase,
 // and none while it stands at admitted, where it has no plan rows.
@@ -318,7 +316,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		// A fact of an agent names its claim, and its task is the task of that claim's run. Each
 		// step's run starts on the claim the step runs as (RunsAsAgent), so b's run is r's claim's;
 		// the reviewer's own claim, the role of b's step, runs no run (RunOfClaim reads the run's
-		// stored claim alone); and tester-3, the agent of the stopped task c, runs none.
+		// stored claim alone); and tester-3, the agent of the left task c, runs none.
 		token := func(agent claim.Agent) claim.Token {
 			t.Helper()
 			got, err := claim.AgentToken("legion", planned.Key, agent)
@@ -342,7 +340,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 			t.Errorf("the run of the reviewer's claim on %s = %+v, %t, %v; want none: b's run is on r's claim, the step's stored name", planned.Key, run.Ref, ran, err)
 		}
 		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("tester-3")); err != nil || ran {
-			t.Errorf("the run of tester-3's claim on %s = %+v, %v; want none: its task c is stopped, and runs no step", planned.Key, run.Ref, err)
+			t.Errorf("the run of tester-3's claim on %s = %+v, %v; want none: its task c left, and runs no step", planned.Key, run.Ref, err)
 		}
 		planAgent := func(agent claim.Agent) (RunningStep, bool) {
 			at := slices.IndexFunc(read.Running, func(step RunningStep) bool { return step.Agent == agent })
@@ -358,7 +356,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 			t.Errorf("the running step of plan agent reviewer of %s = %+v, want none: reviewer names b's claim, and no running step's agent in the plan", planned.Key, got)
 		}
 		if got, ok := planAgent("tester"); ok {
-			t.Errorf("the running step of plan agent tester of %s = %+v, want none: task c is stopped at the tester's step, and a stopped task's step is no running step", planned.Key, got)
+			t.Errorf("the running step of plan agent tester of %s = %+v, want none: task c left at the tester's step, and a left task's step is no running step", planned.Key, got)
 		}
 		if got, ok := planAgent(""); ok {
 			t.Errorf("the running step of plan agent \"\" of %s = %+v, want none: no running step's agent is named \"\"", planned.Key, got)
