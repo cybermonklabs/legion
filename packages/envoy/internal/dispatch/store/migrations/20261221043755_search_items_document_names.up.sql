@@ -41,15 +41,20 @@
 -- `Draft plan` is named `draft plan` by this build and `draft plan plan` by the release before, and
 -- the first keeps its `plan`, since it is not `draft plan` followed by the slug's words. This
 -- build's own name never matches the rule either, so a second pass of the refresh and a data-only
--- re-insert change nothing. An issue's name is left as it is, beside the `/` reading, which is
--- what the release before wrote.
+-- re-insert change nothing: it is the name's words alone, with no slug's words after them, and the
+-- extension is read as store's documentNameExtension reads it, so a name whose dot no word comes
+-- before (`.env`, `.gitignore`, `_.md`) keeps its extension as its one word (`env`, `md`) and is
+-- not read as an empty name and then the slug's words. An issue's name is left as it is, beside the
+-- `/` reading, which is what the release before wrote.
 --
 -- The rows stored before this migration keep their names until they are written again: the
 -- migration reopens search_items_refresh, as 20261221014431 says a later change to what a row holds
--- does, on a database whose search table holds a row. The refresh, which only this build runs,
--- rewrites every row under the advisory lock every search-table writer takes, after the fill and
--- under its lease, pausing while the answers reads are slow and resting after each batch as long as
--- the batch took. It queues no row of search_items_queue, so a person's write still reaches its own
+-- does, on a database whose search table holds a row. The refresh rewrites every row under the
+-- advisory lock every search-table writer takes, after the fill and under its lease, pausing while
+-- the answers reads are slow and resting after each batch as long as the batch took. This build runs
+-- it, and so does the release of 20261221020310 where that release ships first and still serves
+-- during the roll: its writes pass the same trigger, which stores their names in this build's form.
+-- The migration queues no row of search_items_queue, so a person's write still reaches its own
 -- row within the worker's bound rather than behind a backlog of every document. Where this
 -- migration and 20261221020310, which reopens the same record for the names it adds to a document's
 -- vector, run in one boot, the refresh has made no pass yet and the one record they share is open
@@ -76,9 +81,10 @@ $$;
 --
 -- A document's name and slug: read from the first line of item_text, whose last word, which holds
 -- no space, is the slug, and whose other words are the name. The extension is what follows the
--- name's last `.`, 1 to 10 ASCII letters or digits with a letter among them (store's
--- documentNameExtension), left out of the name's words and off the end of the slug's, as
--- store.SearchNameOfDocument left it. Where the name, once `/` is a space, is exactly the name's
+-- name's last `.`, 1 to 10 ASCII letters or digits with a letter among them, after a stem that holds
+-- a word (store's documentNameExtension), left out of the name's words and off the end of the
+-- slug's, as store.SearchNameOfDocument left it.
+-- Where the name, once `/` is a space, is exactly the name's
 -- words, a space and the slug's words, the name's words alone are this build's name for it; every
 -- other name, and every name of an issue, is left as the `/` reading leaves it.
 create or replace function public.search_items_name_of_the_release_before(item_kind text, written_name text, item_text text)
@@ -98,8 +104,9 @@ begin
   end if;
   first_line := pg_catalog.split_part(item_text, E'\n', 1);
   stem := pg_catalog.regexp_replace(first_line, '\s*\S+$', '');
-  extension := pg_catalog.lower(substring(stem from '\.([A-Za-z0-9]{1,10})$'));
-  if extension !~ '[a-z]' then
+  extension := pg_catalog.lower(coalesce(substring(stem from '\.([A-Za-z0-9]{1,10})$'), ''));
+  if extension !~ '[a-z]'
+     or public.search_items_name_words(pg_catalog.left(stem, -pg_catalog.length(extension) - 1)) = '' then
     extension := '';
   end if;
   if extension <> '' then

@@ -100,12 +100,23 @@ const searchKeystrokeTitleDepth = 8
 
 // searchNamesSQL is the names statement: $1 the query's words as a name writes them
 // (store.SearchNameOfQuery), $2 whether the last of them is read as the start of a word, $3 whether
-// to read the names that match, $4 the last word to complete (empty for none), $5 the projects whose
-// vocabulary completes it (null for every project), $6 the title list's depth
+// to read the names that match, $4 the last word to complete (empty for none), $5 the projects the
+// search reads (completionProjects, null for every project), $6 the title list's depth
 // (searchNames.titleDepth), $7 whether the query writes a file name, $8 the read's bound in
-// milliseconds. It answers the name's tsquery, the ctids of the rows whose names match it, to one
-// past that depth, and the completions, and sets statement_timeout, local to the transaction, to
-// what is left of $8 since the transaction began (readSearchNames).
+// milliseconds. It answers the name's tsquery, the ctids of the rows of those projects whose names
+// match it, to one past that depth, and the completions from those projects' vocabulary, and sets
+// statement_timeout, local to the transaction, to what is left of $8 since the transaction began
+// (readSearchNames).
+//
+// The names it counts are the search's own projects', the projects its label reads and its reader
+// sees, as the completions are: whether more match than the title list keeps (searchNames.many)
+// decides between the few names' scan, which reads the rows by their ctids, and the ordered title
+// scans, which reach a name only through a word they order by, the query's and its last word's
+// completions. So a prefix that many names of other projects, or of projects the reader may not
+// read, hold leaves a search of one project, or a restricted reader's search, its own few names by
+// ctid, rather than walking the ordered scans for a name whose word no completion holds
+// (TestTheNamesStatementCountsTheSearchsOwnProjects). The project is a test of each row the index
+// answers, after the index's own match.
 //
 // The name's tsquery ANDs one clause a word: the word as the simple configuration reads it, the
 // word as typed, or as the english configuration stems it, which the vector of a name holds both
@@ -150,6 +161,7 @@ named as (
   select n.ctid
     from name_query q, search_items n
    where $3::boolean and q.tsq <> '' and n.name <> '' and %[2]s @@ q.tsq::tsquery
+     and ($5::text[] is null or n.project_key = any($5::text[]))
    limit $6::integer + 1),
 prefixes as (
   select distinct x.low
@@ -207,9 +219,9 @@ select q.tsq,
 func readSearchNames(ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine, titles bool, bound time.Duration) (searchNames, error) {
 	words, fileName := store.SearchNameOfQuery(engine.ranked)
 	keystroke := searchKeystroke(parameters, engine)
-	completion, projects := "", []string(nil)
+	completion, projects := "", completionProjects(parameters)
 	if last := len(words) - 1; keystroke && !fileName && last >= 0 && searchCompletable.MatchString(words[last]) {
-		completion, projects = words[last], completionProjects(parameters)
+		completion = words[last]
 	}
 	if words == nil {
 		words = []string{}
@@ -249,9 +261,9 @@ func searchKeystroke(parameters searchParameters, engine searchEngine) bool {
 	return parameters.keywordsOnly && engine.conditions == ""
 }
 
-// completionProjects is the projects whose vocabulary completes a search's last word: the projects
-// it names that the reader may read, and with none named every project the reader sees, nil where
-// that is every project.
+// completionProjects is the projects a search reads, whose vocabulary completes its last word and
+// whose names the names statement counts: the projects it names that the reader may read, and with
+// none named every project the reader sees, nil where that is every project.
 func completionProjects(parameters searchParameters) []string {
 	switch {
 	case parameters.projectScope() == searchSeveralProjects:

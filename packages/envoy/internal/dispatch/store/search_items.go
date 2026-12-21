@@ -64,7 +64,7 @@ func SearchNameOfDocument(name string) string {
 // what follows the name's last `.`: 1 to 10 ASCII letters or digits, at least one of them a
 // letter, after a stem that holds a word. So `report.tar.gz` is `report.tar` and `gz`, while
 // `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem). Migration
-// 20261221014431's search_items_name_of_the_release_before reads an extension by the same rule.
+// 20261221043755's search_items_name_of_the_release_before reads an extension by the same rule.
 func documentNameExtension(name string) (stem, extension string) {
 	dot := strings.LastIndexByte(name, '.')
 	if dot < 0 {

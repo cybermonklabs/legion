@@ -51,7 +51,9 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 // requireBM25ReadRejectsPrivate is one row of TestBM25ReadRejectsPrivateCandidates: the read of
 // text on path, in the keystroke tier where keystroke, its ranked title scans alone where
 // rankedTitle, exposes each of kinds' private items in list without its owner filter and none with
-// it.
+// it. The names statement counts only the names of the projects its reader sees
+// (TestTheNamesStatementCountsTheSearchsOwnProjects), so a title list reads the names it answers for
+// the server's viewer, VAULT's among them, and the read's owner filter is what holds them out.
 func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, document string, viewer model.Viewer,
 	text, list string, kinds []string, rankedTitle, keystroke bool, path searchBM25Path,
 ) {
@@ -59,13 +61,25 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, documen
 	ctx := context.Background()
 	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer,
 		keywordsOnly: keystroke}
-	if rankedTitle {
-		parameters = rankedTitleScansAlone(t, ctx, f.database, parameters)
+	var names *searchNames
+	switch {
+	case rankedTitle:
+		ranked := rankedTitleScansAlone(t, ctx, f.database, parameters)
+		names = &ranked
+	case list == searchListTitle:
+		engine, err := readSearchEngine(ctx, f.database.Pool, text)
+		if err != nil {
+			t.Fatalf("read %q: %v", text, err)
+		}
+		every := parameters
+		every.viewer = everyProjectViewer
+		found := namesForTest(t, ctx, f.database.Pool, every, engine)
+		names = &found
 	}
 	statement := parameters.kinds.statements().bm25Read[path]
 	without := bm25ReadWithoutOwnerFilter(t, statement)
-	control := bm25ReadAnswerOf(t, ctx, f.database, without, path, parameters)
-	got := bm25ReadAnswerOf(t, ctx, f.database, statement, path, parameters)
+	control := bm25ReadAnswerWith(t, ctx, f.database, without, path, parameters, names)
+	got := bm25ReadAnswerWith(t, ctx, f.database, statement, path, parameters, names)
 	for _, kind := range kinds {
 		private := map[string]bool{}
 		for _, item := range f.items["VAULT"] {

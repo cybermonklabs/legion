@@ -555,11 +555,14 @@ func TestSearchTableRowTheReleaseBeforeWritesHoldsTheWords(t *testing.T) {
 // release before's name as this build's: once `/` is a space, a name that is the name's words, a
 // space and the slug's words keeps the name's alone (20261221043755), whether the slug's words
 // repeat the name's, follow its extension or say something else. A name of another shape is this
-// build's name too, and keeps every word.
+// build's name too, and keeps every word. The extension is read as store's documentNameExtension
+// reads it, so a name whose dot no word comes before (`.env`, `_.md`) keeps its extension as its
+// one word, and its name is that word, not empty.
 //
 // Negative control: the trigger without the rule stores `dispatch legion dispatch legion` for the
 // first two documents; a rule that does not read the slug stores `dispatch` for the third; one
-// that takes any last word of the slug for the extension stores `a a a` for `A/`.
+// that takes any last word of the slug for the extension stores `a a a` for `A/`; one that takes
+// the extension off a name with no word before its dot stores an empty name for `.env` and `_.md`.
 func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -575,6 +578,8 @@ func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testin
 		{"Dispatch/Legion", "release-notes", "dispatch legion"},
 		{"A/B A", "b", "a b a"},
 		{"A/", "a-a-a", "a"},
+		{".env", "env", "env"},
+		{"_.md", "md", "md"},
 	} {
 		if got := SearchNameOfDocument(d.name); got != d.want {
 			t.Fatalf("SearchNameOfDocument(%q) = %q, want %q", d.name, got, d.want)

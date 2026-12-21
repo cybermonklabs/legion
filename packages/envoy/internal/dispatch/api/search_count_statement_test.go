@@ -326,7 +326,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(parameters.readScan(searchKeywordScan), searchStatementBound), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
-			read, err := readBM25(ctx, tx, parameters, searchStatementBound)
+			read, err := readSearchBM25(ctx, tx, parameters, searchStatementBound)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}

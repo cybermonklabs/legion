@@ -248,7 +248,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 				if memory := showWorkMem(t, tx, "after the begin"); memory != pooled {
 					t.Errorf("work_mem = %q after the transaction's begin, want the default %s", memory, pooled)
 				}
-				read, err := readBM25(ctx, tx, row.parameters, searchStatementBound)
+				read, err := readSearchBM25(ctx, tx, row.parameters, searchStatementBound)
 				if err != nil {
 					t.Fatalf("run the bm25 read: %v", err)
 				}
@@ -310,7 +310,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		if memory := showWorkMem(t, tx, "after the planted begin"); memory != searchCountWorkMemSize {
 			t.Fatalf("work_mem = %q after the planted begin, want %s: the measured reading cannot see the old scope", memory, searchCountWorkMemSize)
 		}
-		read, err := readBM25(ctx, tx, oneProject, searchStatementBound)
+		read, err := readSearchBM25(ctx, tx, oneProject, searchStatementBound)
 		if err != nil {
 			t.Fatalf("run the bm25 read: %v", err)
 		}

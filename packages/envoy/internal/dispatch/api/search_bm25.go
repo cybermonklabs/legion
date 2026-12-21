@@ -360,13 +360,14 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	wordTest := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	anyWord := label + ` and ` + wordTest
 	allKindMissing := missing.Has(searchBM25Index)
-	var bodies, named []string
+	var named []string
+	bodies := map[string]searchBM25KindScan{}
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if !searchBM25ReadsKindIndex(path, missing) || !missing.Has(searchBM25KindIndex(kind)) {
-			bodies = append(bodies, kind)
+		if scan, ok := searchBM25KindScanOf(kind, path, missing); ok {
+			bodies[kind] = scan
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
@@ -387,15 +388,15 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	titleWord := label + ` and (s.kind = any(` + name.byNameKinds + `) or ` + wordTest + `)`
 	var scans, scored, conditions []string
 	for _, kind := range searchIndexedKinds {
-		if slices.Contains(bodies, kind) {
-			body, _ := searchBM25BodyScan(kind, anyWord, filters, path, missing, depths.rescore, words)
+		if scan, ok := bodies[kind]; ok {
+			body := searchBM25BodyScan(scan, anyWord, filters, missing, depths.rescore, words)
 			scored = append(scored, kind)
-			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
+			if scan.own && !missing.Has(searchBM25CountIndex) {
 				var condition string
 				condition, body = searchBM25ConditionFirst(kind, anyWord, unkinded, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
 			}
-			scans = append(scans, body, searchBM25CompletionScan(kind, label, filters, completions, path, missing))
+			scans = append(scans, body, searchBM25CompletionScan(scan, label, filters, completions))
 		}
 		if slices.Contains(named, kind) {
 			scans = append(scans, searchBM25RankedTitleScan(kind, titleWord, filters, name))
@@ -449,31 +450,21 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
  order by list, first, second, written_at desc, kind, id`, uses
 }
 
-// searchBM25CompletionScan is the completion scan of kind on path: in the keystroke tier, the
-// kind's items whose vector holds one of the last word's completions (searchNames.completions, at
-// completions) and that meet every narrowing of a body scan (filters), the best
-// searchBM25CompletionDepth of them by the completions' score, through the index kind's body scan
-// reads (searchBM25BodyScan): on the wide path the index over every kind filtered to the kind, and
-// on the narrow path, or while that index is missing, the kind's own. They enter the body list as a
-// body scan's candidates do, scored from their text on the words every candidate's score reads
+// searchBM25CompletionScan is the completion scan of a kind, read as scan reads it (the kind's body
+// scan's index, ordered expression and test of the row's kind, searchBM25KindScanOf): in the
+// keystroke tier, the kind's items whose vector holds one of the last word's completions
+// (searchNames.completions, at completions) and that meet every narrowing of a body scan (filters),
+// the best searchBM25CompletionDepth of them by the completions' score. They enter the body list as
+// a body scan's candidates do, scored from their text on the words every candidate's score reads
 // (searchBM25ScoreWords), so the scan's own score is null. It reaches a text that holds no typed
 // word, as `contr` reaches a comment that holds controller, at the depth of a page, so the read pays
 // the completions' postings only that deep; the typed words' scans (searchBM25ReadSQL) and the count
 // read the query's own words. In a search with no completions its first test is false on its literal
 // argument, and Postgres plans it as a one-time filter and reads nothing. The read builds it only
 // for a kind whose body scan runs, so the index it names is built.
-func searchBM25CompletionScan(kind, label, filters, completions string, path searchBM25Path, missing store.SearchIndexSet) string {
-	quoted := store.QuoteLiteral(kind)
-	index, ordered, kindTest := searchBM25Index, "(s.text || '')", "(s.kind = "+quoted+") is true"
-	if searchBM25ReadsKindIndex(path, missing) {
-		index, ordered, kindTest = searchBM25KindIndex(kind), "s.text", "s.kind = "+quoted
-	}
-	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, null::float8 as score
-   from search_items s
-  where %[1]s::text <> '' and %[2]s and %[3]s and s.search @@ %[4]s%[5]s
-  order by %[6]s <@> to_bm25query(%[1]s, %[7]s)
-  limit %[8]d)`, completions, kindTest, label, searchBM25AnyWord(completions), filters, ordered,
-		store.QuoteLiteral(index), searchBM25CompletionDepth)
+func searchBM25CompletionScan(scan searchBM25KindScan, label, filters, completions string) string {
+	return "(" + scan.ranked(completions+"::text <> '' and ", label+" and s.search @@ "+searchBM25AnyWord(completions)+filters,
+		completions, "null::float8 as score", searchBM25CompletionDepth) + ")"
 }
 
 // searchBM25Label is the test of a row's own project label each scan of the read, and the capped
@@ -627,44 +618,69 @@ var searchBM25ProductionDepths = searchBM25Depths{
 	candidates: searchBM25ConditionCandidateLimit,
 }
 
-// searchBM25BodyScan is kind's body scan on path, and whether one runs. On the wide path, with the
-// index over every kind built, it is the ordered scan of that index, rescored to the depth rescore
-// on the words every candidate's score reads (searchBM25RescoredScan, searchBM25ScoreWords, at
-// words). Otherwise it is the ordered scan of the kind's own index: on the narrow path its
-// candidates are scored later from their text, and while the index over every kind is missing, on
-// either path, they take that scan's score, on the kind's own statistics. A scan whose index is
-// missing does not run, and its kind has no body candidates. A scan of the index over every kind
-// tests the row's kind first, written `(s.kind = 'X') is true` for the reason searchBM25Label is
-// written so, and a row of another kind, most of what a rare kind's scan reads, costs it one
-// comparison (TestTheWideReadTestsEachRowsKindFirst); a scan of a kind's own index writes the bare
+// searchBM25KindScan is how a kind's ranked scans read search_items on a path, decided once a kind
+// (searchBM25KindScanOf) for its body scan and its completion scan: the bm25 index they order by,
+// the expression that index orders, the test of the row's kind, and whether the index is the
+// kind's own (own).
+type searchBM25KindScan struct {
+	index, ordered, kindTest string
+	own                      bool
+}
+
+// searchBM25KindScanOf is kind's scan on path, and whether one runs. On the wide path, with the
+// index over every kind built, it reads that index, whose ordered expression is the text joined to
+// an empty string. Otherwise it
+// reads the kind's own index, which orders s.text, and a kind whose own index is missing has no
+// scan, so no body candidates. A scan of the index over every kind tests the row's kind first,
+// written `(s.kind = 'X') is true` for the reason searchBM25Label is written so, and a row of
+// another kind, most of what a rare kind's scan reads, costs it one comparison
+// (TestTheWideReadTestsEachRowsKindFirst); a scan of a kind's own index writes the bare
 // `s.kind = 'X'`, the partial index's predicate, which the planner must find in the query to read
 // that index (searchBM25ReadSQL says why each scan stays a subquery of a FROM).
-func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, missing store.SearchIndexSet, rescore int, words string) (string, bool) {
+func searchBM25KindScanOf(kind string, path searchBM25Path, missing store.SearchIndexSet) (searchBM25KindScan, bool) {
 	quoted := store.QuoteLiteral(kind)
-	scan := func(index, ordered, columns, kindTest string) string {
-		return fmt.Sprintf(`select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, %[6]s
-   from search_items s
-  where %[1]s and %[2]s%[3]s
-  order by %[5]s <@> to_bm25query($1, %[4]s)
-  limit %[7]d`, kindTest, anyWord, filters, store.QuoteLiteral(index), ordered, columns, contracts.SearchKindDepth)
-	}
 	if !searchBM25ReadsKindIndex(path, missing) {
-		return searchBM25RescoredScan(scan(searchBM25Index, "(s.text || '')", "bm25_get_current_score() as score, s.text",
-			"(s.kind = "+quoted+") is true"), rescore, words), true
+		return searchBM25KindScan{index: searchBM25Index, ordered: "(s.text || '')", kindTest: "(s.kind = " + quoted + ") is true"}, true
 	}
 	index := searchBM25KindIndex(kind)
 	if missing.Has(index) {
-		return "", false
+		return searchBM25KindScan{}, false
+	}
+	return searchBM25KindScan{index: index, ordered: "s.text", kindTest: "s.kind = " + quoted, own: true}, true
+}
+
+// ranked is the ranked scan's one shape, the body scan's and the completion scan's: the rows of the
+// kind that pass tests, after first, a test written before the kind's, in the order of the index's
+// score of words, to depth, each with columns after the six every candidate carries.
+func (scan searchBM25KindScan) ranked(first, tests, words, columns string, depth int) string {
+	return fmt.Sprintf(`select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, %[1]s
+   from search_items s
+  where %[2]s%[3]s and %[4]s
+  order by %[5]s <@> to_bm25query(%[6]s, %[7]s)
+  limit %[8]d`, columns, first, scan.kindTest, tests, scan.ordered, words, store.QuoteLiteral(scan.index), depth)
+}
+
+// searchBM25BodyScan is a kind's body scan, read as scan reads it (searchBM25KindScanOf): the rows
+// that hold a word of the query (anyWord) and pass filters, the best contracts.SearchKindDepth by
+// the query's score. On the index over every kind it is rescored to the depth rescore on the words
+// every candidate's score reads (searchBM25RescoredScan, searchBM25ScoreWords, at words). On the
+// kind's own index its candidates are scored later from their text on the narrow path, and while the
+// index over every kind is missing, on either path, they take the scan's score, on the kind's own
+// statistics.
+func searchBM25BodyScan(scan searchBM25KindScan, anyWord, filters string, missing store.SearchIndexSet, rescore int, words string) string {
+	if !scan.own {
+		return searchBM25RescoredScan(scan.ranked("", anyWord+filters, "$1", "bm25_get_current_score() as score, s.text",
+			contracts.SearchKindDepth), rescore, words)
 	}
 	score := "null::float8"
 	if missing.Has(searchBM25Index) {
 		score = "bm25_get_current_score()"
 	}
-	return "(" + scan(index, "s.text", score+" as score", "s.kind = "+quoted) + ")", true
+	return "(" + scan.ranked("", anyWord+filters, "$1", score+" as score", contracts.SearchKindDepth) + ")"
 }
 
-// searchBM25ReadsKindIndex is whether a body scan on path reads its kind's own bm25 index
-// (searchBM25BodyScan): on the narrow path, and on either while the index over every kind is
+// searchBM25ReadsKindIndex is whether a kind's scans on path read its own bm25 index
+// (searchBM25KindScanOf): on the narrow path, and on either while the index over every kind is
 // missing.
 func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet) bool {
 	return path == searchBM25Narrow || missing.Has(searchBM25Index)
@@ -1486,11 +1502,14 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, f
 	return arguments
 }
 
-// readSearchBM25 runs a search of the present's names statement (readSearchNames) and then its bm25
-// read (readBM25) in tx, each a step of the search's record inside its statement step (startNames,
-// startBM25), and answers the read, with bound on an error where Postgres ended either statement
-// (searchEndedAt). The names statement is part of the read: it reads the transaction's snapshot,
-// so the ctids it answers name the row versions the read reads (searchBM25FewTitlesScan); it runs
+// readSearchBM25 is the one entry point of a search of the present's bm25 read. It takes the query's
+// reading (parameters.engine, which searchAnswer or runSearch read before this transaction opened,
+// or, for a test that set none, read here in tx), runs the names statement (readSearchNames) and
+// then the read (readBM25) in tx, which it hands both, each a step of the search's record inside its
+// statement step (startNames, startBM25), and answers the read, with bound on an error where
+// Postgres ended either statement (searchEndedAt). The names statement is part of the read: it
+// reads the transaction's snapshot, so the ctids it answers name the row versions the read reads
+// (searchBM25FewTitlesScan); it runs
 // under the statement bound the transaction opens with, and fails as the read fails, so a search
 // whose names statement waits on a lock of search_items falls back as one whose read waits does.
 // The two share one deadline, where bound is the caller's bound on the search's statements, the
@@ -1503,46 +1522,8 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, f
 // the scan of search_items_name_words under the read's plan settings, which turn off sequential
 // scans and bitmap scans alike, so the bitmap scan of that index, the cheaper of the two plans the
 // settings each disable one node of, is what the planner takes
-// (TestTheNamesStatementReadsTheIndexOfTheNamesWords). A search a test runs with no reading of its
-// query has its read read the names itself (readBM25).
+// (TestTheNamesStatementReadsTheIndexOfTheNamesWords).
 func readSearchBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
-	started := time.Now()
-	trace := searchTraceOf(ctx)
-	if parameters.engine != nil && parameters.names == nil {
-		step := trace.startNames()
-		names, err := readSearchNames(ctx, tx, parameters, *parameters.engine, parameters.statements().bm25ReadsTitles(), bound)
-		step.finishInside(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
-		if err != nil {
-			return searchBM25Read{}, searchEndedAt(err, bound)
-		}
-		parameters.names = &names
-	}
-	step := trace.startBM25()
-	read, err := readBM25(ctx, tx, parameters, bound-time.Since(started))
-	step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
-	if err != nil {
-		return read, searchEndedAt(err, bound)
-	}
-	return read, nil
-}
-
-// readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
-// both read one snapshot's search_items. It reads on the path searchBM25PathFor chooses once it has
-// the query's reading, and answers that path's name beside the candidates (searchBM25Read.path),
-// also where the read fails after it chose the path, so a search's record names the path of a read
-// that failed. tx bounds each statement to bound (searchScanSettings), and once the read has
-// answered, readBM25 bounds the rest of tx to what the read left of it, so the read and the
-// statements after it together run within the one bound a search has, as a single statement did:
-// the capped count (countBM25) runs under it, and bounds the page statement to what it leaves of
-// the bound itself, which ends at the answer's deadline. A read that used all of it leaves the next
-// statement 1 ms (store.StatementTimeout), which Postgres ends as it ends any statement past its
-// bound (searchStatementEnded). The caller applies searchBM25ReadPlanSettings when it opens the
-// transaction. The reset and remaining timeout go together in one message afterward, even when no
-// built index answers any list and the read runs no query (TestEmptyBM25ReadRestoresPlanSettings).
-// A nil engine occurs when a test calls a runner or readBM25 directly; production reads it in
-// searchAnswer or runSearch before opening this transaction, and its names in readSearchBM25. A
-// read whose parameters carry no names reads them here, in tx, as readSearchBM25 does.
-func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
 	var engine searchEngine
 	if parameters.engine != nil {
@@ -1554,23 +1535,46 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		}
 		engine = read
 	}
+	trace := searchTraceOf(ctx)
+	namesStep := trace.startNames()
+	names, err := readSearchNames(ctx, tx, parameters, engine, parameters.statements().bm25ReadsTitles(), bound)
+	namesStep.finishInside(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
+	if err != nil {
+		return searchBM25Read{}, searchEndedAt(err, bound)
+	}
+	step := trace.startBM25()
+	read, err := readBM25(ctx, tx, parameters, engine, names, bound-time.Since(started))
+	step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
+	if err != nil {
+		return read, searchEndedAt(err, bound)
+	}
+	return read, nil
+}
+
+// readBM25 runs the bm25 read for parameters in tx, whose query engine read and whose names
+// statement answered names (readSearchBM25 prepares both, and a test hands it the names it sets),
+// the transaction its statement then runs in, so both read one snapshot's search_items. It reads
+// on the path searchBM25PathFor chooses, and answers that path's name beside the candidates
+// (searchBM25Read.path),
+// also where the read fails after it chose the path, so a search's record names the path of a read
+// that failed. tx bounds each statement to bound (searchScanSettings), and once the read has
+// answered, readBM25 bounds the rest of tx to what the read left of it, so the read and the
+// statements after it together run within the one bound a search has, as a single statement did:
+// the capped count (countBM25) runs under it, and bounds the page statement to what it leaves of
+// the bound itself, which ends at the answer's deadline. A read that used all of it leaves the next
+// statement 1 ms (store.StatementTimeout), which Postgres ends as it ends any statement past its
+// bound (searchStatementEnded). The caller applies searchBM25ReadPlanSettings when it opens the
+// transaction. The reset and remaining timeout go together in one message afterward, even when no
+// built index answers any list and the read runs no query (TestEmptyBM25ReadRestoresPlanSettings).
+func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine, names searchNames, bound time.Duration) (searchBM25Read, error) {
+	started := time.Now()
 	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
 	if err != nil {
 		return searchBM25Read{}, err
 	}
-	var found searchNames
-	if parameters.names != nil {
-		found = *parameters.names
-	} else {
-		names, err := readSearchNames(ctx, tx, parameters, engine, parameters.statements().bm25ReadsTitles(), bound)
-		if err != nil {
-			return searchBM25Read{}, err
-		}
-		found = names
-	}
 	read := searchBM25Read{engine: engine, path: path.String()}
 	if statement, uses := parameters.bm25Read(path); statement != "" {
-		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, found, uses)...)
+		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names, uses)...)
 		if err != nil {
 			return searchBM25Read{path: read.path}, err
 		}

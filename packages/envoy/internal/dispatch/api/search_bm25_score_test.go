@@ -668,7 +668,7 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 	if slices.Equal(applied, defaults) {
 		t.Fatalf("the transaction did not apply the BM25 settings: %v", applied)
 	}
-	read, err := readBM25(ctx, tx, parameters, searchStatementBound)
+	read, err := readSearchBM25(ctx, tx, parameters, searchStatementBound)
 	if err != nil || len(read.ids) != 0 {
 		t.Fatalf("the empty BM25 read answered %+v, %v", read, err)
 	}

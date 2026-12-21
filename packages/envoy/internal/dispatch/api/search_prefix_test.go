@@ -35,7 +35,8 @@ func prefixSearch(t *testing.T, handler http.Handler, login string, values url.V
 // search_items no other way (RN4). It runs in the read's transaction (readSearchBM25), under the
 // read's plan settings, which turn off sequential and bitmap scans alike, so the plan is read
 // under those settings: the planner weighs the two disabled plans by cost, and the bitmap scan,
-// which computes no name's vector, is the cheaper.
+// which computes no name's vector, is the cheaper. So does a search of one project, whose project
+// is a test of each row the index answers (TestTheNamesStatementCountsTheSearchsOwnProjects).
 //
 // Control: the statement over the english vector of the name alone, which the index does not
 // hold, can read the partial index only whole, with no index condition, and the check fails.
@@ -47,9 +48,9 @@ func TestTheNamesStatementReadsTheIndexOfTheNamesWords(t *testing.T) {
 	createSearchIssue(t, handler, "PFXP", "Outbox latency", "Delays in the queue.")
 	createProjectDocument(t, handler, "PFXP", "picker-and-route-design.md", "# Design\n\nThe picker.\n")
 	drainSearchItems(t, ctx, database)
-	check := func(tb testing.TB, statement string) {
+	check := func(tb testing.TB, statement string, projects []string) {
 		tb.Helper()
-		nodes := namesStatementPlan(t, ctx, database, statement)
+		nodes := namesStatementPlan(t, ctx, database, statement, projects)
 		bitmap, other := false, false
 		for _, node := range nodes {
 			switch {
@@ -63,20 +64,21 @@ func TestTheNamesStatementReadsTheIndexOfTheNamesWords(t *testing.T) {
 			tb.Errorf("the names statement plans %v; want search_items read through a bitmap scan of %s on the match alone", nodes, searchNameWordsIndex)
 		}
 	}
-	check(t, searchNamesSQL)
+	check(t, searchNamesSQL, nil)
+	check(t, searchNamesSQL, []string{"PFXP"})
 	control := strings.Replace(searchNamesSQL, store.SearchNameVector("n.name"), "to_tsvector('english', n.name)", 1)
 	if control == searchNamesSQL {
 		t.Fatal("the control did not replace the names statement's vector")
 	}
 	explaintest.RequireControlFails(t, "the names statement", "over the english vector alone", "a read of the index from any other", nil,
-		func(tb testing.TB) { check(tb, control) })
+		func(tb testing.TB) { check(tb, control, nil) })
 }
 
 // namesStatementPlan is the plan of statement, a text of the names statement, for the query
-// `picker-rou` read as the keystroke tier reads it, under the bm25 read's plan settings
-// (searchBM25ReadPlanSettings), in a transaction of its own, its values written into its text as
-// the pool's simple protocol writes them.
-func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store, statement string) []explaintest.Node {
+// `picker-rou` read as the keystroke tier reads it in projects (nil for every project), under the
+// bm25 read's plan settings (searchBM25ReadPlanSettings), in a transaction of its own, its values
+// written into its text as the pool's simple protocol writes them.
+func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store, statement string, projects []string) []explaintest.Node {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -88,19 +90,10 @@ func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, pgx.QueryExecModeSimpleProtocol,
-		[]string{"picker", "rou"}, true, true, "", []string(nil), searchKeystrokeTitleDepth, false, searchStatementBound.Milliseconds()).Scan(&raw); err != nil {
+		[]string{"picker", "rou"}, true, true, "", projects, searchKeystrokeTitleDepth, false, searchStatementBound.Milliseconds()).Scan(&raw); err != nil {
 		t.Fatalf("explain the names statement: %v", err)
 	}
 	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))
-}
-
-// prefixHits is each hit of body as "<kind> <id>", in its order.
-func prefixHits(body displaymodel.SearchResponse) []string {
-	hits := make([]string, 0, len(body.Results))
-	for _, result := range body.Results {
-		hits = append(hits, result.Kind+" "+result.ID)
-	}
-	return hits
 }
 
 // refreshVocabulary writes every project's word counts, as the server's refresh does at boot and
@@ -145,12 +138,12 @@ func TestTheKeystrokeTierReadsTheLastWordAsTheStartOfAWord(t *testing.T) {
 		found := prefixSearch(t, handler, "alice", withValues(tier, url.Values{"q": {"comman"}}))
 		if (searchResultOf(found, "issue", command) != nil) != keywordsOnly {
 			t.Errorf("keywords_only=%t: q=comman answered %v; want the issue %s titled Command bar in the keystroke tier alone",
-				keywordsOnly, prefixHits(found), command)
+				keywordsOnly, searchRowsOf(found), command)
 		}
 		ranked := prefixSearch(t, handler, "alice", withValues(tier, url.Values{"q": {"unified inb"}, "kind": {"comment"}}))
 		if first := len(ranked.Results) > 0 && ranked.Results[0].ID == inbox.ID; first != keywordsOnly {
 			t.Errorf("keywords_only=%t: q=%q answered %v; want the comment %s, which holds unified inbox, first in the keystroke tier alone",
-				keywordsOnly, "unified inb", prefixHits(ranked), inbox.ID)
+				keywordsOnly, "unified inb", searchRowsOf(ranked), inbox.ID)
 		}
 	}
 }
@@ -184,7 +177,7 @@ func TestTheKeystrokeTierFindsATextThatHoldsACompletionAlone(t *testing.T) {
 		body := prefixSearch(t, handler, "alice", url.Values{"q": {"contr"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
 		if (searchResultOf(body, "comment", comment.ID) != nil) != keywordsOnly {
 			t.Errorf("keywords_only=%t: q=contr answered %v; want the comment %s holding controller in the keystroke tier alone",
-				keywordsOnly, prefixHits(body), comment.ID)
+				keywordsOnly, searchRowsOf(body), comment.ID)
 		}
 	}
 }
@@ -209,12 +202,12 @@ func TestTheKeystrokeTierCompletesNoLastWordOfFewerThanThreeLetters(t *testing.T
 	short := prefixSearch(t, handler, "alice", url.Values{"q": {"tu"}, "keywords_only": {"true"}})
 	if searchResultOf(short, "issue", tumbler) == nil || searchResultOf(short, "comment", weed.ID) != nil {
 		t.Errorf("q=tu answered %v; want the issue %s titled Tumbler set and not the comment %s holding tumbleweed",
-			prefixHits(short), tumbler, weed.ID)
+			searchRowsOf(short), tumbler, weed.ID)
 	}
 	long := prefixSearch(t, handler, "alice", url.Values{"q": {"tum"}, "keywords_only": {"true"}})
 	if searchResultOf(long, "issue", tumbler) == nil || searchResultOf(long, "comment", weed.ID) == nil {
 		t.Errorf("q=tum answered %v; want the issue %s titled Tumbler set and the comment %s holding tumbleweed",
-			prefixHits(long), tumbler, weed.ID)
+			searchRowsOf(long), tumbler, weed.ID)
 	}
 }
 
@@ -243,7 +236,7 @@ func TestTheKeystrokeTierCompletesTheThreeWordsMostItemsHold(t *testing.T) {
 	for word, want := range map[string]bool{"parsnip": true, "parcel": true, "parade": true, "parka": false} {
 		for _, id := range held[word] {
 			if (searchResultOf(body, "comment", id) != nil) != want {
-				t.Errorf("q=par answered %v; want the comment %s holding %s: %t", prefixHits(body), id, word, want)
+				t.Errorf("q=par answered %v; want the comment %s holding %s: %t", searchRowsOf(body), id, word, want)
 			}
 		}
 	}
@@ -299,7 +292,7 @@ func TestASearchFindsADocumentByItsFileName(t *testing.T) {
 			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.q}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
 			if searchResultOf(body, "document", document.ID) == nil {
 				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s named world-class-search.md",
-					keywordsOnly, c.q, prefixHits(body), document.ID)
+					keywordsOnly, c.q, searchRowsOf(body), document.ID)
 			}
 			if named, want := titleListHolds(t, ctx, database, c.q, keywordsOnly, document.ID), keywordsOnly || c.whole; named != want {
 				t.Errorf("keywords_only=%t: q=%q: the title list holds the document %s named world-class-search.md: %t, want %t",
@@ -334,7 +327,7 @@ func TestTheWholeSearchAddsAFileNameMatchOnlyForADocument(t *testing.T) {
 			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.file}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
 			if searchResultOf(body, "document", document.ID) == nil || (searchResultOf(body, "issue", issue) != nil) != keywordsOnly {
 				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s, and the issue %s titled %q in the keystroke tier alone",
-					keywordsOnly, c.file, prefixHits(body), document.ID, issue, c.title)
+					keywordsOnly, c.file, searchRowsOf(body), document.ID, issue, c.title)
 			}
 		}
 	}
@@ -360,11 +353,11 @@ func TestAFileNameMatchesANamesWordsAsWritten(t *testing.T) {
 		body := prefixSearch(t, handler, "alice", url.Values{"q": {"go.mod"}, "kind": {"document"}, "keywords_only": {tier}})
 		if searchResultOf(body, "document", gomod.ID) == nil || searchResultOf(body, "document", going.ID) != nil {
 			t.Errorf("keywords_only=%t: q=go.mod answered %v; want the document %s named go.mod and not %s named Going forward",
-				keywordsOnly, prefixHits(body), gomod.ID, going.ID)
+				keywordsOnly, searchRowsOf(body), gomod.ID, going.ID)
 		}
 		body = prefixSearch(t, handler, "alice", url.Values{"q": {"baseline.md"}, "kind": {"document"}, "keywords_only": {tier}})
 		if searchResultOf(body, "document", baseline.ID) == nil {
-			t.Errorf("keywords_only=%t: q=baseline.md answered %v; want the document %s named baseline.md", keywordsOnly, prefixHits(body), baseline.ID)
+			t.Errorf("keywords_only=%t: q=baseline.md answered %v; want the document %s named baseline.md", keywordsOnly, searchRowsOf(body), baseline.ID)
 		}
 	}
 }
@@ -388,7 +381,7 @@ func TestTheKeystrokeTierReadsAStopWordAsTheStartOfAWord(t *testing.T) {
 			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.q}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
 			if (searchResultOf(body, c.kind, c.id) != nil) != keywordsOnly {
 				t.Errorf("keywords_only=%t: q=%q answered %v; want the %s %s in the keystroke tier alone",
-					keywordsOnly, c.q, prefixHits(body), c.kind, c.id)
+					keywordsOnly, c.q, searchRowsOf(body), c.kind, c.id)
 			}
 		}
 	}
@@ -421,7 +414,7 @@ func TestANameMatchPutsTheDocumentOnTheFirstPage(t *testing.T) {
 			"keywords_only": {strconv.FormatBool(c.keywordsOnly)}})
 		if searchResultOf(body, "document", baseline.ID) == nil {
 			t.Errorf("keywords_only=%t: q=%q paged %v; want the document %s named baseline.md on the first page of 8",
-				c.keywordsOnly, c.q, prefixHits(body), baseline.ID)
+				c.keywordsOnly, c.q, searchRowsOf(body), baseline.ID)
 		}
 		if !titleListHolds(t, ctx, database, c.q, c.keywordsOnly, baseline.ID) {
 			t.Errorf("keywords_only=%t: q=%q: the title list does not hold the document %s named baseline.md", c.keywordsOnly, c.q, baseline.ID)
@@ -448,7 +441,7 @@ func TestTheLastWordOfANameMatchesTheStartOfANameWord(t *testing.T) {
 	refreshVocabulary(t, ctx, database)
 	for _, keywordsOnly := range []bool{true, false} {
 		body := prefixSearch(t, handler, "alice", url.Values{"q": {"picker-rou"}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
-		hits := prefixHits(body)
+		hits := searchRowsOf(body)
 		at, below := slices.Index(hits, "document "+route.ID), slices.Index(hits, "document "+plain.ID)
 		if at < 0 || below < 0 || (at < below) != keywordsOnly {
 			t.Errorf("keywords_only=%t: q=picker-rou answered %v; want both, %s (picker-and-route-design.md) above %s (picker-design.md) in the keystroke tier alone",
@@ -497,11 +490,13 @@ func TestARenamedDocumentIsFoundByItsNewName(t *testing.T) {
 // visibility, the project, author and updated_since filters, and the query's operators, which
 // read no prefix. `lodest` finds lodestone-atlas.md in the public project for bob, and not
 // lodestone-vault.md in the private project he is not on; alice, who owns it, finds both, the
-// positive control. The project filter, an author who wrote neither, a date after both and the
-// quoted `"lodest"` each find neither.
+// positive control. The project filter finds lodestone-atlas.md alone, and an author who wrote
+// neither, a date after both and the quoted `"lodest"` each find neither.
 //
-// Negative control: a name scan without searchBM25Filters answers the private document to bob and
-// both documents under every filter.
+// Negative control: title scans without searchBM25Filters (searchBM25RankedTitleScan and
+// searchBM25FewTitlesScan) answer both documents to alice for the author and the date, and the test
+// fails. The names statement already holds bob's search to the projects he reads
+// (TestTheNamesStatementCountsTheSearchsOwnProjects), so that control leaves bob's check passing.
 func TestPrefixAndNameMatchesKeepEveryNarrowing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -523,7 +518,7 @@ func TestPrefixAndNameMatchesKeepEveryNarrowing(t *testing.T) {
 	search := func(login string, values url.Values) []string {
 		values.Set("kind", "document")
 		values.Set("keywords_only", "true")
-		return prefixHits(prefixSearch(t, handler, login, values))
+		return searchRowsOf(prefixSearch(t, handler, login, values))
 	}
 	atlasHit, vaultHit := "document "+atlas.ID, "document "+vault.ID
 	if hits := search("alice", url.Values{"q": {"lodest"}}); !slices.Contains(hits, atlasHit) || !slices.Contains(hits, vaultHit) {
@@ -543,6 +538,53 @@ func TestPrefixAndNameMatchesKeepEveryNarrowing(t *testing.T) {
 	}
 	if hits := search("alice", url.Values{"q": {"lodest"}, "project": {"PFXO"}}); !slices.Contains(hits, atlasHit) || slices.Contains(hits, vaultHit) {
 		t.Errorf("alice: q=lodest in PFXO answered %v; want %s alone", hits, atlas.ID)
+	}
+}
+
+// The names statement counts the names that match in the projects the search reads
+// (completionProjects), as its completions read them. Whether more match than the title list keeps
+// (searchNames.many) chooses the read's title scans: the few names' scan, which reads the rows by
+// their ctids, or the ordered title scans, which reach a name only through a word they order by.
+// Nine documents named zeppelin in PFXZ match `zep`, and so does one in PFXH, zephyrine-notes.md:
+// ten names, more than the keystroke tier's page of eight, for a search of every project, which
+// reads the ordered scans. A keystroke search of PFXH alone, and one by a reader who sees PFXH
+// alone, as a restricted member or a full member with PFXZ private does, each count that one name
+// and read it by its ctid.
+//
+// Negative control: the names statement that counts over every project (its project test removed)
+// reads ten names for both scoped searches, and the check fails.
+func TestTheNamesStatementCountsTheSearchsOwnProjects(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXH")
+	createSuggestionProject(t, handler, "PFXZ")
+	createProjectDocument(t, handler, "PFXH", "zephyrine-notes.md", "# Notes\n\nPlain text.\n")
+	for n := range 9 {
+		createProjectDocument(t, handler, "PFXZ", fmt.Sprintf("zeppelin-%d.md", n), "# Notes\n\nPlain text.\n")
+	}
+	refreshVocabulary(t, ctx, database)
+	documents, _ := parseSearchKinds([]string{"document"})
+	engine, err := readSearchEngine(ctx, database.Pool, "zep")
+	if err != nil {
+		t.Fatalf("read the query zep: %v", err)
+	}
+	search := func(project string, viewer model.Viewer) searchParameters {
+		return searchParameters{text: "zep", kinds: documents, limit: searchDefaultLimit, keywordsOnly: true, engine: &engine,
+			project: project, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+	}
+	if every := namesForTest(t, ctx, database.Pool, search("", everyProjectViewer), engine); !every.many {
+		t.Fatalf("a keystroke search of every project for zep reads %d names and many=%t; want the ten names more than a page of %d",
+			len(every.items), every.many, searchKeystrokeTitleDepth)
+	}
+	for name, parameters := range map[string]searchParameters{
+		"a search of PFXH":             search("PFXH", everyProjectViewer),
+		"a reader who sees PFXH alone": search("", model.Viewer{Person: "bob", Open: true, Sees: []string{"PFXH"}, AnyPrivate: true}),
+	} {
+		if names := namesForTest(t, ctx, database.Pool, parameters, engine); names.many || len(names.items) != 1 {
+			t.Errorf("%s: the names statement reads %d names and many=%t for zep; want PFXH's one name, zephyrine-notes.md, read by its ctid",
+				name, len(names.items), names.many)
+		}
 	}
 }
 

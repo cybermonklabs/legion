@@ -769,7 +769,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
-		read, err := readBM25(ctx, tx, parameters, time.Minute)
+		read, err := readSearchBM25(ctx, tx, parameters, time.Minute)
 		if err != nil {
 			t.Fatalf("read the bm25 candidates: %v", err)
 		}
@@ -1033,11 +1033,19 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 // pgx's simple protocol with its values written into its text, each optional argument the path's
 // reads bind among them (searchBM25ReadArguments, searchStatements.bm25ReadUses), so the plan is the
 // one a search's read takes. It is read under settings as well, set after the read's own, in a
-// transaction of its own, after search_items_queue is drained (drainSearchItems). The read binds
-// parameters.names, or where that is nil the names statement's answer, read in the same
-// transaction before the read as readSearchBM25 reads it (namesForTest).
+// transaction of its own, after search_items_queue is drained (drainSearchItems). The read binds the
+// names statement's answer, read in the same transaction before the read as readSearchBM25 reads it
+// (namesForTest).
 func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
 	parameters searchParameters, settings ...string) json.RawMessage {
+	t.Helper()
+	return explainBM25ReadWith(t, ctx, database, explain, read, path, parameters, nil, settings...)
+}
+
+// explainBM25ReadWith is explainBM25Read binding names in place of the names statement's answer
+// where names is not nil: the names a test sets (rankedTitleScansAlone).
+func explainBM25ReadWith(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
+	parameters searchParameters, names *searchNames, settings ...string) json.RawMessage {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -1049,7 +1057,12 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	found := namesForTest(t, ctx, tx, parameters, engine)
+	var found searchNames
+	if names != nil {
+		found = *names
+	} else {
+		found = namesForTest(t, ctx, tx, parameters, engine)
+	}
 	for _, setting := range append([]string{searchBM25ReadPlanSettings}, settings...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -1066,22 +1079,19 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	return explaintest.OnePlan(t, raw)
 }
 
-// readBM25ForTest prepares a bare test transaction as the search transaction is prepared.
+// readBM25ForTest prepares a bare test transaction as the search transaction is prepared, and runs
+// the read through its entry point (readSearchBM25).
 func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		return searchBM25Read{}, err
 	}
-	return readBM25(ctx, tx, parameters, bound)
+	return readSearchBM25(ctx, tx, parameters, bound)
 }
 
-// namesForTest is parameters.names where it is set, and otherwise the names statement's answer
-// for parameters' search, whose query engine read, run on querier as readSearchBM25 runs it in the
-// read's transaction (readSearchNames).
+// namesForTest is the names statement's answer for parameters' search, whose query engine read,
+// run on querier as readSearchBM25 runs it in the read's transaction (readSearchNames).
 func namesForTest(t testing.TB, ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine) searchNames {
 	t.Helper()
-	if parameters.names != nil {
-		return *parameters.names
-	}
 	names, err := readSearchNames(ctx, querier, parameters, engine, parameters.statements().bm25ReadsTitles(), searchStatementBound)
 	if err != nil {
 		t.Fatalf("read the names of %q: %v", parameters.text, err)
