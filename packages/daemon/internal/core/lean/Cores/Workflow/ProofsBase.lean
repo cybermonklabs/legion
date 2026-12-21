@@ -1290,13 +1290,13 @@ on that stepping, whose group stays. -/
 theorem reportOn_behind_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
     (h : StaleEntryBehind s r) :
     ∃ w, reportOn { s, effects := [], «at» := t, group := g } r =
-      reportOn.fin (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+      reportOn.fin (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t, group := g } EffectOweEntry (staleOwe s r)
         else { s, effects := [], «at» := t, group := g })
-        (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+        (refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -1320,7 +1320,7 @@ theorem reportOn_behind_fin {s : State} {t : Core.Time} {g : Option GroupTake} {
 
 theorem reportOn_behind {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, (reportOn { s, effects := [], «at» := t, group := g } r).out =
-      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+      refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t, group := g } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -1592,7 +1592,7 @@ theorem report_ahead (h : StaleEntryAhead s r) :
 
 theorem report_behind (h : StaleEntryBehind s r) :
     ∃ w, report s t r =
-      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+      refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -1792,7 +1792,7 @@ theorem refusals_need_no_group :
       ∃ code w, report s t r = refuse { s, effects := [], «at» := t } 409 code w) ∧
     ¬ (∀ (s : State) (t : Core.Time) (r : Report), StaleEntryBehind s r →
       ∃ w, report s t r =
-        refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+        refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
             if owes s.owed r.claim (Case.entry s r) then
               (emit { s, effects := [], «at» := t } { (default : Effect) with
                 kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2

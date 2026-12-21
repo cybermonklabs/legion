@@ -7377,8 +7377,8 @@ theorem owes_entry_same {s s' : State} {r : Report} {c : String} (hs : SameBut s
   rw [Case.entry_same hs]; exact h
 
 theorem runsFreeAt_same {s s' : State} {r : Report} (hs : SameBut s s') :
-    runsFreeAt s'.tasks (Case.entry s' r).task (Case.entry s' r).place =
-      runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place := by
+    runsFreeAt s' (Case.entry s' r).task (Case.entry s' r).place =
+      runsFreeAt s (Case.entry s r).task (Case.entry s r).place := by
   rw [Case.entry_same hs, hs]
 
 /-- Two states of one task list and one run list read one member of a report: `reportMember` reads the tasks the
@@ -7436,7 +7436,7 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
       (s := (refuse { s, effects := [], «at» := t, group := g } 409 code w).1) (StaleEntryAhead.same rfl h)
     exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
   · obtain ⟨w, e1⟩ := reportOn_behind_fin (t := t) (g := g) h
-    by_cases hf : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = true
+    by_cases hf : runsFreeAt s (Case.entry s r).task (Case.entry s r).place = true
     · simp only [hf, ↓reduceIte] at e1
       cases ho : owes s.owed r.claim (Case.entry s r)
       · simp only [ho, Bool.false_eq_true, ↓reduceIte] at e1
@@ -7480,7 +7480,7 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
         rw [runsFreeAt_same hsame, hf, ho''] at e2
         simp only [↓reduceIte] at e2
         exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse_resend⟩
-    · have hf' : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
+    · have hf' : runsFreeAt s (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
       simp only [hf', Bool.false_eq_true, ↓reduceIte] at e1
       have h' : StaleEntryBehind (refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_STALE_ENTRY" w).1 r :=
         StaleEntryBehind.same rfl h

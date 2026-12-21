@@ -454,25 +454,27 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
     ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
     Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
 
-/-- Clause 5b. Where the run's task runs at the run's place and waits for nothing (`runsFreeAt`), it sends the
-entry again: it resends an already owed entry without opening a second obligation, else it owes it. Where that task
-is in any wait, it refuses and owes nothing: the wait's release owes a fresh entry (LEGION, 2026-12-16 16:31Z). -/
+/-- Clause 5b. Where the run's task runs at the run's place and waits for nothing (`runsFreeAt`: its task waits for
+nothing and no valid held start of it stands at that place, so a group's first member whose start waits in the agent
+queue is in a wait), it sends the entry again: it resends an already owed entry without opening a second obligation,
+else it owes it. Where that task is in any wait, it refuses and owes nothing: the wait's release owes a fresh entry
+(LEGION, 2026-12-16 16:31Z). -/
 def BehindOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   let e := Case.entry s r
-  (runsFreeAt s.tasks e.task e.place = true → owes s.owed r.claim e = true →
+  (runsFreeAt s e.task e.place = true → owes s.owed r.claim e = true →
     out.1 = { s with lastEffect := s.lastEffect + 1 + 1 } ∧
     ∃ f, out.2 = [{ (default : Effect) with
       id := s.lastEffect + 1, kind := EffectOweEntry
       owe := { (staleOwe s r) with resent := true } }, f] ∧
       RefusalAfter (s.lastEffect + 1) 409 "HANDOFF_STALE_ENTRY" f) ∧
-  (runsFreeAt s.tasks e.task e.place = true → owes s.owed r.claim e = false →
+  (runsFreeAt s e.task e.place = true → owes s.owed r.claim e = false →
     out.1 = { s with
       owed := s.owed ++ [{ effect := s.lastEffect + 1, claim := r.claim, task := e.task, place := e.place,
                            role := e.role, entry := e.entry }],
       lastEffect := s.lastEffect + 1 + 1 + 1 } ∧
     ∃ f, out.2 = owedEffects s EffectOweEntry (s.lastEffect + 1) (staleOwe s r) ++ [f] ∧
       RefusalAfter (s.lastEffect + 1 + 1) 409 "HANDOFF_STALE_ENTRY" f) ∧
-  (runsFreeAt s.tasks e.task e.place = false →
+  (runsFreeAt s e.task e.place = false →
     out.1 = { s with lastEffect := s.lastEffect + 1 } ∧
     ∃ f, out.2 = [f] ∧ RefusalAfter s.lastEffect 409 "HANDOFF_STALE_ENTRY" f)
 
@@ -1396,7 +1398,7 @@ theorem clause5b {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.ta
     (h : StaleEntryBehind s r) : BehindOutcome s r (report s t r) := by
   obtain ⟨w, hw⟩ := report_behind (t := t) hG h
   rw [hw]
-  by_cases hf : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = true
+  by_cases hf : runsFreeAt s (Case.entry s r).task (Case.entry s r).place = true
   · simp only [hf, ↓reduceIte]
     by_cases ho : owes s.owed r.claim (Case.entry s r) = true
     · simp only [ho, ↓reduceIte]
@@ -1411,7 +1413,7 @@ theorem clause5b {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.ta
           id := s.lastEffect + 1 + 1 + 1, kind := EffectRefuse,
           refuse := { status := 409, code := "HANDOFF_STALE_ENTRY", words := w } }, rfl, rfl, rfl, rfl, rfl⟩,
         fun h => absurd h (by simp [hf])⟩
-  · have hf' : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
+  · have hf' : runsFreeAt s (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
     simp only [hf', Bool.false_eq_true, ↓reduceIte]
     refine ⟨fun h => absurd h (by simp [hf']), fun h => absurd h (by simp [hf']), fun _ => ⟨rfl,
       { (default : Effect) with

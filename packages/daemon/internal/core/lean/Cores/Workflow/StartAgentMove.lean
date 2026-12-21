@@ -108,12 +108,12 @@ theorem keeps_owe_free {st : Stepping} {k : EffectKind} {o : Owe} (h : AgentInv 
   · exact Or.inr hw
 
 /-- The task `id` that `runsFreeAt` finds is the only one of its id, and it waits for nothing. -/
-theorem runsFree_wait {tasks : List Task} {id : String} {place : Int64} (hd : (tasks.map (·.id)).Nodup)
-    (h : runsFreeAt tasks id place = true) : ∀ u ∈ tasks, u.id = id → u.wait = "" := by
+theorem runsFree_wait {s : State} {id : String} {place : Int64} (hd : (s.tasks.map (·.id)).Nodup)
+    (h : runsFreeAt s id place = true) : ∀ u ∈ s.tasks, u.id = id → u.wait = "" := by
   intro u hu hut
   unfold runsFreeAt at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨hf, -⟩, hw⟩, -⟩ := h
+  obtain ⟨⟨⟨⟨hf, -⟩, hw⟩, -⟩, -⟩ := h
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
   rw [same_task hd hlt hu (hut.trans hid.symm)]
   exact hw

@@ -1311,10 +1311,14 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
 that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
 agent while another task held it). A task in any wait — for its agent, its children, an attestation or a join — gets
-the refusal alone, and the release of its wait owes a fresh entry. -/
-def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
-  (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
-    (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
+the refusal alone, and the release of its wait owes a fresh entry. A group's first member whose start waits in the
+agent queue is in a wait although its task waits for nothing (`waitMember`): a valid held start of the task at
+`place` counts as a wait (Go's `runsFreeAt`, `step.go`). -/
+def runsFreeAt (s : State) (id : String) (place : Int64) : Bool :=
+  (taskIndex s.tasks id).2 && (s.tasks.getD (taskIndex s.tasks id).1 default).state == TaskRunning &&
+    (s.tasks.getD (taskIndex s.tasks id).1 default).wait == "" &&
+    (s.tasks.getD (taskIndex s.tasks id).1 default).«at» == place &&
+    !s.agentWaiters.any (fun w => w.task == id && w.place == place && invalidAgentWait s w == "")
 
 /-- Go's `runsStep`: the task `t`, running at `step` at its place, runs that step: it does not wait for its agent (a
 held start, which raises no run while the agent is busy), and no start of it there is owed above the run the record
@@ -1401,7 +1405,7 @@ def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
       let owed : Owe := { (default : Owe) with
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
         entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+      if runsFreeAt s entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else

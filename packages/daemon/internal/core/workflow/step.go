@@ -168,7 +168,7 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if runsFreeAt(s.Tasks, entry.Task, entry.Place) {
+			if runsFreeAt(s, entry.Task, entry.Place) {
 				step, _ := stepAt(t, entry.Place)
 				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
 				if owes(s.Owed, r.Claim, entry) {
@@ -976,10 +976,17 @@ func scopeTask(s State, r Report) string {
 
 // runsFreeAt reports whether the task id runs at place and waits for nothing: the one case where a
 // report behind its role's entry sends that entry again (rule 8c). A task in any wait gets the
-// refusal alone, and the release of its wait owes a fresh entry.
-func runsFreeAt(tasks []Task, id string, place int64) bool {
-	i, ok := taskIndex(tasks, id)
-	return ok && tasks[i].State == TaskRunning && tasks[i].Wait == "" && tasks[i].At == place
+// refusal alone, and the release of its wait owes a fresh entry. A group's first member whose start
+// waits in the agent queue is in a wait although its task waits for nothing (waitMember): a valid
+// held start of the task at place counts as a wait.
+func runsFreeAt(s State, id string, place int64) bool {
+	i, ok := taskIndex(s.Tasks, id)
+	if !ok || s.Tasks[i].State != TaskRunning || s.Tasks[i].Wait != "" || s.Tasks[i].At != place {
+		return false
+	}
+	return !slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool {
+		return w.Task == id && w.Place == place && invalidAgentWait(s, w) == ""
+	})
 }
 
 func taskIndex(tasks []Task, id string) (int, bool) {
