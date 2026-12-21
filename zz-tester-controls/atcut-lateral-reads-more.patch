@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_queries.go
++++ b/packages/envoy/internal/dispatch/api/issue_queries.go
+@@ -692,7 +692,7 @@
+ 	left join lateral (
+ 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+ 		from ` + issueCandidateChildren(`i.key`, `c.status`, `c`) + `
+-	) progress on true`
++	) progress on (select count(*) from issues z where (z.key || '') = i.key) >= 0`
+ 
+ // issueCandidates is the derived table candidate, whose one column candidate_key is each key
+ // that candidates, a select of issue keys that names a key once for each of its events
