@@ -46,17 +46,15 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	}
 }
 
-// A registration write that lost to another write reads the entry again from the bucket stream's
-// leader (session's readLatest, a stream message get), and that read, whose request reached the
-// socket and died with it, fails with bus.ErrRequestLostWithConnection at the drop, rather than
-// holding the registration for its whole budget for an answer nothing will send. The registry's
-// copy is held at its own write by stopping its watch, and another write of the entry lands behind
-// it, so the registration's first write loses and its next read is the leader's. The relay drops
-// that read's request and then cuts the link. Control: with readLatest's leader read made without
-// bus.BoundedOn, it waits out the call's context and the row fails.
-func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
-	// Not parallel: the leader read must fail within 500 ms of the reconnect it times.
-	const sessionID = "ses_registration_leader_read_lost"
+// registeredBehindALeaderReadRelay connects through a relay that drops the next stream message get
+// on the session bucket (the leader read the row times) and cuts the link, opens the session
+// registry there, and registers sessionID, returning the relay, the client, the registry and the
+// entry. The registry's own first read sends such a get when a record is stored while it reads
+// (kvwatch's completeRead reads the newest record of its keys from the leader), and the relay would
+// drop that one in place of the row's, so the registry's first read completes before the write: a
+// copy that follows its bucket reads no record from the leader.
+func registeredBehindALeaderReadRelay(t *testing.T, sessionID string) (*testnats.UnansweredRelay, *bus.Client, *session.SessionRegistry, session.SessionEntry) {
+	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
 	client, err := bus.Connect([]string{relay.URL()}, bustest.Answered(t)...)
 	if err != nil {
@@ -69,10 +67,29 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCompleteRead(ctx); err != nil {
+		t.Fatalf("the session registry's first read: %v", err)
+	}
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
 	if _, err := sessions.PutWithin(ctx, sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
+	return relay, client, sessions, entry
+}
+
+// A registration write that lost to another write reads the entry again from the bucket stream's
+// leader (session's readLatest, a stream message get), and that read, whose request reached the
+// socket and died with it, fails with bus.ErrRequestLostWithConnection at the drop, rather than
+// holding the registration for its whole budget for an answer nothing will send. The registry's
+// copy is held at its own write by stopping its watch, and another write of the entry lands behind
+// it, so the registration's first write loses and its next read is the leader's. The relay drops
+// that read's request and then cuts the link. Control: with readLatest's leader read made without
+// bus.BoundedOn, it waits out the call's context and the row fails.
+func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
+	// Not parallel: the leader read must fail within 500 ms of the reconnect it times.
+	const sessionID = "ses_registration_leader_read_lost"
+	relay, client, sessions, entry := registeredBehindALeaderReadRelay(t, sessionID)
+	ctx := testwait.Context(t)
 	sessions.StopWatch()
 	bucket, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
@@ -103,22 +120,8 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	// Not parallel: the refresh must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_refresh_leader_read_lost"
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()}, bustest.Answered(t)...)
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(client.Close)
+	relay, client, sessions, _ := registeredBehindALeaderReadRelay(t, sessionID)
 	ctx := testwait.Context(t)
-	sessions, err := session.OpenSessionRegistry(ctx, bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	t.Cleanup(sessions.StopWatch)
-	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	if _, err := sessions.PutWithin(ctx, sessionID, entry); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
 
 	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a refresh of a session's record from the leader", func(ctx context.Context) error {
 		_, err := sessions.RefreshFromLeader(ctx, sessionID)

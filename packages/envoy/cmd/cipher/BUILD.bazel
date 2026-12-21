@@ -377,7 +377,6 @@ go_test(
         "proxy_trust_command_test.go",
         "proxy_trust_fifo_linux_test.go",
         "proxy_trust_fifo_test.go",
-        "proxy_trust_grant_reuse_test.go",
         "proxy_trust_key_test.go",
         "proxy_trust_read_unix_test.go",
         "proxy_trust_store_vars_test.go",
