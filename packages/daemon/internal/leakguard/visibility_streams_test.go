@@ -314,8 +314,8 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 // so a person who reads the failure reads what gh said. The bound is a stand-in deadline
 // (Guard.ghReadDeadline, testwait.StandInDeadline) that the test passes once the stand-in gh has
 // written its line and the mark after it, so the stop comes after the line however late a loaded
-// machine starts gh. A bound on the wall clock raced that start: sh can take longer than a second
-// to print, and the stop then named no line.
+// machine starts gh, within the caller's minute. A bound on the wall clock raced that start: sh
+// can take longer than a second to print, and the stop then named no line.
 func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	t.Parallel()
 	const line = "invented: the TLS handshake with api.github.com has not finished"
@@ -333,7 +333,16 @@ func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 		defer close(done)
 		_, err = rig.guard.ghVisibility(bound(t), theRepo)
 	}()
-	pass := testwait.Receive(t, "the guard's bound on gh's REST read", passes)
+	pass := testwait.Until(t, "the guard's bound on gh's REST read", func() (func(cause error), bool) {
+		select {
+		case <-done:
+			t.Fatalf("the read answered %v before it made its bound", err)
+		case got := <-passes:
+			return got, true
+		default:
+		}
+		return nil, false
+	})
 	testwait.Until(t, "the stand-in gh's line on standard error", func() (error, bool) {
 		select {
 		case <-done:
