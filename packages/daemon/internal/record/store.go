@@ -27,6 +27,7 @@ type builtSQL string
 // Postgres implements Store exclusively through caller-owned pgx transactions. It has no pool:
 // opening, committing, and retrying a transaction belong to the layer that owns its boundary.
 type Postgres struct {
+	blockerMergeProject string
 	// state is what PublishState turned the state events on with, nil until the daemon turns them
 	// on. While it is nil the issue and slot writes PublishState lists queue no state change, and
 	// QueueAdmissionBlock refuses a block. It gates neither EnqueueStateChange, which the claim

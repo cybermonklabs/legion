@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PlanRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerPull"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "plan",
+    "pull_requests"
+  ],
+  "type": "object"
+}

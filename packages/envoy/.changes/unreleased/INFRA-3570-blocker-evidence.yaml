@@ -1,0 +1,5 @@
+kind: Added
+body: Issue reads can request the selected plan and attributed pull requests used to confirm a code dependency's merges.
+time: 2026-12-21T10:48:25Z
+custom:
+  Issue: INFRA-3570

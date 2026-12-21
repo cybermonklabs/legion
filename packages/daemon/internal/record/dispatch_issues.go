@@ -31,6 +31,8 @@ type DispatchIssueRow struct {
 	Parent    string
 	Labels    []string
 	Rank      string
+	Merge     *BlockerMerge
+	Accepted  map[string]uint64
 }
 
 // Carried is one value a reading of Dispatch carries; its zero value is a value the reading does
@@ -209,7 +211,7 @@ func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (st
 }
 
 func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error) {
-	mirrored, err := queryDispatchIssues(ctx, tx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
+	mirrored, err := queryDispatchIssues(ctx, tx, false, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key
 		where i.project = $1 order by i.key`, project)
 	if err != nil {
@@ -232,7 +234,23 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	mirrored, err := queryDispatchIssues(ctx, tx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
+	if s.blockerMergeProject != "" {
+		return queryDispatchIssues(ctx, tx, true, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq,
+			coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank, m.evidence,
+			(select jsonb_object_agg(a.blocker, a.generation) from blocker_merge_acceptances a
+				where a.dependent = i.key and a.generation = r.generation)
+			from dispatch_issues i left join dispatch_claims c on c.key = i.key
+			left join issues r on r.key = i.key
+			left join blocker_merge_reads m on m.project = $2 and m.issue = i.key and m.dispatch_seq = i.dispatch_seq
+				and (m.evidence->>'localGeneration')::bigint is not distinct from r.generation
+				and (m.evidence->>'localPlanVersion')::integer is not distinct from
+					(select version from issue_plans where issue = r.key and generation = r.generation order by version desc limit 1)
+			where i.key = any(array(
+				select unnest($1::text[])
+				union select unnest(judged.blockers) from dispatch_issues judged where judged.key = any($1)))
+			order by i.key`, keys, s.blockerMergeProject)
+	}
+	mirrored, err := queryDispatchIssues(ctx, tx, false, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key
 		where i.key = any(array(
 			select unnest($1::text[])
@@ -256,7 +274,7 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 	if len(parents) == 0 {
 		return children, nil
 	}
-	mirrored, err := queryDispatchIssues(ctx, tx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
+	mirrored, err := queryDispatchIssues(ctx, tx, false, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key
 		where i.parent = any($1) order by i.key`, parents)
 	if err != nil {
@@ -280,16 +298,21 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 
 // queryDispatchIssues is every row of the copy query selects with args, in its order; an empty
 // list of blockers or labels reads as an empty list.
-func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]DispatchIssueRow, error) {
+func queryDispatchIssues(ctx context.Context, tx pgx.Tx, withMerges bool, query string, args ...any) ([]DispatchIssueRow, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	n := 10
+	if withMerges {
+		n += 2
+	}
 	var mirrored []DispatchIssueRow
 	for rows.Next() {
 		var row DispatchIssueRow
-		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank); err != nil {
+		dest := [...]any{&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank, &row.Merge, &row.Accepted}
+		if err := rows.Scan(dest[:n]...); err != nil {
 			return nil, err
 		}
 		mirrored = append(mirrored, row)

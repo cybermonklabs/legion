@@ -27,7 +27,7 @@ import (
 // issue of another project (queueBasisSeedsOfOtherProjects), whose events the daemon never hears.
 func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time) {
 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-	fact := intake.ControllerTick{Observed: w.observeWaitedOn(ctx)}
+	fact := w.observeWaitedOn(ctx)
 	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
@@ -44,17 +44,22 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 // A failed read never costs the turn: it is logged and the tick is applied with whatever was
 // read, since the tick is also the controller's daily-report wake and the only wake a tree
 // waiting on a refused root claim gets.
-func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueStatus {
-	keys, parents, err := w.waitedOn(ctx)
+func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
+	reads, err := w.waitedOn(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
-		return nil
+		return intake.ControllerTick{}
 	}
-	if len(keys) == 0 && len(parents) == 0 {
-		return nil
+	if len(reads.IssueKeys) == 0 && len(reads.ParentKeys) == 0 {
+		return intake.ControllerTick{}
 	}
 	readings := make(map[string]intake.DispatchIssue)
-	return w.sourceTodoReadings(ctx, w.readObserved(ctx, keys, parents, readings), readings)
+	observed := w.sourceTodoReadings(ctx, w.readObserved(ctx, reads.IssueKeys, reads.ParentKeys, readings), readings)
+	fact := intake.ControllerTick{Observed: observed}
+	if w.blockerEvidence != nil {
+		fact.BlockerMerges = w.readBlockerMerges(ctx, reads.MergeKeys, observed)
+	}
+	return fact
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
@@ -63,14 +68,12 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueSta
 // children-first rule can hold (record.ChildrenFirstCandidates). It judges under the daemon's own
 // rule, and the clock it hands over decides nothing there; it is the runtime's own (clockNow), the
 // one every other judgement of this runtime reads.
-func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, error) {
-	var keys, parents []string
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		keys, parents, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow())
+func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, err error) {
+	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow(), w.blockerEvidence != nil)
 		return err
 	})
-	return keys, parents, err
+	return
 }
 
 // readObserved is Dispatch's answer for keys and for the children of parents, in every project:

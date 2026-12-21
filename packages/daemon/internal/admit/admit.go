@@ -3508,6 +3508,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.markSlotWaits(ctx, tx, issues, slots, rows, facts); err != nil {
 		return 0, released, err
 	}
+	if err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts); err != nil {
+		return 0, released, err
+	}
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
 		return 0, released, err
 	}
@@ -3873,6 +3876,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
 				}
+			}
+			if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issue); err != nil {
+				return admitted, released, err
 			}
 			admitted++
 		}

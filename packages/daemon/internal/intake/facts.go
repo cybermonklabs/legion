@@ -1218,7 +1218,8 @@ type ControllerTick struct {
 	// rather than standing until the next boot's listing. Empty is the tick as it always was: an
 	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
 	// leaves.
-	Observed []IssueStatus
+	Observed      []IssueStatus
+	BlockerMerges []record.BlockerMerge
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }

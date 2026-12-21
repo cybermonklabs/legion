@@ -1,0 +1,5 @@
+kind: Added
+body: After a project records the removal of deploy-only start holds, its code waits can end when all of a blocker's planned branches merge into the default branch. The setting is off by default.
+time: 2026-12-21T10:48:25Z
+custom:
+  Issue: INFRA-3570

@@ -64,7 +64,8 @@ type workflowRuntime struct {
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
-	controllerP0 bool
+	controllerP0    bool
+	blockerEvidence func(context.Context, string) (dispatch.BlockerEvidence, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -662,7 +663,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// record store is kept beside the scoped records for the switch that turns its state events on
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
-	w.recordStore = record.NewStore()
+	if cfg.BlockerMergeEndsWait {
+		w.blockerEvidence = client.BlockerEvidence
+		w.recordStore = record.NewStoreWithBlockerMergeReads(cfg.Project)
+	} else {
+		w.recordStore = record.NewStore()
+	}
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()

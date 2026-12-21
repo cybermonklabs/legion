@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -17,6 +18,7 @@ type issueEvent struct {
 	ActorKind string
 	Status    string
 	Labels    []string
+	CreatedAt time.Time
 }
 
 // walkIssueEvents gives each issue event of events, an issue's Dispatch event log as
@@ -53,7 +55,7 @@ func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 					Err: fmt.Errorf("decode Dispatch issue payload of event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels}, nil) {
+			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels, CreatedAt: event.CreatedAt}, nil) {
 				return
 			}
 		}

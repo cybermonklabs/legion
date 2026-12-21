@@ -25,15 +25,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// doneStatus is the one Dispatch status that finishes an issue. Nothing else does: an issue moved
-// to backlog or icebox has stopped, not finished, and an issue waiting on it still waits.
-const doneStatus = "done"
-
-// Row is the mirror as the judgement reads it: one issue's Dispatch status and the keys it waits
-// on, in the order Dispatch lists them.
 type Row struct {
 	Status   string
 	Blockers []string
+	Seq      int64
+	Merge    *record.BlockerMerge
+	Accepted map[string]uint64
 }
 
 // Rows indexes mirrored rows by issue key, as Unfinished takes them: every caller reads the rows
@@ -41,7 +38,7 @@ type Row struct {
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge, Accepted: row.Accepted}
 	}
 	return rows
 }
@@ -87,9 +84,6 @@ func Judged(issues, waiting []record.Issue) []string {
 	return keys
 }
 
-// Unfinished is the keys key waits on that are not done, in the order its row lists them, and is
-// empty when key may proceed.
-//
 // A blocker with no row of its own counts as unfinished: a child can name a blocker whose
 // issue.created the daemon has not consumed yet, and holding is the safe reading — the row
 // arrives with the next event, the periodic turn or the next boot, and the wait ends then. A key
@@ -98,14 +92,14 @@ func Unfinished(rows map[string]Row, key string) []string {
 	return UnfinishedOf(rows, rows[key].Blockers)
 }
 
-// UnfinishedOf is the keys of blockedBy that are not done, in its order, judged as Unfinished
-// judges a mirrored issue's own list. It takes the list from the caller for an issue whose own
+// UnfinishedOf judges the supplied blockedBy list in its order, as Unfinished judges a mirrored
+// issue's own list. It takes the list from the caller for an issue whose own
 // row may not exist yet: release_children answers for a child it has only just written todo,
 // whose row arrives with that write's event, from the blockers Dispatch just showed it.
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {
-		if row, ok := rows[blocker]; !ok || row.Status != doneStatus {
+		if !finished(rows, blocker) {
 			unfinished = append(unfinished, blocker)
 		}
 	}
@@ -117,7 +111,7 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 // open yet is judged by WaitsOn, which exempts a tree Legion takes back. An issue whose first
 // phase would start is judged by Holds, which exempts nothing and answers nothing at all for a
 // root: a root at admitted inside a running tree is not held by its links here. Its links are
-// read by the rule for a started issue instead (waitsOf), on every pass, and a blocker not done
+// read by the rule for a started issue instead (waitsOf), on every pass, and an unfinished blocker
 // gives the root's slot back. That holds its first phase too: the root's entry is then
 // record.LineWaitingOnIssue, and this answers its Waits. An issue the daemon started that waits
 // on another issue carries that judgement with it (record.LineEntry.Waits, startedWaits), which
@@ -384,7 +378,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	}
 	var waits record.StartedWait
 	if rule.LinkWaitGivesBack {
-		waits.Issues = Unfinished(rows, issue.Key)
+		waits.Issues = unfinishedStarted(rows, issue)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {

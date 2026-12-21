@@ -396,9 +396,9 @@ On a new run, that hold is before both the merge and the retro.
 At release, a parent with a live binding takes its slot before the merger's start can be claimed.
 On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
-blocked by an issue that is not `done`, or whose own first phase waits on an open child under
-it, holds no admission slot.
+A wait on another issue in a phase that keeps a slot is the exception: a started issue with an
+unfinished `blocked_by` dependency, or whose own first phase waits on an open child, holds no
+admission slot.
 The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.
@@ -406,13 +406,17 @@ The daemon sees a blocker in the same project close as a live event.
 It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
+By default a `blocked_by` dependency waits for `done`. A project can enable `blocker_merge_ends_wait`
+after it records the removal of its deploy-only start holds. The daemon then also ends a code wait
+at a controller tick that confirms every planned branch merged into the repository's default branch
+after the last reopen, with no open pull request on those branches.
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
 opened, whose architect is writing the design; and a root that arrived from another tree
 carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
-Legion tree or by none, or an open child the daemon has released into the tree and runs.
+an unfinished `blocked_by` dependency in any project, or an open child the daemon has released
+into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.
 A parent whose phases started and that an open child holds is different: its phase stops, and it

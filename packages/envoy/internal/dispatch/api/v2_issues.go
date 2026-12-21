@@ -255,7 +255,7 @@ type projectIssuesV2Query struct {
 
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
 	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
 	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
 	// the one read every query of this route makes: a request that asks for display trees
@@ -299,7 +299,8 @@ type issueReadV2 struct {
 	// Legion is the issue's Legion state, with include=legion: the body GET
 	// /api/v1/issues/{key}/legion answers and a legion_issue live view carries (readLegionIssue),
 	// so its runs_revision is the one that view moves on.
-	Legion *legionIssueResponse `json:"legion,omitempty"`
+	Legion          *legionIssueResponse  `json:"legion,omitempty"`
+	BlockerEvidence *issueBlockerEvidence `json:"blocker_evidence,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -842,6 +843,13 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answer.Legion = &state
+	}
+	if wants("blocker_evidence") {
+		answer.BlockerEvidence, err = s.readIssueBlockerEvidence(r.Context(), key)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

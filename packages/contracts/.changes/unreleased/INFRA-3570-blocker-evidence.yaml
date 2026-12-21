@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch issue read schema describes the optional blocker evidence response.
+time: 2026-12-21T10:48:25Z
+custom:
+  Issue: INFRA-3570

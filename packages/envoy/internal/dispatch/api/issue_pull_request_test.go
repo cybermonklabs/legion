@@ -293,3 +293,31 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 		}
 	})
 }
+
+func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "PULL")
+	key := createOutcomeIssue(t, handler, "PULL", "A code dependency")
+	other := createOutcomeIssue(t, handler, "PULL", "Not the dependency")
+	const repo = "acme/widgets"
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: repo, number: 41, state: "open", issue: key},
+		pullRequestHead{repo: repo, number: 42, state: "merged", issue: key},
+		pullRequestHead{repo: repo, number: 43, state: "merged", issue: other},
+	)
+	path := "/api/v2/issues/" + key + "?exclude=artifacts"
+	plain := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	read := dispatchRequest(t, handler, http.MethodGet, path+"&include=blocker_evidence", nil, "alice")
+	if plain.Code != http.StatusOK || read.Code != http.StatusOK {
+		t.Fatalf("issue row: %d %s; blocker evidence: %d %s", plain.Code, plain.Body, read.Code, read.Body)
+	}
+	if base := decodeBody[issueReadV2](t, plain); base.BlockerEvidence != nil {
+		t.Fatalf("unrequested blocker evidence: %+v", base.BlockerEvidence)
+	}
+	got := decodeBody[issueReadV2](t, read).BlockerEvidence
+	want := []issueBlockerPull{{Repo: repo, Number: 41}, {Repo: repo, Number: 42}}
+	if got == nil || got.Plan != nil || !slices.Equal(got.PullRequests, want) {
+		t.Fatalf("blocker evidence = %+v; want both attributed pulls %v and no plan", got, want)
+	}
+}

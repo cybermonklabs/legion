@@ -141,6 +141,7 @@ go_library(
         "issue_ask_lifecycle.go",
         "issue_ask_repair.go",
         "issue_assignee.go",
+        "issue_blocker_evidence.go",
         "issue_claim.go",
         "issue_collaborators.go",
         "issue_components.go",
