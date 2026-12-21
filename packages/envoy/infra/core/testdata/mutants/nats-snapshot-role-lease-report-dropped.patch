@@ -3,8 +3,8 @@
 # must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/role-lease-key-reported
 --- a/packages/envoy/infra/core/layout_helpers_test.go
 +++ b/packages/envoy/infra/core/layout_helpers_test.go
-@@ -166,7 +166,7 @@
- 		if admitted := core.AdmittedRequiredDenySubjects(u.Publish); len(admitted) > 0 {
+@@ -180,7 +180,7 @@
+ 		if admitted := core.AdmittedRequiredDenySubjects(publish); len(admitted) > 0 {
  			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits %s", index, k, strings.Join(admitted, ", ")))
  		}
 -		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {

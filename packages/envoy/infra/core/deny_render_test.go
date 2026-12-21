@@ -43,7 +43,9 @@ server_tags: ["envoy-layout-first-hold"]
 
 // ConfUsers reads every user of an auth.conf, the top-level block's and then each account's, the
 // accounts in sorted order and the users of each in the text's order, each named by the comment
-// line before it, and normalizes each permission from the three forms nats-server reads.
+// line before it, with its nkey, and normalizes each permission from the three forms nats-server
+// reads. nkey: each keyed user's NKey is its entry's nkey, in the top-level block and an accounts
+// block, and a user with none has "".
 func TestConfUsersReadsEveryBlock(t *testing.T) {
 	t.Parallel()
 	rules := func(allow, deny []string) *core.Rules { return &core.Rules{Allow: allow, Deny: deny} }
@@ -61,14 +63,14 @@ func TestConfUsersReadsEveryBlock(t *testing.T) {
   ]
 }
 `, []core.ConfUser{
-			{Name: "example-a", Publish: rules([]string{"notifications.>"}, []string{"notifications.ci.>"}), Subscribe: rules([]string{"_INBOX.>"}, nil)},
-			{Name: "example-b", Publish: rules([]string{"a.>"}, nil), Subscribe: rules([]string{"b.>"}, []string{"b.c"})},
+			{Name: "example-a", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: rules([]string{"notifications.>"}, []string{"notifications.ci.>"}), Subscribe: rules([]string{"_INBOX.>"}, nil)},
+			{Name: "example-b", NKey: "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", Publish: rules([]string{"a.>"}, nil), Subscribe: rules([]string{"b.>"}, []string{"b.c"})},
 		}},
 		{"accounts-block", stepRenderConf, []core.ConfUser{
-			{Name: "example-auth", Publish: rules([]string{"$SYS._INBOX.>"}, nil), Subscribe: rules([]string{"$SYS.REQ.USER.AUTH"}, nil)},
-			{Account: "CLIENTS", Name: "example-listener", Publish: rules([]string{"notifications.>"}, []string{"notifications.dispatch.>"}), Subscribe: rules([]string{"_INBOX.>"}, nil)},
-			{Account: "CLIENTS", Name: "example-daemon", Publish: rules([]string{"$JS.API.CONSUMER.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)},
-			{Account: "JETSTREAM", Name: "example-store", Publish: rules([]string{"$JS.API.>"}, nil), Subscribe: rules([]string{"_INBOX_envoy.>"}, nil)},
+			{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", Publish: rules([]string{"$SYS._INBOX.>"}, nil), Subscribe: rules([]string{"$SYS.REQ.USER.AUTH"}, nil)},
+			{Account: "CLIENTS", Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: rules([]string{"notifications.>"}, []string{"notifications.dispatch.>"}), Subscribe: rules([]string{"_INBOX.>"}, nil)},
+			{Account: "CLIENTS", Name: "example-daemon", NKey: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", Publish: rules([]string{"$JS.API.CONSUMER.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)},
+			{Account: "JETSTREAM", Name: "example-store", NKey: "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW", Publish: rules([]string{"$JS.API.>"}, nil), Subscribe: rules([]string{"_INBOX_envoy.>"}, nil)},
 		}},
 		{"subject-form", `authorization {
   users: [
@@ -79,21 +81,21 @@ func TestConfUsersReadsEveryBlock(t *testing.T) {
     }
   ]
 }
-`, []core.ConfUser{{Name: "example-subject", Publish: rules([]string{"notifications.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)}}},
+`, []core.ConfUser{{Name: "example-subject", NKey: "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG", Publish: rules([]string{"notifications.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)}}},
 		{"list-form", `authorization {
   users: [
     # example-list
     {nkey: UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD, permissions: {publish: ["a.>", "b.>"], subscribe: ["_INBOX.>"]}}
   ]
 }
-`, []core.ConfUser{{Name: "example-list", Publish: rules([]string{"a.>", "b.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)}}},
+`, []core.ConfUser{{Name: "example-list", NKey: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", Publish: rules([]string{"a.>", "b.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)}}},
 		{"map-form", `authorization {
   users: [
     # example-map
     {nkey: UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT, permissions: {publish: {allow: ">", deny: ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, subscribe: {allow: ["_INBOX.>"], deny: "_INBOX.x"}}}
   ]
 }
-`, []core.ConfUser{{Name: "example-map", Publish: rules([]string{">"}, []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}), Subscribe: rules([]string{"_INBOX.>"}, []string{"_INBOX.x"})}}},
+`, []core.ConfUser{{Name: "example-map", NKey: "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT", Publish: rules([]string{">"}, []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}), Subscribe: rules([]string{"_INBOX.>"}, []string{"_INBOX.x"})}}},
 		{"no-permissions", `authorization {
   users: [
     # example-open
@@ -101,7 +103,7 @@ func TestConfUsersReadsEveryBlock(t *testing.T) {
     {user: example-password, password: placeholder}
   ]
 }
-`, []core.ConfUser{{Name: "example-open"}, {Name: "example-password"}}},
+`, []core.ConfUser{{Name: "example-open", NKey: "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4"}, {Name: "example-password"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -110,6 +112,30 @@ func TestConfUsersReadsEveryBlock(t *testing.T) {
 			require.Equal(t, row.want, got)
 		})
 	}
+	t.Run("nkey", func(t *testing.T) {
+		t.Parallel()
+		got, err := core.ConfUsers([]byte(`authorization {
+  users: [
+    {nkey: UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4}
+    {user: example-password, password: placeholder}
+  ]
+}
+accounts {
+  CLIENTS {
+    users: [
+      {nkey: UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG}
+    ]
+  }
+}
+`))
+		require.NoError(t, err)
+		var keys []string
+		for _, u := range got {
+			keys = append(keys, u.NKey)
+		}
+		require.Equal(t, []string{"UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", "", "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG"}, keys,
+			"each keyed user's nkey, in the top-level block and an accounts block, and none for a user with none")
+	})
 	_, err := core.ConfUsers([]byte("authorization { users: [ {nkey: "))
 	require.Error(t, err, "a text nats-server cannot parse")
 }

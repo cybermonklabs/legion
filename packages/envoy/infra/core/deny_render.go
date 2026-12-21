@@ -34,10 +34,12 @@ const HeldRenderMarker = "# envoy-infra held render: each static writer holds it
 
 // ConfUser is one user of an auth.conf as nats-server reads it: the account whose users list holds
 // it, "" for the top-level authorization block, the name the comment line before it gives it (else
-// its user, else its nkey), and its publish and subscribe permissions, each nil when absent.
+// its user, else its nkey), its nkey, "" for a user with none, and its publish and subscribe
+// permissions, each nil when absent. The deny digest and the reads do not read NKey; the snapshot
+// comparison finds by it the input each entry was rendered from.
 type ConfUser struct {
-	Account, Name      string
-	Publish, Subscribe *Rules
+	Account, Name, NKey string
+	Publish, Subscribe  *Rules
 }
 
 // ConfUsers reads every user of authConf with nats-server's configuration parser: the users of
@@ -100,6 +102,7 @@ func confUserList(block any, account, path string, lines []string) ([]ConfUser, 
 		}
 		where := fmt.Sprintf("%s.users[%d]", path, i)
 		u := ConfUser{Account: account, Name: confUserName(user, lines)}
+		u.NKey, _ = plain(confValue(user, "nkey")).(string)
 		permissions, ok := plain(confValue(user, "permissions")).(map[string]any)
 		if confValue(user, "permissions") != nil && !ok {
 			return nil, fmt.Errorf("auth.conf: %s.permissions is no map", where)

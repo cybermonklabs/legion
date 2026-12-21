@@ -43,13 +43,13 @@ func reviewedKindOf(kind core.UserKind, githubWebhook bool) string {
 }
 
 // The barrier deny holds on a snapshot of every applied hub stack: the static comparison of each
-// stack (compareSnapshotStack) runs before any server starts, so a stack left unread or a deployed
-// static user that admits a protected subject is refused even where no server could start, and
-// each that admits a role-lease key is logged and refused not; then,
-// for each stack, a server started with this merge's grants for its users and kinds, its own
-// listener and session user, and the callout kinds it lists, refuses both barriers to every
-// identity but the held operator, which stores them, and each identity's first reviewed request
-// is still answered.
+// stack (compareSnapshotStack) runs before any server starts, so a stack left unread or a static
+// user that admits a protected subject is reported as an error even where no server could start,
+// and each deployed one that admits a role-lease key is logged and refused not; then, whatever the
+// comparison found, for each stack, a server started with this merge's grants for its users and
+// kinds, its own listener and session user, and the callout kinds it lists, refuses both barriers
+// to every identity but the held operator, which stores them, and each identity's first reviewed
+// request is still answered.
 func TestTheBarrierDenyHoldsOnASnapshot(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv(grantSnapshotVariable)
@@ -61,10 +61,12 @@ func TestTheBarrierDenyHoldsOnASnapshot(t *testing.T) {
 	var snapshot grantSnapshot
 	require.NoError(t, json.Unmarshal(raw, &snapshot))
 	require.NotEmpty(t, snapshot.Stacks, "the snapshot lists no stack")
-	var refusals, reports []string
+	var reports []string
 	for i, stack := range snapshot.Stacks {
-		refused, stackReports := compareSnapshotStack(i, stack)
-		refusals = append(refusals, refused...)
+		refusals, stackReports := compareSnapshotStack(i, stack)
+		for _, refusal := range refusals {
+			t.Errorf("the snapshot's static users: %s", refusal)
+		}
 		reports = append(reports, stackReports...)
 	}
 	if len(reports) == 0 {
@@ -73,7 +75,6 @@ func TestTheBarrierDenyHoldsOnASnapshot(t *testing.T) {
 	for _, report := range reports {
 		t.Log("role-lease key report: " + report)
 	}
-	require.Empty(t, refusals, "the snapshot's static users")
 
 	for i, stack := range snapshot.Stacks {
 		t.Run(fmt.Sprintf("stacks[%d]", i), func(t *testing.T) {
@@ -97,34 +98,16 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	auth := h.auth
 	auth.Users = nil
 	auth.NoAuthUser = ""
-	keyed := func(label string, kind core.UserKind, machineID string, webhook bool, explicit *core.Permissions) {
+	for _, in := range stack.inputs() {
+		require.NotEmpty(t, in.kind, "%s names no kind", in.label)
+		grant, ok := in.grant()
+		require.True(t, ok, "%s's kind %s has no grant", in.label, in.kind)
 		seed, key := testnats.User(t)
-		grant := core.Permissions{}
-		if explicit != nil {
-			grant = *explicit
-		} else {
-			var ok bool
-			grant, ok = core.KindGrant(kind, machineID, webhook)
-			require.True(t, ok, "%s's kind %s has no grant", label, kind)
+		auth.Users = append(auth.Users, core.User{Name: in.label, NKey: key, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: in.kind != core.KindSession, Kind: in.kind})
+		identities = append(identities, snapshotIdentity{name: in.label, seed: seed, reviewedKind: reviewedKindOf(in.kind, in.webhook)})
+		if in.kind == core.KindSession {
+			auth.NoAuthUser = in.label
 		}
-		auth.Users = append(auth.Users, core.User{Name: label, NKey: key, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: kind != core.KindSession, Kind: kind})
-		identities = append(identities, snapshotIdentity{name: label, seed: seed, reviewedKind: reviewedKindOf(kind, webhook)})
-	}
-	for i, u := range stack.Users {
-		kind, machineID, ok := u.kindOf()
-		require.True(t, ok, "users[%d] names no kind", i)
-		var explicit *core.Permissions
-		if u.Permissions != nil {
-			explicit = &core.Permissions{Publish: u.Permissions.Publish, Subscribe: u.Permissions.Subscribe}
-		}
-		keyed(fmt.Sprintf("snapshot-user-%d", i), kind, machineID, u.GitHubWebhook, explicit)
-	}
-	if stack.Listener != nil {
-		keyed("snapshot-listener", core.KindListener, "snapshot-listener", false, nil)
-	}
-	if stack.SessionUser != nil {
-		keyed("snapshot-sessions", core.KindSession, "", false, nil)
-		auth.NoAuthUser = "snapshot-sessions"
 	}
 	for _, u := range h.auth.Users {
 		if u.Name == rigAuth {

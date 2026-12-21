@@ -1,0 +1,14 @@
+# nats-snapshot-role-lease-report-follows-split: the role-lease report skips a builder-key user's deployed entry, as the refusal does, and reads its head grant.
+# package: ./infra/core/
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/role-lease-key-reported
+--- a/packages/envoy/infra/core/layout_helpers_test.go
++++ b/packages/envoy/infra/core/layout_helpers_test.go
+@@ -180,7 +180,7 @@
+ 		if admitted := core.AdmittedRequiredDenySubjects(publish); len(admitted) > 0 {
+ 			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits %s", index, k, strings.Join(admitted, ", ")))
+ 		}
+-		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {
++		if admitted := core.AdmittedSubjects(publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {
+ 			reports = append(reports, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits the role-lease key %s", index, k, strings.Join(admitted, ", ")))
+ 		}
+ 	}

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -100,62 +99,70 @@ func (u snapshotUser) kindOf() (core.UserKind, string, bool) {
 	return "", "", false
 }
 
-// confNKeys are the nkeys of every user authConf's authorization block and accounts list.
-func confNKeys(authConf string) ([]string, error) {
-	parsed, err := conf.Parse(authConf)
-	if err != nil {
-		return nil, err
-	}
-	var keys []string
-	collect := func(block any) {
-		fields, _ := block.(map[string]any)
-		users, _ := fields["users"].([]any)
-		for _, u := range users {
-			if user, ok := u.(map[string]any); ok {
-				if key, ok := user["nkey"].(string); ok {
-					keys = append(keys, key)
-				}
-			}
+// snapshotInput is one input of a stack the harness renders: a user, the stack's listener or its
+// session user, under the label the harness's server names it by, with its deployed nkey, the kind
+// and machine id its builder takes ("" for a user that names no kind), and its explicit
+// permissions, nil for a builder-key user.
+type snapshotInput struct {
+	label, nkey, machineID string
+	kind                   core.UserKind
+	webhook                bool
+	explicit               *core.Permissions
+}
+
+// inputs are stack's users, then its listener and its session user.
+func (stack snapshotStack) inputs() []snapshotInput {
+	var inputs []snapshotInput
+	for i, u := range stack.Users {
+		kind, machineID, _ := u.kindOf()
+		in := snapshotInput{label: fmt.Sprintf("snapshot-user-%d", i), nkey: u.NKey, machineID: machineID, kind: kind, webhook: u.GitHubWebhook}
+		if u.Permissions != nil {
+			in.explicit = &core.Permissions{Publish: u.Permissions.Publish, Subscribe: u.Permissions.Subscribe}
 		}
+		inputs = append(inputs, in)
 	}
-	collect(parsed["authorization"])
-	accounts, _ := parsed["accounts"].(map[string]any)
-	for _, account := range accounts {
-		collect(account)
+	if stack.Listener != nil {
+		inputs = append(inputs, snapshotInput{label: "snapshot-listener", nkey: stack.Listener.NKey, machineID: "snapshot-listener", kind: core.KindListener})
 	}
-	return keys, nil
+	if stack.SessionUser != nil {
+		inputs = append(inputs, snapshotInput{label: "snapshot-sessions", nkey: stack.SessionUser.NKey, kind: core.KindSession})
+	}
+	return inputs
+}
+
+// grant is the grant this merge's head renders for in, which judgeSnapshotStack starts its server
+// with: its explicit permissions, else its kind's builder's (core.KindGrant); false for a kind with
+// no builder.
+func (in snapshotInput) grant() (core.Permissions, bool) {
+	if in.explicit != nil {
+		return *in.explicit, true
+	}
+	return core.KindGrant(in.kind, in.machineID, in.webhook)
 }
 
 // compareSnapshotStack is the static comparison of the stack at index: each refusal of it, and each
-// report, naming identities by kind and index alone, never by name. A stack left unread is refused.
-// Every nkey of its auth.conf must be one of its users', the callout's service user among them, its
-// listener's or its session user's; and every static user core.ConfUsers reads in its auth.conf,
-// rendered or written by hand, must admit none of the four subjects every static user is refused
-// (core.AdmittedRequiredDenySubjects, whose whole answer it judges). A static user that admits a
-// role-lease key (natsgrant.RoleLeaseKeys, by core.AdmittedSubjects' rule) is reported, by stack,
-// user index and key, and refused not.
+// report, naming identities by stack and index alone, never by name. A stack left unread is
+// refused. Each auth.conf entry with an nkey must be rendered from an input of the stack: a user,
+// the callout's service user among them, its listener or its session user. No entry may admit one
+// of the four subjects every static user is refused (core.AdmittedRequiredDenySubjects, whose whole
+// answer it judges). An entry is judged as deployed, but a builder-key user's, the listener's and
+// the session user's, which are judged as this merge's head renders them (snapshotInput.grant):
+// their deployed entries admit the barriers until a release carrying this merge is pinned. Each
+// deployed entry that admits a role-lease key (natsgrant.RoleLeaseKeys, by core.AdmittedSubjects'
+// rule) is reported, by stack, user index and key, and refused not.
 func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []string) {
 	if stack.Unread != "" {
 		return []string{fmt.Sprintf("stacks[%d] (%s) is unread: %s", index, stack.Type, stack.Unread)}, nil
 	}
-	known := map[string]string{}
-	for i, u := range stack.Users {
-		kind, _, _ := u.kindOf()
-		known[u.NKey] = fmt.Sprintf("users[%d] (%s)", i, kind)
-	}
-	if stack.Listener != nil {
-		known[stack.Listener.NKey] = "listener"
-	}
-	if stack.SessionUser != nil {
-		known[stack.SessionUser.NKey] = "sessionUser"
-	}
-	keys, err := confNKeys(stack.AuthConf)
-	if err != nil {
-		return []string{fmt.Sprintf("stacks[%d]: authConf: %v", index, err)}, nil
-	}
-	for k, key := range keys {
-		if _, ok := known[key]; !ok {
-			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's user %d is no user, listener, session user or callout service user of the stack", index, k))
+	known := map[string]bool{}
+	head := map[string]*core.Rules{}
+	for _, in := range stack.inputs() {
+		known[in.nkey] = true
+		if in.explicit != nil {
+			continue
+		}
+		if grant, ok := in.grant(); ok {
+			head[in.nkey] = &grant.Publish
 		}
 	}
 	users, err := core.ConfUsers([]byte(stack.AuthConf))
@@ -163,7 +170,14 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 		return []string{fmt.Sprintf("stacks[%d]: authConf: %v", index, err)}, nil
 	}
 	for k, u := range users {
-		if admitted := core.AdmittedRequiredDenySubjects(u.Publish); len(admitted) > 0 {
+		if u.NKey != "" && !known[u.NKey] {
+			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's user %d is no user, listener, session user or callout service user of the stack", index, k))
+		}
+		publish := u.Publish
+		if rendered, ok := head[u.NKey]; ok {
+			publish = rendered
+		}
+		if admitted := core.AdmittedRequiredDenySubjects(publish); len(admitted) > 0 {
 			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits %s", index, k, strings.Join(admitted, ", ")))
 		}
 		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {
