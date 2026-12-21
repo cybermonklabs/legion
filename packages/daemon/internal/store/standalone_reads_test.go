@@ -75,10 +75,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, _, err := s.Boots(ctx, "legion")
 			return err
 		}},
-		{name: "EveryClaimOfProject", run: func(ctx context.Context, s *Store) error {
-			_, err := s.EveryClaimOfProject(ctx, "legion")
-			return err
-		}},
 		{name: "LiveClaims", run: func(ctx context.Context, s *Store) error {
 			_, err := s.LiveClaims(ctx, "legion")
 			return err

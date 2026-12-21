@@ -183,7 +183,7 @@ func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestM
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	otherIssue := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
 	// A ready claim with a process is a running role, which the release reads the pod through.
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208",
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateReady,
 		Locator: workingPane(implementer)}, ""); err != nil {
 		t.Fatal(err)
@@ -322,7 +322,7 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 						{"LEGION-209", claim.RoleReviewer, "ses_reviewer_209", reviewer},
 					} {
 						token := mustClaimToken(t, c.issue, c.role)
-						if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: c.issue,
+						if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: c.issue,
 							Issue: c.issue, Role: c.role, Generation: 1, Session: c.session, State: c.state,
 							Locator: workingPane(token), ActivityAt: reported}, ""); err != nil {
 							t.Fatal(err)
@@ -395,7 +395,7 @@ func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209",
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer", State: supervise.StateReady,
 		Locator: workingPane(token), ActivityAt: time.Now()}, ""); err != nil {
 		t.Fatal(err)
@@ -441,7 +441,7 @@ func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(
 			reported := time.Now()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 				token := mustClaimToken(t, "LEGION-209", role)
-				if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
+				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
 					Role: role, Generation: 1, Session: "ses_" + string(role), State: supervise.StateReady, Locator: workingPane(token),
 					ActivityAt: reported}, ""); err != nil {
 					t.Fatal(err)
@@ -515,7 +515,7 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 		t.Run(string(ended), func(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 				Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: ended}, ""); err != nil {
 				t.Fatal(err)
 			}
@@ -555,7 +555,7 @@ func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Project: "legion",
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Project: "legion",
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +619,7 @@ func releaseTheController(t *testing.T, records *releaseRecord, pods *releasePod
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	controller := claim.ControllerToken("legion")
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController,
 		Session: "ses_controller", State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -849,7 +849,7 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 				token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 				// A retired claim holds no process: its pod is deleted unread, once its stop settled
 				// at once.
-				if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
 					t.Fatal(err)
 				}
@@ -883,7 +883,7 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 				// A ready claim with a process is a running role, which the release reads the pod
 				// through. The test has no outbox, so no role is asked, and the stop set holds no
 				// claim, so the pod is deleted after its last read with no stop to wait for.
-				if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateReady,
 					Locator: workingPane(token)}, ""); err != nil {
 					t.Fatal(err)

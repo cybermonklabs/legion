@@ -87,7 +87,7 @@ const releaseAskUnreached = "the ask reached no session of its running roles by 
 
 const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
 
-const releaseLauncherRead = "no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, not the issue's unpushed work as a role's shim reads it"
+const releaseLauncherRead = "no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), not the issue's unpushed work as a role's shim reads it"
 
 const releaseLauncherUnread = "no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): "
 

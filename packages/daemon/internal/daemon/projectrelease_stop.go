@@ -102,9 +102,9 @@ func requestSuspend(ctx context.Context, m *supervise.Machine, token claim.Token
 // settled, and at the last look, and a claim the store held settled is not read again while its
 // machine holds it as it stood then. While every machine holds its claim settled and a stored row
 // lags, the store is read every reread rather than every poll, so a write that lands late is
-// noticed up to one reread after it. It answers each claim not settled by then with why — how its
-// machine holds it, and how the store holds it where the machine holds it settled, after the
-// machine's refusal where refused holds one — and each token with no machine with its refusal.
+// noticed up to one reread after it. An unsettled claim's reason joins its standing and any
+// refusal. A terminal claim may have been evicted from supervision; without its machine,
+// require its stored row to confirm settlement.
 func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token, byOperator bool, until time.Time,
 	refused *refusals) map[claim.Token]string {
 	// stored holds, for each claim the store was read holding settled, how its machine stood at
@@ -140,6 +140,17 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 					pending[c.Token] = why
 				}
 			}
+			for _, token := range unsupervised {
+				row, found, err := r.store.ReadClaim(ctx, token)
+				switch {
+				case err != nil:
+					pending[token] = "its stored record could not be read: " + err.Error()
+				case !found:
+					pending[token] = "the store holds no record of it"
+				case !stopSettled(row, byOperator):
+					pending[token] = "the store holds it " + claimStanding(row)
+				}
+			}
 		}
 		if (len(unsettled) > 0 || len(pending) > 0) && !last {
 			wait := r.poll
@@ -158,11 +169,6 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 		for token, stands := range pending {
 			if why, ok := refused.of(token); ok {
 				pending[token] = why + "; " + stands
-			}
-		}
-		for _, token := range unsupervised {
-			if why, ok := refused.of(token); ok {
-				pending[token] = why
 			}
 		}
 		return pending

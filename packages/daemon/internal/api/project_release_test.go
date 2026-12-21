@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -175,7 +176,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 
 			grant := controllerGrant(t, h).GrantID
 			released.Store(true)
-			before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+			before, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +184,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			wantReleaseRefusal(t, askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-209", claim.RoleImplementer), "resume")
 			wantReleaseRefusal(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleTester), "retry")
 			wantReleaseRefusal(t, askPodUpdate(h, grant, "LEGION-209"), "the pod update of LEGION-209")
-			after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+			after, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
 			if err != nil {
 				t.Fatal(err)
 			}

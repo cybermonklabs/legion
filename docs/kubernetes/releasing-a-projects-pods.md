@@ -14,7 +14,8 @@ The command finds the daemon as every operator command does (`--config`, `--port
 A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
 
 While the project is paused, and while a pod that a pause stopped is still held after the resume ([Pausing a project](pausing-a-project.md#pausing-a-project)), a daemon process that has run no release answers the release `409 PROJECT_PAUSED`, its dry run included, and records, stops and deletes nothing.
-A release reads a pod in which no role process runs only through the pod's launcher, which counts fewer of the commits its roles did not push than the release's read through a role (step 2 below), and it asks nobody of such a pod to push; a pod whose roles a pause stopped is such a pod, with the work its roles did not push on its disk, until a role of it runs again.
+A release reads a pod in which no role process runs only through the pod's launcher, which does not use the issue's attribution trailers (step 2 below), and asks nobody in that pod to push.
+A pod whose roles a pause stopped is such a pod until a role runs again.
 The refusal names the pause that stands under `pause`, and under `heldPods` each pod a pause still holds: its issue, the pause that holds it, when the hold began (`heldAt`), and the claims of the pod stored suspended by `released`, the source a pause stops a role by.
 The command prints the refusal and exits 1.
 Resume the project (`legion project resume`), which ends the hold of every pod that still has a live role.
@@ -63,12 +64,14 @@ The release does five things, in this order:
    Any other commit is another issue's: a clone keeps every head visible (`git.abandon-unreachable-commits = false`), so after a fetch it holds the commits of each branch the remote deleted or rewrote.
    A described commit with no trailer that no working copy and no bookmark reaches is not counted.
    A commit pushed with no description that no remote branch holds now, a commit of the issue that a rewrite of `legion/<KEY>` replaced, and, after a merge, the first pull request's commits once a second one opens, are counted, and each makes the release ask the pod's roles.
-   The pod update round and the idle release read a narrower set, the commits under a working copy or a local bookmark ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Idle release](idle-release.md#idle-release)): each keeps a pod whose workspace holds such work, and a round over a drift that breaks the pod replaces it and tells the issue's architect what went with it, where the project release asks that pod's roles to push and then deletes the pod.
+   The pod update round and the idle release use a different workspace read, which includes local tags and side heads the clone made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Idle release](idle-release.md#idle-release)).
+   Both normally keep a pod when that read finds work; the project release asks the pod's roles to push and then deletes the pod.
    It runs no git and sends no commit.
    A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the idle release makes of a pod no claim owns ([Idle release](idle-release.md#idle-release)).
    A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
-   That read counts the narrower set, the commits under a working copy or a local bookmark (`workspace.WorkRevset`), not the release's own Unpushed work, the issue's unpushed commits this step counts through a shim: a commit with a change and no description that no working copy and no bookmark reaches, and a commit that only an `Omp-Session` or `Dispatch` trailer names as the issue's, go uncounted.
-   The pod's line names that read as its reason, `no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, …`, beside the count and the working-copy flag that read found.
+   The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.
+   Its result can include a local tag or a side head the clone made, but it does not use the release's `Omp-Session` or `Dispatch` trailer rules.
+   The pod's line names the launcher read as its reason, beside the count and the working-copy flag that read found.
    A launcher that does not answer the read or refuses it, and a pod the runtime holds no pod of, leave the workspace unread: the line's reason is `no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): …`, with the error.
    A pod that holds a claim an operator or the project's controller suspended is left with its disk, and the release reads and asks nothing there.
 
@@ -136,7 +139,7 @@ Then the release finishes: it writes its finish and its result to the daemon's d
 The command reads the release every 5 seconds until it finishes.
 Then it prints one line for each Sandbox, `sandbox <name> <kind> <issue> <outcome>`, and one for each claim it stopped, `claim <token> <issue> <role> <session> <how it ended>`, or with `--json` the daemon's object.
 An issue pod's outcome is `deleted_clean` (its last read found no unpushed commit), `deleted_unread` (no role process other than the reviewer's ran there at any read, and its launcher did not read it: the reason gives the error), `deleted_lost` (deleted with the unpushed commits the line counts), `deleted_read_refused` (its workspace went unread at the end) or `left` (with its reason).
-A pod no role process other than the reviewer's ran in at any read is `deleted_clean` or `deleted_lost` by its launcher's read, whose count is step 2's narrower set, and its line's reason says that its launcher read it.
+A pod no role process other than the reviewer's ran in at any read is `deleted_clean` or `deleted_lost` according to its launcher's workspace read, and its line says that its launcher read it.
 A `deleted_read_refused` pod's shim refused the last read, and the line gives the refusal, or no role process other than the reviewer's ran at the last read after an earlier read reached one: the line then gives what that earlier read found, its count `at an earlier read`, and the reason `no role process other than the reviewer's ran at the last read`.
 Every other Sandbox is `deleted` or `left`.
 While the release has not ended a Sandbox's line yet, its outcome is `waiting`, and a line still `waiting` when the release finishes, stops short, or is ended by a boot counts as a Sandbox left.

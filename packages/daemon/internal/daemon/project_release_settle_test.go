@@ -242,7 +242,7 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 			if tc.stopped {
 				// A claim the release stops, which runs no role process, so the pod is still read
 				// through its launcher.
-				if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateSuspended,
 					SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
 					t.Fatal(err)
@@ -430,5 +430,37 @@ func TestProjectReleaseCancelsItsWaitForASweepInFlight(t *testing.T) {
 	}
 	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
 		t.Errorf("the cancelled release ended pods %+v, want none", ended)
+	}
+}
+
+func TestProjectReleaseConfirmsSettlementOfAnEvictedClaim(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	for _, tc := range []struct {
+		name       string
+		state      supervise.ClaimState
+		wantReason string
+	}{
+		{name: "durably retired", state: supervise.StateRetired},
+		{name: "still working", state: supervise.StateWorking, wantReason: "the store holds it working"},
+		{name: "missing record", wantReason: "the store holds no record of it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := map[claim.Token]supervise.Claim{}
+			if tc.state != "" {
+				claims[token] = supervise.Claim{Token: token, State: tc.state}
+			}
+			release := projectReleaser{machines: sup, store: &releaseRecord{claims: &outboxClaimStore{claims: claims}}}
+			refused := release.suspend(t.Context(), []claim.Token{token}, supervise.RequestSuspend{}, newRefusals())
+			got := release.awaitSettled(t.Context(), []claim.Token{token}, false, time.Time{}, refused)
+			if tc.wantReason == "" {
+				if len(got) != 0 {
+					t.Fatalf("settlement = %v, want the durably retired claim accepted", got)
+				}
+			} else if want := releaseNoMachine + "; " + tc.wantReason; len(got) != 1 || got[token] != want {
+				t.Fatalf("settlement = %v, want %s: %s", got, token, want)
+			}
+		})
 	}
 }

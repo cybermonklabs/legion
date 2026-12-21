@@ -1587,7 +1587,7 @@ func (p *idleRigRoleProcess) serve(ctx context.Context) (shutdown bool, err erro
 				return false, err
 			}
 			if err := p.write(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged,
+				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged, SideHeads: true,
 			}); err != nil {
 				return false, err
 			}

@@ -92,15 +92,9 @@ func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 // launcherRead reads issue's workspace through the pod's launcher (runtime.PodWorkspaceReader),
 // the read of a pod no read through a role's shim reached: the launcher runs in the pod whether or
 // not a role process does, and answers the shim's `workspace-work` frame, as it answers the idle
-// release's check of a pod no claim owns. Its count is the commits under a working copy or a local
-// bookmark that no remote branch or tag holds (workspace.WorkRevset), leaving out the merged heads
-// the issue's record names and their ancestors (readWithMergedHeads), which is narrower than the
-// release's own read through a role (internal/shim's unpushedRevset): that read also counts each
-// commit with a change and no description, and, until the issue's pull request merges, each
-// commit whose trailer names a session of the issue's claims or the issue. A launcher that does
-// not answer or refuses, a pod the runtime cannot name or holds none of, and merged heads the
-// store could not read are a read not made, whose error is kept as a far side's error is
-// (keepWhole), in parts that name the issue and the launcher.
+// release's check of a pod no claim owns. It uses the ordinary workspace read, including local
+// tags and side heads the clone made, rather than the shim's issue attribution rules. The read
+// excludes the merged heads the issue records and their ancestors (readWithMergedHeads).
 func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releaseRead {
 	work, err := readWithMergedHeads(ctx, r.store, r.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
 		return r.pods.PodWorkspaceWork(ctx, issue, false, heads)

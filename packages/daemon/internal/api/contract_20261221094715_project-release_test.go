@@ -269,7 +269,7 @@ func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 		t.Fatalf("the project release's entry is numbered %d, at or below deployment-roles' %d, where a reader "+
 			"reads a claim's role with an enumeration of Legion's six", at, roles)
 	}
-	record, recorded := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))[shapeKey{contract: at, answer: AnswerState}]
+	record, recorded := recordsByKey(shapeRecordsOfBuild(t))[shapeKey{contract: at, answer: AnswerState}]
 	if !recorded {
 		t.Fatalf("no record holds the state answer at the entry's number %d", at)
 	}
