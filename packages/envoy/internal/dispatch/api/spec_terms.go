@@ -27,15 +27,10 @@ import (
 // spec_parent_history.go.
 
 // approvedUnder is what the approved covered documents under root hold (approvedSpecTexts). A
-// judgment that locks takes the lock of root's list first (lockSpecTerms).
+// judgment that locks has taken the lock of root's list before it judges (lockSpecTermsOf).
 func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approvedSpec, error) {
 	if approved, read := j.approved[root]; read {
 		return approved, nil
-	}
-	if j.lock {
-		if err := lockSpecTerms(ctx, j.q, root); err != nil {
-			return approvedSpec{}, err
-		}
 	}
 	approved, err := j.form.approvedSpecTexts(ctx, j.q, root)
 	if err != nil {
@@ -43,6 +38,24 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	}
 	j.approved[root] = approved
 	return approved, nil
+}
+
+// lockSpecTermsOf takes the lock of the list of each root a judgment of documents reads, once,
+// in the order the judgment first reads it (approvedUnder): each document whose texts read holds
+// and that a root covers, in order.
+func lockSpecTermsOf(ctx context.Context, q queryer, documents []specFormDocument, read []*specform.Extracted) error {
+	locked := map[string]bool{}
+	for index, extracted := range read {
+		root := documents[index].root
+		if extracted == nil || root == nil || locked[*root] {
+			continue
+		}
+		if err := lockSpecTerms(ctx, q, *root); err != nil {
+			return err
+		}
+		locked[*root] = true
+	}
+	return nil
 }
 
 // lockSpecTerms takes the lock of the list of terms of root until the transaction of q ends. A

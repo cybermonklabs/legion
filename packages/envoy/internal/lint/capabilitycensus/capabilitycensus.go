@@ -199,7 +199,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
 	findings = append(findings, r.layerFaults(reaches[""].layers)...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
-	findings = append(findings, c.writes(table, judges)...)
+	findings = append(findings, c.writes(r, table, judges)...)
 	return findings, held
 }
 
@@ -416,24 +416,28 @@ func (c *checker) declaredElsewhere(name string) bool {
 	if !ok || pkg == c.pass.Pkg.Name() {
 		return false
 	}
+	return slices.ContainsFunc(c.importedNamed(pkg), func(imported *types.Package) bool { return imported.Scope().Lookup(member) != nil })
+}
+
+// importedNamed is each package of the pass's imports, theirs included, whose name is pkg.
+func (c *checker) importedNamed(pkg string) []*types.Package {
+	var named []*types.Package
 	seen := map[string]bool{}
-	var search func(imports []*types.Package) bool
-	search = func(imports []*types.Package) bool {
+	var search func(imports []*types.Package)
+	search = func(imports []*types.Package) {
 		for _, imported := range imports {
 			if seen[imported.Path()] {
 				continue
 			}
 			seen[imported.Path()] = true
-			if imported.Name() == pkg && imported.Scope().Lookup(member) != nil {
-				return true
+			if imported.Name() == pkg {
+				named = append(named, imported)
 			}
-			if search(imported.Imports()) {
-				return true
-			}
+			search(imported.Imports())
 		}
-		return false
 	}
-	return search(c.pass.Pkg.Imports())
+	search(c.pass.Pkg.Imports())
+	return named
 }
 
 // staleAt is a finding of check about a census entry that names name, a function by its package's

@@ -189,11 +189,14 @@ type call struct {
 }
 
 // target is a function a call names or a value is: one of the package's bodies, a function of
-// another package (or one of this package's that has no body), or an interface method.
+// another package (or one of this package's that has no body), or an interface method. within is,
+// for an interface method, the named interface the call's operand has where that differs from the
+// interface that declares the method, which it embeds: only a type implementing within runs it.
 type target struct {
-	node  *node
-	fn    *types.Func
-	iface *types.Func
+	node   *node
+	fn     *types.Func
+	iface  *types.Func
+	within *types.Named
 }
 
 // summarise builds the summary of the pass's package from its non-test files, or nil where it has
@@ -409,6 +412,7 @@ func (b *builder) resolveCall(c *call) {
 	info := b.pass.TypesInfo
 	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
+	var operand types.Type
 	switch f := fun.(type) {
 	case *ast.FuncLit:
 		if lit := b.literals[f]; lit != nil {
@@ -421,6 +425,7 @@ func (b *builder) resolveCall(c *call) {
 			object = selection.Obj()
 			if selection.Kind() == types.MethodVal {
 				c.field = b.fieldOf(f.X)
+				operand = selection.Recv()
 			}
 		} else {
 			object = info.Uses[f.Sel]
@@ -428,7 +433,7 @@ func (b *builder) resolveCall(c *call) {
 	}
 	switch object := object.(type) {
 	case *types.Func:
-		c.names = b.targetOf(object)
+		c.names = b.targetOf(object).through(operand)
 	case *types.Var:
 		c.variable = object.Origin()
 	}
@@ -509,6 +514,21 @@ func (b *builder) targetOf(fn *types.Func) target {
 	return target{fn: fn}
 }
 
+// through is t with the interface operand, a selected method's receiver, has: an interface method
+// read where operand is a named interface other than the one that declares it, or an instance of
+// it.
+func (t target) through(operand types.Type) target {
+	if t.iface == nil || operand == nil {
+		return t
+	}
+	named, ok := types.Unalias(operand).(*types.Named)
+	if !ok || !types.IsInterface(named) || types.Identical(named.Origin(), t.iface.Signature().Recv().Type()) {
+		return t
+	}
+	t.within = named
+	return t
+}
+
 // functionValue is what calling value would run: a function literal, or a function or method
 // named as a value, instantiated or not.
 func (b *builder) functionValue(value ast.Expr) []target {
@@ -525,7 +545,7 @@ func (b *builder) functionValue(value ast.Expr) []target {
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[v]; ok {
 			if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
-				return []target{b.targetOf(fn)}
+				return []target{b.targetOf(fn).through(selection.Recv())}
 			}
 		} else if fn, ok := info.Uses[v.Sel].(*types.Func); ok {
 			return []target{b.targetOf(fn)}
@@ -736,7 +756,8 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 		return &SQL{Param: index}
 	}
 	text, known := b.fold.Text(expression)
-	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Texts: b.constantTexts(n, expression)}
+	texts, vars := b.constantTexts(n, expression)
+	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Texts: texts, TextVars: vars}
 }
 
 // readOnly reports whether a BeginTx call opens a read-only transaction: an argument names
@@ -898,6 +919,7 @@ func (b *builder) record() {
 		b.pkg.Functions[n.index] = fn
 	}
 	b.recordUnkept()
+	b.recordIdle()
 	b.recordTypes()
 	b.recordStores()
 	b.recordConversions()
@@ -906,6 +928,9 @@ func (b *builder) record() {
 	b.recordContexts()
 	b.recordRows()
 	b.recordTexts()
+	b.recordAssignedVars()
+	b.recordFieldsAndMaps()
+	b.recordCalledExported()
 	for _, file := range b.sources {
 		for _, spec := range file.Imports {
 			if path, err := strconv.Unquote(spec.Path.Value); err == nil && report.InModule(path) {
@@ -1011,7 +1036,8 @@ func (b *builder) recordCalls(n *node) []Call {
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					param = index
 				}
-				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Texts: b.constantTexts(n, argument), Param: param})
+				texts, vars := b.constantTexts(n, argument)
+				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Texts: texts, TextVars: vars, Param: param})
 			}
 		}
 		if n.sink != nil {
@@ -1114,7 +1140,7 @@ func (b *builder) value(t target) (Value, bool) {
 	case t.fn != nil && t.fn.Pkg() != nil:
 		return Value{Func: -(b.ref(Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}) + 1)}, true
 	case t.iface != nil:
-		return b.interfaceMethod(t.iface), true
+		return b.interfaceMethod(t.iface, t.within), true
 	}
 	return Value{}, false
 }
@@ -1174,27 +1200,32 @@ func (b *builder) inSource(p token.Pos) bool {
 }
 
 // interfaceMethod writes the interface method fn as a Value, adding its interface to Interfaces
-// once.
-func (b *builder) interfaceMethod(fn *types.Func) Value {
+// once for each interface within, an embedding one the call's operand has, nil for none.
+func (b *builder) interfaceMethod(fn *types.Func, within *types.Named) Value {
 	recv := fn.Signature().Recv().Type()
 	key := types.TypeString(recv, nil)
-	index, ok := b.ifaces[key]
+	set := recv.Underlying()
+	withinKey := ""
+	if within != nil {
+		withinKey, set = types.TypeString(within, nil), within.Underlying()
+	}
+	index, ok := b.ifaces[key+"\x00"+withinKey]
 	if !ok {
-		iface := Interface{Key: key}
+		iface := Interface{Key: key, Within: withinKey}
 		if named, isNamed := recv.(*types.Named); isNamed {
 			iface.Name = named.Obj().Name()
 			if named.Obj().Pkg() != nil {
 				iface.Name = named.Obj().Pkg().Name() + "." + iface.Name
 			}
 		}
-		if underlying, isInterface := recv.Underlying().(*types.Interface); isInterface {
+		if underlying, isInterface := set.(*types.Interface); isInterface {
 			for i := range underlying.NumMethods() {
 				method := underlying.Method(i)
 				iface.Methods = append(iface.Methods, Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))})
 			}
 		}
 		index = len(b.pkg.Interfaces)
-		b.ifaces[key] = index
+		b.ifaces[key+"\x00"+withinKey] = index
 		b.pkg.Interfaces = append(b.pkg.Interfaces, iface)
 	}
 	method := slices.IndexFunc(b.pkg.Interfaces[index].Methods, func(m Method) bool { return m.ID == fn.Id() })

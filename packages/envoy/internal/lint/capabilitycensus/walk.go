@@ -102,11 +102,7 @@ type walk struct {
 	atCalls       []atCall
 	callersByName map[string][]*node
 	into          map[*node][]*node
-	// converted is each module type a function the walk ran converts to an interface (admits), and
-	// pending each call the walk met of a method of an interface declared outside the module, by
-	// each type of its callee it does not admit yet.
-	converted map[string]bool
-	pending   map[string][]edge
+	typeGate[edge]
 }
 
 type edge struct {
@@ -125,7 +121,7 @@ type atCall struct {
 }
 
 func (r *run) walkFrom(route string, origins ...*node) *walk {
-	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, converted: map[string]bool{}, pending: map[string][]edge{}}
+	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, typeGate: newTypeGate[edge](r)}
 	for _, origin := range origins {
 		w.walk(origin)
 	}
@@ -208,34 +204,68 @@ func (r *run) callees(c *call) []*node {
 	return callees
 }
 
-// admits reports whether w admits a callee implementing a method of an interface declared outside
-// the module for one of types: a type that a function the walk ran, or one no route walks, or a
-// package-level declaration converts to an interface, implicitly or not (program.Converted); every
-// type while run.startup is read, and for no walk (w nil).
-func (w *walk) admits(types []string) bool {
-	if w == nil || w.run.startupTypes == nil {
+// typeGate admits a callee implementing a method of an interface declared outside the module for
+// one of its types only once the walk it gates admits one: a type that a function the walk ran, or
+// one no route walks, or a package-level declaration converts to an interface, implicitly or not
+// (program.Converted); every type while run.startup is read. converted is each module type a
+// function the walk ran converts, and pending each such call the walk met, by each type of its
+// callee not admitted yet.
+type typeGate[E any] struct {
+	run       *run
+	converted map[string]bool
+	pending   map[string][]E
+}
+
+func newTypeGate[E any](r *run) typeGate[E] {
+	return typeGate[E]{run: r, converted: map[string]bool{}, pending: map[string][]E{}}
+}
+
+func (g *typeGate[E]) admits(types []string) bool {
+	if g.run.startupTypes == nil {
 		return true
 	}
-	return slices.ContainsFunc(types, func(key string) bool { return w.run.startupTypes[key] || w.converted[key] })
+	return slices.ContainsFunc(types, func(key string) bool { return g.run.startupTypes[key] || g.converted[key] })
+}
+
+// hold keeps held, a call of a callee implementing a method for types, until one is admitted.
+func (g *typeGate[E]) hold(types []string, held E) {
+	for _, key := range types {
+		g.pending[key] = append(g.pending[key], held)
+	}
+}
+
+// convert admits each of types, and enters through enter each call held for one of them.
+func (g *typeGate[E]) convert(types []string, enter func(E)) {
+	for _, key := range types {
+		if g.converted[key] {
+			continue
+		}
+		g.converted[key] = true
+		pending := g.pending[key]
+		delete(g.pending, key)
+		for _, held := range pending {
+			enter(held)
+		}
+	}
+}
+
+// admits is the gate's admits, and true for no walk (w nil).
+func (w *walk) admits(types []string) bool {
+	if w == nil {
+		return true
+	}
+	return w.typeGate.admits(types)
 }
 
 // convert admits each type n converts (reader.convertedBy), and enters each call the walk held for
 // one of them.
 func (w *walk) convert(types []string) {
-	for _, key := range types {
-		if w.converted[key] {
-			continue
+	w.typeGate.convert(types, func(held edge) {
+		if !slices.Contains(w.edges, held) {
+			w.edges = append(w.edges, held)
+			w.walk(held.callee)
 		}
-		w.converted[key] = true
-		pending := w.pending[key]
-		delete(w.pending, key)
-		for _, held := range pending {
-			if !slices.Contains(w.edges, held) {
-				w.edges = append(w.edges, held)
-				w.walk(held.callee)
-			}
-		}
-	}
+	})
 }
 
 func (r *run) stopped(route string, n *node) bool {
@@ -287,9 +317,7 @@ func (w *walk) enter(n *node) {
 		for _, callee := range w.run.callees(c) {
 			held := edge{caller: n, call: c, callee: callee}
 			if types, ok := c.implements[callee]; ok && !w.admits(types) {
-				for _, key := range types {
-					w.pending[key] = append(w.pending[key], held)
-				}
+				w.hold(types, held)
 				continue
 			}
 			w.edges = append(w.edges, held)

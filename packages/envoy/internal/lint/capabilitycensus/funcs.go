@@ -690,24 +690,40 @@ func (r *reader) convertedBy(n *node) []string {
 // implements it for (call.implements); a callee no such type implements it for is dropped.
 func (r *reader) readImplements(c *call) {
 	c.callees = slices.DeleteFunc(c.callees, func(callee *node) bool { return !r.inProduction(callee) })
-	if c.site == nil || len(c.site.Implementers) == 0 || c.site.Callee.Path == "" || report.InModule(c.site.Callee.Path) {
+	if !outsideInterfaceCall(c.site) {
 		return
 	}
 	c.implements = map[*node][]string{}
 	c.callees = slices.DeleteFunc(c.callees, func(callee *node) bool {
-		types, ok := c.site.Implementers[callee.fn]
-		if callee.fn == nil || !ok {
+		kept, ok := r.implementing(c.site, callee.fn)
+		if !ok {
 			return false
-		}
-		var kept []string
-		for _, key := range types {
-			if r.productionPath(key[:strings.LastIndex(key, ".")]) {
-				kept = append(kept, key)
-			}
 		}
 		c.implements[callee] = kept
 		return len(kept) == 0
 	})
+}
+
+// outsideInterfaceCall reports whether site is a call of a method of an interface declared outside
+// the module that types of the closure implement.
+func outsideInterfaceCall(site *program.CallSite) bool {
+	return site != nil && len(site.Implementers) > 0 && site.Callee.Path != "" && !report.InModule(site.Callee.Path)
+}
+
+// implementing is, for site, an outsideInterfaceCall, the production types fn implements its method
+// for, and false where fn is no method that implements it.
+func (r *reader) implementing(site *program.CallSite, fn *program.Func) ([]string, bool) {
+	types, ok := site.Implementers[fn]
+	if fn == nil || !ok {
+		return nil, false
+	}
+	var kept []string
+	for _, key := range types {
+		if r.productionPath(key[:strings.LastIndex(key, ".")]) {
+			kept = append(kept, key)
+		}
+	}
+	return kept, true
 }
 
 // throughValue is the func value c, a call of n's, runs through, read from n's syntax in package

@@ -247,14 +247,17 @@ func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 
 // callerResolutionWrites are the writes the caller's own resolution makes, each by its table and the
 // columns it writes: a broker token's spent proof (dpopreplay's insert into dpop_proofs), a personal
-// or read-only token's use (agentTokenUse), and a signed-in person's own row (peoplestore's Record,
-// and its Confirm and ConfirmSubject, which Membership.Confirm writes through its rule).
+// or read-only token's use (agentTokenUse), a signed-in person's own row (peoplestore's Record,
+// and its Confirm and ConfirmSubject, which Membership.Confirm writes through its rule), and the
+// end of a lapsed sign-in, which advances the person's session generation (peoplestore's
+// EndSubject and RevokeSessions, revokeSessionsSQL).
 var callerResolutionWrites = []resolutionWrite{
 	{table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 	{table: "agent_tokens", columns: []string{"last_used_at"}},
 	{table: "agent_read_tokens", columns: []string{"last_used_at"}},
 	{table: "people", columns: []string{"email"}},
 	{table: "people", columns: []string{"confirmed_at", "refresh_token"}},
+	{table: "user_sessions", columns: []string{"generation", "login"}},
 }
 
 type resolutionWrite struct {

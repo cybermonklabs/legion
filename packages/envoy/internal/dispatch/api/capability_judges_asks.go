@@ -439,7 +439,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 		if lead == nil {
 			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", locked.ID, artifact.ID)
 		}
-		if _, err := s.deps.SpecForm.approvalDocuments(ctx, q, locked.Approval, *lead, state, unlockedSpecTerms); err != nil {
+		if _, err := s.deps.SpecForm.approvalDocuments(ctx, q, locked.Approval, *lead, state); err != nil {
 			return nil, err
 		}
 	}

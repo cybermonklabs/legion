@@ -200,13 +200,30 @@ func ownerInvalid() error {
 // the destinations its one row is scanned into, for the owner named. The check that guards a
 // write takes that owner's lock ahead of it (lockedOwnerRead); the one that only spares work
 // takes no lock (pooledOwnerRead).
-type ownerRead func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error
+type ownerRead func(ctx context.Context, owner store.Owner, statement ownerStatement, args []any, dest ...any) error
+
+// ownerStatement is a read an owner check decides on, sent as its SQL (sql): the statement is
+// named rather than handed as text, so each read is one of the two constants below.
+type ownerStatement int
+
+const (
+	issueStatusStatement ownerStatement = iota
+	unlinkedArtifactStatement
+)
+
+// sql is the statement's SQL: issueStatusRead or unlinkedArtifactRead.
+func (s ownerStatement) sql() string {
+	if s == issueStatusStatement {
+		return issueStatusRead
+	}
+	return unlinkedArtifactRead
+}
 
 // lockedOwnerRead reads under the owner's lock in tx: the lock first and the read in the next
 // statement, never in the same one, the two in one round trip (store.LockOwnerAndRead).
 func lockedOwnerRead(tx pgx.Tx) ownerRead {
-	return func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error {
-		return store.LockOwnerAndRead(ctx, tx, owner, sql, args, dest...)
+	return func(ctx context.Context, owner store.Owner, statement ownerStatement, args []any, dest ...any) error {
+		return store.LockOwnerAndRead(ctx, tx, owner, statement.sql(), args, dest...)
 	}
 }
 
@@ -214,8 +231,8 @@ func lockedOwnerRead(tx pgx.Tx) ownerRead {
 // transaction opens, or a capability check's read-only transaction (openOwnerRefusal). It locks
 // nothing, so a write on a busy owner waits for that lock once rather than twice.
 func pooledOwnerRead(q queryer) ownerRead {
-	return func(ctx context.Context, _ store.Owner, sql string, args []any, dest ...any) error {
-		return q.QueryRow(ctx, sql, args...).Scan(dest...)
+	return func(ctx context.Context, _ store.Owner, statement ownerStatement, args []any, dest ...any) error {
+		return q.QueryRow(ctx, statement.sql(), args...).Scan(dest...)
 	}
 }
 
@@ -241,7 +258,7 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 	var slug, name string
 	var deletedAt *time.Time
 	var deletedBy []byte
-	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactRead,
+	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactStatement,
 		[]any{*owner.ArtifactID}, &slug, &name, &deletedAt, &deletedBy)); err != nil {
 		return nil, false, err
 	}

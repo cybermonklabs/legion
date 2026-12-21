@@ -257,3 +257,14 @@ func (b *builder) recordUnkept() {
 		b.pkg.Unkept = append(b.pkg.Unkept, fn)
 	}
 }
+
+// recordIdle is Package.Idle: each exported function and method the summary does not keep that
+// runs nothing outside the module.
+func (b *builder) recordIdle() {
+	for _, n := range b.nodes {
+		if n.recorded || n.object == nil || !token.IsExported(n.object.Name()) || len(b.reaches(n)) > 0 {
+			continue
+		}
+		b.pkg.Idle = append(b.pkg.Idle, n.name)
+	}
+}

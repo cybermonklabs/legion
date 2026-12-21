@@ -3134,7 +3134,7 @@ const issueStatusRead = `select status, closed_at is null from issues where key 
 func issueStatus(ctx context.Context, key string, read ownerRead) (string, bool, error) {
 	var status string
 	var open bool
-	if err := read(ctx, store.IssueOwner(key), issueStatusRead, []any{key}, &status, &open); err != nil {
+	if err := read(ctx, store.IssueOwner(key), issueStatusStatement, []any{key}, &status, &open); err != nil {
 		return "", false, err
 	}
 	return status, open, nil

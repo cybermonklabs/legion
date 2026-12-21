@@ -249,7 +249,7 @@ func newProgram(packages []*Package) *Program {
 			site.Named = p.resolve(pkg, c.Names)
 			if value := c.Names; value.Func == 0 && value.Interface > 0 && value.Interface <= len(pkg.Interfaces) {
 				if iface := pkg.Interfaces[value.Interface-1]; value.Method >= 0 && value.Method < len(iface.Methods) {
-					site.Implementers = p.implementers[iface.Key+"\x00"+iface.Methods[value.Method].ID]
+					site.Implementers = p.implementers[implementersKey(iface, iface.Methods[value.Method].ID)]
 				}
 			}
 			if c.Var > 0 {
@@ -452,7 +452,7 @@ func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func
 		return nil
 	}
 	id := iface.Methods[index].ID
-	key := iface.Key + "\x00" + id
+	key := implementersKey(iface, id)
 	if found, ok := p.implementations[key]; ok {
 		return found
 	}
@@ -476,6 +476,12 @@ func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func
 	p.implementations[key] = found
 	p.implementers[key] = implementers
 	return found
+}
+
+// implementersKey keys what implements iface's method id: by the interface, and the one the
+// call's operand has, whose method set iface.Methods is.
+func implementersKey(iface Interface, id string) string {
+	return iface.Key + "\x00" + iface.Within + "\x00" + id
 }
 
 // appendNew appends each of more that list does not hold yet.
