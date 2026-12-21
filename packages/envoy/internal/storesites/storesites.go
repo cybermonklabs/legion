@@ -36,8 +36,8 @@ import (
 //go:embed sites.json release-r.json
 var files embed.FS
 
-// The processes of the register. The first four are the processes of R1 (the variable's
-// processes); the session listener is in the register as a maker only.
+// The processes of the register. The first four are the processes that may run with
+// ENVOY_STREAMS_OPERATOR_MADE; the session listener is in the register as a maker only.
 const (
 	WebhookListener  = "webhook-listener"
 	DispatchListener = "dispatch-listener"
@@ -120,12 +120,7 @@ const (
 )
 
 // Verbs is every verb, in the order the register's lists hold them (sorted).
-var Verbs = sortedVerbs(VerbInfo, VerbCreate, VerbUpdate, VerbDelete, VerbRestore, VerbPurge, VerbMsgGet, VerbMsgDelete, VerbNames, VerbList)
-
-func sortedVerbs(verbs ...Verb) []Verb {
-	slices.Sort(verbs)
-	return verbs
-}
+var Verbs = []Verb{VerbCreate, VerbDelete, VerbInfo, VerbList, VerbMsgDelete, VerbMsgGet, VerbNames, VerbPurge, VerbRestore, VerbUpdate}
 
 // Write is whether v makes, changes or deletes a store.
 func (v Verb) Write() bool {
@@ -159,7 +154,8 @@ const (
 	ByEvent = "event:"
 )
 
-// Modes of a site no process of R1 reaches in its modes.
+// Modes of a site that no process that may run with ENVOY_STREAMS_OPERATOR_MADE reaches in its
+// modes.
 const (
 	ModeEdge       = "edge"
 	ModeHost       = "host"
@@ -270,11 +266,11 @@ type Site struct {
 	// Verbs is each verb the call can send, which the code rule computes.
 	Verbs   []Verb  `json:"verbs"`
 	Reached []Reach `json:"reached"`
-	// Gate is what stops the write while the variable is on, for a write site a process of R1
-	// reaches.
+	// Gate is what stops the write while the variable is on, for a write site that a process that
+	// may run with ENVOY_STREAMS_OPERATOR_MADE reaches.
 	Gate string `json:"gate,omitempty"`
-	// Mode is a mode no process of R1 runs (ModeEdge, ModeHost), or ModeNotReached, for a site no
-	// process of R1 reaches in its modes.
+	// Mode is a mode none of those processes runs (ModeEdge, ModeHost), or ModeNotReached, for a
+	// site that none of them reaches in its modes.
 	Mode string `json:"mode,omitempty"`
 }
 
@@ -467,7 +463,7 @@ func (l List) Canonical() ([]byte, error) {
 	}
 	for index := range c.Processes {
 		p := &c.Processes[index]
-		p.Command = nonNil(slices.Clone(p.Command))
+		p.Command = nonNil(p.Command)
 		p.Settings = nonNilSettings(p.Settings)
 		p.Requires = nonNil(slices.Clone(p.Requires))
 		for r := range p.Requires {
@@ -605,8 +601,9 @@ func parseRelease(data []byte) (Release, error) {
 }
 
 // StartSet is R's start set for a run of process under run: for that process under run, and for
-// each other process of R1 under its production settings, each store it needs whose site a reach
-// of use open reaches at start under those settings. A probed store is never in it.
+// each other process that may run with ENVOY_STREAMS_OPERATOR_MADE under its production settings,
+// each store it needs whose site a reach of use open reaches at start under those settings. A
+// probed store is never in it.
 func (r Release) StartSet(process string, run Settings) []string {
 	set := map[string]bool{}
 	for _, p := range r.processes {
@@ -638,7 +635,6 @@ func (r Release) Needed(process string, run Settings) []string {
 	return needed
 }
 
-// needs is whether process needs store under settings.
 func (r Release) needs(process string, store releaseStore, settings Settings) bool {
 	return slices.ContainsFunc(store.NeededBy, func(need Need) bool {
 		return need.Process == process && need.Settings.Satisfied(settings)
@@ -728,7 +724,7 @@ var Methods = []Method{
 	{natsGo, "JetStreamManager", "StreamNameBySubject", []Verb{VerbNames}, -1, FormNone},
 	{natsGo, "KeyValueManager", "KeyValue", []Verb{VerbInfo}, 0, FormBucket},
 	// CreateKeyValue reads the stream and updates it where its create finds the name in use.
-	{natsGo, "KeyValueManager", "CreateKeyValue", sortedVerbs(VerbCreate, VerbInfo, VerbUpdate), 0, FormBucketConfig},
+	{natsGo, "KeyValueManager", "CreateKeyValue", []Verb{VerbCreate, VerbInfo, VerbUpdate}, 0, FormBucketConfig},
 	{natsGo, "KeyValueManager", "DeleteKeyValue", []Verb{VerbDelete}, 0, FormBucket},
 	{natsGo, "KeyValueManager", "KeyValueStoreNames", []Verb{VerbNames}, -1, FormNone},
 	{natsGo, "KeyValueManager", "KeyValueStores", []Verb{VerbList}, -1, FormNone},
@@ -743,16 +739,16 @@ var Methods = []Method{
 	{natsGo, "JetStream", "PullSubscribe", []Verb{VerbNames}, -1, FormSubscribe},
 	{jetStream, "StreamManager", "CreateStream", []Verb{VerbCreate}, 1, FormStreamConfig},
 	{jetStream, "StreamManager", "UpdateStream", []Verb{VerbUpdate}, 1, FormStreamConfig},
-	{jetStream, "StreamManager", "CreateOrUpdateStream", sortedVerbs(VerbCreate, VerbUpdate), 1, FormStreamConfig},
+	{jetStream, "StreamManager", "CreateOrUpdateStream", []Verb{VerbCreate, VerbUpdate}, 1, FormStreamConfig},
 	{jetStream, "StreamManager", "Stream", []Verb{VerbInfo}, 1, FormStream},
 	{jetStream, "StreamManager", "StreamNameBySubject", []Verb{VerbNames}, -1, FormNone},
 	{jetStream, "StreamManager", "DeleteStream", []Verb{VerbDelete}, 1, FormStream},
 	{jetStream, "StreamManager", "ListStreams", []Verb{VerbList}, -1, FormNone},
 	{jetStream, "StreamManager", "StreamNames", []Verb{VerbNames}, -1, FormNone},
 	{jetStream, "KeyValueManager", "KeyValue", []Verb{VerbInfo}, 1, FormBucket},
-	{jetStream, "KeyValueManager", "CreateKeyValue", sortedVerbs(VerbCreate, VerbInfo, VerbUpdate), 1, FormBucketConfig},
+	{jetStream, "KeyValueManager", "CreateKeyValue", []Verb{VerbCreate, VerbInfo, VerbUpdate}, 1, FormBucketConfig},
 	{jetStream, "KeyValueManager", "UpdateKeyValue", []Verb{VerbUpdate}, 1, FormBucketConfig},
-	{jetStream, "KeyValueManager", "CreateOrUpdateKeyValue", sortedVerbs(VerbCreate, VerbUpdate), 1, FormBucketConfig},
+	{jetStream, "KeyValueManager", "CreateOrUpdateKeyValue", []Verb{VerbCreate, VerbUpdate}, 1, FormBucketConfig},
 	{jetStream, "KeyValueManager", "DeleteKeyValue", []Verb{VerbDelete}, 1, FormBucket},
 	{jetStream, "KeyValueManager", "KeyValueStoreNames", []Verb{VerbNames}, -1, FormNone},
 	{jetStream, "KeyValueManager", "KeyValueStores", []Verb{VerbList}, -1, FormNone},

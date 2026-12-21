@@ -187,7 +187,7 @@ func summarise(pass *analysis.Pass, list register.List) *census {
 	// No package imports a main package, a test's generated one among them, so its census serves
 	// no pass and it exports none.
 	if pass.Pkg.Name() != "main" {
-		pass.ExportPackageFact(&census{Packages: result.Packages})
+		pass.ExportPackageFact(result)
 	}
 	return result
 }
@@ -294,7 +294,6 @@ func (f *finder) hidden(files []*ast.File) []Hidden {
 	return out
 }
 
-// declaredIn is whether pos is in one of files.
 func (f *finder) declaredIn(files []*ast.File, pos token.Pos) bool {
 	return slices.ContainsFunc(files, func(file *ast.File) bool { return file.FileStart <= pos && pos <= file.FileEnd })
 }
@@ -339,7 +338,7 @@ func namedTypes(pkg *types.Package) []types.Type {
 		scope := p.Scope()
 		for _, name := range scope.Names() {
 			if typeName, ok := scope.Lookup(name).(*types.TypeName); ok && !typeName.IsAlias() {
-				if _, generic := typeName.Type().(*types.Named); generic && typeName.Type().(*types.Named).TypeParams().Len() > 0 {
+				if named, ok := typeName.Type().(*types.Named); ok && named.TypeParams().Len() > 0 {
 					continue
 				}
 				out = append(out, typeName.Type())

@@ -120,7 +120,6 @@ func union(alternatives ...[]template) []template {
 	return out
 }
 
-// prefixed is each value of values after text.
 func prefixed(text string, values []template) []template { return cross(lit(text), values) }
 
 // write is one value a local variable takes.
@@ -358,8 +357,11 @@ func (s *scope) sprintf(call *ast.CallExpr) []template {
 		return unknownValue
 	}
 	formats := s.fold(call.Args[0])
+	if len(formats) != 1 {
+		return unknownValue
+	}
 	format, ok := formats[0].constant()
-	if len(formats) != 1 || !ok {
+	if !ok {
 		return unknownValue
 	}
 	out := lit("")
@@ -690,28 +692,6 @@ func handleType(t types.Type) (kv, ok bool) {
 	return false, false
 }
 
-// configType is the store configuration t is, or points to: "stream" or "bucket", or "".
-func configType(t types.Type) string {
-	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
-		t = pointer.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return ""
-	}
-	if path := named.Obj().Pkg().Path(); path != natsGo && path != jetStream {
-		return ""
-	}
-	switch named.Obj().Name() {
-	case "StreamConfig":
-		return "stream"
-	case "KeyValueConfig":
-		return "bucket"
-	}
-	return ""
-}
-
-// msgType is whether t is a nats.Msg, or points to one.
 func msgType(t types.Type) bool {
 	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = pointer.Elem()
