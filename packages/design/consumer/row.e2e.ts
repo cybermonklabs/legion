@@ -1,0 +1,257 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { openPage, SCHEMES, type Scheme } from "./rows";
+
+const WIDTHS = [1440, 1024, 390] as const;
+const COPY_TEXT = "dispatch://CORE-72";
+const TITLE = "Keep the full title beside the issue key even when the list shortens it";
+const PREVIEW = "Read the original note before closing the review and publishing the changes.";
+const WRITER = "Legion architect with a long display name";
+const part = (root: Locator, name: string) => root.locator(`[data-row-part="${name}"]`);
+
+async function openRows(page: Page, width: number, scheme: Scheme = "light") {
+  await openPage(page, { hash: "row", heading: "Rows and forms", width, scheme });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+async function box(locator: Locator) {
+  const value = await locator.boundingBox();
+  if (value === null || value.width <= 0 || value.height <= 0)
+    throw new Error(`No drawn box for ${locator}`);
+  return value;
+}
+
+test("the row keeps its words and first action still when its status changes", async ({ page }) => {
+  for (const scheme of SCHEMES) {
+    for (const width of WIDTHS) {
+      await openRows(page, width, scheme);
+      const row = page.getByTestId("general-row");
+      const words = part(row, "words");
+      const action = row.getByRole("button", { name: "Edit requirement" });
+      const titleAt = await box(words);
+      const actionAt = await box(action);
+      const attributionAt = await box(part(row, "attribution"));
+      const statusAt = await box(part(row, "status"));
+      if ((await box(row)).width < 900) {
+        expect(statusAt.y).toBeGreaterThanOrEqual(titleAt.y + titleAt.height);
+        expect(attributionAt.y).toBeGreaterThanOrEqual(statusAt.y + statusAt.height);
+      } else {
+        expect(attributionAt.y).toBe(titleAt.y);
+        expect(statusAt.y).toBe(titleAt.y);
+      }
+      const changes = [
+        ["Pending", "Pending"],
+        ["Saving", "Saving…"],
+        ["Saved", "Saved"],
+        ["Failed", "Could not save."],
+        ["Conflict", "Changed elsewhere"],
+        ["Proposed", "Proposed"],
+        ["Settled", "Settled"],
+        ["Overtaken", "Overtaken"],
+      ] as const;
+      for (const [control, label] of changes) {
+        await page.getByRole("button", { name: `Show ${control}`, exact: true }).click();
+        await expect(part(row, "status"), `${scheme}/${width}/${label}`).toHaveText(label);
+        for (const [element, before] of [[words, titleAt], [action, actionAt]] as const) {
+          const after = await box(element);
+          for (const axis of ["x", "y", "width", "height"] as const) {
+            expect(
+              Math.abs(after[axis] - before[axis]),
+              `${scheme}/${width}/${label}: ${element} ${axis}`
+            ).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+      await action.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("general-action-result")).toHaveText("Edits: 1");
+    }
+  }
+});
+
+test("the status form draws the rings set for every status", async ({ page }) => {
+  const paths = [
+    ["Triage", 'circle[r="1.75"]', 2],
+    ["Icebox", 'path[d="M5 8h6"]', 2],
+    ["Backlog", 'circle[stroke-dasharray="2.45 1.83"]', 1],
+    ["Todo", 'circle[r="6.25"]', 1],
+    ["In progress", 'path[d="M8 8V4.25A3.75 3.75 0 0 1 11.75 8Z"]', 2],
+    ["Testing", 'path[d="M8 8V4.25A3.75 3.75 0 0 1 8 11.75Z"]', 2],
+    ["Needs review", 'path[d="M8 8V4.25A3.75 3.75 0 1 1 4.25 8Z"]', 2],
+    ["Retro", 'circle[r="3.75"]', 2],
+    ["Done", 'path[d="M4.9 8.2l2.1 2.1 4.1-4.6"]', 2],
+  ] as const;
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const forms = page.getByTestId("status-forms");
+    await expect(forms.getByRole("img")).toHaveCount(paths.length);
+    for (const [name, shape, count] of paths) {
+      const mark = forms.getByRole("img", { name, exact: true });
+      expect(await box(mark)).toMatchObject({ width: 16, height: 16 });
+      await expect(mark.locator("circle, path"), name).toHaveCount(count);
+      await expect(mark.locator(shape), name).toHaveCount(1);
+      await expect(mark).toHaveText("");
+    }
+  }
+});
+
+test("the copy action copies and says Copied in place", async ({ browserName, page }) => {
+  // WebKit guards clipboard reads behind its native paste prompt. Observe its real write's
+  // resolved promise, without replacing the write; Chromium also reads the actual clipboard.
+  await page.addInitScript(() => {
+    const clipboard = navigator.clipboard;
+    const write = clipboard.writeText.bind(clipboard);
+    clipboard.writeText = async (text) => {
+      await write(text);
+      document.documentElement.dataset["copiedText"] = text;
+    };
+  });
+  if (browserName === "chromium") await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openRows(page, 390);
+  const row = page.getByTestId("general-row");
+  const copy = row.getByRole("button", { name: "Copy reference" });
+  const before = await box(copy);
+  await copy.click();
+  await expect(row.getByText("Copied", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-copied-text", COPY_TEXT);
+  if (browserName === "chromium")
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(COPY_TEXT);
+  expect(await box(copy)).toEqual(before);
+  await expect(copy).toHaveAccessibleName("Copy reference");
+});
+
+async function readLine(row: Locator, line: string, order: readonly string[]) {
+  const lineBox = await box(part(row, line));
+  let last = Number.NEGATIVE_INFINITY;
+  for (const place of order) {
+    const value = await box(part(row, place));
+    expect(value.x, `${line}: ${place} is in reading order`).toBeGreaterThan(last);
+    const center = value.y + value.height / 2;
+    expect(center, `${line}: ${place} is on its line`).toBeGreaterThan(lineBox.y);
+    expect(center, `${line}: ${place} is on its line`).toBeLessThan(lineBox.y + lineBox.height);
+    last = value.x;
+  }
+}
+
+test("compact Row keeps each named place on its approved line at the split", async ({ page }, info) => {
+  for (const scheme of SCHEMES) {
+    for (const width of [1440, 1024, 1023, 390]) {
+      await openRows(page, width, scheme);
+      const first = page.getByTestId("compact-issue");
+      const second = page.getByTestId("compact-no-issue");
+      const list = page.getByTestId("compact-list");
+      await list.scrollIntoViewIfNeeded();
+      const firstBox = await box(first);
+      const secondBox = await box(second);
+      expect(firstBox.height, `${scheme}/${width}: compact rhythm`).toBe(56);
+      expect(secondBox.y - firstBox.y, `${scheme}/${width}: no gap`).toBe(56);
+      expect(secondBox.height).toBe(56);
+      if (width >= 1024) {
+        await readLine(first, "line-one", ["unread", "issue-status", "key", "title", "priority", "urgency"]);
+        await expect(part(first, "avatar")).toBeVisible();
+      } else {
+        await readLine(first, "line-one", ["selection", "writer", "issue-status", "key", "priority", "urgency"]);
+        await expect(part(first, "title")).toBeHidden();
+        await expect(part(first, "avatar")).toBeHidden();
+        await expect(part(first, "writer")).toHaveText(WRITER);
+      }
+      await readLine(first, "line-two", ["approval", "preview", "age"]);
+      await expect(first.getByRole("link", { name: "INFRA-123456", exact: true })).toBeVisible();
+      await expect(first.getByRole("img", { name: "Testing", exact: true })).toBeVisible();
+      await expect(first.getByText("P1", { exact: true })).toBeVisible();
+      await expect(first.getByText("Blocking", { exact: true })).toBeVisible();
+      await expect(first.getByText("Verification · Awaiting approval", { exact: true })).toBeVisible();
+      await expect(first.getByRole("link", { name: "original note" })).toBeVisible();
+      await expect(part(first, "age").locator("time")).toHaveAttribute("aria-label", "21 December 2026, 10:00 UTC");
+      await expect(part(second, "issue-status")).toHaveCount(0);
+      await expect(part(second, "key")).toHaveCount(0);
+      await expect(part(second, "approval")).toHaveCount(0);
+      await expect(part(second, "priority")).toBeEmpty();
+      expect((await box(part(first, "priority"))).width).toBe(36);
+      expect((await box(part(first, "urgency"))).width).toBe(56);
+      expect((await box(part(second, "urgency"))).x).toBeCloseTo((await box(part(first, "urgency"))).x, 0);
+      await list.screenshot({ path: info.outputPath(`compact-${scheme}-${width}.png`) });
+    }
+  }
+});
+
+async function setListWidth(list: Locator, width: number) {
+  await list.evaluate((element, width) => { element.style.inlineSize = `${width}px`; }, width);
+  expect((await box(list)).width).toBe(width);
+}
+
+for (const coarse of [false, true]) {
+  test.describe(`${coarse ? "coarse" : "fine"} pointer`, () => {
+    test.use({ hasTouch: coarse });
+    test("the compact title and preview give way only below 40 px", async ({ page }, info) => {
+      await openRows(page, 1440);
+      const list = page.getByTestId("compact-list");
+      const row = page.getByTestId("compact-issue");
+      expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(coarse);
+      await setListWidth(list, 440);
+      for (const [name, full] of [["title", TITLE], ["preview", PREVIEW]] as const) {
+        const place = part(row, name);
+        const words = place.locator("[data-row-clip-words]");
+        await expect(place).toHaveAttribute("title", full);
+        const original = await box(place);
+        const limit = Math.ceil(440 - original.width + 40);
+        const widths = [...new Set([320, ...(coarse ? [352, 353] : [328, 329]), limit - 1, limit])];
+        for (const width of widths) {
+          await setListWidth(list, width);
+          const remaining = await place.evaluate((node) => node.getBoundingClientRect().width);
+          const diagnostic = `${name}: ${coarse ? "coarse" : "fine"}, list ${width}px, place ${remaining}px`;
+          if (remaining < 40) await expect(words, diagnostic).toBeHidden();
+          else {
+            await expect(words, diagnostic).toBeVisible();
+            expect(await words.evaluate((node) => getComputedStyle(node).textOverflow), diagnostic).toBe("ellipsis");
+          }
+          await expect(row.getByRole("link", { name: "INFRA-123456" })).toBeVisible();
+          await expect(row.getByText("P1", { exact: true })).toBeVisible();
+          await expect(row.getByText("Blocking", { exact: true })).toBeVisible();
+          await expect(part(row, "approval")).toHaveText("Verification · Awaiting approval");
+          await expect(part(row, "age")).toHaveText("8m");
+          await info.attach(`${name}-${width}`, { body: diagnostic, contentType: "text/plain" });
+        }
+      }
+    });
+
+    test("the host keeps focus, marking and navigation apart", async ({ page }) => {
+      await openRows(page, 1440);
+      const first = page.getByTestId("compact-issue");
+      const second = page.getByTestId("compact-no-issue");
+      const firstMark = first.getByRole("checkbox", { name: "Mark INFRA-123456" });
+      const secondMark = second.getByRole("checkbox", { name: "Mark standalone message" });
+      const selection = part(first, "selection");
+      const host = page.getByTestId("compact-host-result");
+      await expect(selection).toHaveCSS("opacity", coarse ? "1" : "0");
+      if (coarse) {
+        await expect(part(first, "avatar")).toBeVisible();
+        const mark = await box(firstMark);
+        await page.touchscreen.tap(mark.x + mark.width / 2, mark.y - 10);
+      } else {
+        await part(first, "age").hover();
+        await expect(selection).toHaveCSS("opacity", "1");
+        await expect(part(first, "avatar")).toBeHidden();
+        await page.mouse.move(0, 0);
+        await first.focus();
+        await expect(selection).toHaveCSS("opacity", "1");
+        await page.keyboard.press("Tab");
+        await expect(firstMark).toBeFocused();
+        await page.keyboard.press("Space");
+      }
+      await expect(firstMark).toBeChecked();
+      await expect(secondMark).not.toBeChecked();
+      await expect(part(second, "selection")).toHaveCSS("opacity", "1");
+      await expect(host).toHaveText("Opened: none. Linked: none. Marked: 1.");
+      await first.focus();
+      await page.keyboard.press("j");
+      await expect(second).toBeFocused();
+      await page.keyboard.press("k");
+      await expect(first).toBeFocused();
+      await part(second, "age").click();
+      await expect(second).toHaveAttribute("aria-current", "true");
+      await first.getByRole("link", { name: "INFRA-123456" }).click();
+      await expect(host).toHaveText("Opened: standalone. Linked: #issue-link. Marked: 1.");
+      await expect(second).toHaveAttribute("aria-current", "true");
+    });
+  });
+}
