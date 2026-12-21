@@ -510,9 +510,11 @@ filegroup(
         "//.github/actions/setup-bazel:non_build_files",
         "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
-        "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/design:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
 )
 
 # The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
@@ -704,6 +706,7 @@ filegroup(
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
         "//packages/daemon/internal/memoryguard:all_files",
+        "//packages/daemon/internal/modelfake:all_files",
         "//packages/daemon/internal/modeltoken:all_files",
         "//packages/daemon/internal/natsauth:all_files",
         "//packages/daemon/internal/notify:all_files",
@@ -1092,6 +1095,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/redeliver:all_files",
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
+        "//packages/envoy/internal/dispatch/rerank:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
         "//packages/envoy/internal/dispatch/reviewer:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",

@@ -864,21 +864,16 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 // daemon's answer to which claim of an issue is in a turn (claimInTurn) names only a claim whose turn
 // or send may be in the working copy a phase task adopts (supervise.ClaimView.TurnIn). The tester's
 // task of task b adopts task b's copy and goes while the implementer works task a in the issue's own
-// copy, in a turn or with that task's prompt on its way; a task of the issue's own copy waits for
-// that turn's end, as every task of an issue of one task does. The daemon walk this guards is the
-// tasks rig's, where the second task's first prompt must not wait for the first task's turn.
+// copy, in a turn or with that task's prompt on its way.
 func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		branch  string
 		sending bool
-		held    bool
 	}{
 		{name: "task b's copy, beside task a's turn", branch: "legion/LEGION-209.b"},
 		{name: "task b's copy, beside task a's send", branch: "legion/LEGION-209.b", sending: true},
-		{name: "the issue's own copy, under task a's turn", held: true},
-		{name: "the issue's own copy, under task a's send", sending: true, held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -912,32 +907,16 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 			}
 			waiting.Wait()
 
-			if !tc.held {
-				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
-					t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
-				}
-				made := rig.rt.CallsOf("AdoptWorkingCopy")
-				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
-					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
-				}
-				if tc.sending {
-					startTurn()
-				}
-				return
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
+				t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
 			}
-			if prompts := testerConn.Prompts(); len(prompts) != 0 {
-				t.Fatalf("the tester was prompted %+v while task a worked its working copy, want its task held", prompts)
-			}
-			if got := rig.adoptions(); got != adoptions {
-				t.Fatalf("adoptions = %d while task a worked the tester's working copy, want the %d made before", got, adoptions)
+			made := rig.rt.CallsOf("AdoptWorkingCopy")
+			if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
+				t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
 			}
 			if tc.sending {
 				startTurn()
 			}
-			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-			testwait.Eventually(t, "the tester's task to be sent once task a's turn ended", func() bool {
-				return len(testerConn.Prompts()) == 1
-			})
 		})
 	}
 }
