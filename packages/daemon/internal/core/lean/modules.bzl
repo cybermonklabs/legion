@@ -388,7 +388,7 @@ MODULES = {
         "Cores.Daemon.TableRules",
     ],
     "Cores.Daemon.TableTechnicalRead": [
-        "Cores.Daemon.Workflow",
+        "Cores.Daemon.Table",
     ],
     "Cores.Daemon.TableWire": [
         "Cores.Codec",
@@ -2290,7 +2290,7 @@ ENTRIES = {
 # Each model entry's lean.modules.
 MODELS = {
     "technical-read-probe": [
-        "Cores.Workflow.C5Reach",
+        "Cores.Daemon.TableProofs",
     ],
     "tree": [
         "Cores.Tree",

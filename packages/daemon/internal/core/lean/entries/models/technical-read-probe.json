@@ -1,6 +1,6 @@
 {
   "id": "technical-read-probe",
   "lean": {
-    "modules": ["Cores.Workflow.C5Reach"]
+    "modules": ["Cores.Daemon.TableProofs"]
   }
 }
