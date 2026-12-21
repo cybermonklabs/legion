@@ -45,6 +45,7 @@ go_test(
         "gate_read_asked_test.go",
         "late_report_table_test.go",
         "late_review_other_task_test.go",
+        "lost_workers_test.go",
         "main_9982_table_test.go",
         "merged_gate_table_test.go",
         "merged_stands_table_test.go",

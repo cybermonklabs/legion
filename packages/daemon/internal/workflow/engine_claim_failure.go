@@ -250,7 +250,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// that entry again, with its obligation open and owned by the issue's architect, so the task's
 	// worker is started again and the obligation stands while no session works it; where the core
 	// owes it already, or the step moved on, it changes nothing. Once launch_failure_limit failures
-	// of that run fall within the hour, the core owes it no more and tells the architect so. The
+	// of that run have fallen, whenever each fell, the core owes it no more and tells the architect so. The
 	// architect is told the failure.
 	// The event is keyed by the claim and its attempt (workerLostKey), so a report again of the same
 	// attempt's failure, as the boot's replay of a failure makes, changes nothing and tells no one.

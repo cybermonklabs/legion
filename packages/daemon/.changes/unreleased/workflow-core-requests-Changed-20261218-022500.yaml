@@ -5,7 +5,8 @@ body: |-
     rule. A failed phase worker no longer holds its task: the workflow owes the step's entry again,
     so the claim is started again at once, where earlier releases held it until the architect's
     `retry_or_escalate`, and the architect is told one `worker-died` for each attempt that failed.
-    Once `launch_failure_limit` failures of the same run of a step fall within the hour, whatever
+    Once `launch_failure_limit` failures of the same run of a step have fallen, however far apart
+    (a worker that never reaches ready fails about once an hour, and is counted the same), whatever
     ended them, the workflow starts that worker no more and tells the architect once
     (`worker-restarts-stopped`), naming the escalation to the controller and the operator's
     retry. A retry of a start held for a busy agent keeps it held, and one with

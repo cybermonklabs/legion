@@ -690,7 +690,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // refuseLink).
 //
 // `worker-restarts-stopped` tells the architect that the workflow core owes no more the entry of a
-// step whose worker's sessions ended launch_failure_limit times within the hour at that run
+// step whose worker's sessions ended launch_failure_limit times at that run, whenever each fell
 // (the core's workerLostJudge): the reason names the claim, the run and the way on. No earlier
 // release decodes it, so the way back of migration 20261218021809_start_fresh deletes its unsent
 // rows.

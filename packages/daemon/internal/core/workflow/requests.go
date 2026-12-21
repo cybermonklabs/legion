@@ -587,15 +587,15 @@ func lostRun(s State, w WorkerLost) (Run, bool) {
 	return *latest, true
 }
 
-// lostWorkerWindow is the hour within which the points of a lost worker count toward its bound.
-const lostWorkerWindow core.Time = 60 * 60 * 1000
-
 // lostAtRun is the number of the points the state keeps of lost workers of p's claim at p's task,
-// place and entry, at p's time or within the hour before it.
+// place and entry, whenever each fell: the count has no time window. A worker that never reaches
+// ready fails its claim about once an hour, since supervise holds its restarted launch until the
+// oldest of the claim's launch_failure_limit failed launches is an hour old, so failures that
+// spacing keeps apart would never meet in any fixed window. A new run of the step counts from none.
 func lostAtRun(s State, p LostWorker) int64 {
 	var n int64
 	for _, q := range s.LostWorkers {
-		if q.Claim == p.Claim && q.Task == p.Task && q.Place == p.Place && q.Entry == p.Entry && q.At <= p.At && q.At > p.At-lostWorkerWindow {
+		if q.Claim == p.Claim && q.Task == p.Task && q.Place == p.Place && q.Entry == p.Entry {
 			n++
 		}
 	}
@@ -622,9 +622,9 @@ func (st *stepping) keepLost(p *LostWorker) {
 // free, and the core owes no task for that entry, the entry is owed again to the claim with its
 // open, so the obligation of a task owed to a desired worker with no running session stands, told
 // to the issue's architect. Each such end is a point the core keeps (State.LostWorkers): once
-// w.Limit of them, this one counted, fall within the hour at that claim's run, the entry is not owed
-// again, and the architect is told that the restarts stopped. A retry, a ready agent or a delivered
-// start clears no point; a new run of the step counts from none. A limit of 0 bounds nothing.
+// w.Limit of them, this one counted, fall at that claim's run, whenever each fell, the entry is not
+// owed again, and the architect is told that the restarts stopped. A retry, a ready agent or a
+// delivered start clears no point; a new run of the step counts from none. A limit of 0 bounds nothing.
 // Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of the
 // workflow nothing at all.
 func workerLostJudge(s State, at core.Time, w WorkerLost) restart {

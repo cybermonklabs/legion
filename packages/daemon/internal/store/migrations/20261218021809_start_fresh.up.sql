@@ -13,7 +13,7 @@
 --
 -- The same release adds a kind of notice, worker-restarts-stopped (record.validNoticeKinds), which
 -- the workflow core tells the architect where the sessions of one run of a step ended
--- launch_failure_limit times within the hour, and a source of processed_events, worker-lost, the
+-- launch_failure_limit times, whenever each ended, and a source of processed_events, worker-lost, the
 -- points the core keeps of those ends. It changes no outbox kind and no column for either.
 --
 -- Way back, with every daemon sharing this database stopped: the release before this one names

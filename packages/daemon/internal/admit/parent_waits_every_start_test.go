@@ -736,8 +736,8 @@ type pwPath struct {
 }
 
 // pwFailedTester records the parent in testing after its tester's claim failed, as the operator's
-// restart finds it, and answers the admission pass. Since the workflow core's worker_lost
-// (INFRA-3570 S6) a failed claim holds nothing, so the parent stays in testing.
+// restart finds it, and answers the admission pass. A failed claim holds nothing (the workflow
+// core's worker_lost), so the parent stays in testing.
 func pwFailedTester(t *testing.T, pool *pgxpool.Pool) *Admission {
 	t.Helper()
 	admission := pwAdmission(t, 2)
@@ -751,9 +751,9 @@ func pwFailedTester(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return admission
 }
 
-// pwHeldFromTesting records the parent held from testing as an earlier release held it after its
-// tester's claim failed, as the architect's retry finds it after an upgrade, and answers the
-// admission pass. No failure makes such a hold since S6, so the seed writes it.
+// pwHeldFromTesting seeds the parent held from testing with a failure hold, the stored state the
+// architect's retry releases, and answers the admission pass. No failure writes such a hold, so the
+// seed writes it.
 func pwHeldFromTesting(t *testing.T, pool *pgxpool.Pool) *Admission {
 	t.Helper()
 	spSeedParent(t, pool, spParent, phase.Held, true, func(held *record.Issue) {
@@ -763,10 +763,10 @@ func pwHeldFromTesting(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return pwAdmission(t, 2)
 }
 
-// pwHoldFailed writes the parent's one task held from from as an earlier release held it after its
-// worker's claim failed (a hold with no reason, record.HoldTask's ""), with its issue held from from:
-// no failure makes such a hold since the workflow core's worker_lost (INFRA-3570 S6), and the
-// architect's retry still releases one an earlier release left.
+// pwHoldFailed seeds the parent's one task held from from with a failure hold (a hold with no
+// reason, record.HoldTask's ""), its issue held from from: the stored state the architect's retry
+// releases. No failure writes such a hold, since a failed claim holds nothing (the workflow core's
+// worker_lost), so the seed writes it.
 func pwHoldFailed(t *testing.T, pool *pgxpool.Pool, from phase.Phase) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {

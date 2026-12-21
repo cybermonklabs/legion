@@ -980,12 +980,15 @@ never took a turn on, a provider error that cannot clear) the supervisor stops r
 own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
-of a step: once `launch_failure_limit` of them fall within the hour, whatever ended them and
-whether or not the agent reached ready in between, it starts that worker no more and tells the
-architect once, with a `worker-restarts-stopped` notice. That notice names the claim and the run,
-and the way on: the architect finds what ends the sessions, then escalates (the legion tool's
-`escalate`) so the controller retries the claim (`legion claims retry`). A retry starts the worker
-once more, but the failures already counted still count. Separately, a claim whose launches failed
+of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
+however far apart, whatever ended them and whether or not the agent reached ready in between, it
+starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So
+a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
+stopped as surely as one that fails every minute. A new run of the step counts from none. That
+notice names the claim and the run, and the way on: the architect finds what ends the sessions,
+then escalates (the legion tool's `escalate`) so the controller retries the claim (`legion claims
+retry`). A retry starts the worker once more, but the failures already counted still count.
+Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
 times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one

@@ -68,7 +68,7 @@ type Config struct {
 	// the fire.
 	WorkerSilence time.Duration
 	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
-	// the number of times the sessions of one run of a step may end within the hour before the
+	// the number of times the sessions of one run of a step may end, whenever each ended, before the
 	// workflow core owes that step's entry no more (the core's worker_lost). Zero takes the
 	// shipped 3 (launchFailureLimit).
 	LaunchFailureLimit int

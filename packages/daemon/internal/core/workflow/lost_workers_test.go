@@ -8,8 +8,8 @@ import (
 
 // Only the end of a step's worker's session writes the points the core keeps of lost workers
 // (keepLost): every other event, whatever it decides, leaves State.LostWorkers as it found them.
-// The copy's restart bound reads that order (S6Bound.Hyps.keep). The control: a lost worker's end
-// adds its point, so the comparison sees a change where one happens.
+// The copy's restart bound reads that frame (Workflow.step_lostWorkers, S6LostFrame.lean). The
+// control: a lost worker's end adds its point, so the comparison sees a change where one happens.
 func TestOnlyALostWorkerWritesTheLostWorkers(t *testing.T) {
 	t.Parallel()
 	points := []LostWorker{{Claim: "t", Task: "a", Place: 3, Entry: 1, At: 100, N: 1}, {Claim: "i", Task: "a", Place: 2, Entry: 1, At: 150, N: 1}}
