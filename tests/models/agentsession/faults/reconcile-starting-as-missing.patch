@@ -1,14 +1,14 @@
 # reconcile-starting-as-missing: Reconcile reports a call missing while its record says starting
 # and its toolwrap lives, so the new driver marks it may-have-run while the executor still holds
 # its record: refutes MayHaveRunOnlyWithoutRecord.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -564,7 +564,7 @@
-     ex.busyCall == "",
-     val dr = drivers.get(cmd.driver)
-     val mine = dr.phase == "reconciling" and dr.epoch == cmd.epoch
--    val missing = cmd.calls.filter(c => ex.records.get(c) == "none")
-+    val missing = cmd.calls.filter(c => ex.records.get(c) == "none" or ex.records.get(c) == "starting")
-     if (stale(cmd)) all {
-       ex' = { ...ex, inbox: ex.inbox.exclude(Set(cmd)) },
-       drivers' = if (mine) drivers.set(cmd.driver, IDLE) else drivers,
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -482,7 +482,7 @@
+     busyCall == "",
+     val d = cmd.driver
+     val mine = drvPhase.get(d) == "reconciling" and drvEpoch.get(d) == cmd.epoch
+-    val missing = cmd.calls.filter(c => records.get(c) == "none")
++    val missing = cmd.calls.filter(c => records.get(c) == "none" or records.get(c) == "starting")
+     val refused = stale(cmd)
+     all {
+       inbox' = inbox.exclude(Set(cmd)),

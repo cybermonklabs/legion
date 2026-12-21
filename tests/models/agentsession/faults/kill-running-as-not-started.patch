@@ -1,13 +1,13 @@
 # kill-running-as-not-started: Kill records a call whose tool was released as not started, so the
 # log says a tool that may have run did not: refutes NotStartedOnlyWithoutStart.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -593,7 +593,7 @@
-       inbox: ex.inbox.exclude(Set(cmd)),
-       newest: newestWith(cmd),
-       records:
--        if (r == "running") ex.records.set(cmd.call, "cancelled")
-+        if (r == "running") ex.records.set(cmd.call, "not_started")
-         else if (r == "starting") ex.records.set(cmd.call, "not_started")
-         else ex.records,
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -513,7 +513,7 @@
+       newest' = if (stale(cmd)) newest else newestWith(cmd),
+       records' =
+         if (stale(cmd)) records
+-        else if (r == "running") records.set(cmd.call, "cancelled")
++        else if (r == "running") records.set(cmd.call, "not_started")
+         else if (r == "starting") records.set(cmd.call, "not_started")
+         else records,
      },

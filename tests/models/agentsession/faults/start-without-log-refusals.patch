@@ -2,14 +2,14 @@
 # tool_started or result the log already holds (A3's ErrStarted and ErrResultExists), so a Run that
 # reaches the executor after the call's not_started result and the record's deletion starts the
 # tool: refutes NoSecondStart (and NotStartedOnlyWithoutStart).
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -480,7 +480,7 @@
-     } else if (ex.records.get(cmd.call) != "none") all {
-       log' = log,
-       ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
--    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
-+    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call)))) all {
-       log' = log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }),
-       ex' = { ...ex,
-         inbox: inbox,
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -412,8 +412,6 @@
+       records.get(c) == "none",
+       fenceOk(cmd.epoch),
+       not(cancelled(turnOf(c))),
+-      not(startedIn(c)),
+-      not(finished(c)),
+     }
+     all {
+       inbox' = inbox.exclude(Set(cmd)),

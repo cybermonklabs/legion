@@ -1,12 +1,12 @@
 # reconcile-during-run: the executor answers a newer epoch's Reconcile between a Run's fenced write
 # and the tool's release, and then releases the tool: refutes NoStartAfterNewerReconcile.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -561,7 +561,6 @@
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -479,7 +479,6 @@
    action exReconcile(cmd: Cmd): bool = all {
      cmd.kind == "reconcile",
-     ex.inbox.contains(cmd),
--    ex.busyCall == "",
-     val dr = drivers.get(cmd.driver)
-     val mine = dr.phase == "reconciling" and dr.epoch == cmd.epoch
-     val missing = cmd.calls.filter(c => ex.records.get(c) == "none")
+     inbox.contains(cmd),
+-    busyCall == "",
+     val d = cmd.driver
+     val mine = drvPhase.get(d) == "reconciling" and drvEpoch.get(d) == cmd.epoch
+     val missing = cmd.calls.filter(c => records.get(c) == "none")

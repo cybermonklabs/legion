@@ -1,17 +1,32 @@
 # start-despite-refused-write: the executor releases the tool even when its fenced tool_started
-# write is refused, so a stale Run starts the tool with no tool_started in the log; after a machine
-# loss takes the record, the newer epoch runs the call again (two runs of one call): refutes
-# NoSecondStart, in staleRunStartsNothingTest.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -480,8 +480,8 @@
-     } else if (ex.records.get(cmd.call) != "none") all {
-       log' = log,
-       ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
--    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
--      log' = log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }),
-+    } else if (not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
-+      log' = if (fenceOk(cmd.epoch)) log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }) else log,
-       ex' = { ...ex,
-         inbox: inbox,
-         busyCall: cmd.call,
+# write is refused: the Run goes on to its release, and only tool_started is left out of the log.
+# So a stale Run starts the tool with no tool_started in the log; after a machine loss takes the
+# record, the newer epoch runs the call again (two runs of one call): refutes NoSecondStart, in
+# staleRunStartsNothingTest.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -410,7 +410,6 @@
+     val writes = all {
+       not(stale(cmd)),
+       records.get(c) == "none",
+-      fenceOk(cmd.epoch),
+       not(cancelled(turnOf(c))),
+       not(startedIn(c)),
+       not(finished(c)),
+@@ -421,12 +420,12 @@
+       busyCall' = if (writes) c else busyCall,
+       busyEpoch' = if (writes) cmd.epoch else busyEpoch,
+       records' = if (writes) records.set(c, "starting") else records,
+-      startEpoch' = if (writes) startEpoch.set(c, cmd.epoch) else startEpoch,
++      startEpoch' = if (writes and fenceOk(cmd.epoch)) startEpoch.set(c, cmd.epoch) else startEpoch,
+       startCancelled' =
+-        if (writes and cancelled(turnOf(c))) startCancelled.union(Set(c))
+-        else if (writes) startCancelled.exclude(Set(c))
++        if (writes and fenceOk(cmd.epoch) and cancelled(turnOf(c))) startCancelled.union(Set(c))
++        else if (writes and fenceOk(cmd.epoch)) startCancelled.exclude(Set(c))
+         else startCancelled,
+-      maxEpoch' = if (writes) max(maxEpoch, cmd.epoch) else maxEpoch,
++      maxEpoch' = if (writes and fenceOk(cmd.epoch)) max(maxEpoch, cmd.epoch) else maxEpoch,
+     },
+     unfenced' = unfenced,
+     keepInputs, keepTurns, keepPlans, keepResults, keepCheckpoint,

@@ -1,13 +1,13 @@
 # checkpoint-splits-pair: a compaction covers the whole log, also a reply whose calls have no
 # result yet: refutes CheckpointKeepsPairs.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -366,7 +366,7 @@
- 
-   action compact(d: str): bool = all {
-     val dr = drivers.get(d)
--    val k = boundary
-+    val k = log.length()
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -337,7 +337,7 @@
+     val good = P.filter(c => plannedBefore.get(c).subseteq(doneBefore.get(c)))
+     val latest = good.filter(c => good.forall(c2 => replyNo.get(c2) <= replyNo.get(c)))
      all {
-       dr.phase == "active",
-       fenceOk(dr.epoch),
+-      coveredReplies' = if (P.subseteq(F)) P else CALLS.filter(x => latest.exists(c => plannedBefore.get(c).contains(x))),
++      coveredReplies' = if (true) P else CALLS.filter(x => latest.exists(c => plannedBefore.get(c).contains(x))),
+       coveredResults' = if (P.subseteq(F)) F else CALLS.filter(x => latest.exists(c => doneBefore.get(c).contains(x))),
+     },
+     checkpointed' = true,
