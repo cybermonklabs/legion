@@ -310,10 +310,11 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
         },
       },
       {
-        alt: `The Inbox ${where}: each row's priority and urgency.`,
+        alt: `The Inbox ${where}: two-line rows grouped by priority, with urgency shown in each row.`,
         id: id("inbox"),
         ready: async (page) => {
-          await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+          await expect(page.locator("[data-inbox-phone-row], [data-inbox-compact-row]").first())
+            .toBeVisible();
         },
         route: "/",
       }
@@ -333,12 +334,13 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   shots: [
     {
       id: "inbox",
-      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.",
+      alt: "The Dispatch Inbox in two columns: compact questions and threads on the left, grouped by priority, and the selected question open in its document on the right.",
       route: "/",
       viewport: "desktop",
       theme: "light",
       ready: inboxPaneReady,
       steps: async (page) => {
+        await expect(signInRow(page).locator("[data-inbox-compact-row]")).toBeVisible();
         // The age is the one part of a short row that is neither the owner link nor a control,
         // so the click reaches the row itself (`e2e/inbox-pane.ts`'s `selectRow`).
         await signInRow(page).locator("time").first().click();
