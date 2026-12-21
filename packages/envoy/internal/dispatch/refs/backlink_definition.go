@@ -420,10 +420,12 @@ func (b *backlinkBroadcast) signal() {
 // serves (Refresh) and again whenever the catalog its build reads moves (RunBacklinkIdentity).
 // It holds none while the catalog holds a listed view's or function's definition this build's
 // migrations did not make, and none before its first registration. It also carries the wakes of
-// the process's mark loop and fill: each registration of a definition the process did not hold
-// wakes both (Refresh), and each count's commit wakes a mark loop whose last pass skipped an issue
-// another worker's claim held (CountCommitted, and the end of a round of the fill that counted an
-// issue) and every pass of the fill that found no free slot (CountCommitted).
+// the process's mark loop, fill and sweep: each registration of a definition the process did not
+// hold wakes the mark loop and the fill (Refresh), each count's commit wakes a mark loop whose
+// last pass skipped an issue another worker's claim held (CountCommitted, and the end of a round
+// of the fill that counted an issue) and every pass of the fill that found no free slot
+// (CountCommitted), and each round of the fill that finds the fill ended wakes a sweep loop whose
+// last attempt the unended fill held (RunBacklinkFill).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -439,10 +441,11 @@ type BacklinkIdentity struct {
 	// marksRegistered and fillRegistered are the mark loop's (RunBacklinkMarks) and the fill's
 	// (RunBacklinkFill) wakes at each registration of a definition the process did not hold, and
 	// released the mark loop's at each commit that let go of a claim its last pass may have
-	// skipped. fillReleased is the fill's passes' at each count's commit, which may have freed a
-	// slot: up to N of them wait on it at once.
-	marksRegistered, fillRegistered, released backlinkWake
-	fillReleased                              *backlinkBroadcast
+	// skipped. filled is the sweep loop's (RunBacklinkSweep) at each round of the fill that finds
+	// the fill ended. fillReleased is the fill's passes' at each count's commit, which may have
+	// freed a slot: up to N of them wait on it at once.
+	marksRegistered, fillRegistered, released, filled backlinkWake
+	fillReleased                                      *backlinkBroadcast
 }
 
 // NewBacklinkIdentity is this build's identity in the process named process (docs.Service.ProcessID)
@@ -455,7 +458,7 @@ func NewBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger)
 func newBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger, build *backlinkBuild) *BacklinkIdentity {
 	return &BacklinkIdentity{pool: pool, process: process, log: logger, build: build, logged: map[string]string{},
 		marksRegistered: newBacklinkWake(), fillRegistered: newBacklinkWake(), released: newBacklinkWake(),
-		fillReleased: newBacklinkBroadcast()}
+		filled: newBacklinkWake(), fillReleased: newBacklinkBroadcast()}
 }
 
 func (i *BacklinkIdentity) logger() *slog.Logger {
