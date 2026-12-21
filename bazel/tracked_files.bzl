@@ -16,8 +16,11 @@ the same reuses the result. A tracked_tree (bazel/tracked_tree.bzl) makes declar
 repository whose index holds these paths, and refuses an empty listing.
 
 Bazel fetches the repository again whenever the index file changes (a git add, rm, commit or
-checkout writes it), which rctx.watch follows, or the reader does, or the workspace's .git appears
-or goes.
+checkout writes it), which rctx.watch follows also after a refusal, or the reader does, or the
+workspace's .git appears or goes, or a directory that holds a tracked path gains or loses an
+entry. The listing leaves out a path with nothing at it in the working tree: a removal the index
+does not hold, such as an unstaged rm or any uncommitted removal in a colocated jj workspace,
+whose index jj writes from @-.
 """
 
 _BUILD = """\
@@ -38,8 +41,21 @@ def _tracked_files_impl(rctx):
         ["bash", reader, str(workspace), str(rctx.path("listing"))],
         timeout = 300,
     )
+    # The reader prints the index's path first, also where the listing then fails (a submodule),
+    # so the change that ends a refusal fetches the listing again; on success, below it, the
+    # directory of each tracked path.
+    lines = result.stdout.splitlines()
+    if lines:
+        rctx.watch(lines[0])
     if result.return_code == 0:
-        rctx.watch(result.stdout.strip())
+        # The entries of each directory that holds a tracked path, or whether it comes back where
+        # it is gone: the reader leaves out a path with nothing at it, which no index write marks.
+        for directory in lines[1:]:
+            path = rctx.path(directory)
+            if path.exists:
+                path.readdir(watch = "yes")
+            else:
+                rctx.watch(path)
         reason = ""
     else:
         rctx.file("listing", "", executable = False)

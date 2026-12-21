@@ -77,7 +77,7 @@ check "the files git lists are the checkout's" "$(is "$(git_in "$work/tree" ls-f
 check "the declared untracked file is untracked" "$(is "$(git_in "$work/tree" ls-files --others --exclude-standard)" new.txt)"
 check "git grep reads the tracked ignored file, read-only" "$(is "$(git_in "$work/tree" grep -l kept)" logs/kept.log)"
 check "git grep passes over the links, as in the checkout" "$(is "$(git_in "$work/tree" grep -l skill)" "$(git -C "$checkout" grep -l skill)")"
-check "HEAD is unborn and no object is written" "$(is "$(find "$work/tree/.git/objects" -type f | wc -l | tr -d ' ')" 0)"
+check "HEAD is unborn and no object is written" "$(is "$(find "$work/tree/.git/objects" -type f ! -name .keep | wc -l | tr -d ' ')" 0)"
 build "$work/again"
 check "a second build is byte-identical" "$(is "$(diff -r "$work/tree" "$work/again" > /dev/null && echo same || echo differs)" same)"
 
@@ -95,6 +95,11 @@ check "the index is the worktree's" "$(is "$(git_in "$work/wt-tree" ls-files --s
 echo "Case 2: check"
 check_tree "$work/tree"
 check "passes the tree" "$(is "$status" 0)"
+# A tree as a cache hit gives it: Bazel keeps no empty directory of a tree artifact.
+cp -R "$work/again" "$work/cached"
+find "$work/cached" -type d -empty -delete
+check_tree "$work/cached"
+check "passes the tree with no empty directory, as a cache hit gives it" "$(is "$status" 0)"
 cp -R "$work/again" "$work/linked"
 ln -s top.txt "$work/linked/extra"
 check_tree "$work/linked"

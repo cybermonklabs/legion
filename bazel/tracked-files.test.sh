@@ -54,7 +54,7 @@ printf 'untracked\n' > "$repo/untracked.txt"
 echo "Case 1: each kind of entry, in the index's order"
 run "$repo" "$work/listing"
 check "exits 0" "$(is "$status" 0)"
-check "prints the index's absolute path" "$(is "$(readlink -f "$out")" "$(cd "$repo" && pwd -P)/.git/index")"
+check "prints the index's absolute path first" "$(is "$(readlink -f "$(printf '%s\n' "$out" | head -1)")" "$(cd "$repo" && pwd -P)/.git/index")"
 expected=$(printf '%s\0%s\0%s\0' \
   100644 .gitignore '' \
   100644 'dir/a b'$'\t''c'$'\n''d' '' \
@@ -67,6 +67,15 @@ expected=$(printf '%s\0%s\0%s\0' \
 check "lists each tracked path once with its mode and link target, in the index's order" "$(is "$(fields "$work/listing")" "$expected")"
 check "holds no object id" "$(is "$(grep -c "$(git -C "$repo" rev-parse HEAD:top.txt)" "$work/listing" || true)" 0)"
 check "leaves the untracked file out" "$(is "$(grep -c untracked "$work/listing" || true)" 0)"
+check "prints the directory of each listed path" "$(is "$(printf '%s\n' "$out" | tail -n +2)" "$(printf '%s\n' "$repo" "$repo/dir" "$repo/logs")")"
+
+echo "Case 1b: a removal the index does not hold"
+rm "$repo/run.sh"
+run "$repo" "$work/removed-listing"
+check "exits 0" "$(is "$status" 0)"
+check "leaves the removed path out" "$(is "$(fields "$work/removed-listing" | grep -cx run.sh || true)" 0)"
+check "still prints the directory that held it" "$(is "$(printf '%s\n' "$out" | tail -n +2)" "$(printf '%s\n' "$repo" "$repo/dir" "$repo/logs")")"
+git -C "$repo" checkout -q -- run.sh
 
 echo "Case 2: an unmerged path is listed once"
 conflict=$work/conflict
@@ -91,7 +100,7 @@ git -C "$repo" worktree add -q "$work/linked" HEAD
 git -C "$work/linked" rm -q run.sh
 run "$work/linked" "$work/linked-listing"
 check "exits 0" "$(is "$status" 0)"
-check "prints the worktree's own index" "$(is "$(readlink -f "$out")" "$(cd "$repo" && pwd -P)/.git/worktrees/linked/index")"
+check "prints the worktree's own index" "$(is "$(readlink -f "$(printf '%s\n' "$out" | head -1)")" "$(cd "$repo" && pwd -P)/.git/worktrees/linked/index")"
 check "leaves out the path its index removed" "$(is "$(fields "$work/linked-listing" | grep -cx run.sh || true)" 0)"
 check "the main checkout's listing still holds it" "$(is "$(fields "$work/listing" | grep -cx run.sh)" 1)"
 
@@ -105,6 +114,7 @@ git -C "$super" -c protocol.file.allow=always submodule add -q "$sub" module 2> 
 run "$super" "$work/super-listing"
 check "a submodule exits 1" "$(is "$status" 1)"
 check "names the submodule" "$(contains "$err" "module is a submodule")"
+check "still prints the index's path, which the repository rule watches" "$(is "$(readlink -f "$out")" "$(cd "$super" && pwd -P)/.git/index")"
 check "writes no listing" "$(is "$(test -e "$work/super-listing" && echo yes || echo no)" no)"
 mkdir -p "$work/plain"
 run "$work/plain" "$work/plain-listing"
