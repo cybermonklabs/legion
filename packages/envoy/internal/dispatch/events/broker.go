@@ -112,6 +112,11 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 //     deadlock cycles: the accept path would take it before the message row and a pending
 //     delivery after, and a broadcast one per recipient in no sorted order.
 func (b *Broker) Append(ctx context.Context, tx pgx.Tx, e model.Event) (model.Event, error) {
+	if payload, ok := e.Payload.(model.ReferencesPublishedEventPayload); ok && e.Type == "references.published" && e.IssueKey == nil {
+		if err := tx.QueryRow(ctx, `select issue_key from artifacts where id = $1`, payload.ArtifactID).Scan(&e.IssueKey); err != nil {
+			return model.Event{}, err
+		}
+	}
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		return b.QueueAppend(batch, e, func(written model.Event) { appended = written })
