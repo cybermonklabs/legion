@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 // ErrSubjectExists is a guarded create over a subject whose last message is a value: it wrote
@@ -158,7 +159,9 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	if err != nil {
 		return false, err
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), request)
+	info := api.subject("STREAM.INFO", stream)
+	siterecord.Raw(info)
+	answer, err := api.Requests.RequestWithContext(ctx, info, request)
 	if err != nil {
 		return false, err
 	}
@@ -183,7 +186,9 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 	if err != nil {
 		return SubjectRead{}, err
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
+	get := api.subject("STREAM.MSG.GET", stream)
+	siterecord.Raw(get)
+	answer, err := api.Requests.RequestWithContext(ctx, get, request)
 	if err != nil {
 		return SubjectRead{}, err
 	}

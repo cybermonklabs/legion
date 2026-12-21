@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 // publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
@@ -406,7 +407,9 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		err   error
 	}
 	answered := make(chan answer, 1)
+	caller := siterecord.Spawn()
 	go func() {
+		defer caller.Adopt()()
 		value, err := send()
 		answered <- answer{value: value, err: err}
 	}()

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 // storedMessageAPI is the JetStream API subject of a stored-message read of the notification
@@ -556,6 +558,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
+	siterecord.Raw(msg.Subject)
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush.

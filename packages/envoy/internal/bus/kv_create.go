@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 // createBucketStream creates the stream of the bucket config names as nats.go's CreateKeyValue
@@ -158,7 +160,9 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}
-	msg, err := conn.RequestWithContext(ctx, jsAPI("STREAM.CREATE", cfg.Name), payload)
+	subject := jsAPI("STREAM.CREATE", cfg.Name)
+	siterecord.Raw(subject)
+	msg, err := conn.RequestWithContext(ctx, subject, payload)
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}

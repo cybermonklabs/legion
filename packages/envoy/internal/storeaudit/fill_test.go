@@ -1,0 +1,333 @@
+package storeaudit_test
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/storesites"
+	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// r1 are the processes of R1 (the variable's processes), in the register's order of its
+// constants.
+var r1 = []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch, storesites.ReachBack}
+
+// makerOf is the register's maker of store.
+func makerOf(list storesites.List, store string) (storesites.Maker, bool) {
+	for _, s := range list.Stores {
+		if s.Name == store {
+			return s.Maker, true
+		}
+	}
+	return storesites.Maker{}, false
+}
+
+// neededStores are the stores of the register that p needs under run.
+func neededStores(list storesites.List, p string, run storesites.Settings) []string {
+	var stores []string
+	for _, s := range list.Stores {
+		if slices.ContainsFunc(s.NeededBy, func(n storesites.Need) bool { return n.Process == p && n.Settings.Satisfied(run) }) {
+			stores = append(stores, s.Name)
+		}
+	}
+	return stores
+}
+
+// createsStore is whether a site the register lists, reached by p under run, can create store.
+func createsStore(list storesites.List, p string, run storesites.Settings, store string) bool {
+	for _, site := range list.Sites {
+		if site.Store != store || !slices.Contains(site.Verbs, storesites.VerbCreate) {
+			continue
+		}
+		if slices.ContainsFunc(site.Reached, func(r storesites.Reach) bool { return r.Process == p && r.Settings.Satisfied(run) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// makeStores makes each of stores on acc by its register maker, with the switch unset: a copied
+// bucket by `envoy-infra buckets create`, a row by the table's Apply, a store of the session
+// listener's by that listener's start. It answers what each maker did, for the report.
+func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount, stores []string, replicas int) []string {
+	t.Helper()
+	var buckets, rows, sessionListener []string
+	for _, store := range stores {
+		maker, ok := makerOf(list, store)
+		if !ok {
+			t.Fatalf("the register lists no maker of %s", store)
+		}
+		switch maker.Kind {
+		case storesites.MakerBucketsCreate:
+			buckets = append(buckets, strings.TrimPrefix(store, "KV_"))
+		case storesites.MakerRow:
+			rows = append(rows, store)
+		case storesites.MakerSessionListener:
+			sessionListener = append(sessionListener, store)
+		default:
+			t.Fatalf("the rig makes no store of the maker kind %s (%s)", maker.Kind, store)
+		}
+	}
+	var did []string
+	if len(buckets) > 0 {
+		did = append(did, c.bucketsCreate(t, acc, buckets, replicas))
+	}
+	if len(rows) > 0 {
+		changes, err := c.apply(t, acc, rows)
+		if err != nil {
+			t.Fatalf("apply the rows %v on %s: %v", rows, acc.name, err)
+		}
+		did = append(did, fmt.Sprintf("apply %v: %v", rows, changes))
+	}
+	if len(sessionListener) > 0 {
+		p := processNamed(t, list, storesites.SessionListener)
+		did = append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)}, sessionListener)...)
+	}
+	return did
+}
+
+// bucketsCreate runs `envoy-infra buckets create` of buckets on acc as its admin, the operator's
+// maker of a copied bucket, with an environment holding no ENVOY_STREAMS_OPERATOR_MADE.
+func (c *cluster) bucketsCreate(t *testing.T, acc *runAccount, buckets []string, replicas int) string {
+	t.Helper()
+	seed := filepath.Join(t.TempDir(), "admin.seed")
+	if err := os.WriteFile(seed, []byte(acc.seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"buckets", "create", "--nats", c.URLs[0], "--replicas", strconv.Itoa(replicas)}
+	for _, bucket := range buckets {
+		args = append(args, "--bucket", bucket)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), envoyInfra(t), args...)
+	cmd.Env = []string{"NATS_NKEY_SEED_FILE=" + seed, "HOME=" + t.TempDir()}
+	out, err := cmd.CombinedOutput()
+	t.Logf("$ envoy-infra %s\n%s", strings.Join(args, " "), out)
+	if err != nil {
+		t.Fatalf("envoy-infra buckets create on %s: %v", acc.name, err)
+	}
+	return fmt.Sprintf("envoy-infra buckets create %v at %d copies", buckets, replicas)
+}
+
+// apply runs the table's Apply of the rows named (all of topology.Declared() where none is named)
+// on acc as its admin.
+func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconcile.Change, error) {
+	t.Helper()
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	var stores []topology.Store
+	for _, store := range topology.Declared() {
+		if len(named) == 0 || slices.Contains(named, store.Name()) {
+			stores = append(stores, store)
+		}
+	}
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Minute)
+	defer cancel()
+	return reconcile.Apply(ctx, conn, stores, reconcile.FixedNames)
+}
+
+// runMakers starts each of runs, makers with the switch unset, on acc under a calloutd of their
+// own in that account, and stops them and their calloutd once they have made what they were run
+// for: with wants, once the account holds each store wants names (a maker on a hub that lacks the
+// buckets it copies makes its own stores and then waits for those, never serving); without, once
+// each reaches its serving point (or exits, where it has none). The run's own calloutd then starts
+// with none of their connections in its read (Decision 7). It answers what each did, with each
+// line of its output that names a store (the session listener's own line among them).
+func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount, runs []run, wants []string) []string {
+	t.Helper()
+	tokens := filepath.Join(t.TempDir(), "tokens")
+	if err := os.Mkdir(tokens, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var entries []string
+	var launches []*launch
+	for _, r := range runs {
+		id := identityOf(r.process, r.settings)
+		token := filepath.Join(tokens, id.serviceAccount)
+		if err := os.WriteFile(token, []byte(rand.Text()+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, id.entry())
+		conn := connectionSettings{natsURLs: strings.Join(c.URLs, ","), tokenFile: token, home: homeDir(t), withAdded: true, redelivery: "10s"}
+		if r.process.Command[0] == "envoy-dispatch" {
+			conn.database = dispatchDatabase(t)
+			conn.github = githubStandIn(t)
+		}
+		launches = append(launches, newLaunch(t, r.process, r.settings, untagged, conn))
+	}
+	c.startCallout(t, acc, tokens, "", entries)
+	defer c.StopCallout(t)
+	var did []string
+	var starts []*started
+	for _, l := range launches {
+		starts = append(starts, l.start(t, l.name+" maker on "+acc.name))
+	}
+	if len(wants) > 0 {
+		testwait.Until(t, fmt.Sprintf("%v made on %s", wants, acc.name), func() (string, bool) {
+			held := c.streamsOf(t, acc)
+			var missing []string
+			for _, store := range wants {
+				if _, ok := held[store]; !ok {
+					missing = append(missing, store)
+				}
+			}
+			return fmt.Sprintf("missing %v", missing), len(missing) == 0
+		})
+		did = append(did, fmt.Sprintf("%v made", wants))
+	}
+	for i, l := range launches {
+		s := starts[i]
+		switch {
+		case len(wants) > 0:
+		case l.process.ServingPoint == "":
+			select {
+			case <-s.Exited:
+			case <-time.After(3 * time.Minute):
+			}
+			did = append(did, fmt.Sprintf("%s ran to its exit", l.name))
+		default:
+			if after, ok := l.servingPoint(s, 3*time.Minute); ok {
+				did = append(did, fmt.Sprintf("%s served after %s", l.name, after.Round(time.Millisecond)))
+			} else {
+				t.Errorf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, s.Output.String())
+			}
+		}
+	}
+	stores := storeNames(list)
+	for i, s := range starts {
+		s.stop(t)
+		for _, line := range namingLines(s.Output.String(), stores) {
+			did = append(did, launches[i].name+": "+line)
+		}
+	}
+	return did
+}
+
+// fillControl fills acc as p's control hub: each store p needs under run at which the register
+// names no create site of p, made by its maker.
+func (c *cluster) fillControl(t *testing.T, list storesites.List, acc *runAccount, p string, run storesites.Settings) []string {
+	t.Helper()
+	var stores []string
+	for _, store := range neededStores(list, p, run) {
+		if !createsStore(list, p, run, store) {
+			stores = append(stores, store)
+		}
+	}
+	return c.makeStores(t, list, acc, stores, replicasOf(run))
+}
+
+// fillApplied fills acc as the applied hub: `envoy-infra buckets create`, the table's Apply and the
+// session listener, each run as the register gives it with the switch unset.
+func (c *cluster) fillApplied(t *testing.T, list storesites.List, acc *runAccount) []string {
+	t.Helper()
+	var buckets []string
+	for _, s := range list.Stores {
+		if s.Maker.Kind == storesites.MakerBucketsCreate {
+			buckets = append(buckets, strings.TrimPrefix(s.Name, "KV_"))
+		}
+	}
+	did := []string{c.bucketsCreate(t, acc, buckets, 3)}
+	changes, err := c.apply(t, acc, nil)
+	if err != nil {
+		t.Fatalf("apply the table on %s: %v", acc.name, err)
+	}
+	did = append(did, fmt.Sprintf("apply: %v", changes))
+	p := processNamed(t, list, storesites.SessionListener)
+	return append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)}, nil)...)
+}
+
+// firstHubSettings are the settings of the first hub's makers: production's, with the switch
+// unset, at one copy.
+func firstHubSettings(p storesites.Process) storesites.Settings {
+	settings := maps.Clone(p.Settings)
+	settings[operatorMade] = ""
+	settings["ENVOY_NATS_REPLICAS"] = "1"
+	return settings
+}
+
+// fillFirst fills acc as the first hub: the copied buckets by their maker, then each store the
+// owning code makes, by the session listener and each process of R1 under its production
+// settings with the switch unset at one copy, then the table's Apply, which must refuse nothing
+// and change no bucket the owning code made but its replica count. Then, as the account's admin,
+// one setting of each store an owning process would write back with the switch off: fewer than 3
+// copies on each store a row's Apply raised, an age of one hour on the merge-state bucket, and
+// another age on the sessions bucket. It answers the Apply's output and the admin's changes.
+func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount) []string {
+	t.Helper()
+	var buckets []string
+	for _, s := range list.Stores {
+		if s.Maker.Kind == storesites.MakerBucketsCreate {
+			buckets = append(buckets, strings.TrimPrefix(s.Name, "KV_"))
+		}
+	}
+	did := []string{c.bucketsCreate(t, acc, buckets, 1)}
+	var makers []run
+	for _, name := range append([]string{storesites.SessionListener}, r1...) {
+		p := processNamed(t, list, name)
+		makers = append(makers, run{process: p, settings: firstHubSettings(p), build: untagged})
+	}
+	did = append(did, c.runMakers(t, list, acc, makers, nil)...)
+	before := c.streamsOf(t, acc)
+	changes, err := c.apply(t, acc, nil)
+	if err != nil {
+		t.Errorf("the table's Apply on the first hub %s refused: %v", acc.name, err)
+	}
+	did = append(did, fmt.Sprintf("apply: %v", changes))
+	for _, change := range changes {
+		if _, made := before[change.Stream]; made && change.Field != "num_replicas" {
+			t.Errorf("the table's Apply changed %s, which the owning code made, beyond its replica count: %s", change.Stream, change)
+		}
+	}
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range c.streamsOf(t, acc) {
+		info, err := js.StreamInfo(name)
+		if err != nil {
+			t.Fatalf("read %s on %s: %v", name, acc.name, err)
+		}
+		cfg := info.Config
+		changed := false
+		if cfg.Replicas >= 3 {
+			cfg.Replicas, changed = 2, true
+		}
+		switch name {
+		case "KV_envoy_merge_state":
+			cfg.MaxAge, changed = time.Hour, true
+		case "KV_envoy_sessions":
+			cfg.MaxAge, changed = 90*time.Minute, true
+		}
+		if !changed {
+			continue
+		}
+		if _, err := js.UpdateStream(&cfg); err != nil {
+			t.Fatalf("set %s back on %s: %v", name, acc.name, err)
+		}
+		did = append(did, fmt.Sprintf("admin set %s to %d copies, age %s", name, cfg.Replicas, cfg.MaxAge))
+	}
+	return did
+}
+
+// replicasOf is the copies a run's settings ask for: ENVOY_NATS_REPLICAS, else one.
+func replicasOf(run storesites.Settings) int {
+	if n, err := strconv.Atoi(run["ENVOY_NATS_REPLICAS"]); err == nil && n > 0 {
+		return n
+	}
+	return 1
+}

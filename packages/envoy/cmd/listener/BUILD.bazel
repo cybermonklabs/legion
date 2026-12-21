@@ -152,6 +152,35 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The listener the store audit judges (//packages/envoy/internal/storeaudit): built as the image
+# builds it, with no tag and pure Go, since the image builds with CGO_ENABLED=0.
+# keep
+go_binary(
+    name = "listener_audited",
+    embed = [":listener_lib"],
+    pure = "on",
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/storeaudit:__pkg__",
+    ],
+)
+
+# listener_audited with the storeaudit tag, whose hooks record the site of each stream request
+# (internal/siterecord): the store audit runs it only to record sites.
+# keep
+go_binary(
+    name = "listener_storeaudit",
+    embed = [":listener_lib"],
+    gotags = ["storeaudit"],
+    pure = "on",
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/storeaudit:__pkg__",
+    ],
+)
+
 # keep
 go_binary(
     name = "listener_test_plain",

@@ -1,0 +1,108 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# The binaries the audit runs in place of the builds cmdtest would make with the host go: the two
+# programs as the image builds them, which it judges, and their storeaudit builds, which record
+# each request's site; nats-server, calloutd and envoy-infra.
+_BINARIES = [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/processhub:nats_server)",
+        }],
+        "command": "nats-server",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        }],
+        "command": "calloutd",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+        }],
+        "command": "envoy-infra",
+    },
+    {
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_audited)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "storeaudit",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_storeaudit)",
+            },
+        ],
+        "command": "envoy-listener",
+    },
+    {
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_audited)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "storeaudit",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_storeaudit)",
+            },
+        ],
+        "command": "envoy-dispatch",
+    },
+]
+
+go_test(
+    name = "storeaudit_test",
+    timeout = "long",  # keep
+    srcs = [
+        "audit_test.go",
+        "cluster_test.go",
+        "fill_test.go",
+        "launch_test.go",
+        "run_test.go",
+        "sites_test.go",
+    ],
+    data = [
+        "//packages/envoy:go_tree",
+        "//packages/envoy/cmd/dispatch:dispatch_audited",
+        "//packages/envoy/cmd/dispatch:dispatch_storeaudit",
+        "//packages/envoy/cmd/listener:listener_audited",
+        "//packages/envoy/cmd/listener:listener_storeaudit",
+        "//packages/envoy/infra/cmd/envoy-infra",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/processhub:nats_server",
+    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
+    # Dispatch's runs take databases of the Postgres server the target's services start.
+    services = ["postgres"],  # keep
+    # Eight shards, each two top-level tests, measured under 450 s each (audit_test.go's order
+    # deals them).
+    shards = 8,  # keep
+    # Each shard's builds Job peaked at 8.20 to 9.32 GiB (the test container, its Bazel build and the
+    # test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
+    # --local_resources=memory=9600), so each shard reserves the whole of it and runs alone in its leg.
+    tags = ["resources:memory:9600"],  # keep
+    # The hub runs Linux release binaries of nats-server, so Bazel skips the test on any other host.
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/storesites",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/processhub",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

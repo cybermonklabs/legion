@@ -1,0 +1,64 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# The nats-server release binary a hub runs.
+# keep
+alias(
+    name = "nats_server",
+    actual = select({
+        "@rules_go//go/platform:linux_amd64": "@nats_server_linux_amd64//:nats-server",
+        "@rules_go//go/platform:linux_arm64": "@nats_server_linux_arm64//:nats-server",
+        # A host other than Linux resolves the alias only for analysis: a test that runs it is
+        # incompatible there and never runs this binary.
+        "//conditions:default": "@nats_server_linux_amd64//:nats-server",
+    }),
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_library(
+    name = "processhub",
+    srcs = ["processhub.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/processhub",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "processhub_test",
+    srcs = ["processhub_test.go"],
+    data = [
+        ":nats_server",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],  # keep
+    # Its test starts the nats-server and calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
+    # host go builds.
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :nats_server)",
+            }],
+            "command": "nats-server",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+            }],
+            "command": "calloutd",
+        },
+    ])},  # keep
+    # The hub runs Linux release binaries of nats-server, so Bazel skips the test on any other host.
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        ":processhub",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "@com_github_stretchr_testify//require",
+    ],
+)
