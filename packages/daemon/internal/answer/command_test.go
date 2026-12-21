@@ -451,10 +451,10 @@ func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testin
 // TestARequestNamesTheRowItsDatabaseStoreResumes refuses a request whose store does not name the
 // session process hands Oh My Pi (Request.validate): a database store with no session table key, a
 // files store that carries one, a relative key, which Oh My Pi would resolve against the answer's
-// empty working directory, and a key whose last element does not end in `_<the session's
-// id>.jsonl`, the suffix ompsessions.FindByID matches: a row of another session, a subagent's file
-// under the session's own, and a key ending in a `/`. A database store naming a row of the session,
-// and a files store naming none, are taken.
+// empty working directory, and a key that names no session file: one ending in a `/`, or whose last
+// element is no `<name>.jsonl`. A database store naming a row of the session is taken whatever the
+// row's name, `current.jsonl` among them, since ompsessions.FindByID proves the row's session by its
+// header; so is a files store naming none.
 func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 	const session = "01a22637-d184-752b-8683-7fca0ee608ad"
 	const folder = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-7--"
@@ -470,9 +470,9 @@ func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 		{"a database store naming no row", Store{DSNFile: dsnFile}, "names a DSN file and no session table key to resume"},
 		{"a files store naming a row", Store{SessionDir: "/state/sessions/INFRA-7", SessionFile: row}, "names the session table key " + strconv.Quote(row) + " under a files store"},
 		{"a relative session table key", Store{DSNFile: dsnFile, SessionFile: strings.TrimPrefix(row, "/")}, "the session table key " + strconv.Quote(strings.TrimPrefix(row, "/")) + " is not absolute"},
-		{"a row of another session", Store{DSNFile: dsnFile, SessionFile: folder + "/2026-11-19T22-12-27-829Z_01a22637-d184-752b-8683-7fca0ee608ae.jsonl"}, "is no row of session " + session},
-		{"a subagent's file of the session", Store{DSNFile: dsnFile, SessionFile: strings.TrimSuffix(row, ".jsonl") + "/0-scout.jsonl"}, "is no row of session " + session},
-		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "is no row of session " + session},
+		{"a database store naming a row the id table found under another name", Store{DSNFile: dsnFile, SessionFile: folder + "/current.jsonl"}, ""},
+		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "names no session file"},
+		{"a key that names no session file", Store{DSNFile: dsnFile, SessionFile: folder + "/.jsonl"}, "names no session file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{

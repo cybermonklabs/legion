@@ -216,12 +216,13 @@ type Agent struct {
 // SessionDir, the files store's session directory the agent's Oh My Pi writes its session files
 // in, and DSNFile, the file holding the session database's connection URL. A database store also
 // names SessionFile, the session table's key the session is resumed from: the path of the newest
-// row of the session's id, as ompsessions.FindByID finds it, whose last element ends in
-// `_<the session's id>.jsonl`. That row lies in the folder of the agent's own working directory,
-// never of the answer's (Engine.workDir), so the answer's Oh My Pi is handed the key itself
-// (Engine.process). The key is absolute, as Oh My Pi resolves a relative `--resume=` path against
-// its own working directory, the answer's empty one, where no row lies (Request.validate). A files
-// store names no SessionFile.
+// row whose session header names the session's id, as ompsessions.FindByID finds it. FindByID
+// reads that header, so with the id table the row's name need not end in `_<the session's
+// id>.jsonl` (`current.jsonl`, a continued file). That row lies in the folder of the agent's own
+// working directory, never of the answer's (Engine.workDir), so the answer's Oh My Pi is handed the
+// key itself (Engine.process). The key is absolute, as Oh My Pi resolves a relative `--resume=`
+// path against its own working directory, the answer's empty one, where no row lies
+// (Request.validate). A files store names no SessionFile.
 type Store struct {
 	SessionDir  string
 	DSNFile     string
@@ -559,22 +560,22 @@ func (req Request) validate() error {
 		return errors.New("answer: the request names a DSN file and no session table key to resume")
 	case req.Store.DSNFile != "" && !filepath.IsAbs(req.Store.SessionFile):
 		return fmt.Errorf("answer: the session table key %q is not absolute", req.Store.SessionFile)
-	case req.Store.DSNFile != "" && !rowOf(req.Store.SessionFile, req.Agent.Session):
-		return fmt.Errorf("answer: the session table key %q is no row of session %s: its last element does not end in _%s.jsonl",
-			req.Store.SessionFile, req.Agent.Session, req.Agent.Session)
+	case req.Store.DSNFile != "" && !isSessionFileKey(req.Store.SessionFile):
+		return fmt.Errorf("answer: the session table key %q names no session file: its last element is no <name>.jsonl",
+			req.Store.SessionFile)
 	case len(req.Earlier) > 0 && !req.Again:
 		return errors.New("answer: the request carries an earlier run's tool calls and is not answered again")
 	}
 	return nil
 }
 
-// rowOf is whether key, a session table's key, is a row of the session id session: its last
-// element, what follows its last `/`, ends in `_<session>.jsonl`, the suffix ompsessions.FindByID
-// matches. A key ending in a `/`, whose last element is empty, is none, nor is a subagent's file
-// under the session's own (`<…>_<session>/0-scout.jsonl`).
-func rowOf(key, session string) bool {
+// isSessionFileKey is whether key, a session table's key, names a session file: its last element,
+// what follows its last `/`, is a name ending in `.jsonl`, so a key ending in a `/` is none. Which
+// session the file holds is not in its name: ompsessions.FindByID reads each candidate's header.
+func isSessionFileKey(key string) bool {
 	_, name := filepath.Split(key)
-	return strings.HasSuffix(name, "_"+session+".jsonl")
+	stem, ok := strings.CutSuffix(name, ".jsonl")
+	return ok && stem != ""
 }
 
 // costOf is usage's USD at price, each USD per million tokens.
