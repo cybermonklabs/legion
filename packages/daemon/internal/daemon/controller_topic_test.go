@@ -30,13 +30,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A planner whose launches run out tells its architect alone: since the workflow core's
-// worker_lost (INFRA-3570 S6) a failed claim holds nothing, so the architect's role topic takes the
-// worker-died, carrying the failure that ended the claim, and no held notice. The rig's
-// launch_failure_limit is 1, so that one failure is the core's bound of the step's restart: it owes
-// the entry no more and tells the architect so (worker-restarts-stopped). The controller's role
-// topic takes nothing of it, because the controller's skill does nothing for a failure its
-// architect has not escalated (#4065).
+// A planner whose launches run out tells its architect alone: a failed claim holds nothing (the
+// workflow core's worker_lost), so the architect's role topic takes the one worker-died, carrying
+// the failure that ended the claim, and no held notice. The operator spawned this planner with no
+// run of a step on a plan, so the core owes no entry again and counts no restart: the worker-died is
+// the one message. The controller's role topic takes nothing of it, because the controller's skill
+// does nothing for a failure its architect has not escalated (#4065).
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
 // outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
@@ -163,14 +162,13 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		t.Fatalf("spawn the planner = %d %s, want its one launch refused", status, body)
 	}
 	testwait.Eventually(t, "every notice row of the failure finished and its architect told", func() bool {
-		return noticeRowsOf(held) == 0 && len(listener.acceptedOn(architectTopic(held))) >= 2
+		return noticeRowsOf(held) == 0 && len(listener.acceptedOn(architectTopic(held))) >= 1
 	})
 	onArchitect := listener.acceptedOn(architectTopic(held))
-	diedAt := slices.IndexFunc(onArchitect, func(m listenerPublish) bool { return m.Message == "worker-died on "+held })
-	if len(onArchitect) != 2 || diedAt < 0 || !slices.ContainsFunc(onArchitect, func(m listenerPublish) bool { return m.Message == "worker-restarts-stopped on "+held }) {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died and the worker-restarts-stopped once each and no held notice: a failed claim holds nothing, and at launch_failure_limit 1 its first failure stops the restarts", onArchitect)
+	if len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+held {
+		t.Fatalf("the architect's role topic took %+v, want the worker-died once and no held notice: a failed claim holds nothing", onArchitect)
 	}
-	heldNotices := []string{"held on " + held, "worker-died on " + held, "worker-restarts-stopped on " + held}
+	heldNotices := []string{"held on " + held, "worker-died on " + held}
 	if told, tried := named(listener.acceptedOn(controllerTopic), heldNotices...), named(listener.refusedOn(controllerTopic), heldNotices...); len(told) != 0 || len(tried) != 0 {
 		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing of %s published to it: a failure its architect has not escalated is the architect's", told, tried, held)
 	}
@@ -178,8 +176,8 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// what failed it, the sentence beside it and each count against the limit it ran out at
 	// (workflow's claimFailed), so its reason leaves out the sentence the record's detail holds.
 	var payload record.Notice
-	if err := json.Unmarshal([]byte(onArchitect[diedAt].Payload), &payload); err != nil {
-		t.Fatalf("decode the architect's payload %q: %v", onArchitect[diedAt].Payload, err)
+	if err := json.Unmarshal([]byte(onArchitect[0].Payload), &payload); err != nil {
+		t.Fatalf("decode the architect's payload %q: %v", onArchitect[0].Payload, err)
 	}
 	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
 		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
