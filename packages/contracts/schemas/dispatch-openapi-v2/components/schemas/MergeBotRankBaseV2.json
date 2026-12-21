@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "board": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "project",
+    "board",
+    "created_at"
+  ],
+  "type": "object"
+}

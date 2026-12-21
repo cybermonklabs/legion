@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -16,7 +17,7 @@ import (
 
 // errorRecorder is t with each Errorf recorded rather than failing t.
 type errorRecorder struct {
-	*testing.T
+	testing.TB
 
 	mu     sync.Mutex
 	errors []string
@@ -26,6 +27,19 @@ func (r *errorRecorder) Errorf(format string, args ...any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+func (r *errorRecorder) Deadline() (time.Time, bool) {
+	if timed, ok := r.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+		return timed.Deadline()
+	}
+	return time.Time{}, false
+}
+
+func (r *errorRecorder) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.errors...)
 }
 
 // A hold fails by name when the lead of its stream changed while its routes were frozen and that
@@ -109,17 +123,14 @@ func TestAHoldWhoseLeadChangedWhileItsRoutesWereFrozenFailsByName(t *testing.T) 
 				t.Fatalf("member %s lists no Raft group %s", cluster.Name(0), group)
 			}
 
-			recorder := &errorRecorder{T: t}
+			recorder := &errorRecorder{TB: t}
 			release := cluster.HoldReplicatingWrite(recorder, "KV_held", "$KV.held.k")
 			if row.meanwhile != nil {
 				row.meanwhile(t, cluster, group, led.Term)
 			}
 			release()
 
-			recorder.mu.Lock()
-			errs := recorder.errors
-			recorder.mu.Unlock()
-			row.check(t, cluster, group, led.Term, errs)
+			row.check(t, cluster, group, led.Term, recorder.recorded())
 		})
 	}
 }
