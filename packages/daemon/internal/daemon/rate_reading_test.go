@@ -1063,7 +1063,10 @@ func TestRateReadingBoundsTheErrorOfALongRefusal(t *testing.T) {
 // the secondary limit and an hour's Retry-After at every read, so its first line carries the
 // refusal and its GraphQL read is not sent, its second pass sends nothing and its line says the
 // limit holds, and a pass after the hour sends the workflows read again. initech, which met no
-// limit, is read at every pass.
+// limit, is read at every pass. The refusal names acme's core window, which the daemon's counter
+// holds from then on, so the second pass, due in that window's last minute, says before_reset for
+// acme too, though it sent nothing (githubrate.Resets.Read keeps the counter's windows when a
+// reading reads no counter).
 func TestRateReadingSendsNothingForAnInstallationASecondaryLimitHolds(t *testing.T) {
 	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", secondaryWorkflows: true}
@@ -1108,7 +1111,7 @@ func TestRateReadingSendsNothingForAnInstallationASecondaryLimitHolds(t *testing
 		if n == 1 {
 			want = "secondary rate limit holds installation 77"
 		}
-		checkErrorLine(t, byID["77"], want)
+		checkErrorLineAt(t, byID["77"], want, n == 1)
 	}
 }
 

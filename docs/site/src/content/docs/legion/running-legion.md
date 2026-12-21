@@ -360,8 +360,8 @@ with at that pass), the installation (`owner`, `installation_id`), the permissio
 that installation granted (`permissions`, as `GET /app/installations` answers them to the App's
 JWT, on an error line too), how many installations the list held (`installations`), and whether
 that installation was read in the last minute of any live window of either counter, the windows
-that reading read or, where it read none, the ones the reading holds from before
-(`before_reset`).
+that reading read or, where it read none, the ones the reading holds from before and every
+window the daemon's own calls hold (`before_reset`).
 A line that read the installation also names GitHub's used count, limit and reset of the window
 the reading's own answer named on the installation's REST core counter (`core_used`, `core_limit`,
 `core_reset`) and on its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), each
