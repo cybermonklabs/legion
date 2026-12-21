@@ -412,6 +412,9 @@ func listingResult(answers []lanerepair.Answer, held map[int64]listedRun) string
 		if answer.Status != http.StatusOK || answer.Phase == contracts.RepairPhaseToken {
 			return contracts.ListingFailed
 		}
+		if answer.Kind == contracts.GithubCheckSuite {
+			continue // An empty listing's read of the suite: it lists no run.
+		}
 		run, ok := held[answer.ID]
 		var listed struct {
 			Status      string     `json:"status"`
