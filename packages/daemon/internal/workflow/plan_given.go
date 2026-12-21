@@ -91,9 +91,8 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // none), whether the plan in force is a version the route did not read before the fact (unread,
 // intake.HeldPlan.Reads), which compareVersion refuses before it compares anything, and the rows
 // the write stores (givenRows), each step named with its agent (record.NameAgents). source is the
-// source the version is stored with (givenRows): the owner's, but for an issue whose group runs
-// the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
-// of the task default and keeps the source default, as the steps it runs are still the project's.
+// source the version is stored with (givenRows). A text edit of a generated default plan keeps
+// source default, including a plan generated for the owner-alone group.
 // released says the version waits at generation 0 for a release by the giver's tree
 // (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
 // tree (compareVersion).
@@ -194,11 +193,10 @@ func (g givenVersion) writesAnew(task string) bool {
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
-// A recorded issue whose group runs the project's default steps (groupOf, takesNoPlan) takes one
-// kind of version from its owner: a later version that changes nothing but the text of a running
-// task of the plan in force (retextsAlone), its task default. It is stored with the source
-// default, not owner: the issue still runs the project's default steps, which its plan node and
-// Dispatch's read of the project's plans say (planNode). A give of that version again is answered
+// A recorded issue in the default group takes only text edits of its generated task default
+// (retextsAlone). The same restriction applies when the owner-alone group's plan in force is
+// generated. The edit keeps source default: the task still runs the same generated steps. A give
+// of that version again is answered
 // taken, as for any issue (retakesDefault), but a give of an owner's version in force, one waiting
 // at generation 0 among them, is not. Every other version of it is answered PLAN_NOT_TAKEN once
 // the comparison is made, in place of what the comparison answered: a version whose block default
@@ -399,9 +397,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
 		}
-		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
-		// place, as a running task of a held issue does.
-		if !state.RunningOrHeld() && state != record.TaskPassed {
+		if canChangePlanTaskSteps(state) {
 			given.changed = append(given.changed, id)
 			continue
 		}
@@ -425,6 +421,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
+}
+
+func canChangePlanTaskSteps(state record.TaskState) bool {
+	return !state.RunningOrHeld() && !state.StepsPassed() && state != record.TaskLeft
 }
 
 // mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
@@ -982,28 +982,39 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 }
 
 func versionAttestationRefusals(tasks []plan.Task, effectiveStepRows []record.PlanStep, stored *record.StoredPlan) []plan.Refusal {
-	done := map[string]bool{}
+	var held plan.AttestationStanding
 	if stored != nil {
 		for _, task := range stored.Tasks {
 			if task.State == record.TaskDone {
-				done[task.Task] = true
+				if held.Done == nil {
+					held.Done = map[string]bool{}
+				}
+				held.Done[task.Task] = true
+			}
+			if !canChangePlanTaskSteps(task.State) {
+				if held.Unchangeable == nil {
+					held.Unchangeable = map[string]bool{}
+				}
+				held.Unchangeable[task.Task] = true
 			}
 		}
 	}
-	if len(done) == 0 && !slices.ContainsFunc(effectiveStepRows, func(step record.PlanStep) bool {
+	if len(held.Done) == 0 && !slices.ContainsFunc(effectiveStepRows, func(step record.PlanStep) bool {
 		return step.Type == plan.TypeImplementation && step.AgentKey != ""
 	}) {
 		return nil
 	}
-	var heldRoles map[string][]string
-	if len(done) != 0 {
-		heldRoles = make(map[string][]string, len(stored.Steps))
-		for id, old := range stored.Steps {
-			roles := make([]string, len(old))
-			for i, step := range old {
-				roles[i] = step.Role
+	if len(held.Done) != 0 {
+		held.Tasks = make([]plan.Task, len(stored.Tasks))
+		held.Steps = make(map[string][]plan.AttestationStep, len(stored.Steps))
+		for i, task := range stored.Tasks {
+			held.Tasks[i] = plan.Task{ID: task.Task, Needs: task.Needs}
+			steps := stored.Steps[task.Task]
+			typed := make([]plan.AttestationStep, len(steps))
+			for j, step := range steps {
+				typed[j] = attestationStep(step)
 			}
-			heldRoles[id] = roles
+			held.Steps[task.Task] = typed
 		}
 	}
 	// givenRows appends each task's entire line before the next task's.
@@ -1013,13 +1024,16 @@ func versionAttestationRefusals(tasks []plan.Task, effectiveStepRows []record.Pl
 		id := effectiveStepRows[start].Task
 		end := start
 		for ; end < len(effectiveStepRows) && effectiveStepRows[end].Task == id; end++ {
-			step := effectiveStepRows[end]
-			typed[end] = plan.AttestationStep{Step: plan.Step{Role: step.Role, Key: step.AgentKey}, Type: step.Type}
+			typed[end] = attestationStep(effectiveStepRows[end])
 		}
 		effective[id] = typed[start:end]
 		start = end
 	}
-	return plan.AttestationRefusals(tasks, effective, heldRoles, done)
+	return plan.AttestationRefusals(tasks, effective, held)
+}
+
+func attestationStep(step record.PlanStep) plan.AttestationStep {
+	return plan.AttestationStep{Step: plan.Step{Role: step.Role, Key: step.AgentKey}, Type: step.Type}
 }
 
 // addedTasks is the id of each task of next that stored, the plan in force, does not hold, in

@@ -310,8 +310,8 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 }
 
 // Each step of a shared key runs on its role's claim and keeps design news on that claim's record.
-// The stored plan `implementer:a tester:a reviewer` predates the attestation refusal. It names
-// key a implementer, and the tree's gate stands approved at version 3. The implementer's entry writes
+// Seed `implementer:a tester:a reviewer`: register_plan refuses the tester's shared key.
+// Key a is named implementer, and the tree's gate stands approved at version 3. The implementer's entry writes
 // the record implementer for the session of the implementer's claim; the implementer's completion
 // starts the tester on the tester's claim, whose entry writes the record tester for that claim's
 // session, from the implementer's before it, and leaves the implementer's record to the

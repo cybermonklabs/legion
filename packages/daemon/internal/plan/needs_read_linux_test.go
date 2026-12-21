@@ -285,3 +285,72 @@ func TestTheCheckOfAttestationTakesTimeLinearInThePlan(t *testing.T) {
 		})
 	}
 }
+
+func TestTheKeyCheckDoesNotRevisitSharedReviewChains(t *testing.T) {
+	t.Run("disjoint attesters", func(t *testing.T) { checkSharedReviewChain(t, false) })
+	t.Run("attesters need the chain", func(t *testing.T) { checkSharedReviewChain(t, true) })
+}
+
+func checkSharedReviewChain(t *testing.T, dense bool) {
+	t.Helper()
+	const keys, chainSize = 8_000, 24_000
+	const bound = 500 * time.Millisecond
+	tasks := make([]Task, 0, 2*keys+chainSize+3)
+	steps := make(map[string][]AttestationStep, cap(tasks))
+	makers := make([]string, keys)
+	finishNeeds := make([]string, 0, keys+2)
+	checkerNeed := "side"
+	if dense {
+		checkerNeed = fmt.Sprintf("review-%05d", chainSize-1)
+	}
+	for i := range keys {
+		maker := fmt.Sprintf("maker-%05d", i)
+		key := fmt.Sprintf("key-%05d", i)
+		checker := fmt.Sprintf("checker-%05d", i)
+		makers[i] = maker
+		tasks = append(tasks, Task{ID: maker}, Task{ID: checker, Needs: []string{checkerNeed}})
+		steps[maker] = []AttestationStep{{Step: Step{Role: "implementer", Key: key}, Type: TypeImplementation}}
+		steps[checker] = []AttestationStep{{Step: Step{Role: "tester", Key: key}, Type: TypeTesting}}
+		finishNeeds = append(finishNeeds, checker)
+	}
+
+	needs := makers
+	for i := range chainSize {
+		id := fmt.Sprintf("review-%05d", i)
+		tasks = append(tasks, Task{ID: id, Needs: needs})
+		steps[id] = []AttestationStep{{Step: Step{Role: "reviewer"}, Type: TypeReview}}
+		needs = []string{id}
+	}
+	finishNeeds = append(finishNeeds, needs[0], "control")
+	tasks = append(tasks,
+		Task{ID: "side"},
+		Task{ID: "control", Needs: []string{"maker-00000"}},
+		Task{ID: "finish", Needs: finishNeeds},
+	)
+	steps["side"] = []AttestationStep{{Step: Step{Role: "implementer"}, Type: TypeImplementation}}
+	steps["control"] = []AttestationStep{{Step: Step{Role: "tester", Key: "key-00000"}, Type: TypeTesting}}
+	steps["finish"] = []AttestationStep{
+		{Step: Step{Role: "implementer"}, Type: TypeImplementation},
+		{Step: Step{Role: "reviewer"}, Type: TypeReview},
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	before := threadCPU(t)
+	got := AttestationRefusals(tasks, steps, AttestationStanding{})
+	spent := threadCPU(t) - before
+	if dense {
+		summary := fmt.Sprintf("Legion leaves out %d more", keys+1-MostReasons)
+		if len(got) != MostReasons+1 || got[0].Task != "checker-00000" ||
+			!strings.Contains(got[0].Reason, "attests task maker-00000") ||
+			!strings.Contains(got[MostReasons].Reason, summary) {
+			t.Fatalf("attestation refusals = %.500v, want the first %d keyed testers and the omitted count", got, MostReasons)
+		}
+	} else if len(got) != 1 || got[0].Task != "control" || !strings.Contains(got[0].Reason, "attests task maker-00000") {
+		t.Fatalf("attestation refusals = %.500v, want only the control refusing to attest maker-00000", got)
+	}
+	if spent > bound {
+		t.Fatalf("the key check spent %v of its thread's CPU, want at most %v", spent, bound)
+	}
+	t.Logf("the key check spent %v of its thread's CPU", spent)
+}

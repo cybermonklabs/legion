@@ -733,6 +733,7 @@ func cycles(tasks []Task) (found [][]string) {
 // components numbers the strongly connected components of the graph in which task i needs each
 // task of needs[i], by Tarjan's algorithm kept on explicit stacks, so a chain of 10,000 needs
 // costs no call stack: component[i] is task i's component, of count in all.
+// An edge between components goes from a higher component number to a lower one.
 func components(needs [][]int) (component []int, count int) {
 	const unvisited = -1
 	// order is the order each task was first reached in, and low the earliest order reached from
