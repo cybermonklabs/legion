@@ -24,7 +24,8 @@
       "Cores.AgentSession.Faults.LimitKillsNothing",
       "Cores.AgentSession.Faults.NoLeaseCheck",
       "Cores.AgentSession.Faults.OpenedAtPlanned",
-      "Cores.AgentSession.Faults.RunInDoubt"
+      "Cores.AgentSession.Faults.RunInDoubt",
+      "Cores.AgentSession.Wire"
     ],
     "archive": "Cores.AgentSession.Link"
   },

@@ -75,7 +75,9 @@ func TestReadProjectRefuses(t *testing.T) {
 		{"an entry of another id", map[string]string{"entries/step-a.json": strings.Replace(stepEntry, `"step-x"`, `"step-y"`, 1)}, `names its own file's id, "step-a"`},
 		{"an entry without its shape", map[string]string{"entries/step-x.json": `{"id": "step-x", "limit": "5m"}`}, "it lacks lean.modules, lean.archive"},
 		{"an entry module with no file", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"Cores.A"`, `"Cores.Nope"`, 1)}, "step-x.json names the module Cores.Nope"},
-		{"a theorem of a module the entry does not build", map[string]string{"Cores/B.lean": "\n", "entries/step-x.json": strings.Replace(stepEntry, `"module": "Cores.A"`, `"module": "Cores.B"`, 1)}, "names the module Cores.B, which none of the entry's lean.modules and lean.archive imports"},
+		{"a theorem of a module the entry does not build", map[string]string{"Cores/B.lean": "\n", "entries/step-x.json": strings.Replace(stepEntry, `"module": "Cores.A"`, `"module": "Cores.B"`, 1)}, "names the module Cores.B, which none of the entry's lean.modules imports"},
+		// The archive's imports are linked as objects; the test gets no .olean of them.
+		{"a theorem of a module only the archive imports", map[string]string{"Cores/B.lean": "\n", "Cores/C.lean": "import Cores.B\n", "entries/step-x.json": strings.NewReplacer(`"archive": "Cores.A"`, `"archive": "Cores.C"`, `"module": "Cores.A"`, `"module": "Cores.B"`).Replace(stepEntry)}, "names the module Cores.B, which none of the entry's lean.modules imports"},
 		{"a model without modules", map[string]string{"entries/models/m.json": `{"id": "m"}`}, "a model entry has lean.modules"},
 		{"a module nothing reaches", map[string]string{"Cores/B.lean": "\n"}, "no step entry, model entry or the harness reaches the module Cores.B"},
 	} {
