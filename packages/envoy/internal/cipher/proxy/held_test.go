@@ -373,15 +373,6 @@ func caseOf(code string) string {
 	return "the held case"
 }
 
-// heldOrUncheckable names, for a failure message, which case a row's code is: ada held, or the
-// uncheckable case.
-func heldOrUncheckable(code string) string {
-	if code == "HOLD_UNCHECKABLE" {
-		return "ada, in the uncheckable case,"
-	}
-	return "ada, held,"
-}
-
 // cutWithinTheWatch fails t unless s's joined connection and streamed answer are each cut by the
 // watch, the joined connection and the stream each logging one line with status 403 and the words
 // the gate gives a hold of ada, and the service's side of the stream ended.
