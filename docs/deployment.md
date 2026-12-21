@@ -1084,43 +1084,6 @@ service under the project scope `person`, of a machine nobody has signed in on a
 lists, still reads and is refused every write `403 SIGN_IN_REQUIRED` (`docs/kubernetes.md`, "The
 Dispatch identity the broker can issue").
 
-## Replace a built-in step role's job text
-
-Set `role_prompt_files` in `legion.yaml` to replace the job text of `planner`, `implementer`, `tester` or `reviewer`.
-Give each role at most one path.
-Relative paths are relative to `legion.yaml`, as for a hook's `prompt_file`.
-
-```yaml
-role_prompt_files:
-  planner: prompts/planner.md
-  reviewer: prompts/reviewer.md
-```
-
-The loader and `legion config check` reject other roles and empty paths.
-Each source must be a readable, nonblank regular file.
-The daemon's state shows the configured `settings.role_prompt_files` paths, not their contents.
-If a path looks like a credential, the state shows its setting key instead.
-
-A configured role reads `roles/pod.md`, the daemon's copy of the configured file, the role's Legion-specific part and `roles/core/common.md`, in that order (`Composer.ComposeStepWithPrompt`, `packages/daemon/internal/prompts`).
-The replacement omits `roles/core/<role>.md`.
-The planner's job principles share `roles/planner.md` with its protocol, so only its `Workflow` and `Working with Legion` sections remain.
-The implementer, tester and reviewer keep all of `roles/<role>.md`, because their phase protocol spans its principles, workflow and mechanics.
-So a replaced reviewer keeps the workspace and evidence instructions in `roles/reviewer.md`.
-It can use normal Git, jj, shell, file, build, test and debug tools in the ordinary writable issue workspace.
-Those instructions require the recorded head, base and range, and distinguish recorded-commit reads from locally edited runs.
-They also require coordination of shared writes and preservation of other roles' work.
-The backend's own prompt part, claim addressing and deployment instructions follow as usual.
-Where the issue's repository holds a role file whose front matter says `mode: replace`, that file takes the place of the configured file too: the launch keeps only the `Working with Legion` section of the role's default composition, then the repository's file.
-If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
-Roles without an entry keep their default prompts.
-This setting does not change sub-owner prompts or plan validation.
-
-At boot, the daemon copies each prompt file below its state directory.
-Once an edit is visible to the daemon, the next launch reads it without a restart.
-If the source is in a Kubernetes ConfigMap, mount the directory: Kubernetes does not refresh a file mounted with `subPath`.
-If the source becomes missing, unreadable, blank or not a regular file, the daemon keeps the last valid copy and warns once for the repeated refusal.
-Restart the daemon to change which files `legion.yaml` names.
-
 ## Roles beyond Legion's own
 
 `legion.yaml` defines no role.
@@ -1525,6 +1488,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   claim's other secret files and pruned with them, and Oh My Pi is passed that file's path as
   `--append-system-prompt <path>`, Claude Code as `--append-system-prompt-file <path>`, so no
   prompt travels as one argument and none is bounded by the 131,072 bytes Linux allows one.
+  An operator can pass `--prompt-file` to `legion claims spawn` to replace the built-in role parts for that claim.
 - **An edited instructions file needs no restart.** The daemon reads the deployment's
   `instructions` and each declared arm's `instructions` at boot, and again before every launch,
   into its own copy under the state directory, so the next launch carries the edit. A role already

@@ -2561,7 +2561,6 @@ GROUPS = [
         "TestReviewerUsesTheBaseFromTheMatchingPullRequest",
         "TestRigActivityRefusalMatchesTheWorkerClient",
         "TestRoleHoldersExecutorRetriesARefusal",
-        "TestRolePromptFileCopyFollowsTheSourceAtLaunch",
         "TestRunBuildsTheRuntimeOverTheWorkerStream",
         "TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut",
         "TestRunExitsAtOnceWhenPostgresRefusesThePassword",
