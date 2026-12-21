@@ -180,4 +180,32 @@ theorem stopped_report_reads_held :
     refusesAt { stopped with tasks := stopped.tasks.map fun t => { t with state := TaskDone } } Done = true := by
   decide +kernel
 
+private def duplicateTask : Task := { ordinary with wait := "" }
+
+private def duplicateInput (duplicate : Bool) : Stepping :=
+  { (initial waiting).s with
+    tasks := if duplicate then [waiting, duplicateTask] else [waiting],
+    agentWaiters := waitingState.agentWaiters }
+  |> fun s => { s, effects := [], «at» := 300 }
+
+private def duplicateWaitOutput (duplicate : Bool) : State :=
+  (awaitChildren (duplicateInput duplicate) 0 duplicateTask false default "" default [child]).s
+
+/-- If a loader could give two tasks with the same ID, a child wait could invalidate the first
+task's agent waiter while leaving the duplicate running and with no valid waiter. The unique-ID
+control has no such running duplicate. The store prevents this malformed input with its
+`plan_tasks` primary key over issue, generation and task; `Plan` reads that key's issue and
+generation and `Load` maps those rows once. -/
+theorem duplicate_id_changes_wait_ownership :
+    let before := (duplicateInput true).s
+    let after := duplicateWaitOutput true
+    let control := duplicateWaitOutput false
+    let w := before.agentWaiters.getD 0 default
+    ¬ (before.tasks.map (·.id)).Nodup ∧
+    invalidAgentWait before w = "" ∧ invalidAgentWait after w ≠ "" ∧
+    after.tasks.getD 1 default = duplicateTask ∧ duplicateTask.state = TaskRunning ∧
+    duplicateTask.wait = "" ∧ after.owed = [] ∧
+    (control.tasks.map (·.id)).Nodup ∧ (control.tasks.getD 0 default).state = TaskAwaitingChildren := by
+  decide +kernel
+
 end Workflow.Faults.HoldCutover
