@@ -43,7 +43,12 @@ func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	return answer.StatusCode, answer.Header, body
 }
 
-// NameCase gives a repository name and the verdict expected of the shared rule.
+// NameCase gives a repository name of testdata/github-names.json and the verdict expected of the
+// shared rule. An accepted Raw is written as the rule stores it, in lower case and with no ".git",
+// because refs' test compares the owner and name the rule answers with Raw. Three accepted rows are
+// each the only accepted name of their kind in that file or in refs' repository name table, so a
+// rule that drops the kind fails on them: an "_" in a name, an owner that starts with a digit and a
+// name that starts with a digit.
 type NameCase struct {
 	Raw     string `json:"raw"`
 	Refused bool   `json:"refused"`
@@ -62,17 +67,14 @@ func NameCases(t testing.TB) []NameCase {
 
 // RepositoryName is one row of the repository name table that @legion/contracts'
 // GITHUB_REPOSITORY_NAMES generates (refs/testdata/github-repository-names.json): a value as a
-// person writes it, and the repository refs.ParseGitHubRepo answers for it, nil where it refuses
-// the value.
+// person writes it, and the owner and name refs.ParseGitHubRepo answers for it as Dispatch stores
+// them, nil where it refuses the value.
 type RepositoryName struct {
-	Value      string      `json:"value"`
-	Repository *Repository `json:"repository"`
-}
-
-// Repository is an owner and a name as Dispatch stores them.
-type Repository struct {
-	Owner string `json:"owner"`
-	Name  string `json:"name"`
+	Value      string `json:"value"`
+	Repository *struct {
+		Owner string `json:"owner"`
+		Name  string `json:"name"`
+	} `json:"repository"`
 }
 
 // RepositoryNames decodes the repository name table at path, which the calling test names
