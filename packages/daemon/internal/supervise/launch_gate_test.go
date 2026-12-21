@@ -202,50 +202,107 @@ func (s *leavesWhileTheSpecIsBuilt) SpawnSpec(ctx context.Context, c Claim) (run
 
 // An issue moved out of the workflow while its claim's launch builds its spec launches nothing:
 // the launch gate reads the issue's status right before the runtime is asked to start the
-// process, after the spec is built (start, admitTry). A move that lands after that read is met by
-// the move's own end, which stops the process the launch started (the second row).
+// process, after the spec is built (start, gateTry). A move that lands after that read is met by
+// the move's own end, which stops the process the launch started (internal/daemon's
+// TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted).
 //
-// The negative control is the gate read before the spec is built, under which the first row
-// starts a process.
-func TestABacklogMoveDuringOrAfterALaunchsSpecBuild(t *testing.T) {
+// The negative control is the gate read before the spec is built, under which the launch starts a
+// process.
+func TestABacklogMoveWhileALaunchsSpecIsBuiltLaunchesNothing(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		duringTheSpec bool
-		starts        int
-	}{
-		{"the issue moves while the spec is built", true, 0},
-		{"the issue moves after the gate's read", false, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			holds := true
-			h := newBareHarness(t)
-			stepStandsAnswering(&holds, nil)(&h.deps)
-			h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
-			h.deps.Specs = &leavesWhileTheSpecIsBuilt{testSpecs: h.specs, store: h.store, leave: tc.duringTheSpec}
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-				t.Fatal(err)
-			}
-			h.start(queuedClaim())
-
-			_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
-			h.wantStarts(testToken, tc.starts)
-			if tc.duringTheSpec {
-				if got := h.claim(); got.State != StateQueued || got.Locator != nil {
-					t.Fatalf("after the launch over the issue moved while its spec was built the claim is %s with process %+v, want it queued with none",
-						got.State, got.Locator)
-				}
-				return
-			}
-			// The move commits after the gate's read, and its end reaches the claim.
-			h.store.setIssueStatus(queuedClaim().Issue, "backlog")
-			stops := len(h.calls("Stop"))
-			h.must(RequestEnd{Claim: testToken, Reason: "LEGION-1 moved to backlog"})
-			if got := h.claim(); got.State != StateQueued || got.Locator != nil || len(h.calls("Stop")) != stops+1 {
-				t.Fatalf("after the move's end the claim is %s with process %+v and %d stops more, want it queued with its process stopped",
-					got.State, got.Locator, len(h.calls("Stop"))-stops)
-			}
-		})
+	holds := true
+	h := newBareHarness(t)
+	stepStandsAnswering(&holds, nil)(&h.deps)
+	h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
+	h.deps.Specs = &leavesWhileTheSpecIsBuilt{testSpecs: h.specs, store: h.store, leave: true}
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
 	}
+	h.start(queuedClaim())
+
+	_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
+	h.wantStarts(testToken, 0)
+	if got := h.claim(); got.State != StateQueued || got.Locator != nil {
+		t.Fatalf("after the launch over the issue moved while its spec was built the claim is %s with process %+v, want it queued with none",
+			got.State, got.Locator)
+	}
+}
+
+// The boot's relaunch of a workflow start's launch the previous daemon left unfinished
+// (RequestSpawn.Unfinished) launches nothing where an operator's stop landed between the boot's
+// release of that launch and the boot's relaunch of it: the stop ended the boot's relaunch owed
+// (Claim.RelaunchOwedAt), which the spawn reads again under the claim's lock, and the launch is
+// that workflow start's, by the start row the claim kept (Claim.LastStartRow), which the stop's
+// fence holds.
+//
+// The negative control is the boot's relaunch weighed as the machine's own launch with no read of
+// the owed mark, under which it starts a process after the stop.
+func TestABootRelaunchAfterAStopThatLandedBeforeItLaunchesNothing(t *testing.T) {
+	t.Parallel()
+	holds := true
+	c := queuedClaim()
+	c.State, c.Generation, c.Start, c.LastStartRow = StateLaunching, 1, startOfPhase, 7
+	h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+		t.Fatalf("the boot's release = %t, %v; want it released", released, err)
+	}
+	h.must(operatorStop)
+
+	_ = h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
+	h.wantStarts(testToken, 0)
+	if got, stored := h.claim(), h.store.load(testToken); got.State != StateQueued || got.Locator != nil || stored.State != StateQueued || stored.OwedBootRelaunch() {
+		t.Fatalf("after the boot's relaunch the claim is %s with process %+v and stored %s owing %t, want it queued, owing no boot relaunch",
+			got.State, got.Locator, stored.State, stored.OwedBootRelaunch())
+	}
+}
+
+// An operator's retry of a claim whose workflow start's launch the pacing parked over no process
+// takes that launch over (runDroppedLaunchForRetry), and the launch it runs is then the person's:
+// a move of the issue out of the workflow committed while the launch waited does not make the
+// person's retry start nothing.
+//
+// The negative control is the taken-over launch keeping the workflow start's origin, under which
+// the gate ends it for the issue that left the workflow.
+func TestAnOperatorsRetryOfAParkedStartWhoseIssueLeftLaunchesIt(t *testing.T) {
+	t.Parallel()
+	holds := true
+	h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
+	second := h.machineFor(wakeClaim(secondToken, StateQueued))
+	h.must(RequestSpawn{Claim: h.token})
+	if err := second.StartedBy(h.ctx, 7, nil); err != nil {
+		t.Fatalf("record start row 7: %v", err)
+	}
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+	h.wantStarts(secondToken, 0)
+	h.store.setIssueStatus(second.Claim().Issue, "backlog")
+
+	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
+	h.wantStarts(secondToken, 1)
+}
+
+// A Claude Code start the launch gate refuses forgets nothing: a claim whose recorded session ran
+// another role profile than this launch is to forget that session and start fresh
+// (SessionLossProfileChanged), and the forget is written only once the gate admits the try. Here
+// an operator's stop ended the start row the spawn serves, so the gate refuses the try, and the
+// claim still records its session for the next launch to resume.
+//
+// The negative control is the gate read after the forget is written, under which the refused try
+// leaves the claim with its session forgotten.
+func TestAFencedClaudeStartOnAnotherProfileForgetsNothing(t *testing.T) {
+	t.Parallel()
+	r := newProfileRig(t, runtime.BackendClaude, "legacy")
+	r.reach(StateReady)
+	recorded := r.claim().Session
+	if err := r.m.StartedBy(r.ctx, 7, nil); err != nil {
+		t.Fatalf("record start row 7: %v", err)
+	}
+	r.must(RequestStop{Claim: r.token, By: AskedByOperator, Asked: true})
+	r.profiles.set("rebuilt")
+
+	_ = r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, StartRow: 7})
+	r.wantStarts(r.token, 1)
+	if stored := r.store.load(r.token); recorded == "" || stored.Session != recorded || stored.State != StateQueued {
+		t.Fatalf("after the refused start the store holds %s with session %q, want it queued still recording %q", stored.State, stored.Session, recorded)
+	}
+	r.wantNothingLost()
 }
