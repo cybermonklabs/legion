@@ -180,14 +180,3 @@ exports_files(
         "//packages/envoy/internal/dispatch/upkeep:__pkg__",
     ],
 )
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "testdata/coverage_corpus.sql",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
-    ],
-)

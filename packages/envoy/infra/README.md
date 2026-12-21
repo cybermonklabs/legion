@@ -5320,7 +5320,7 @@ it logs each way a held stream or durable differs from its row and uses it as th
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
-  --token-file /var/run/secrets/topology/token --admit-wait 15m
+  --token-file /var/run/secrets/topology/token --admit-wait 15m --placement-wait 15m
 envoy-infra topology check --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token
 envoy-infra topology list --json
@@ -5354,8 +5354,15 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
-When a run's only failure is a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers for a moment after a member's route pool registers again, `apply` runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one nats-server STATSZ interval and one pause (`peerOfflineWait` in `infra/topology/command.go`), a bound that holds for any pause longer than one run. It logs each such answer with the time on stderr, prints each item made once, and past that wait exits 1 with the answer.
-"No suitable peers" for any other reason, every other failed request, and that answer beside another refusal end `apply` at once.
+`apply` runs again after each pause of 1 second, a chosen length, while every failure of a run is one of three:
+a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers after a member's route pool registers again until that member's next STATSZ reaches the meta leader and while a member is down;
+a request answered `JetStream system temporarily unavailable` (error code 10008), as a hub answers while it elects a leader, which a member that comes back after more than one election timeout makes it do;
+or a read of a stream that no member answers within its bound of 5 seconds while `apply`'s own context lasts, which the same election can leave, since a member that still knows a leader and holds no assignment of the stream leaves the read to that leader.
+It runs again until a run is taken or fails another way, `--placement-wait` passes, or the command gets SIGINT or SIGTERM.
+It keeps no span of its own: the member's STATSZ comes when the member's load lets it, and the election ends when the members choose a leader; the topology user can read neither, nor cause the STATSZ, since its grant names no `$SYS` subject and no account but the system account imports nats-server's STATSZ ping.
+It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
+A member that knows no leader answers a create or an update `temporarily unavailable` while the leader chosen next can still make it, so `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
+"No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
@@ -5375,6 +5382,11 @@ On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the wait expires.
 At the bound it exits with the last refusal.
 Any other connection error ends the command immediately, and cancellation ends an admission wait.
+
+`--placement-wait <duration>` bounds `apply`'s wait on those answers, from its first such answer, and defaults to `0`, no bound of its own, unlike `--admit-wait`'s `0`.
+With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
+`check` refuses the flag.
+
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
@@ -6580,7 +6592,7 @@ After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 calls of the session consumers, one durable pull consumer per session named `s-<session id>` in the
 default fixed naming mode and `session~<random>` in the fresh one (`bus.SessionConsumers`), on any
 consumer of the stream: `$JS.API.CONSUMER.CREATE` (with and
-without a filter subject in its subject), `INFO`, `DELETE` and `MSG.NEXT` on
+without a filter subject in its subject), `INFO`, `DELETE`, `MSG.NEXT`, `PAUSE` and `RESET` on
 `ENVOY_NOTIFICATIONS.*`, the acknowledgements `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's
 consumer list `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying
 every session at once reads instead of one info per session (a grant without it costs that
@@ -6593,13 +6605,18 @@ own durable alone; the server refuses its consumer calls, so it refuses every re
 asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
+`PAUSE` and `RESET` are a relay's hand-over calls: a pause holds the consumer's deliveries while
+the old relay's pull request can still reach the server, and a reset gives back what the old
+relay took. nats-server answers `RESET` from v2.14.0 on. No listener of this release sends either;
+the grant holds them first because a listener keeps the grant it connected with until it
+reconnects, so every hub renders them before a listener that sends them connects.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
+Then in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
@@ -6616,6 +6633,17 @@ production connection holds it, and the cutover's window requires that no host l
 or after it, so a host listener never meets a converted bucket and its durable is never
 converted. A read it may not make would only have the server log a permissions violation at each
 start and connect. The listener refuses `ENVOY_CONSUMER_NAMES=fresh` beside that role.
+
+After the selection-bucket calls come those on `envoy_consumer_repairs`, the bucket of the claims under
+which a listener repairs a session consumer past the stream's end in the fixed naming mode
+(`natsgrant.ConsumerRepairs`): the bucket's create, `$JS.API.STREAM.INFO` and
+`$JS.API.STREAM.CREATE` on `KV_envoy_consumer_repairs`, with no update, so no listener changes a
+bucket another made; the leader read of a key's last message and the walk over a session's keys,
+`$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs`, which only the stream's leader answers; and
+the claims' writes to `$KV.envoy_consumer_repairs.>`, each a publish that expects the key's last
+sequence. They hold none of nats.go's other key-value calls (a direct get, a watcher's consumer).
+No listener of this release makes these calls. The edge grant holds them all but the bucket's
+create, so an edge listener writes claims only in a bucket a full listener made.
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
@@ -6819,7 +6847,7 @@ What the lists do not hold back:
 - The session consumers' calls name the consumer by `*`, since each session's consumer is named
   for its session. A NATS wildcard matches a whole token and a consumer name is one token, so no
   permission can hold these calls to the edge's own consumers. The edge can create, update,
-  delete, read and pull any consumer of the stream, every other listener's durable, Dispatch's
+  delete, read, pull, pause and reset any consumer of the stream, every other listener's durable, Dispatch's
   and every session's consumer among them. By updating another listener's durable it can take
   that listener's push deliveries, and a consumer it creates on any filter reads any stored
   message, another project's Dispatch event among them.

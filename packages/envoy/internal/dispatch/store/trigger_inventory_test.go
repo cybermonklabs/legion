@@ -209,6 +209,9 @@ func dispatchTriggers() []triggerListing {
 			add(table, "meaning_vectors_"+owner+"_"+event, "meaning_vectors_owner_changed", "meaning vectors")
 		}
 	}
+	// The meaning vector fill's progress time (migration 20261221001222): it sets progress_at on the
+	// fill's own row and writes no upkeep input.
+	add("meaning_vectors_fill", "meaning_vectors_fill_progress", "meaning_vectors_fill_progress", "meaning vectors")
 	// The check states owed (migrations 20261206090017 to 20261206090024 and 20261216210824).
 	add("check_results", "check_states_owe_check_results", "check_states_owe_result", "check states")
 	add("check_result_retractions", "check_states_owe_check_result_retractions", "check_states_owe_retraction", "check states")
