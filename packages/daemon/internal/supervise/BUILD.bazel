@@ -10,7 +10,6 @@ TABLE_PINS = [
 go_library(
     name = "supervise",
     srcs = [
-        "adoption_background.go",
         "answer.go",
         "budgets.go",
         "compact.go",
