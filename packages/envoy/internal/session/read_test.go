@@ -413,8 +413,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 			// No TTL on the registry or on either bucket, and a clock held from the start: nothing
 			// the row reads expires or leaves the live listing, however long the machine takes.
-			clock := &heldClock{now: time.Now()}
-			r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
+			r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), requestWaitUntilGiveUp(t))
 			if err != nil {
 				t.Fatalf("open session registry: %v", err)
 			}
