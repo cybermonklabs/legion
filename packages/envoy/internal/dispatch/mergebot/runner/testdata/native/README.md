@@ -20,7 +20,7 @@ Each run's directory holds:
 - `ci-rows-<job>-<leg>/rows.jsonl`: the leg's result rows, one for each Bazel test result, cut to its `run.id`, `invocation.run`, `result.label` and `input_key`, which give each target row its key. The artifact `ci-rows-<job>-<leg>` holds the file under a directory of its own name, as `ci-test-results report` writes it in a leg of `ci.yaml` that keeps its compact execution log (cybermonklabs/legion#11279).
 - `untouched-verdict.txt`: the verdict of ci-ok's step "Judge the failed test legs against the group's change", read from the `UNTOUCHED:` line of the same attempt's ci-ok job log, where the step ran.
 
-These runs' legs kept no compact execution log and no result rows. Each `ci-rows-<job>-<leg>/rows.jsonl` here is written, not captured: one row for each target of the leg's `bep.json`, of the leg's ordinary run, with a made-up key, the SHA-256 of `<run> <job>-<leg> <label>`. A captured group run with rows replaces them once a leg of a group run keeps its rows.
+These runs' legs kept no compact execution log and no result rows. Each `ci-rows-<job>-<leg>/rows.jsonl` here is written, not captured: one row for each target of the leg's `bep.json`, of the leg's ordinary run, with a made-up key, the SHA-256 of `<run> <job>-<leg> <label>`.
 
 `../producer-rows/ci-rows-test-x86_64-<n>/rows.jsonl` is what the result reader itself wrote: `ci-test-results report` of cybermonklabs/legion#11279's head `a48094a5`, with `--metadata` naming run 424242, over one leg directory each, made from the captured Bazel invocations `tools/bazelci/testdata/bazel/{sharded,flaky,action-cache-hit,remote-hit,failure}`. Those rows are whole, as the reader writes them.
 

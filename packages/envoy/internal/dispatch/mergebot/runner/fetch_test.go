@@ -3,23 +3,19 @@ package runner
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -29,30 +25,24 @@ import (
 
 const fetchToken = "ghs_reading-app"
 
-// appPEM is an App key the client parses and signs with; the fake GitHub checks no signature.
-var appPEM = sync.OnceValues(func() (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
-})
-
-// fakeArtifact is one artifact the fake GitHub lists and serves.
+// fakeArtifact is one artifact the fake GitHub lists and serves. Size, where set, is the size the
+// listing gives in place of the zip's.
 type fakeArtifact struct {
 	ID        int64
 	Name      string
 	CreatedAt string
 	Zip       []byte
 	Digest    string
+	Expired   bool
+	Size      int64
 }
 
-// fakeRun is a captured run (testdata/native) as GitHub's API would answer it: its run and jobs,
-// its ci.yaml, its artifacts zipped as actions/upload-artifact uploads them, beside files no
-// reader reads, and ci-ok's job log where its untouched step ran.
+// fakeRun is a captured run (testdata/native) as GitHub's API would answer it: its run, the jobs
+// of each attempt, its ci.yaml, its artifacts zipped as actions/upload-artifact uploads them,
+// beside files no reader reads, and ci-ok's job log where its untouched step ran.
 type fakeRun struct {
 	run       map[string]any
-	jobs      []map[string]any
+	attempts  map[int][]map[string]any
 	workflow  []byte
 	artifacts []fakeArtifact
 	log       string
@@ -94,12 +84,14 @@ func capturedRun(t *testing.T, run string) *fakeRun {
 		t.Fatal(err)
 	}
 	f.run["status"], f.run["path"] = "completed", ".github/workflows/ci.yaml"
-	if err := json.Unmarshal(readFile(t, filepath.Join(dir, "jobs.json")), &f.jobs); err != nil {
+	var jobs []map[string]any
+	if err := json.Unmarshal(readFile(t, filepath.Join(dir, "jobs.json")), &jobs); err != nil {
 		t.Fatal(err)
 	}
-	for i := range f.jobs {
-		f.jobs[i]["id"] = 9000 + i
+	for i := range jobs {
+		jobs[i]["id"] = 9000 + i
 	}
+	f.attempts = map[int][]map[string]any{int(f.run["run_attempt"].(float64)): jobs}
 	add := func(name, created string, files map[string][]byte) {
 		zipped := zipOf(t, files)
 		sum := sha256.Sum256(zipped)
@@ -142,13 +134,23 @@ func capturedRun(t *testing.T, run string) *fakeRun {
 	return f
 }
 
-// serve answers the reads FetchNative makes, each API read under fetchToken, 25 rows a page, and
-// each artifact's zip from a storage path that GitHub's answer redirects to and that the token
-// never reaches.
+// attemptJobs is GET .../attempts/<n>/jobs.
+var attemptJobs = regexp.MustCompile(`^/repos/cybermonklabs/legion/actions/runs/[0-9]+/attempts/([0-9]+)/jobs$`)
+
+// serve answers the reads FetchNative makes, each API read under fetchToken, 25 rows a page:
+// the jobs of each attempt the run holds, each artifact's zip from a storage path that GitHub's
+// answer redirects to and that the token never reaches, and the log of the attempt's ci-ok job
+// alone.
 func (f *fakeRun) serve(t *testing.T) *githubapp.Client {
 	t.Helper()
 	const repo = "/repos/cybermonklabs/legion"
 	id := strconv.FormatInt(int64(f.run["id"].(float64)), 10)
+	ciOkLogs := ""
+	for _, job := range f.attempts[int(f.run["run_attempt"].(float64))] {
+		if job["name"] == "ci-ok" {
+			ciOkLogs = fmt.Sprintf("%s/actions/jobs/%d/logs", repo, job["id"])
+		}
+	}
 	page := func(w http.ResponseWriter, r *http.Request, key string, rows []any) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		n = max(n, 1)
@@ -174,13 +176,18 @@ func (f *fakeRun) serve(t *testing.T) *githubapp.Client {
 		if r.Header.Get("Authorization") != "Bearer "+fetchToken {
 			t.Errorf("%s %s: Authorization %q, want the reading App's token", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 		}
+		m := attemptJobs.FindStringSubmatch(r.URL.Path)
+		attempt := -1
+		if m != nil {
+			attempt, _ = strconv.Atoi(m[1])
+		}
 		switch path := r.URL.Path; {
 		case path == repo+"/actions/runs/"+id:
 			_ = json.NewEncoder(w).Encode(f.run)
-		case path == repo+"/actions/runs/"+id+"/attempts/1/jobs":
-			rows := make([]any, len(f.jobs))
-			for i := range f.jobs {
-				rows[i] = f.jobs[i]
+		case m != nil && f.attempts[attempt] != nil:
+			rows := make([]any, len(f.attempts[attempt]))
+			for i, job := range f.attempts[attempt] {
+				rows[i] = job
 			}
 			page(w, r, "jobs", rows)
 		case path == repo+"/contents/.github/workflows/ci.yaml" && r.URL.Query().Get("ref") == f.run["head_sha"]:
@@ -188,21 +195,22 @@ func (f *fakeRun) serve(t *testing.T) *githubapp.Client {
 		case path == repo+"/actions/runs/"+id+"/artifacts":
 			rows := make([]any, len(f.artifacts))
 			for i, a := range f.artifacts {
-				rows[i] = map[string]any{"id": a.ID, "name": a.Name, "size_in_bytes": len(a.Zip), "expired": false, "digest": a.Digest, "created_at": a.CreatedAt}
+				size := a.Size
+				if size == 0 {
+					size = int64(len(a.Zip))
+				}
+				rows[i] = map[string]any{"id": a.ID, "name": a.Name, "size_in_bytes": size, "expired": a.Expired, "digest": a.Digest, "created_at": a.CreatedAt}
 			}
 			page(w, r, "artifacts", rows)
 		case strings.HasPrefix(path, repo+"/actions/artifacts/") && strings.HasSuffix(path, "/zip"):
 			http.Redirect(w, r, "/storage/"+strings.TrimSuffix(strings.TrimPrefix(path, repo+"/actions/artifacts/"), "/zip"), http.StatusFound)
-		case strings.HasPrefix(path, repo+"/actions/jobs/") && strings.HasSuffix(path, "/logs") && f.log != "":
+		case path == ciOkLogs && f.log != "":
 			http.Redirect(w, r, "/storage/log", http.StatusFound)
 		default:
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	key, err := appPEM()
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.runner", PEM: key}, server.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -210,43 +218,97 @@ func (f *fakeRun) serve(t *testing.T) *githubapp.Client {
 	return client
 }
 
+// fetch writes the run f serves into a directory of the test's own and reads it with LoadNative.
+func (f *fakeRun) fetch(t *testing.T) (NativeEvidence, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := FetchNative(t.Context(), f.serve(t), fetchToken, "cybermonklabs/legion", int64(f.run["id"].(float64)), dir); err != nil {
+		return NativeEvidence{}, err
+	}
+	n, err := LoadNative(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n, nil
+}
+
 // FetchNative writes a GitHub run in the layout LoadNative reads: the fetched run reads as the
 // captured run it was served from, each leg's result rows and the untouched verdict from ci-ok's
-// log included, from the newest artifact of each name.
+// log included, from the newest artifact of each name, with the jobs of the run's own attempt.
 func TestFetchNativeWritesWhatLoadNativeReads(t *testing.T) {
-	for _, run := range []string{greenStaging, redGroup} {
-		t.Run(run, func(t *testing.T) {
-			client := capturedRun(t, run).serve(t)
-			runID, _ := strconv.ParseInt(run, 10, 64)
-			dir := t.TempDir()
-			if err := FetchNative(t.Context(), client, fetchToken, "cybermonklabs/legion", runID, dir); err != nil {
-				t.Fatal(err)
+	for _, row := range []struct {
+		name, run string
+		mutate    func(f *fakeRun, want *NativeEvidence)
+	}{
+		{name: "a green staging", run: greenStaging},
+		{name: "a red staging, whose untouched step ran", run: redGroup},
+		{
+			// Attempt 1's jobs, which a later attempt replaces: one ci-ok job that failed.
+			name: "a run's second attempt",
+			run:  greenStaging,
+			mutate: func(f *fakeRun, want *NativeEvidence) {
+				f.run["run_attempt"] = 2.0
+				f.attempts[2] = f.attempts[1]
+				f.attempts[1] = []map[string]any{{"id": 1, "name": "ci-ok", "conclusion": "failure", "steps": []any{}}}
+				want.Attempt = 2
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f, want := capturedRun(t, row.run), load(t, row.run)
+			if row.mutate != nil {
+				row.mutate(f, &want)
 			}
-			got, err := LoadNative(dir)
+			got, err := f.fetch(t)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := load(t, run)
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("the fetched run reads otherwise than the capture:\nfetched untouched %q, %d legs\ncaptured untouched %q, %d legs", got.Untouched, len(got.Legs), want.Untouched, len(want.Legs))
+				t.Fatalf("the fetched run reads otherwise than the capture:\nfetched attempt %d, untouched %q, %d jobs, %d legs\ncaptured attempt %d, untouched %q, %d jobs, %d legs",
+					got.Attempt, got.Untouched, len(got.Jobs), len(got.Legs), want.Attempt, want.Untouched, len(want.Jobs), len(want.Legs))
 			}
-			if run == redGroup && got.Untouched != "fail" {
+			if row.run == redGroup && got.Untouched != "fail" {
 				t.Fatalf("untouched verdict %q, want fail", got.Untouched)
 			}
 		})
 	}
 }
 
-// FetchNative refuses a zip whose sha256 is not the digest GitHub lists for its artifact.
-func TestFetchNativeRefusesAZipThatIsNotItsDigest(t *testing.T) {
-	f := capturedRun(t, greenStaging)
-	i := slices.IndexFunc(f.artifacts, func(a fakeArtifact) bool { return a.Name == "ci-rows-test-x86_64-1" })
-	if i < 0 {
-		t.Fatal("the capture has no ci-rows-test-x86_64-1")
+// FetchNative refuses a run it cannot read whole: one that has not completed, one of another
+// workflow, an expired artifact, one past artifactLimit and a zip whose sha256 is not the digest
+// GitHub lists for it, each named.
+func TestFetchNativeRefusesARunItCannotReadWhole(t *testing.T) {
+	artifact := func(t *testing.T, f *fakeRun, name string) *fakeArtifact {
+		i := slices.IndexFunc(f.artifacts, func(a fakeArtifact) bool { return a.Name == name })
+		if i < 0 {
+			t.Fatalf("the capture has no %s", name)
+		}
+		return &f.artifacts[i]
 	}
-	f.artifacts[i].Digest = "sha256:" + strings.Repeat("0", 64)
-	err := FetchNative(t.Context(), f.serve(t), fetchToken, "cybermonklabs/legion", 50503770135, t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "ci-rows-test-x86_64-1") || !strings.Contains(err.Error(), "sha256") {
-		t.Fatalf("err = %v, want a refusal of ci-rows-test-x86_64-1's sha256", err)
+	for _, row := range []struct {
+		name   string
+		mutate func(t *testing.T, f *fakeRun)
+		want   []string
+	}{
+		{"a run not completed", func(t *testing.T, f *fakeRun) { f.run["status"] = "in_progress" }, []string{"is in_progress, not completed"}},
+		{"a run of another workflow", func(t *testing.T, f *fakeRun) { f.run["path"] = ".github/workflows/release.yaml" }, []string{"a run of .github/workflows/release.yaml"}},
+		{"an expired artifact", func(t *testing.T, f *fakeRun) { artifact(t, f, "bazel-bep-test-x86_64-1").Expired = true }, []string{"bazel-bep-test-x86_64-1", "expired"}},
+		{"an artifact past the bound", func(t *testing.T, f *fakeRun) { artifact(t, f, "ci-rows-test-arm64-1").Size = artifactLimit + 1 }, []string{"ci-rows-test-arm64-1", "over"}},
+		{
+			"a zip that is not its digest",
+			func(t *testing.T, f *fakeRun) {
+				artifact(t, f, "ci-rows-test-x86_64-1").Digest = "sha256:" + strings.Repeat("0", 64)
+			},
+			[]string{"ci-rows-test-x86_64-1", "sha256"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := capturedRun(t, greenStaging)
+			row.mutate(t, f)
+			_, err := f.fetch(t)
+			if err == nil || slices.ContainsFunc(row.want, func(s string) bool { return !strings.Contains(err.Error(), s) }) {
+				t.Fatalf("err = %v, want a refusal naming %q", err, row.want)
+			}
+		})
 	}
 }

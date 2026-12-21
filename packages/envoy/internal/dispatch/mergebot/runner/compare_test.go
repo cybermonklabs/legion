@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -42,8 +44,9 @@ func ciOkConclusion(t *testing.T, n NativeEvidence) string {
 }
 
 // runnerFromNative is a runner run that saw exactly what the GitHub run saw: each check the
-// runner records with GitHub's outcome, the same targets, and the canary and the Postgres contract
-// as targets.
+// runner records with GitHub's outcome, the same targets and statuses, and the canary and the
+// Postgres contract as targets. Its keys are its own (runnerKey), as a runner key holds the
+// runner's executing environment and never equals a GitHub key.
 func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	checks := maps.Clone(nativeCheckOutcomes(n))
 	r := RunnerEvidence{Verdict: "red", Selection: n.Selection, Checks: checks}
@@ -51,6 +54,9 @@ func runnerFromNative(n NativeEvidence) RunnerEvidence {
 		r.Verdict = "green"
 	}
 	r.Targets = NativeTargets(n)
+	for i := range r.Targets {
+		r.Targets[i].Key = runnerKey(r.Targets[i].Key)
+	}
 	status := map[Outcome]string{Passed: "PASSED", Failed: "FAILED"}
 	if s, ok := status[checks["ci-step"]]; ok {
 		for _, arch := range n.Selection.dockerArches() {
@@ -61,6 +67,17 @@ func runnerFromNative(n NativeEvidence) RunnerEvidence {
 		r.Targets = append(r.Targets, TargetResult{Label: PostgresContract, Arch: "x86_64", Status: s})
 	}
 	return r
+}
+
+// runnerKey is a runner side's own key for each GitHub key of a TargetResult.Key, the SHA-256 of
+// `runner <key>`; empty for none.
+func runnerKey(native string) string {
+	var keys []string
+	for _, k := range strings.Fields(native) {
+		keys = append(keys, fmt.Sprintf("%x", sha256.Sum256([]byte("runner "+k))))
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, " ")
 }
 
 // NativeVerdict reproduces GitHub's ci-ok conclusion of each captured run.
@@ -246,9 +263,10 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 	}
 }
 
-// A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
-// reads every check ID and every target of both sides, each GitHub target with its status and its
-// input key from its leg's result rows.
+// A runner run that saw what the GitHub run saw, with keys of its own, agrees with it on every
+// row, and the comparison reads every check ID and every target of both sides, each GitHub target
+// with its status and the key its leg's rows hold (testdata/native/README.md says how each was
+// written).
 func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 	for _, run := range []string{greenStaging, redGroup, greenBrowser} {
 		t.Run(run, func(t *testing.T) {
@@ -267,9 +285,15 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 			if len(c.Targets) < 100 {
 				t.Fatalf("only %d target rows: the comparison read too little of the run", len(c.Targets))
 			}
+			written := map[string]string{}
+			for _, leg := range n.Legs {
+				for label := range leg.Summaries {
+					written[label+"\x00"+ArchOf(leg.Job)] = fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%d %s-%s %s", n.RunID, leg.Job, leg.Leg, label)))
+				}
+			}
 			for _, row := range c.Targets {
-				if row.Native == nil || row.Native.Arch == "" || row.Native.Status == "" || !wholeKey.MatchString(row.Native.Key) {
-					t.Fatalf("target row %+v: want a native result with its architecture, status and the one key its leg's rows hold", row)
+				if row.Native == nil || row.Native.Arch == "" || row.Native.Status == "" || row.Native.Key != written[row.Label+"\x00"+row.Arch] {
+					t.Fatalf("target row %+v: want a native result with its architecture, its status and the key its leg's rows hold, %s", row, written[row.Label+"\x00"+row.Arch])
 				}
 			}
 			if run == redGroup {
@@ -282,6 +306,20 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A test leg GitHub skipped ran nothing, so the checks it would owe are owed by no one, also where
+// the job lists no steps, as a job GitHub skipped lists none.
+func TestASkippedLegThatListsNoStepsOwesNothing(t *testing.T) {
+	n := load(t, greenStaging)
+	leg := jobLeg(t, &n, "test-x86_64", "1")
+	leg.Conclusion, leg.Steps = "skipped", nil
+	for id, o := range n.jobOutcomes(*leg) {
+		if o != NotOwed {
+			t.Errorf("check %s of the skipped leg is %s, want %s", id, o, NotOwed)
+		}
+	}
+	assertVerdict(t, NativeVerdict(n), "", false)
 }
 
 func jobLeg(t *testing.T, n *NativeEvidence, job, leg string) *NativeJob {
@@ -302,6 +340,28 @@ func dockerLeg(t *testing.T, n *NativeEvidence, job, leg string) *NativeJob {
 		t.Fatalf("%s (%s) is no docker leg in the capture", job, leg)
 	}
 	return jobLeg(t, n, job, leg)
+}
+
+// legOf is the bazel-bep leg of job and leg in n.
+func legOf(t *testing.T, n *NativeEvidence, job, leg string) *NativeLeg {
+	t.Helper()
+	for _, l := range n.Legs {
+		if l.Job == job && l.Leg == leg {
+			return l
+		}
+	}
+	t.Fatalf("run %d has no leg artifact of %s (%s)", n.RunID, job, leg)
+	return nil
+}
+
+// targetAt is the index in results of the result of label on arch.
+func targetAt(t *testing.T, results []TargetResult, label, arch string) int {
+	t.Helper()
+	i := slices.IndexFunc(results, func(r TargetResult) bool { return r.Label == label && r.Arch == arch })
+	if i < 0 {
+		t.Fatalf("no result of %s on %s", label, arch)
+	}
+	return i
 }
 
 func concludeStep(t *testing.T, job *NativeJob, label, conclusion string) {
@@ -386,14 +446,11 @@ var controls = []struct {
 		run:  greenStaging,
 		native: func(t *testing.T, n *NativeEvidence) {
 			label := firstLegLabel(t, *n)
-			for _, leg := range n.Legs {
-				if leg.Job == "test-x86_64" && leg.Leg == "1" {
-					if _, ok := leg.Summaries[label]; !ok {
-						t.Fatalf("%s has no judgment to remove", label)
-					}
-					delete(leg.Summaries, label)
-				}
+			leg := legOf(t, n, "test-x86_64", "1")
+			if _, ok := leg.Summaries[label]; !ok {
+				t.Fatalf("%s has no judgment to remove", label)
 			}
+			delete(leg.Summaries, label)
 			// bazel-cache verdict fails a requested label with no judgment, so GitHub's verdict step
 			// concludes failure on such a stream.
 			concludeStep(t, jobLeg(t, n, "test-x86_64", "1"), "Judge this leg", "failure")
@@ -434,10 +491,7 @@ var controls = []struct {
 				t.Fatalf("the faithful runner run is %s, not green", r.Verdict)
 			}
 			labels := r.Selection.Requested()["x86_64"]
-			i := slices.IndexFunc(r.Targets, func(t TargetResult) bool { return t.Arch == "x86_64" && t.Label == labels[0] })
-			if i < 0 {
-				t.Fatalf("the runner side has no result of %s to remove", labels[0])
-			}
+			i := targetAt(t, r.Targets, labels[0], "x86_64")
 			r.Targets = slices.Delete(r.Targets, i, i+1)
 		},
 		id:       "verdict",

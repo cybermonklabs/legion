@@ -99,12 +99,7 @@ func TestALegWithNoRowsLeavesTheComparisonUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var labels []string
-	for _, leg := range native.Legs {
-		if leg.Job == "test-x86_64" && leg.Leg == "3" {
-			labels = slices.Sorted(maps.Keys(leg.Summaries))
-		}
-	}
+	labels := slices.Sorted(maps.Keys(legOf(t, &native, "test-x86_64", "3").Summaries))
 	if len(labels) == 0 {
 		t.Fatal("test-x86_64 (3) has no target in the capture")
 	}
@@ -118,60 +113,64 @@ func TestALegWithNoRowsLeavesTheComparisonUnknown(t *testing.T) {
 	}
 }
 
-// A row with no key, such as a result the client's local action cache served beside a logged one,
-// leaves its target with no key on its side, so that target's row is unknown and the comparison
-// never agrees; a runner result with no key is unknown the same way.
+// A row with no whole key leaves its target with no key on its side, so that target's row is
+// unknown and the comparison never agrees: a result the client's local action cache served, whose
+// row holds no key, and one whose spawns give the reader no single key, whose row holds
+// `unknown`, each beside a logged one. A runner result with no key is unknown the same way.
 func TestATargetWithNoKeyLeavesItsRowUnknown(t *testing.T) {
-	dir := copyRun(t, greenStaging)
-	native, err := LoadNative(dir)
-	if err != nil {
-		t.Fatal(err)
+	label := firstLegLabel(t, load(t, greenStaging))
+	// withRow is greenStaging with one more row of label in test-x86_64 (1)'s rows.
+	withRow := func(t *testing.T, row string) NativeEvidence {
+		dir := copyRun(t, greenStaging)
+		rows := filepath.Join(dir, "ci-rows-test-x86_64-1", "rows.jsonl")
+		b, err := os.ReadFile(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(rows, append(b, row...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		n, err := LoadNative(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	label := firstLegLabel(t, native)
-	rows := filepath.Join(dir, "ci-rows-test-x86_64-1", "rows.jsonl")
-	b, err := os.ReadFile(rows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unkeyed := `{"run":{"id":50503770135},"invocation":{"run":"ordinary"},"result":{"label":"` + label + `"}}` + "\n"
-	if err := os.WriteFile(rows, append(b, unkeyed...), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	const head = `{"run":{"id":50503770135},"invocation":{"run":"ordinary"},"result":{"label":"`
 	for _, side := range []struct {
 		name, unknown string
-		native        func() NativeEvidence
-		runner        func(*RunnerEvidence)
+		native        func(t *testing.T) NativeEvidence
+		runner        func(t *testing.T, r *RunnerEvidence)
 	}{
 		{
-			name:    "GitHub",
+			name:    "a GitHub row the local action cache served",
 			unknown: "GitHub holds no input key of it",
-			native: func() NativeEvidence {
-				n, err := LoadNative(dir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return n
+			native: func(t *testing.T) NativeEvidence {
+				return withRow(t, head+label+`"},"source":"local-cache","key_reason":"the local action cache served it, and logs no spawn"}`+"\n")
 			},
 		},
 		{
-			name:    "runner",
+			name:    "a GitHub row whose key the reader could not tell",
+			unknown: "GitHub holds no input key of it",
+			native: func(t *testing.T) NativeEvidence {
+				return withRow(t, head+label+`"},"source":"executed","input_key":"unknown","key_reason":"its 2 candidate spawns give different keys"}`+"\n")
+			},
+		},
+		{
+			name:    "a runner result with no key",
 			unknown: "the runner holds no input key of it",
-			native:  func() NativeEvidence { return load(t, greenStaging) },
-			runner: func(r *RunnerEvidence) {
-				i := slices.IndexFunc(r.Targets, func(t TargetResult) bool { return t.Label == label && t.Arch == "x86_64" })
-				if i < 0 {
-					t.Fatalf("the runner side has no result of %s", label)
-				}
-				r.Targets[i].Key = ""
+			native:  func(t *testing.T) NativeEvidence { return load(t, greenStaging) },
+			runner: func(t *testing.T, r *RunnerEvidence) {
+				r.Targets[targetAt(t, r.Targets, label, "x86_64")].Key = ""
 			},
 		},
 	} {
 		t.Run(side.name, func(t *testing.T) {
 			runner := runnerFromNative(load(t, greenStaging))
 			if side.runner != nil {
-				side.runner(&runner)
+				side.runner(t, &runner)
 			}
-			c := CompareGroup(side.native(), runner)
+			c := CompareGroup(side.native(t), runner)
 			want := []string{"target " + label + " on x86_64: " + side.unknown}
 			if c.Agree || !slices.Equal(c.Unknown, want) || len(c.Disagreements()) > 0 {
 				t.Fatalf("agree=%v, unknown %q, want %q; disagreements:\n%s", c.Agree, c.Unknown, want, strings.Join(c.Disagreements(), "\n"))
