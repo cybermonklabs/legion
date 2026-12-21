@@ -69,8 +69,10 @@ type body struct {
 	err    error
 }
 
-// TestBuildDecodesEachEventOnce reads this counter across repeated builds of one window.
 var decodes atomic.Int64
+
+// DecodeCount returns the process-wide count of request-window body decodes for regression tests.
+func DecodeCount() int64 { return decodes.Load() }
 
 func decodeBody(ev event.Event) body {
 	b := body{seq: ev.Seq}

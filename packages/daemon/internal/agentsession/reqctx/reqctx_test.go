@@ -333,24 +333,6 @@ func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
 	}
 }
 
-func TestBuildDecodesEachEventOnce(t *testing.T) {
-	decodes.Store(0)
-	var w Window
-	events := exchanges(t, 100, "text")
-	for _, ev := range events {
-		w.Append(ev)
-	}
-	current := WindowHead(head(), tools)
-	for range 3 {
-		if _, err := Build(current, w, target); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, want := decodes.Load(), int64(len(events)); got != want {
-		t.Fatalf("decoded %d bodies across three requests; want %d", got, want)
-	}
-}
-
 func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
 	const steps, eventsPerStep = 100, 3
 	const tenth = steps / 10
