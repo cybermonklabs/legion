@@ -540,9 +540,6 @@ jobs:
         uses: ./.github/actions/install-jj
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-zsh
-      - &install-changie
-        if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-changie
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-crane
       - if: steps.restores.outputs.empty != 'true'
@@ -848,7 +845,6 @@ jobs:
         uses: ./.github/actions/install-tmux
       - if: steps.restores.outputs.uv == 'true'
         uses: ./.github/actions/install-uv
-      - *install-changie
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-helm
       - if: steps.restores.outputs.empty != 'true'
