@@ -155,6 +155,15 @@ theorem returnLacking_gate_frame (st : Stepping)
     unfold lackingStep passedRejoinStep
     simp only [rejoinsUnread_iff _ _ (h t ht).2.1, (h t ht).1, Bool.or_false, (h t ht).2.2, Bool.false_eq_true,
       ↓reduceIte]
+    by_cases hempty : (lackingTask p t).line = []
+    · have hno : rejoinAttester p (taskIndex p.s.tasks t.id).1 = p :=
+        SettleAttest.rejoin_noop p _ (stepAt_nil hempty)
+      simp [hempty, hno]
+    · have hnonempty : (lackingTask p t).line.isEmpty = false := by
+        cases hline : (lackingTask p t).line with
+        | nil => exact absurd hline hempty
+        | cons a l => simp [hline]
+      simp [hnonempty]
 
 /-! ## A task whose own pull request merged to main -/
 

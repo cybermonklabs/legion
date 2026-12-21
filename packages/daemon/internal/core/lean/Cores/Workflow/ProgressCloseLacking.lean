@@ -494,11 +494,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
           · have hl' : (X n).line.isEmpty = false := by
               cases hline : (X n).line with
               | nil => exact absurd hline hl
-              | cons a l => simp [hline]
+              | cons a l => simp
             have hguardRe : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
                 !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = true := by
-              rw [hlt, hl']
-              simp [hu']
+              rw [hu', hlt, hl']
             refine ⟨rejoinAttester x n, ?_, rfl, rfl⟩
             unfold lackingStep
             simp only [hguard, hguardRe, Bool.false_eq_true, ↓reduceIte]
