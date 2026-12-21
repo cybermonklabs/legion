@@ -183,8 +183,8 @@ round's own task, the reference's), the return or the pass of a rerun keeps `Kee
 writes no task. Since S3 a rejection of work on main tells the reviewer first (`tellRejection`, which writes no task and
 no evidence). -/
 theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
-    {c : Handoff} {n : Notice} {w : StepRecord} (h : NoNew s x) (hti : ti < x.s.tasks.length) :
-    Reached s (settleRound x ti row by_ at' c n w) := by
+    {c : Handoff} {n : Notice} {w : StepRecord} {returnTo : Int64} (h : NoNew s x) (hti : ti < x.s.tasks.length) :
+    Reached s (settleRound x ti row by_ at' c n w returnTo) := by
   have hx : KeepsDone x x := NoNew.toKeeps h
   have hT : ∀ (y : Stepping) (o : Nat) (b : String), NoNew s y →
       NoNew s (tellRejection y (x.s.tasks.getD ti default) row o b) :=
@@ -216,11 +216,10 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     | exact ⟨_, hT R2 _ _ hR, KeepsDone.roundOpens (hT R2 _ _ hR).toKeeps⟩
     | exact ⟨_, hR, KeepsDone.returnWork (KeepsDone.clearReruns hR.toKeeps) hti''⟩
     | exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti'⟩
-    | exact ⟨_, h, KeepsDone.rerunPassed hx⟩
+    | exact ⟨_, hA, KeepsDone.rerunPassed hA.toKeeps⟩
     | exact ⟨_, hA, KeepsDone.roundOpens hA.toKeeps⟩
-    | exact ⟨_, hA, KeepsDone.moveOn hA.toKeeps (DoneBefore.self _ _)⟩
-    | exact ⟨_, h, KeepsDone.roundOpens (KeepsDone.tellStuckMergeState hx)⟩
-    | exact ⟨_, h, KeepsDone.roundOpens (KeepsDone.stuckRound hx)⟩
+    | exact ⟨_, hA, KeepsDone.moveOnWithApproval hA.toKeeps (DoneBefore.self _ _)⟩
+    | exact ⟨_, h, KeepsDone.roundOpens (KeepsDone.tellStuck hx)⟩
     | exact ⟨_, h, KeepsDone.roundOpens hx⟩
 
 /-- A taken report's stepping before the settle: what rule 17 writes, then at most one move of its own task, the
@@ -239,9 +238,14 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
   | settleRound row by_ at' c n w hp =>
     rename_i X
     have hP := pre_noNew hN hp
-    have hC : NoNew s (clearRound X (Case.index s r)) := NoNew.put hP rfl rfl rfl rfl
-    exact settleRound_reached hC
-      (by simp only [Workflow.clearRound, putTask, List.length_set]; rw [length_of_shape hP.2.2.1]; exact hti)
+    have hC : NoNew s (clearRound X (Case.index s r)).2 := by
+      unfold Workflow.clearRound
+      dsimp only
+      split
+      · exact hP
+      · exact NoNew.put hP rfl rfl rfl rfl
+    exact settleRound_reached hC (by rw [(clearRound_tasks X (Case.index s r)).length,
+      length_of_shape hP.2.2.1]; exact hti)
   | rerunPassed place w hp =>
     have hP := pre_noNew hN hp
     exact ⟨_, hP, KeepsDone.rerunPassed hP.toKeeps⟩
@@ -322,7 +326,14 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
       (taskIndex_found_proof (OfTask.bools h.1.1.1).2.1).1
     rw [hout]
     obtain ⟨a, ha, hk⟩ := reachAt_reached hN hti hR
-    exact doneOut_of (ha.keeps (KeepsDone.settleAttestations hk))
+    have hD := KeepsDone.settleAttestations hk
+    by_cases he : Case.answeredRound s r = 0
+    · rw [he, settleAnsweredRound_none]
+      exact doneOut_keeps ha hD
+    · rw [settleAnsweredRound_last _ _ _ he]
+      let done := settleAttestations st
+      exact ⟨{ done with s.lastEffect := done.s.lastEffect + 1 }, rfl,
+        ha.keeps (KeepsDone.mk hD rfl rfl rfl)⟩
 
 /-- The gate updates the task's own pull request. Off implementing it can queue a reviewer rerun and tell the merger.
 At implementing it moves at most the named task, from the walk's reference itself, so the move is of a task no gate
@@ -496,8 +507,8 @@ theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String
   · split <;> exact hT _ (settleRound_reached (NoNew.same h rfl rfl) hti)
   · exact hT _ h.reached
 
-/-- A raw review changes nothing. Other pull-request facts can use the implementing gate or update the snapshot
-before settling the round. A task already passed on main takes the snapshot update but skips settlement. -/
+/-- A raw review changes nothing, and expiry takes only the stuck-notice path after task lookup. Other pull-request
+facts can use the implementing gate or update the snapshot before settling the round. -/
 theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (roundEvent s t p) := by
   have h0 : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
@@ -512,6 +523,15 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
       have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
       have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
       split
+      · split
+        · let x : Stepping := { s, effects := [], «at» := t }
+          let T := s.tasks.getD (taskIndex s.tasks p.task).1 default
+          let row := rowAt s.rows T.id (rolePlace T Reviewer) Reviewer
+          let out := tellDeferredReviewExpired x T row t
+          have hframe := tellDeferredReviewExpired_taskFrame x T row t
+          exact doneOut_keeps (X := out) h0 (KeepsDone.mk hk0 hframe.1 hframe.2.1 hframe.2.2)
+        · exact doneOut_same hN []
+      split
       · exact doneOut_same hN []
       split
       · exact doneOut_pullRequestEvent _ _ _ hN
@@ -524,7 +544,9 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
             split
             · exact doneOut_of (NoNew.doneIn h0 hk hd).doneSince
             · exact doneOut_of (roundAfter_doneSince (NoNew.doneIn h0 hk hd) (by rw [hk.2.2.2.1]; exact hti))
-        exact hY _ (KeepsDone.changeOn hk0) (din_changeOn (AllDoneIn.refl _)) _ _
+        apply hY
+        · exact KeepsDone.changeOn hk0
+        · exact din_changeOn (AllDoneIn.refl _)
 
 theorem doneOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (pullRequestStep s t p) := by

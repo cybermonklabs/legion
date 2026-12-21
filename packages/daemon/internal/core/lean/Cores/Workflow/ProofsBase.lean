@@ -869,9 +869,10 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (tellPullRequestAtAnotherHead st T commit pr)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
-/-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/
+/-- A taken report finishes the attestation settle exactly, then closes the episode it answered, if any. -/
 def Finishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
-  ∃ st, Reach s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
+  ∃ st, Reach s t r st ∧
+    out = report.settleAnsweredRound st (roundSubject s.issue (Case.task s r).id) (Case.answeredRound s r)
 
 theorem ite_app {α β : Type} {p : Prop} [Decidable p] (f : α → β) (a b : α) :
     (if p then f a else f b) = f (if p then a else b) := by
@@ -895,8 +896,15 @@ theorem finishes_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decida
   · exact ha
   · exact hb
 
-theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Finishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (zero : Case.answeredRound s r = 0) (h : Reach s t r st) :
+    Finishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := by
+  exact ⟨st, h, by rw [zero]; rfl⟩
+
+theorem finishes_answered {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (h : Reach s t r st) :
+    Finishes s t r (report.settleAnsweredRound st (roundSubject s.issue (Case.task s r).id)
+      (Case.answeredRound s r)) := ⟨st, h, rfl⟩
 
 /-- The kinds of a quiet effect. -/
 def quietKind (k : EffectKind) : Bool :=
@@ -912,8 +920,9 @@ theorem quiet_iff (f : Effect) :
     Quiet f ↔ f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
       f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent := Iff.rfl
 
-theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Finishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
+theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (zero : Case.answeredRound s r = 0) (h : Reach s t r st) :
+    Finishes s t r (report.settleStep st) := finishes_settle zero h
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)
     (hk : k ≠ EffectOpen ∧ k ≠ EffectClose ∧ k ≠ EffectMoot ∧ k ≠ EffectOweTask ∧ k ≠ EffectOweEntry ∧
@@ -986,11 +995,25 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, rg, rh]
-    repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
-    all_goals repeat' reach_step
-    all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow, Case.decidesReview,
-      Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
+    by_cases hLate : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
+    · have zero : Case.answeredRound s r = 0 := by simp [Case.answeredRound, Case.late, fc, hLate]
+      simp only [hLate, ↓reduceIte]
+      repeat' (with_reducible apply finishes_ite)
+      all_goals first | with_reducible apply finishes_settle zero | with_reducible apply finishes_settle' zero
+      all_goals repeat' reach_step
+      all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
+        Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
+    · have lateFalse := Bool.eq_false_iff.mpr hLate
+      have er : Case.answeredRound s r =
+          (if Case.reportPhase s r == Reviewing then (Case.task s r).round else 0) := by
+        simp [Case.answeredRound, Case.late, fc, lateFalse]
+      simp only [lateFalse, Bool.false_eq_true, ↓reduceIte]
+      rw [← (show Case.answeredRound s r = _ from er)]
+      repeat' (with_reducible apply finishes_ite)
+      all_goals (with_reducible apply finishes_answered)
+      all_goals repeat' reach_step
+      all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
+        Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     simp only [site, fc] at l2
@@ -1003,7 +1026,8 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf,
       rg, reviewRow, reviewBasisRefusal]
     repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
+    have zero : Case.answeredRound s r = 0 := by simp [Case.answeredRound, fc]
+    all_goals first | with_reducible apply finishes_settle zero | with_reducible apply finishes_settle' zero
     all_goals repeat' reach_step
     all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow, Case.decidesReview,
       fc, Bool.and_false, Bool.false_and] <;> rfl)

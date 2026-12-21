@@ -78,7 +78,7 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       (w : StepRecord) : Pre s t r st →
       (Case.stands s r = Merging → Case.rerun s r = true ∧
         (stepAt (Case.task s r) (Case.place s r)).1.phase = Reviewing) →
-      ReachAt s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
+      ReachAt s t r (settleRound (clearRound st (Case.index s r)).2 (Case.index s r) row by_ at' c n w r.returnTo)
   | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : Pre s t r st → Case.rerun s r = true →
       ReachAt s t r (rerunPassed st (Case.index s r) place w)
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) : Pre s t r st →
@@ -96,9 +96,10 @@ theorem returnWork_ite {p : Prop} [Decidable p] (a b : Stepping) (ti : Nat) (rt 
       if p then Workflow.returnWork a ti rt c reason n w else Workflow.returnWork b ti rt c reason n w := by
   split <;> rfl
 
-/-- The output of a taken report: some stepping `ReachAt` reaches, after the attestations settle. -/
+/-- A taken report settles the reached stepping and closes only the episode it answered. -/
 def FinishesAt (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
-  ∃ st, ReachAt s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
+  ∃ st, ReachAt s t r st ∧
+    out = report.settleAnsweredRound st (roundSubject s.issue (Case.task s r).id) (Case.answeredRound s r)
 
 theorem finishesAt_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
     {a b : Id (State × List Effect)} (ha : p → FinishesAt s t r a.run) (hb : ¬ p → FinishesAt s t r b.run) :
@@ -113,11 +114,13 @@ theorem rerun_of_and {s : State} {r : Report} {b : Bool} (h : (Case.rerun s r &&
   rw [Bool.and_eq_true] at h
   exact h.1
 
-theorem finishesAt_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
-    FinishesAt s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+theorem finishesAt_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (zero : Case.answeredRound s r = 0) (h : ReachAt s t r st) :
+    FinishesAt s t r (report.settleStep st) := ⟨st, h, by rw [zero]; rfl⟩
 
-theorem finishesAt_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
-    FinishesAt s t r (report.settleStep st) := ⟨st, h, rfl⟩
+theorem finishesAt_answered {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
+    FinishesAt s t r (report.settleAnsweredRound st (roundSubject s.issue (Case.task s r).id)
+      (Case.answeredRound s r)) := ⟨st, h, rfl⟩
 
 theorem Pre.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (row : Row)
     (h : st = takenWith s t r row) : Pre s t r st := Pre.base row h
@@ -244,17 +247,33 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-  rw [hsite] at l2
-  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
+  obtain ⟨rg, rh⟩ := review_gate_clear hR
+  simp only [site, fc] at l2
+  simp only [Case.attestingRow, Case.attestingPlace, Case.reviewBasis, Case.decidesReview, Case.late, fc,
+    Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rg rh
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
-    returnWork_ite]
-  repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
-  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
-  all_goals repeat' reach_at_step
-  all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
+    rg, rh, returnWork_ite]
+  by_cases hLate : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
+  · have zero : Case.answeredRound s r = 0 := by simp [Case.answeredRound, Case.late, fc, hLate]
+    simp only [hLate, ↓reduceIte]
+    repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
+    all_goals (with_reducible apply finishesAt_settle zero)
+    all_goals repeat' reach_at_step
+    all_goals first | (apply Pre.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
+      Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl) | assumption
+  · have lateFalse := Bool.eq_false_iff.mpr hLate
+    have er : Case.answeredRound s r =
+        (if Case.reportPhase s r == Reviewing then (Case.task s r).round else 0) := by
+      simp [Case.answeredRound, Case.late, fc, lateFalse]
+    simp only [lateFalse, Bool.false_eq_true, ↓reduceIte]
+    rw [← (show Case.answeredRound s r = _ from er)]
+    repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
+    all_goals (with_reducible apply finishesAt_answered)
+    all_goals repeat' reach_at_step
+    all_goals first | (apply Pre.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
+      Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl) | assumption | exact rerun_of_and ‹_›
 
 set_option maxHeartbeats 4000000 in
 /-- `report_takenAt` where the report is not of the task's current run. -/
@@ -269,17 +288,20 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
-  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-  rw [hsite] at l2
-  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
+  obtain ⟨rg, rh⟩ := review_gate_clear hR
+  simp only [site, fc] at l2
+  simp only [Case.attestingRow, Case.attestingPlace, Case.decidesReview, reviewRow, Case.late, fc,
+    Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and] at l3 l4 l7 l8 rg
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+    l3, l4, l5, l6, l8, fwk, hlf, rg, reviewRow, reviewBasisRefusal]
   repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
-  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
+  have zero : Case.answeredRound s r = 0 := by simp [Case.answeredRound, fc]
+  all_goals (with_reducible apply finishesAt_settle zero)
   all_goals repeat' reach_at_step
-  all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
+  all_goals first | (apply Pre.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
+    Case.decidesReview, fc, Bool.and_false, Bool.false_and] <;> rfl) | assumption
 
 /-- `report_taken`, with the task each move moves: a taken report's output is a `ReachAt` stepping,
 settled. Its two cases are separate lemmas, so they elaborate in parallel. -/

@@ -610,8 +610,8 @@ theorem KeepsDone.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kd_step
 
-theorem KeepsDone.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsDone a x) :
-    KeepsDone a (openRound x ti w) := by
+theorem KeepsDone.openRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' kd_step
 
@@ -619,6 +619,37 @@ theorem KeepsDone.stuckRound {a x : Stepping} {t : Task} {row : Row} {r : Round}
     (h : KeepsDone a x) : KeepsDone a (stuckRound x t row r by_) := by
   ok_unfold [Workflow.stuckRound]
   repeat' kd_step
+
+/-- The stuck notification writes rows and linked pull requests, not tasks, attestation evidence or the plan. -/
+theorem tellStuck_taskFrame (x : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) :
+    (tellStuck x t row r by_).s.tasks = x.s.tasks ∧
+      (tellStuck x t row r by_).s.evidence = x.s.evidence ∧
+      (tellStuck x t row r by_).s.attests = x.s.attests := by
+  unfold tellStuck
+  split
+  · unfold tellStuckMergeState
+    dsimp only [Id.run, pure, bind]
+    repeat' split <;> exact ⟨rfl, rfl, rfl⟩
+  · unfold stuckRound
+    dsimp only [Id.run, pure, bind]
+    repeat' split <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem tellDeferredReviewExpired_taskFrame (x : Stepping) (t : Task) (row : Row) (time : Core.Time) :
+    (tellDeferredReviewExpired x t row time).s.tasks = x.s.tasks ∧
+      (tellDeferredReviewExpired x t row time).s.evidence = x.s.evidence ∧
+      (tellDeferredReviewExpired x t row time).s.attests = x.s.attests := by
+  unfold tellDeferredReviewExpired
+  dsimp only
+  split
+  · exact tellStuck_taskFrame _ _ _ _ _
+  · exact ⟨rfl, rfl, rfl⟩
+
+theorem KeepsDone.tellStuck {a x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
+    (h : KeepsDone a x) : KeepsDone a (tellStuck x t row r by_) := by
+  unfold Workflow.tellStuck
+  split
+  · exact KeepsDone.tellStuckMergeState h
+  · exact KeepsDone.stuckRound h
 
 theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
     (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (holdRetro x ti t hold n) := by
@@ -711,7 +742,8 @@ theorem KeepsDone.tellMergerApproval {a x : Stepping} {ti : Nat} (h : KeepsDone 
   ok_unfold [Workflow.tellMergerApproval]
   repeat' kd_step
 
-/-- Checking completion-backed approval may queue a reviewer rerun; neither the check nor the notice finishes a task. -/
+/-- Checking completion-backed approval may queue a reviewer rerun.
+Neither the check nor the notice finishes a task. -/
 theorem KeepsDone.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (tellMerger x ti) :=
   KeepsDone.tellMergerApproval (KeepsDone.checkMergerApproval h)
 
@@ -793,8 +825,8 @@ theorem KeepsDone.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
       exact TaskOK.congr (h.task ti) rfl rfl rfl
     · exact KeepsDone.tellMerger (KeepsDone.oweRerun hE)
 
-theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsDone a x) :
-    KeepsDone a (roundOpens x ti by_ w) := by
+theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsDone a x) :
+    KeepsDone a (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact KeepsDone.openRound h
@@ -802,8 +834,12 @@ theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : Ste
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
 task's `round`. -/
-theorem KeepsDone.clearRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearRound x ti) :=
-  KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)
+theorem KeepsDone.clearRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearRound x ti).2 := by
+  unfold Workflow.clearRound
+  dsimp only
+  split
+  · exact h
+  · exact KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsDone.endRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (endRound x ti) := by
@@ -928,10 +964,11 @@ theorem KeepsDone.passAttested {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
   exact KeepsDone.passGate h
     (TaskOK.recorded (h.task ti) hd (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti))
 
-theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) : KeepsDone a (moveOn x ti c n w) := by
+theorem KeepsDone.moveOnWithApproval {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
+    KeepsDone a (moveOnWithApproval x ti c n w head pull) := by
   have hp : KeepsDone a (Workflow.passAttested x ti).2 := KeepsDone.passAttested h hd
-  ok_unfold [Workflow.moveOn]
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' kd_step
   all_goals first
     | exact hd
@@ -941,6 +978,10 @@ theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
        · exfalso
          rw [getD_default_of_le (by omega)] at hc
          exact hc (by decide))
+
+theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) : KeepsDone a (moveOn x ti c n w) :=
+  KeepsDone.moveOnWithApproval h hd
 
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
@@ -1182,18 +1223,19 @@ task that runs. -/
 theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     ∃ y, SettleAttest.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
-        t.state = TaskRunning ∧ ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
+        t.state = TaskRunning ∧ ∃ c e w head pull,
+          y = moveOnWithApproval st (taskIndex st.s.tasks t.id).1 c e w head pull) := by
   unfold SettleAttest.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩)⟩; simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, _, _, rfl⟩)⟩; simp_all)
 
 /-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
 moved on where it runs and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of
-the loop writes only its own task but for tasks the finish makes done from passed (`SettleFrame.moveOn_frame`,
+the loop writes only its own task but for tasks the finish makes done from passed (`SettleFrame.moveOnWithApproval_frame`,
 `SettleFrame.rejoin_frame`): each move is of a task the gate of the walk did not make done. -/
 theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settlePass x) := by
   rw [SettleAttest.settlePass_eq]
@@ -1236,14 +1278,15 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
       · rw [hyu] at hp; exact absurd hp (by decide)
     obtain ⟨y', hb, hc⟩ := DoneOnly.settleBody_runs S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hr, c, e, w, rfl⟩
+    rcases hc with rfl | rfl | ⟨hr, c, e, w, head, pull, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
     · have hd : DoneBefore a.s (taskIndex y.s.tasks t.id).1
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default) :=
         fun hdn => absurd (hdn.symm.trans (hrun t ht htd hr)) (by decide)
-      exact ⟨KeepsDone.moveOn hy hd, hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1⟩
+      exact ⟨KeepsDone.moveOnWithApproval hy hd,
+        hother _ (SettleFrame.moveOnWithApproval_frame y _ c e w head pull hti hy.nodup).1⟩
   exact hP.1
 
 /-- The settle of the attestations, its pass repeated until a pass changes nothing, makes a task done only through the

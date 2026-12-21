@@ -595,8 +595,8 @@ theorem KeepsPast.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kp_step
 
-theorem KeepsPast.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsPast a x) :
-    KeepsPast a (openRound x ti w) := by
+theorem KeepsPast.openRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
+    KeepsPast a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' kp_step
 
@@ -604,6 +604,11 @@ theorem KeepsPast.stuckRound {a x : Stepping} {t : Task} {row : Row} {r : Round}
     (h : KeepsPast a x) : KeepsPast a (stuckRound x t row r by_) := by
   ok_unfold [Workflow.stuckRound]
   repeat' kp_step
+
+theorem KeepsPast.tellStuck {a x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
+    (h : KeepsPast a x) : KeepsPast a (tellStuck x t row r by_) :=
+  let hf := tellStuck_taskFrame x t row r by_
+  KeepsPast.same h hf.1 hf.2.2
 
 theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
     (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (holdRetro x ti t hold n) := by
@@ -694,8 +699,8 @@ theorem KeepsPast.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
       exact TaskPast.congr (h.task ti) rfl rfl rfl
     · exact KeepsPast.tellMerger (KeepsPast.oweRerun hE)
 
-theorem KeepsPast.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsPast a x) :
-    KeepsPast a (roundOpens x ti by_ w) := by
+theorem KeepsPast.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsPast a x) :
+    KeepsPast a (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact KeepsPast.openRound h
@@ -703,8 +708,12 @@ theorem KeepsPast.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : Ste
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
 task's `round`. -/
-theorem KeepsPast.clearRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (clearRound x ti) :=
-  KeepsPast.put (i := ti) h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
+theorem KeepsPast.clearRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (clearRound x ti).2 := by
+  unfold Workflow.clearRound
+  dsimp only
+  split
+  · exact h
+  · exact KeepsPast.put (i := ti) h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsPast.endRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (endRound x ti) := by
@@ -766,10 +775,10 @@ theorem KeepsPast.passAttested {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
 
 /-- A move on: past the task's line, it writes the task's done state (`doneState`) there, past its last step; else
 it moves the task one place on, which is not past its line. -/
-theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : KeepsPast a x) : KeepsPast a (moveOn x ti c n w) := by
+theorem KeepsPast.moveOnWithApproval {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : KeepsPast a x) : KeepsPast a (moveOnWithApproval x ti c n w head pull) := by
   have hp : KeepsPast a (Workflow.passAttested x ti).2 := KeepsPast.passAttested h
-  ok_unfold [Workflow.moveOn]
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' kp_step
   all_goals
     rename_i hc
@@ -784,6 +793,10 @@ theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          · exfalso
            rw [getD_default_of_le (by omega)] at hc
            exact hc (by decide))
+
+theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsPast a x) : KeepsPast a (moveOn x ti c n w) :=
+  KeepsPast.moveOnWithApproval h
 
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
