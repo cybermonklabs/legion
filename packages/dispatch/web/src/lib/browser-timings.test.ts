@@ -1782,14 +1782,13 @@ test.each([
 );
 
 // The result was complete at the frame estimate, so an open left while its result draws again
-// after it still ends at that estimate: its record names the hold the last pass stopped at, and
-// its lower bound is the one its completion had, so a hold that came after completion never
-// counts it above the target.
+// after it still ends at that estimate: its record names the hold still holding, and its lower
+// bound is the time it was left, under that hold.
 test.each([
   { left: "a press of another row", pressToMark: 1_132 },
   { left: "its read given up", pressToMark: 416 },
 ] as const)(
-  "an Inbox open left by $left while its result draws again after its frame estimate ends at that estimate with its completion's lower bound",
+  "an Inbox open left by $left while its result draws again after its frame estimate ends at that estimate, bounded below by the hold still holding",
   async ({ left, pressToMark }) => {
     await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
       let current = true;
@@ -1817,7 +1816,7 @@ test.each([
               entries: [],
               incomplete: "pending_markdown",
               layout_changes: 1,
-              lower_bound: { hold: "target_unpainted", kept_view: false, ms: 116 },
+              lower_bound: { hold: "pending_markdown", kept_view: true, ms: pressToMark },
               targets: 1,
               unpainted: ["root"],
             },
@@ -1832,6 +1831,36 @@ test.each([
     });
   }
 );
+
+// Staying, an open whose result draws again after its frame estimate has not ended while it draws,
+// so it takes at least as long as the result stays drawing. Leaving at that moment bounds it no
+// lower: leaving a moment before the bound never scores better than staying.
+test("an Inbox open left while its result draws again after its frame estimate has a lower bound no lower than staying would have taken by then", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+    let current = true;
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(500);
+    result.append(pendingReply());
+    await mutationsDelivered();
+    frame(516);
+    to(1_231);
+    // Staying, the open has not ended 1,131 ms after its press.
+    expect(screen.mark).not.toHaveBeenCalled();
+    current = false;
+    to(1_232);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const context = screen.mark.mock.calls[0]?.[1] as {
+      missed_paint?: { lower_bound?: { hold: string; kept_view: boolean; ms: number } };
+    };
+    expect(context.missed_paint?.lower_bound).toMatchObject({
+      hold: "pending_markdown",
+      kept_view: true,
+    });
+    expect(context.missed_paint?.lower_bound?.ms).toBeGreaterThanOrEqual(1_131);
+  });
+});
 
 test("an Inbox result estimated just before the press bound remains a missing observation, not a late-content bound", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
