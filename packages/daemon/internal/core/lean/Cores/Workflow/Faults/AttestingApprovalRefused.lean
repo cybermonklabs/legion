@@ -34,7 +34,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
     simp only [broken, and_self, ↓reduceIte]
     rfl
   rw [hout] at hSF
-  exact AttestingMoves.moved_breaks hNT (hSF hN) hat hne hst hw
+  exact AttestingMoves.moved_breaks hNT (hSF hN) hat hne hst hw (by decide +kernel)
 
 /-- A fault that moves the input when the review's rejected attestation does not hold. -/
 def brokenReject (s : State) (e : Event) : State × List Effect :=
@@ -61,7 +61,7 @@ theorem refutes_reject : ¬ ValidReportAdvances brokenReject := by
     simp only [brokenReject, and_self, ↓reduceIte]
     rfl
   rw [hout] at hSF
-  exact AttestingMoves.moved_breaks hNT (hSF hN) hat hne hst hw
+  exact AttestingMoves.moved_breaks hNT (hSF hN) hat hne hst hw (by decide +kernel)
 
 /-- info: 'Workflow.Faults.AttestingApprovalRefused.refutes_reject' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_reject

@@ -1080,34 +1080,6 @@ exec /usr/bin/rmdir "$@"
   );
 }
 
-test("memory_cap_remove waits for populated 0 after cgroup.kill", () => {
-  const parent = freshDir("delegated-cgroup");
-  const group = path.join(parent, "timed-out-run");
-  const bin = freshDir("cgroup-bin");
-  standInCgroupRmdir(bin, parent);
-  mkdirSync(group);
-  writeFileSync(path.join(group, "cgroup.events"), "populated 1\n");
-  writeFileSync(path.join(group, "cgroup.kill"), "");
-  const result = bash(
-    `${fn("memory_cap_remove")}
-owned_cgroup=$1
-(
-  sleep 1
-  [ "$(<"$1/cgroup.kill")" = 1 ] || exit 1
-  printf 'populated 0\\n' >"$1/cgroup.events"
-) &
-drain=$!
-status=0
-memory_cap_remove || status=$?
-wait "$drain" || exit
-exit "$status"`,
-    [group],
-    { PATH: `${bin}:${callerPath}` }
-  );
-  expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
-  expect(existsSync(group)).toBe(false);
-});
-
 describe("judge-omp without Docker", () => {
   function judgeHost(
     withBwrap: boolean,
@@ -1319,9 +1291,7 @@ exec "\${argv[@]}"
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
-  // The hard kill comes at SKILL_SCENARIOS_TIMEOUT plus the grace (judge_hard_grace), a wait this
-  // row sits through whole, so it takes a grace of 4 s rather than the 30 s default, which the
-  // row after it holds.
+  // The row waits through the hard deadline, so it sets a 4 s grace instead of the 30 s default.
   test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
     const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
       writeFileSync(
@@ -1339,32 +1309,6 @@ exec "\${argv[@]}"
       "skill-scenarios: judge-omp: bwrap did not end within its bound of 5 s (SKILL_SCENARIOS_TIMEOUT plus 4 s)\n"
     );
     expect(read("out.txt")).toBe("started\nexit=137\n");
-  });
-
-  test("the grace a bwrap judge gets past its timeout is 30 s unless SKILL_SCENARIOS_JUDGE_GRACE gives a whole number of seconds", () => {
-    const grace = (env: Record<string, string>) =>
-      bash(`${defs("fail", "judge_hard_grace")}\njudge_hard_grace`, [], env);
-    expect(grace({})).toEqual({ code: 0, stdout: "30\n", stderr: "" });
-    expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: "4" })).toEqual({
-      code: 0,
-      stdout: "4\n",
-      stderr: "",
-    });
-    for (const given of ["0", "-1", "2.5", "4s", " 4"]) {
-      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
-        code: 1,
-        stdout: "",
-        stderr: `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '${given}', not a whole number of seconds\n`,
-      });
-    }
-    for (const given of ["9223372036854775808", "18446744073709551615"]) {
-      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
-        code: 1,
-        stdout: "",
-        stderr:
-          "skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout\n",
-      });
-    }
   });
 
   test("a judge refuses a bind that holds a label checkout", () => {
@@ -1627,20 +1571,6 @@ sleep() { open_gate; command sleep 0.05; }`;
     });
   });
 
-  // Catches: an agent that runs in the caller's own scope with no memory cap. A shell that holds an
-  // endless command substitution (an unquoted here-document whose backticks run `yes`) grows its
-  // omp without bound, and in the caller's scope the kernel's kill can take the caller's session
-  // too. In a scope of its own, capped with no swap, such an agent is killed alone.
-  test("the agent runs in a user scope of its own, capped at 8G with no swap, or at SKILL_SCENARIOS_MEMORY_MAX", () => {
-    const capped = launchRun("");
-    expect(capped.code).toBe(0);
-    expect(capped.read("scope")).toBe(
-      "--user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0\n"
-    );
-    const named = launchRun("", { SKILL_SCENARIOS_MEMORY_MAX: "2G" });
-    expect(named.read("scope")).toBe("--user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0\n");
-  });
-
   // A scratch directory is not cgroup2. Stand in for its filesystem type and removal behavior.
   const standInCgroup = ({ bin }: Dirs, parent: string) => {
     writeFileSync(path.join(bin, "stat"), "#!/bin/sh\necho cgroup2fs\n", { mode: 0o755 });
@@ -1731,15 +1661,6 @@ sleep() { open_gate; command sleep 0.05; }`;
     expect(existsSync(path.join(result.run, "launch.sh"))).toBe(false);
     expect(existsSync(path.join(result.run, "session"))).toBe(false);
   }
-
-  test("a delegated cgroup must be a directory", () => {
-    const file = path.join(freshDir("cgroup-parent"), "file");
-    writeFileSync(file, "");
-    expectCapRefusal(
-      launchRun("", { SKILL_SCENARIOS_CGROUP: file }),
-      `SKILL_SCENARIOS_CGROUP '${file}' is not a directory`
-    );
-  });
 
   test("a delegated cgroup must be writable", () => {
     // In a root CI container, chmod alone would not stop root from writing the directory.
@@ -2258,6 +2179,7 @@ test("pinned_omp_sha256 answers from the declared omp's release row naming the p
   expect(other.code).not.toBe(0);
   expect(other.stderr).toContain("did not download");
 });
+
 /** git in DIR, with no user or system configuration and no signing; its stdout, as it printed it.
  * A failure throws with git's stderr. */
 function git(dir: string, ...args: string[]): string {

@@ -99,13 +99,13 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	var peer string
 	if err := database.Pool.QueryRow(ctx, `
 		with peer as (
-			insert into server_processes (instance, signing_keys, heartbeat_at)
-			values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour')
+			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
+			values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour', $1)
 			returning instance
 		), upkeep as (
 			insert into server_process_search_upkeep (instance) select instance from peer
 		)
-		select instance::text from peer`).Scan(&peer); err != nil {
+		select instance::text from peer`, store.OwnerLockProtocol).Scan(&peer); err != nil {
 		t.Fatalf("register the refusing peer: %v", err)
 	}
 
