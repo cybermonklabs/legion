@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "catchup_names.go",
         "context_source.go",
+        "control_names.go",
         "fanout_names.go",
         "topology.go",
     ],
