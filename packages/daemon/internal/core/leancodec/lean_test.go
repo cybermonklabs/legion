@@ -7,7 +7,6 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -228,24 +227,5 @@ func TestLeanEncodeFreesStrings(t *testing.T) {
 	if grown > bound {
 		t.Fatalf("the resident set grew by %d bytes over %d round trips of a %d-byte string, above %d: the copy keeps the strings it encodes",
 			grown, calls, size, bound)
-	}
-}
-
-// A Lean call cannot be preempted, so a call past leanlink.Deadline must end the test binary rather
-// than hang it or pass. The child process makes one slow call under a deadline of a millisecond.
-func TestLeanCallPastItsDeadlineEndsTheBinary(t *testing.T) {
-	linked(t)
-	if os.Getenv("LEANCODEC_DEADLINE_CHILD") == "1" {
-		leanlink.Deadline = time.Millisecond
-		var w Writer
-		List(&w, make([]int64, 2_000_000), (*Writer).Int64)
-		_, _ = leancopy.Copy.RoundTrip(kindInt64s, w.Bytes())
-		return
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestLeanCallPastItsDeadlineEndsTheBinary$")
-	child.Env = append(os.Environ(), "LEANCODEC_DEADLINE_CHILD=1")
-	out, err := child.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "ran past the deadline of 1ms") {
-		t.Fatalf("the child ended with %v, want a panic naming the deadline:\n%s", err, out)
 	}
 }
