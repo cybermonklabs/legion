@@ -64,6 +64,52 @@ func TestAStartHandedToTheCoreIsDecidedThere(t *testing.T) {
 	}
 }
 
+// A hand-off of the start of a group's first member reads that member's agent as the start runs
+// under it (startIdentity), as a hand-off of a step of no group does: the member's own run stored
+// under an agent-named claim another task runs makes the member wait, and the group's other
+// member, whose agent is free, starts. Without the stored run, the first member starts.
+func TestAGroupHandOffReadsItsFirstMembersStoredClaim(t *testing.T) {
+	t.Parallel()
+	// joined is atTesting with the reviewer joined to the tester, so task a stands at its group
+	// [3, 4]: its own run at 3 is stored under the agent-named claim "legacy", and task m runs
+	// under "legacy".
+	joined := with(atTesting(), func(s *State) {
+		s.Tasks[0].Line[3].Together = true
+		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "legacy"}}})
+		s.RunningAgentsKnown = true
+		s.RunningAgents = []AgentOccupant{{Task: "a", Place: 3, ClaimAgent: "legacy"}, {Task: "m", Place: 1, ClaimAgent: "legacy"}}
+	})
+	lineOnly := with(joined, func(s *State) { s.RunningAgents = []AgentOccupant{{Task: "m", Place: 1, ClaimAgent: "legacy"}} })
+	start := Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing}
+	for _, c := range []struct {
+		name, control string
+		start         State
+		// owes and waits are the members (by place) the hand-off owes a start and holds a start
+		// in the agent queue.
+		owes, waits []int64
+	}{
+		{"the first member's run stored under a claim another task runs waits", "a member's busy read takes the line's claim, not the stored one", joined, []int64{4}, []int64{3}},
+		{"with no stored run of its own the first member starts", "the busy read finds the agent busy through another task's stored claim", lineOnly, []int64{3, 4}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			_, effects := Step(c.start, NewAwaitAgent(300, start))
+			var owes, waits []int64
+			for _, f := range effects {
+				switch {
+				case f.Kind == EffectOweTask && f.Owe.Task == "a":
+					owes = append(owes, f.Owe.Place)
+				case f.Kind == EffectAwaitAgent && f.Owe.Task == "a":
+					waits = append(waits, f.Owe.Place)
+				}
+			}
+			if !reflect.DeepEqual(owes, c.owes) || !reflect.DeepEqual(waits, c.waits) {
+				t.Fatalf("the hand-off owed members %v and held %v, want %v and %v: %s\nthis case catches: %s", owes, waits, c.owes, c.waits, encoded(effects), c.control)
+			}
+		})
+	}
+}
+
 // A wait opened against a stored claim is released when that claim's run ends, and not while it
 // runs: the hand-on reads the agent the waiting start runs as now (startIdentity), not the line's
 // names the wait recorded. The Go twin of the copy's C5Starts.held_starts_kept_coverage.
