@@ -164,9 +164,8 @@ export const ConversationTab = memo(function ConversationTab({
   // for it, where the margin and a document's decision blocks render the ask alone and read
   // `["asks", issueKey]` without one. Hence a key of its own - beneath that prefix, so every
   // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
-  const asksKey = useMemo(() => ["asks", issueKey, "thread"] as const, [issueKey]);
   const asks = useQuery({
-    queryKey: asksKey,
+    queryKey: ["asks", issueKey, "thread"],
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
   // The comments come a page of threads at a time, the newest activity first, and the tab walks
@@ -647,10 +646,11 @@ export const ConversationTab = memo(function ConversationTab({
       composerSending,
       isClosed,
       issueArtifacts,
-      readAskThreadSeedTime: () => queryClient.getQueryState(asksKey)?.dataUpdatedAt,
+      readAskThreadSeedTime: () =>
+        queryClient.getQueryState(["asks", issueKey, "thread"])?.dataUpdatedAt,
       viewerLogin,
     }),
-    [actions, asksKey, composerSending, isClosed, issueArtifacts, queryClient, viewerLogin]
+    [actions, composerSending, isClosed, issueArtifacts, issueKey, queryClient, viewerLogin]
   );
   // Each card's props, as this render defines them (`DrawnTurns`).
   const turnProps = (item: Conversation): ConversationTurnProps => {
