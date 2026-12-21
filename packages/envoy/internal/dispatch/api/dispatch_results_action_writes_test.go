@@ -157,7 +157,9 @@ func (s *resultsActionSuite) checkBazelReportsPastAFailedBunSetup(t *testing.T, 
 		older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPost && r.URL.Path == targetReportPath {
 				WriteJSON(w, http.StatusNotFound, map[string]string{
-					"code": "NO_ROUTE", "error": "no route for POST " + targetReportPath,
+					"code":  "NO_ROUTE",
+					"error": "no route for " + r.Method + " " + r.URL.Path,
+					"hint":  "GET /api/v2 lists every route",
 				})
 				return
 			}
