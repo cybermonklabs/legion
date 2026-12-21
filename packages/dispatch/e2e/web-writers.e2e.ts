@@ -56,18 +56,7 @@ import { isMessageRoute, messageRouteRequests } from "./message-routes";
 import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * c-web-writers: every writer of the web app that posted a message posts a comment, with its
- * mention and its mode, read back from the server: the epic merge's reason and its resume, the
- * search bar's new issue and its send to an agent, the Threads view's New thread and a reply in
- * it, the live view's switch, and each Retry of a delivery. Every row records the requests the
- * page sends and fails on one to a message route, but the one kind of write a page of this build
- * still sends there: a send a tab of the build before kept under a key that already carried a
- * message-route request, which goes on that route again so that Dispatch answers the key with the
- * post it made then (`SentRequest.messageRoute`, `keptMessageRequest`).
- */
-
-/** A live session that takes every mode, by a UUID, as the live view needs. */
+// The live view requires a UUID session ID.
 const AGENT: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/kestrel",
@@ -79,7 +68,6 @@ const AGENT: FakeSession = {
 const AGENT_TARGET = `session:${AGENT.session_id}`;
 const AGENT_ACTOR = { id: AGENT.session_id, kind: "session" as const };
 
-/** The answer to `response`, a write's, as the id of the post it names. */
 async function postedId(response: Response): Promise<string> {
   const answer: unknown = await response.json();
   if (
@@ -93,7 +81,6 @@ async function postedId(response: Response): Promise<string> {
   return answer.id;
 }
 
-/** The page's next answered `POST` to `path`. */
 function posted(page: Page, path: string): Promise<Response> {
   return page.waitForResponse(
     (response) =>
@@ -103,8 +90,6 @@ function posted(page: Page, path: string): Promise<Response> {
   );
 }
 
-/** The comment `id`'s attempts, as the facts a writer chose: the target, the mode and where each
- *  stands. */
 async function attemptsOf(
   id: string
 ): Promise<{ attempt: number; delivery: string; state: string; target: string }[]> {
@@ -113,11 +98,6 @@ async function attemptsOf(
   );
 }
 
-// ---------------------------------------------------------------------------------------------
-// The epic merge (`issues-table-actions.ts`, `closeMerge`)
-// ---------------------------------------------------------------------------------------------
-
-/** Two epics, the source with an open child to move. */
 async function seedEpics(): Promise<{ source: string; target: { key: string; title: string } }> {
   await createProject({ key: "CORE", name: "Core" });
   const source = await createIssue({ project: "CORE", title: "Source epic" });
@@ -128,7 +108,6 @@ async function seedEpics(): Promise<{ source: string; target: { key: string; tit
   return { source: source.key, target: { key: target.key, title: target.title } };
 }
 
-/** Merges the epic titled `source` into the one titled `target` from the grouped issues table. */
 async function mergeEpic(page: Page, source: string, target: string): Promise<void> {
   await page.goto("/projects/CORE/issues?group=epic");
   await page
@@ -177,8 +156,8 @@ test("an epic merge that resumes finds its reason among the merged-from issue's 
     await page.setViewportSize({ height: 1000, width: 1600 });
     const messageRoutes = messageRouteRequests(page);
     const reasons = watchWrites(page, "POST", `/api/v1/issues/${source}/comments`);
-    // The merge's close of the source: held until the reload, then refused once, so the reload
-    // finds the merge interrupted after its reason landed.
+    // The reload must find the merge interrupted after its reason landed, so the source's close
+    // is held until then and refused once.
     let close: "hold" | "refuse" | "through" = "hold";
     await page.route(`**/api/v1/issues/${source}`, async (route) => {
       if (route.request().method() !== "PATCH" || close === "through") return route.fallback();
@@ -196,7 +175,6 @@ test("an epic merge that resumes finds its reason among the merged-from issue's 
     await expect(interrupted).toContainText(`Merge ${source} into ${target.key}`);
     expect((await getIssue(source)).status).not.toBe("done");
 
-    // Finish reads the source's comments, finds the reason there, and only closes.
     close = "through";
     const read = page.waitForResponse(
       (response) =>
@@ -214,11 +192,6 @@ test("an epic merge that resumes finds its reason among the merged-from issue's 
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// The search bar (`search/new-issue.ts`, `search/send-to-agent.ts`)
-// ---------------------------------------------------------------------------------------------
-
-/** Opens the bar over `path` and types `words`, once the page shows `ready`. */
 async function typeIntoBar(page: Page, path: string, ready: Locator, words: string) {
   await page.goto(path);
   await expect(ready).toBeVisible();
@@ -227,7 +200,6 @@ async function typeIntoBar(page: Page, path: string, ready: Locator, words: stri
   const bar = page.getByRole("dialog", { name: "Search" });
   await expect(bar).toBeVisible();
   await page.getByRole("combobox", { name: "Search" }).fill(words);
-  // The search has answered, so a row still absent is absent because the bar does not offer it.
   await expect(bar.getByRole("option").first()).toBeVisible();
   return bar;
 }
@@ -326,10 +298,6 @@ test("the search bar's send to an agent posts a direct post to that session in m
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// The Threads view (`issue-page/threads/MessageBox.tsx`, `ThreadRecord.tsx`)
-// ---------------------------------------------------------------------------------------------
-
 // SLOW(>=2s): New thread opened, sent and read back, the agent's answer written through the API,
 // and a reply under it sent and read back.
 test("New thread in the Threads view is a comment that mentions its agent in the mode its slash picks, and a reply in it names its head and the post it answers", async ({
@@ -369,13 +337,11 @@ test("New thread in the Threads view is a comment that mentions its agent in the
       { attempt: 1, delivery: "aside", target: AGENT_TARGET },
     ]);
 
-    // The agent answers its mention, and the reader replies under that answer.
     const answer = await replyToCommentDelivery(
       root,
       { attempt: 1, body: "Green since noon." },
       AGENT_ACTOR
     );
-    // The route answers the stored reply, or the attempt where it answered an error instead.
     if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
     const answerId = answer.id;
     const entry = recordEntry(page, answerId);
@@ -399,11 +365,6 @@ test("New thread in the Threads view is a comment that mentions its agent in the
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// The live view's switch (`agent-view/use-session-switch.ts`)
-// ---------------------------------------------------------------------------------------------
-
-/** What a session at `model-a` that runs `/model` and `/effort` replays before any turn. */
 function switchReplay(): Record<string, unknown> {
   return {
     frames: [
@@ -460,7 +421,6 @@ test("the live view's switch to a running session is a direct post with connecte
     await expect
       .poll(async () => (await attemptsOf(id)).map(({ state }) => state))
       .toEqual(["sent"]);
-    // The session takes the switch as its own turn and reports that the command ran.
     await takeDirectPost(id, 1, AGENT_ACTOR);
     await replyToDirectPost(
       id,
@@ -480,8 +440,6 @@ test("the live view's switch to a running session is a direct post with connecte
         { command_outcome: "ran", connected_only: true, delivery: "steer", target: AGENT_TARGET },
       ]);
 
-    // The session stops: the switch asks for a session running now, so it fails at once rather
-    // than being stored for later.
     await setSessionStopped(AGENT.session_id, true);
     const second = posted(page, path);
     await model.selectOption("openai/model-c");
@@ -501,15 +459,9 @@ test("the live view's switch to a running session is a direct post with connecte
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// Retry of a delivery: the Agents page, the broadcast page, a conversation card, the issue page
-// ---------------------------------------------------------------------------------------------
-
-/** An issue comment that mentions the agent in mode steer, whose attempt failed: the listener
- *  answers its send "no live session", which fails a mention (`setSessionSendStatus`). The
- *  listener takes sends again once it has. */
 async function failedMention(): Promise<{ id: string; issue: string }> {
   await setLiveSessions([AGENT]);
+  // A 404 fails a mention; a 503 would leave it pending.
   await setSessionSendStatus(AGENT.session_id, 404);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A delivery to retry" });
@@ -527,8 +479,6 @@ async function failedMention(): Promise<{ id: string; issue: string }> {
   return { id: comment.id, issue: issue.key };
 }
 
-/** Presses `control`, a Retry of the comment `id`'s delivery to the agent, and fails unless the
- *  page asked for a new attempt in `mode` and Dispatch made it. */
 async function expectRetried(
   page: Page,
   id: string,
@@ -577,9 +527,7 @@ test("Retry from the broadcast page makes a new attempt of the copy in the mode 
   browser,
 }) => {
   await setLiveSessions([AGENT]);
-  // The listener is down for the first try, and the agent then takes BTW alone: the relay's next
-  // try fails the copy at once on its mode (`intentShouldRetry`), which is the failure the page
-  // offers the other modes for.
+  // A 404 queues direct copies; a 503 keeps this copy pending until its mode is refused.
   await setSessionSendStatus(AGENT.session_id, 503);
   const broadcast = await createBroadcast({
     body: "Report status.",
@@ -663,19 +611,9 @@ test("Retry from the issue page's delivery facts makes a new attempt of the comm
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// A send a tab of the build before kept (`write-storage.ts`, `held-sends.ts`)
-// ---------------------------------------------------------------------------------------------
-
-/** How a write the tab of the build before kept stood: out under its key, which carried its
- *  message-route request (`went out`); re-pressed under that key, with no request of its own yet
- *  (`re-pressed`); out under it more than `KEPT_SEND_RESUME_MS` ago (`stale`); or never out, its
- *  key having carried nothing (`never out`). */
 type KeptStanding = "went out" | "re-pressed" | "stale" | "never out";
 
-/** A message to the agent's direct conversation as a tab of the build before kept it under `key`
- *  in its storage: the Agents row's send, with no mark of the comment routes, so a page of this
- *  build reads it as that tab's (`restoredRequest`). */
+// Omitting commentRoutes restores the send as an old tab's message-route write.
 function keptAgentSend(key: string, body: string, standing: KeptStanding): KeptWrite {
   const out = standing === "went out" || standing === "stale";
   return {
@@ -719,8 +657,7 @@ function keptAgentSend(key: string, body: string, standing: KeptStanding): KeptW
   };
 }
 
-/** Puts `kept` in the tab's storage before its first page loads, as the tab of the build before
- *  left it, and never again: a later load of the tab finds what the store made of it. */
+// addInitScript runs on reload too; replanting would overwrite the store's resumed write.
 async function plantKept(page: Page, kept: KeptWrite): Promise<void> {
   await page.addInitScript(
     ({ name, value }) => {
@@ -733,13 +670,10 @@ async function plantKept(page: Page, kept: KeptWrite): Promise<void> {
   );
 }
 
-/** The posts of the agent's direct conversation, as Dispatch holds them. */
 async function agentPosts(): Promise<{ body: string; id: string }[]> {
   return (await listAgentComments(AGENT.session_id)).map(({ body, id }) => ({ body, id }));
 }
 
-/** Answers the first `method` request to `path` the page sends from now on, with the key it
- *  carried, once Dispatch answered it. */
 function keyedAnswer(
   page: Page,
   path: string
@@ -761,7 +695,6 @@ for (const standing of ["went out", "re-pressed"] as const) {
     await setLiveSessions([AGENT]);
     const key = randomUUID();
     const body = "Status of the rollout?";
-    // What the old tab's first attempt made under the key.
     const first = await createAgentMessage(
       AGENT.session_id,
       { body, delivery: "steer" },
@@ -811,7 +744,6 @@ test("a send an old tab kept out past the resume window comes back for Retry, wh
     await openAgents(page);
     const card = agentRow(page, AGENT.session_id);
     await card.getByRole("button", { exact: true, name: AGENT.title }).click();
-    // Pressed too long ago to be made again on its own: nothing goes out until the reader asks.
     const retry = card.getByRole("button", { exact: true, name: "Retry" });
     await expect(retry).toBeVisible();
     expect(messageRoutes, "a request before Retry").toEqual([]);
@@ -891,7 +823,6 @@ test("a Threads post an old tab kept out lands with the first post and refreshes
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await plantKept(page, kept);
-    // What the page sent and read, in order: the landing, then each read of the comments.
     const order: string[] = [];
     page.on("response", (response) => {
       if (response.request().method() === "POST" && isMessageRoute(response.url())) {

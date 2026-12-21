@@ -1217,15 +1217,21 @@ test("an opened thread draws each reply under the entry it answers, with one box
       expect(entries.at(-1)?.id, `the foot's reply ${at} is not drawn at the record's foot`).toBe(
         atFoot.id
       );
-      const stored = (await listComments(key)).filter((one) => one.reply_to !== null);
+      // The request names the entry it answers; Dispatch stores the thread's root in `reply_to`
+      // and that entry in `answers`.
+      const stored = await listComments(key);
+      const storedReply = (id: string) => {
+        const one = stored.find((comment) => comment.id === id);
+        return { answers: one?.answers, replyTo: one?.reply_to };
+      };
       expect(
-        stored.find((one) => one.id === underEntry.id)?.reply_to,
-        "the reply control's reply is stored answering another entry"
-      ).toBe(firstAgentReply);
+        storedReply(underEntry.id),
+        "the reply control's reply is stored under another root or answering another entry"
+      ).toEqual({ answers: firstAgentReply, replyTo: first });
       expect(
-        stored.find((one) => one.id === atFoot.id)?.reply_to,
-        "the foot's reply is stored answering another entry"
-      ).toBe(first);
+        storedReply(atFoot.id),
+        "the foot's reply is stored under another root or answering another entry"
+      ).toEqual({ answers: first, replyTo: first });
 
       // The reader's own comment carries Edit, and no other entry does.
       await loadThreads(page, key);

@@ -28,19 +28,6 @@ import { pickReference } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * c-composer: every composer that writes a post, driven with each body of its rows of the
- * composers' slash table (`COMPOSER_MODES`), one row per composer and mention set. Each body is
- * typed and sent as a reader sends it, and the post Dispatch stored is read back through the
- * API: its body, its mentions, the post it answers and each attempt's mode. A leading `/btw` or
- * `/aside` picks the mode of a post that mentions someone and leaves its body; a plain body
- * steers; a post that mentions nobody is stored as typed and makes no attempt. Every row also
- * fails on a mode control drawn while the composer is open, and on any request the page sends to
- * a message route.
- */
-
-/** The two sessions the table's mentions name (`session:ses_first`, `session:ses_second`), live
- *  and taking every mode, so no composer leaves one out of a send. */
 const SESSIONS: readonly FakeSession[] = [
   {
     capabilities: ["aside", "btw", "steer"],
@@ -60,43 +47,29 @@ const SESSIONS: readonly FakeSession[] = [
   },
 ];
 
-/** The words of the project document the document's margin comments on. */
 const DOCUMENT_QUOTE = "The release train leaves at noon.";
 
-/** The seeded session a mention of the table names. */
 function sessionOf(target: string | undefined): FakeSession {
   const session = SESSIONS.find((one) => `session:${one.session_id}` === target);
   if (session === undefined) throw new Error(`no session is seeded for the mention ${target}`);
   return session;
 }
 
-/** What one composer's row writes on: the issue, the project document and the post a reply
- *  composer answers. */
 interface World {
   readonly issue: { readonly key: string; readonly title: string };
   readonly document: { readonly id: string; readonly slug: string } | null;
   readonly root: string | null;
 }
 
-/** How one composer is reached and sent from. */
 interface Driver {
-  /** Adds what the composer answers or writes on to the world, before the page opens: `row` is
-   *  the first of its rows, whose mentions name the session it is with. */
   readonly seed?: (world: World, row: ComposerModeRow) => Promise<World>;
-  /** Whether a send stores a copy for each recipient, as a broadcast does, rather than one post. */
   readonly copies?: true;
-  /** Whether the composer names a party by a link in the body, so the stored body ends with it. */
   readonly linksMention?: true;
-  /** Whether its post answers the world's root. */
   readonly answers?: true;
-  /** Whether it is on the new issue page, which a reader gets once their `issue.page` is
-   *  `outline` (`withIssuePage`). */
   readonly outline?: true;
-  /** Writes `row.body` in the composer and sends it, answering the ids of the posts it stored. */
   readonly send: (page: Page, world: World, row: ComposerModeRow) => Promise<readonly string[]>;
 }
 
-/** What a post Dispatch stored says about the send that made it. */
 interface StoredPost {
   readonly body: string;
   readonly mentions: readonly string[];
@@ -104,7 +77,6 @@ interface StoredPost {
   readonly attempts: readonly { readonly delivery: string; readonly target: string }[];
 }
 
-/** The post `id` as Dispatch holds it now. */
 async function storedPost(id: string): Promise<StoredPost> {
   const { comment } = await getComment(id);
   return {
@@ -117,7 +89,6 @@ async function storedPost(id: string): Promise<StoredPost> {
   };
 }
 
-/** The posts `row`'s send through `driver` stores: one post, or a copy for each recipient. */
 function expectedPosts(driver: Driver, world: World, row: ComposerModeRow): StoredPost[] {
   const attempts = (targets: readonly string[]) =>
     row.mode === "none" ? [] : targets.map((target) => ({ delivery: row.mode, target }));
@@ -145,8 +116,6 @@ function expectedPosts(driver: Driver, world: World, row: ComposerModeRow): Stor
   ];
 }
 
-/** Writes `row.body` into `field`, with a pick of each party it mentions where the composer
- *  names a party in its words: the conversation composer's `@` door. */
 async function write(field: Locator, row: ComposerModeRow, linksMention: boolean): Promise<void> {
   if (!linksMention || row.mentions.length === 0) {
     await field.fill(row.body);
@@ -156,8 +125,6 @@ async function write(field: Locator, row: ComposerModeRow, linksMention: boolean
   await pickReference(field, `${row.body} @${session.title}`, new RegExp(`^${session.title}`));
 }
 
-/** Presses `press`, the composer's Send, once no mode control is drawn, and answers the ids of
- *  the posts Dispatch's answer to the `POST` to `path` names. */
 async function posted(
   page: Page,
   path: string,
@@ -191,13 +158,11 @@ async function posted(
   return [answer.id];
 }
 
-/** The world's value `value`, which `what` names, where the composer's seed must have set it. */
 function seeded<T>(value: T | null, what: string): T {
   if (value === null) throw new Error(`the composer's seed set no ${what}`);
   return value;
 }
 
-/** A person's direct post to the session `row` mentions, and the session's answer to it. */
 async function directConversation(world: World, row: ComposerModeRow): Promise<World> {
   const session = sessionOf(row.mentions[0]);
   const root = await createDirectPost(session.session_id, {
@@ -212,7 +177,6 @@ async function directConversation(world: World, row: ComposerModeRow): Promise<W
   return { ...world, root: root.id };
 }
 
-/** Opens `session`'s row on the Agents page, and answers its card and its message box. */
 async function openAgentRow(
   page: Page,
   session: FakeSession
@@ -225,8 +189,6 @@ async function openAgentRow(
   return { card, field };
 }
 
-/** The Inbox's compose dialog, with each session `targets` names picked, and the issue too
- *  where one is given. */
 async function openCompose(
   page: Page,
   targets: readonly string[],
@@ -375,7 +337,6 @@ const DRIVERS: Record<Composer, Driver> = {
   "Threads view reply in an agent thread": {
     answers: true,
     outline: true,
-    // An agent thread: a root of the reader's that mentions one session.
     seed: async (world, row) => {
       const root = await createComment(world.issue.key, {
         body: "Can this ship today?",
@@ -397,7 +358,6 @@ const DRIVERS: Record<Composer, Driver> = {
   },
 };
 
-/** The table's rows by composer and mention set: one browser row each. */
 function groups(): ComposerModeRow[][] {
   const byGroup = new Map<string, ComposerModeRow[]>();
   for (const row of COMPOSER_MODES) {

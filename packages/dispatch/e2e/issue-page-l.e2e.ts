@@ -763,10 +763,10 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
 });
 
 /** The id of the reply whose words are `words` that Dispatch holds to post `turn` of issue `key`,
- *  once it holds one: a reply is a comment whose `reply_to` names the turn it answers. */
+ *  once it holds one. `reply_to` holds the thread's root, so the answered turn is `answers`. */
 async function replyToPost(key: string, turn: string, words: string): Promise<string> {
   const read = async () =>
-    (await listComments(key)).find((one) => one.body === words && one.reply_to === turn)?.id;
+    (await listComments(key)).find((one) => one.body === words && one.answers === turn)?.id;
   await expect
     .poll(read, { message: `Dispatch holds no reply "${words}" to post ${turn}` })
     .toBeDefined();
