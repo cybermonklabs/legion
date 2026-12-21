@@ -1345,12 +1345,16 @@ sh_library(
     data = ["//packages/envoy/cmd/listener"],
 )
 
-# The source files of the receiver's command and of every package of this module it imports, which
-# docker/intake-receiver.Dockerfile copies.
+# Non-test Go sources the Dockerfile copies, including sources copied solely for the build context.
 # keep
 go_srcs(
     name = "intake_receiver_go_srcs",
-    deps = ["//packages/envoy/cmd/intake-receiver"],
+    deps = [
+        "//packages/envoy/cmd/intake-receiver",
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+    ],
 )
 
 # The wrapper of //packages/envoy:merge_window_image, which sets the image's tag and runs its build.
