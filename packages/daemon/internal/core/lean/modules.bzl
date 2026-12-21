@@ -416,6 +416,7 @@ MODULES = {
     ],
     "Cores.Notice": [
         "Cores.Notice.AwaitProofs",
+        "Cores.Notice.Carrier",
         "Cores.Notice.Cases",
         "Cores.Notice.ConflictRows",
         "Cores.Notice.Escalate",
@@ -427,6 +428,7 @@ MODULES = {
         "Cores.Notice.Faults.C2ControllerWaits",
         "Cores.Notice.Faults.C3NoControllerDropped",
         "Cores.Notice.Faults.C4ControllerCarries",
+        "Cores.Notice.Faults.C5ControllerStarts",
         "Cores.Notice.Faults.D1DoubleAlert",
         "Cores.Notice.Faults.E1KeepClock",
         "Cores.Notice.Faults.E2ShortBound",
@@ -448,6 +450,7 @@ MODULES = {
         "Cores.Notice.Faults.H1HolderReached",
         "Cores.Notice.Faults.K1FullKeepRepublish",
         "Cores.Notice.Faults.K2RunnerKeepAsGiven",
+        "Cores.Notice.Faults.O1CarrierFailureDropped",
         "Cores.Notice.Faults.ObligationControllerPoint",
         "Cores.Notice.Faults.R1ReleasedDropped",
         "Cores.Notice.Faults.R2KeptOnIssue",
@@ -476,6 +479,9 @@ MODULES = {
     ],
     "Cores.Notice.AwaitProofs": [
         "Cores.Notice.StepTrack",
+    ],
+    "Cores.Notice.Carrier": [
+        "Cores.Notice.Frame",
     ],
     "Cores.Notice.Cases": [
         "Cores.Notice.Spec",
@@ -508,6 +514,10 @@ MODULES = {
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.C4ControllerCarries": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.C5ControllerStarts": [
+        "Cores.Notice.Carrier",
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.D1DoubleAlert": [
@@ -571,6 +581,10 @@ MODULES = {
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.K2RunnerKeepAsGiven": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.O1CarrierFailureDropped": [
+        "Cores.Notice.Carrier",
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.ObligationControllerPoint": [
@@ -1362,6 +1376,9 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "notice": [
+        "Cores.Notice",
+    ],
     "tree": [
         "Cores.Tree",
     ],

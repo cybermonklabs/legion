@@ -34,11 +34,22 @@ theorem holderOf_now (s : State) (m : Time) (t : Target) :
     holderOf { s with now := m } t = holderOf s t := by
   cases t <;> rfl
 
+@[simp] theorem Holder.forController_startable (h : Holder) : h.forController.startable = false := by
+  cases h with
+  | mk st el => cases st <;> cases el <;> decide
+
+theorem Holder.takes_of_forController {h : Holder} :
+    h.forController.takes = true → h.takes = true := by
+  cases h with
+  | mk st el => cases st <;> cases el <;> decide
+
 theorem holderOf_setHolder_self (s : State) (t : Target) (h : Holder) :
-    holderOf (setHolder s t h) t = h := by
+    holderOf (setHolder s t h) t = h.forTarget t := by
   cases t with
-  | controller => rfl
-  | role r => simp [setHolder, holderOf, lookup]
+  | controller =>
+    cases h with
+    | mk st el => cases st <;> rfl
+  | role r => simp [setHolder, holderOf, Holder.forTarget, lookup]
 
 theorem canSend_notices (s : State) (ns : List Notice) (x : Notice) :
     canSend { s with notices := ns } x = canSend s x := by
@@ -219,7 +230,7 @@ theorem effOk_sendTo {l : Limits} {σ : State} {x : Notice} (h : canSend σ x = 
   rw [Bool.and_eq_true] at h
   unfold sendTo
   split <;> rename_i heq <;> simp only [heq] at h <;> simp [EffOk, h.1]
-  simpa [holderOf] using h.1
+  exact Holder.takes_of_forController h.1
 
 theorem effOk_startFor (σ : State) (x : Notice) : ∀ g ∈ startFor σ x, EffOk σ g := by
   unfold startFor; split <;> simp_all [EffOk]

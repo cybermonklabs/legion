@@ -11,27 +11,13 @@ Dispatch message, and the deployment's alert route takes one alert of it (one po
 #fleet-alerts), as R42's upgrade exception already did. So each notice reaches one of two places:
 its recipient, or its issue page with one alert.
 
-No agent carries a notice for another, the controller included (the owner's answer of 2026-12-19
-00:47:49Z, by his proxy, citing his words of 12-05: the controller "should not be the one responding
-to outages" and "should not be an agent that ferries messages",
-dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). LEGION's restatement of 00:49Z
-removed the controller as a carrier, and its ruling of 00:52-00:59Z removed R7's controller point,
-so a notice addressed to the controller follows the same rule as any other: published to the
-controller where Legion can start it, else onto its issue page with one alert. The notice core
-writes nothing into the project's outage item any more; that item stays in the composed table core,
-for obligations at their outage point.
+No agent relays another agent's notice. A notice addressed to the controller may publish there
+only when the controller is running and eligible; no notice starts it. An unavailable recipient's
+notice goes onto its issue with one alert regardless of who the recipient is.
 
-The issue-page write is the runner's obligation, which the guarantee rests on: the daemon queues the
-message as an outbox row of its own, in the transaction that settles the effect, and that row's
-executor posts it, retried until Dispatch takes it (`noticeOnIssue`,
-`internal/daemon/notice_core.go:313-322` and `:840-855` on `origin/infra-3570/notice-core`
-`d9ea37c8`). So the core reads the effect as done once the runner settles it. Dispatch refuses such
-a post for good in two cases (`permanentRefusal`, `outbox.go:1165-1169`): an issue Dispatch does not
-have (`ISSUE_NOT_FOUND`), and a block over Dispatch's limit, which the runner removes by cutting the
-post under that limit. A refused post of a moved notice ends its row and queues nothing further: no
-`message-refused` notice to the issue's architect, which would move onto the same issue and be
-refused again, but one ERROR log line. Its alert, which already went, is then its one word
-(LEGION's runner decision for NoticeCore, 2026-12-19; no change to the core).
+`step` ends the held notice when it emits the issue write and alert. The runner carries out those
+writes. If either fails, `Carrier.carrierStep` reports a contribution to the project's shared
+outage. The failure does not bring the original notice back or send another copy.
 
 This module holds one project's state. Every identity is a `Nat`: a notice's id (producer-qualified
 in Go, so two producers never share one), a role, a time in milliseconds of runner time.
@@ -310,9 +296,17 @@ def lookup (r : Role) : List (Role × Holder) → Option Holder
   | [] => none
   | (q, h) :: hs => if q = r then some h else lookup r hs
 
+/-- The controller has no notice-driven launch route. Keep its eligibility and other states. -/
+def Holder.forController (h : Holder) : Holder :=
+  if h.state = .startable then { h with state := .notStartable } else h
+
+def Holder.forTarget (h : Holder) : Target → Holder
+  | .controller => h.forController
+  | .role _ => h
+
 /-- What the core was last told of `t`'s holder. -/
 def holderOf (s : State) : Target → Holder
-  | .controller => s.controller
+  | .controller => s.controller.forController
   | .role r => (lookup r s.holders).getD Holder.absent
 
 /-- The ids of the notices `s` holds are distinct. -/

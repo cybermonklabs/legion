@@ -148,7 +148,7 @@ def Rules.model : Rules := ⟨publish, onResult, Notice.expire, takeCopy, Notice
 
 /-- `s` with `t`'s holder told as `h`. -/
 def setHolder (s : State) : Target → Holder → State
-  | .controller, h => { s with controller := h }
+  | .controller, h => { s with controller := h.forController }
   | .role r, h => { s with holders := (r, h) :: s.holders.filter (fun p => p.1 != r) }
 
 /-- The notices with the first of id `n` replaced by `o`, or removed where `o` is none. -/
@@ -170,7 +170,8 @@ def fresh (s : State) (n : Id) (t : Target) (k : Kind) : Notice :=
 
 /-- The starts a holder event asks: one for each notice that waits at `t`, where `h` is startable. -/
 def holderStarts (ns : List Notice) (t : Target) (h : Holder) : List Effect :=
-  if h.startable then ns.filterMap fun x => if x.target = t then some (.start x.id t) else none
+  if (h.forTarget t).startable then
+    ns.filterMap fun x => if x.target = t then some (.start x.id t) else none
   else []
 
 /-- The event's own change. A raise of an id the core holds changes nothing; a new notice is

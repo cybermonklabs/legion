@@ -76,12 +76,12 @@ nothing. -/
 example : lastEffects [role1 (held .suspended), .raise 1 r1 .plain 0] = [.issue 1, .alert 1] ∧
     (after [role1 (held .suspended), .raise 1 r1 .plain 0]).notices = [] := by decide
 
-/-- A notice addressed to the controller: published to it when it takes it (a startable one is
-started), else onto its issue page with one alert at once, like any recipient (C1, C3; LEGION,
-2026-12-19 00:52-00:59Z). -/
+/-- A notice addressed to the controller publishes if the controller is running and eligible.
+Otherwise it goes to its issue and alert; the notice cannot launch the controller. -/
 example : lastEffects [ctlUp, .raise 1 .controller .plain 0] = [.escalate 1 1 10] ∧
+    (after [.holder .controller startable 0]).controller.state = .notStartable ∧
     lastEffects [.holder .controller startable 0, .raise 1 .controller .plain 0] =
-      [.escalate 1 1 10, .start 1 .controller] ∧
+      [.issue 1, .alert 1] ∧
     lastEffects [.raise 1 .controller .plain 0] = [.issue 1, .alert 1] := by decide
 
 /-- An upgrade notice its recipient cannot take: written on the issue with one alert, never sent to

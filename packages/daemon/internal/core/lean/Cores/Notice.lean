@@ -2,6 +2,7 @@ import Cores.Notice.State
 import Cores.Notice.Step
 import Cores.Notice.Spec
 import Cores.Notice.Cases
+import Cores.Notice.Carrier
 import Cores.Notice.ConflictRows
 import Cores.Notice.ExpiryRows
 import Cores.Notice.Lemmas
@@ -52,13 +53,18 @@ import Cores.Notice.Faults.H1HolderReached
 import Cores.Notice.Faults.K1FullKeepRepublish
 import Cores.Notice.Faults.G1SubGrainKeep
 import Cores.Notice.Faults.C4ControllerCarries
+import Cores.Notice.Faults.C5ControllerStarts
 import Cores.Notice.Faults.D1DoubleAlert
 import Cores.Notice.Faults.K2RunnerKeepAsGiven
+import Cores.Notice.Faults.O1CarrierFailureDropped
 import Cores.Notice.Wire
 import Cores.Notice.Link
 
 /-!
 # The notice core's model, its proofs and its planted faults
+
+`Carrier` models failure of the issue write or alert after the notice leaves the core.
+Both failures feed one project outage, separately from the notice's Envoy effects.
 
 `lake build Cores.Notice` builds every module of the notice core (INFRA-6532 R14, as LEGION aligned
 it on 2026-12-17 22:36Z; INFRA-3570 R42, spec v107; LEGION's rules of 2026-12-18 04:39Z and 08:25Z

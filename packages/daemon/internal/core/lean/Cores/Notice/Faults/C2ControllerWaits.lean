@@ -10,13 +10,8 @@ answered no holder or unresponsive, keep the row waiting on the outbox's backoff
 The plant: a notice at the controller has no keep: it waits there while the controller's holder
 takes notices, however long no session takes it. It breaks `NoticeReachesSomeone` clause 7: in a run
 whose every publish is answered within 1 ms (`AnswersWithin`, `R` = 1), a notice addressed to a
-startable controller that Envoy holds, and no session takes, has not moved onto its issue page at
+running controller that Envoy holds, and no session takes, has not moved onto its issue page at
 16, its publish's time plus the bound plus `R`, where the model moves it there with one alert.
-Restated from "has not gone into the outage item": a notice the controller does not take within the
-bound goes onto its issue page now, and the core writes nothing into the outage item (the owner's
-answer of 2026-12-19, dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39; LEGION,
-00:52-00:59Z). `refutes` proves that the plant breaks clause 7 in this run, and `control` that the
-model meets the same instance of it.
 -/
 
 namespace Notice.Faults.C2ControllerWaits
@@ -33,7 +28,7 @@ def rules : Rules :=
 def step : StepFn := rules.step
 
 def evs : List Event :=
-  [.holder .controller startable 0, .raise 1 .controller .plain 0, .result 1 1 .held 1, .tick 16]
+  [ctlUp, .raise 1 .controller .plain 0, .result 1 1 .held 1, .tick 16]
 
 /-- Clause 7 fails for the plant in `evs`, whose every publish is answered within 1 ms: from the
 publish to the controller (event 1, at 0) to event 3 (at 16, the publish's time plus the bound plus
@@ -57,7 +52,7 @@ event 1 and moves it onto its issue page with one alert at event 3. The plant do
 publish. -/
 theorem control : Effect.escalate 1 1 10 ∈ effectsAt Notice.step l evs 1 ∧
     MovesOn 1 (effectsAt Notice.step l evs 3) ∧
-    effectsAt step l evs 1 = [.escalate 1 1 10, .start 1 .controller] ∧
+    effectsAt step l evs 1 = [.escalate 1 1 10] ∧
     effectsAt step l evs 2 = [] ∧ effectsAt step l evs 3 = [] ∧
     effectsAt Notice.step l evs 3 = [.issue 1, .alert 1] := by
   decide

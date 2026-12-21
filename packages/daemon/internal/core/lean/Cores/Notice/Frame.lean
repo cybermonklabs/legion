@@ -22,7 +22,8 @@ theorem canSend_congr {σ σ' : State} (h1 : σ.holders = σ'.holders)
   simp [canSend, holderOf_congr h1 h2]
 
 theorem mem_holderStarts {ns : List Notice} {t : Target} {h : Holder} {g : Effect}
-    (hg : g ∈ holderStarts ns t h) : h.startable = true ∧ ∃ x ∈ ns, x.target = t ∧ g = .start x.id t := by
+    (hg : g ∈ holderStarts ns t h) :
+    (h.forTarget t).startable = true ∧ ∃ x ∈ ns, x.target = t ∧ g = .start x.id t := by
   unfold holderStarts at hg
   split at hg
   · rename_i hs
