@@ -22,7 +22,7 @@ export function readClaudeGoal(
           return credential.headers(...args)
         },
       },
-      fetch,
+      undefined,
       {
         deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
         signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),

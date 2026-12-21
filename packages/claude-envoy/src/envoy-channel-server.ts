@@ -171,10 +171,9 @@ import {
   createInboxNotifier,
   INBOX_CAPABILITIES,
   INBOX_STOP_VARIABLE,
-  INBOX_VARIABLE,
   trackPaneCards,
 } from "./legion-inbox"
-import { launchedArchitectIssue, legionPane } from "./legion-pane"
+import { INBOX_VARIABLE, launchedArchitectIssue, legionPane } from "./legion-pane"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,

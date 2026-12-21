@@ -8,14 +8,6 @@ import type {
   ChannelNotifier,
 } from "./envoy-channel-server"
 
-/**
- * The variable `legion claude-bridge` exports to Claude Code, and so to this server, naming its
- * inbox socket (`packages/daemon/internal/claudebridge/inbox.go`): in a Legion pane each Envoy
- * delivery goes there and the bridge sends it to Claude Code as a user turn, which is what makes
- * a person's own message a turn of the pane's own conversation.
- */
-export const INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
-
 /** A bridge reads stop and turns lines only when this variable names its own inbox socket. */
 export const INBOX_STOP_VARIABLE = "LEGION_CLAUDE_INBOX_STOP"
 

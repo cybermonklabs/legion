@@ -1,7 +1,14 @@
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import { configuredValue, pluginDataDirectory } from "./claude-session"
-import { INBOX_VARIABLE } from "./legion-inbox"
 import { readSessionHandoff, sessionHandoffFile } from "./session-identity"
+
+/**
+ * The variable `legion claude-bridge` exports to Claude Code, and so to this server, naming its
+ * inbox socket (`packages/daemon/internal/claudebridge/inbox.go`): in a Legion pane each Envoy
+ * delivery goes there and the bridge sends it to Claude Code as a user turn, which is what makes
+ * a person's own message a turn of the pane's own conversation.
+ */
+export const INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
 
 export interface LegionPane {
   readonly daemonUrl: string
