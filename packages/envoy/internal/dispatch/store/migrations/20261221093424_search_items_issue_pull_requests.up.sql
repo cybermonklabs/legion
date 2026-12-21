@@ -1,4 +1,4 @@
--- 20261221015855_search_items_issue_pull_requests.up.sql — an issue's search_items row holds the
+-- 20261221093424_search_items_issue_pull_requests.up.sql — an issue's search_items row holds the
 -- number and the title's words of each pull request linked to it: search_items' insert trigger
 -- writes them, the record of the pass that writes the rows stored before gates it, and queue
 -- triggers keep the rows current.

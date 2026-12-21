@@ -10,7 +10,7 @@ import (
 
 // The migration that writes an issue's pull requests into its row: the lines trigger, the lines
 // pass's record, and the queue triggers on pull_request_heads and issue_external_links.
-const searchItemsIssuePullRequestsVersion = 20261221015855
+const searchItemsIssuePullRequestsVersion = 20261221093424
 
 // searchItemsPullRequestURL is the URL GitHub gives pull request number of repo.
 func searchItemsPullRequestURL(repo string, number int) string {
