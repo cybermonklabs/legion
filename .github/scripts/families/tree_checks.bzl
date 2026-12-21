@@ -175,13 +175,6 @@ _CHECKOUT_CHECKS = {
     ],
     # "Check every tracked path has a quality class"
     "quality_class_census": ["quality-class-census.sh"],
-    # "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by digest", the tree
-    # mode, which makes no network read; the package mode is check_ci_images_package
-    # (families/images.bzl).
-    "check_ci_images_tree": [
-        "check-ci-images.sh",
-        "tree",
-    ],
 }
 
 def tree_checks_targets():
@@ -208,9 +201,10 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's term list. Its audited-match cases copy six files of
-    # the compound-engineering package from the install the Bun runner puts in the target's copy
-    # (bazel/bun/runner.sh), so they read the files bun.lock pins.
+    # Job test-arm64: the private-name check's term list, and private-names.yaml's choice of the
+    # rules its text step applies (private-names-text-rules.sh). Its audited-match cases copy six
+    # files of the compound-engineering package from the install the Bun runner puts in the target's
+    # copy (bazel/bun/runner.sh), so they read the files bun.lock pins.
     bun_script_test(
         name = "check_private_names_terms_test",
         command = [
@@ -223,6 +217,7 @@ def tree_checks_targets():
             "check-private-names-terms.test.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
+            "private-names-text-rules.sh",
             "test-lib.sh",
         ],
         directory = "",
@@ -347,8 +342,9 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
-    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
+    # Job test-arm64: the Dispatch lint's choice of check or check --exact from the run's base
+    # (fixture git remotes; no GitHub): dispatch-modules-mode.sh, which the boundary check
+    # (:dispatch_boundary) runs first, alone and through with-legion-base.sh.
     harness_test(
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
@@ -356,6 +352,7 @@ def tree_checks_targets():
             "dispatch-modules-mode.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
+            "with-legion-base.sh",
         ],
     )
 
@@ -404,6 +401,20 @@ def tree_checks_targets():
             data = ["//:tree"],
             tags = ["no-sandbox"],
         )
+
+    # Job test-arm64: "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by
+    # digest", the tree mode, which makes no network read and reads .github/ci-images.yaml with the
+    # declared PyYAML; it asks git about the checkout, as the checks above do. The package mode is
+    # check_ci_images_package (families/images.bzl).
+    tool_harness_test(
+        name = "check_ci_images_tree",
+        src = "check-ci-images.sh",
+        args = ["tree"],
+        checkout = True,
+        data = ["//:tree"],
+        tags = ["no-sandbox"],
+        tools = ["pyyaml"],
+    )
 
     # Job test-arm64: "Check the Azure CLI lock pins requirements.in's versions and records its
     # compile command". It reads the two files of packages/daemon/docker/azure-cli alone, within the
@@ -480,14 +491,16 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
     # Bun build an image stage runs, with the bun on PATH and the node_modules that the leg's bun
-    # install writes into the checkout, and reads every Dockerfile of the tree.
-    harness_test(
+    # install writes into the checkout, and reads every Dockerfile of the tree with
+    # workflow_paths.py, which imports the declared PyYAML.
+    tool_harness_test(
         name = "check_image_build_inputs",
         timeout = "long",
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
@@ -568,15 +581,22 @@ def tree_checks_targets():
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
-    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
-    # choose check or check --exact. Its data are the files the check reads, so a change to any of
-    # them reaches it.
+    # module cache lacks: no-sandbox, requires-network. It chooses check or check --exact from the
+    # change since the run's base, LEGION_BASE_SHA, which with-legion-base.sh hands it as
+    # DISPATCH_MODULES_BASE once it has checked that the checkout holds the commit, whatever the
+    # event; with the no-base fact CI_COMPARISON_KIND=none it chooses check. Its data are the files
+    # the check reads, so a change to any of them reaches it.
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",
-        src = "dispatch-boundary.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "DISPATCH_MODULES_BASE",
+            ".github/scripts/dispatch-boundary.sh",
+        ],
         checkout = True,
         data = [
+            "dispatch-boundary.sh",
             "dispatch-modules-mode.sh",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
@@ -599,7 +619,10 @@ def tree_checks_targets():
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],
-        env_inherit = ["GITHUB_EVENT_NAME"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "requires-network",

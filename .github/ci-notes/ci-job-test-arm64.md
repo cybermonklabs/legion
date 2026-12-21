@@ -24,6 +24,18 @@ The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before t
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
+## The build graph for the tests that read it
+
+A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
+After Bazel is set up, "Read whether this leg runs a test that reads the build graph" reads the leg's entry in `selection.json` and writes its `graph` output as `true` where `env_inherit` holds `CI_SIZE_GRAPH`, else `false`.
+"Write the build graph for this leg's tests that read it" runs only under `if: steps.graph-tests.outputs.graph == 'true'`.
+It runs `.github/scripts/ci-graph.sh /tmp/ci-graph.jsonl` and appends what `ci-graph.sh --env /tmp/ci-graph.jsonl` prints to `$GITHUB_ENV`: `CI_SIZE_GRAPH`, `CI_SIZE_TREE_DIGEST` and `CI_SIZE_INPUT_DIGEST`, which the script's header describes.
+Every other leg makes no graph, and no job uploads or downloads one.
+The path is the same literal on a host runner and in test-browser's container, since each such test inherits it, so it is in the test's key.
+The test's harness calls `staged_graph()` of `bazel/staged_graph.py` first: it refuses an unset graph or digest, a digest other than what `ci-graph.sh --env` gives in the test's checkout, and a graph whose tree record names another tree, so a cached result stands only for the tree, the modes and the graph it read.
+The query asks for no target's dependencies, so Bazel fetches only the rule repositories that BUILD files load.
+A failed graph fails the step before the leg's tests, and the merge bot reads that as a setup failure (`stagingSetupSteps` in `packages/envoy/internal/dispatch/mergebot/staging_recovery.go`), as it reads a failed "Set up Bazel".
+
 ## Restore ordering
 
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
@@ -43,7 +55,7 @@ Target data, tools, arguments and execution configuration remain Bazel inputs.
 Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.
 
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
-`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
+`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS`, the reduced counts a developer may set by hand, may not appear in this rc: CI runs every test at its full count.
 The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
 Both ordinary and fresh execution use this same frozen configuration.
 

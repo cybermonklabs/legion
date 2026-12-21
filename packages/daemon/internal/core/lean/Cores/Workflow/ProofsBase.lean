@@ -1220,6 +1220,61 @@ theorem bind_forIn_opt {α γ δ : Type} {c : Bool × Stepping} {Q : δ → Prop
     forIn_invariant l init f (fun p => p.1 = none ∨ p.1 = some c) h0 hs
   exact hk _ key
 
+/-! ## Computations that may err (`Option`) -/
+
+/-- Every result of an `Option` computation meets `I`. -/
+def Opt {α : Type} (I : α → Prop) (o : Option α) : Prop := ∀ x, o = some x → I x
+
+theorem opt_pure {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (pure a) := by
+  intro x hx
+  cases hx
+  exact h
+
+theorem opt_failure {α : Type} {I : α → Prop} : Opt I (failure : Option α) := by
+  intro x hx
+  cases hx
+
+theorem opt_some {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (some a) := by
+  intro x hx
+  cases hx
+  exact h
+
+theorem opt_bind {α β : Type} {I : β → Prop} {J : α → Prop} {m : Option α} {k : α → Option β}
+    (hm : Opt J m) (hk : ∀ a, J a → Opt I (k a)) : Opt I (m >>= k) := by
+  intro x hx
+  cases hm' : m with
+  | none => rw [hm'] at hx; cases hx
+  | some a => rw [hm'] at hx; exact hk a (hm a hm') x hx
+
+/-- A pass that errs (`failure`) has no result. -/
+theorem opt_failure_bind {α β : Type} {I : β → Prop} {k : α → Option β} : Opt I ((failure : Option α) >>= k) :=
+  opt_bind (J := fun _ => False) opt_failure fun _ hf => hf.elim
+
+theorem opt_ite {α : Type} {I : α → Prop} {c : Prop} [Decidable c] {a b : Option α} (ha : Opt I a)
+    (hb : Opt I b) : Opt I (if c then a else b) := by
+  split
+  · exact ha
+  · exact hb
+
+/-- A branch, each side under its condition. -/
+theorem opt_dite {α : Type} {I : α → Prop} {c : Prop} [Decidable c] {a b : Option α} (ha : c → Opt I a)
+    (hb : ¬ c → Opt I b) : Opt I (if c then a else b) := by
+  split
+  · rename_i hc; exact ha hc
+  · rename_i hc; exact hb hc
+
+/-- A loop in `Option` keeps an invariant each pass keeps, whether the pass goes on or stops. -/
+theorem opt_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Option (ForInStep β)) (I : β → Prop)
+    (h0 : I init) (hf : ∀ a ∈ l, ∀ b, I b → Opt (fun r => I r.value) (f a b)) : Opt I (forIn l init f) := by
+  induction l generalizing init with
+  | nil => exact opt_pure h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    refine opt_bind (hf a List.mem_cons_self init h0) fun r hr => ?_
+    cases r with
+    | done b => exact opt_pure hr
+    | yield b => exact ih b hr fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
+
 /--
 What a round's approval writes: no effect, and nothing of the state but its attestations. The
 attestations it writes are not stated here: `putAttestation` keeps the evidence it has when that
