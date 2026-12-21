@@ -1,0 +1,21 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -584,7 +584,6 @@
+ // comment's blocks, so every read of one of them; a reply that names a block moves that block's
+ // read, which lists the reply.
+ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
+-  targets.push(commentThreadRefresh(event));
+   const id =
+     event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
+   if (id !== undefined) {
+@@ -597,10 +596,6 @@
+   if (root !== undefined) {
+     targets.push({ queryKey: ["comment", root] });
+   }
+-  const askID = payloadString(event, "ask_id");
+-  if (askID !== undefined) {
+-    targets.push({ queryKey: ["ask", askID] }, { queryKey: ["ask-thread", askID] });
+-  }
+   appendRepliedBlock(targets, event);
+ }
+ 

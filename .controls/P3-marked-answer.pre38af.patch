@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1054,7 +1054,6 @@
+         // Once the scheduler owes nothing and no read is out, no read is coming to replace the
+         // answer, so it stands.
+         return (
+-          isInvalidated ||
+           (dataUpdatedAt === owedAt && (owesRefresh(client, query, true) || fetchStatus !== "idle"))
+         );
+       },

@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/web/src/api/query-client.ts b/packages/dispatch/web/src/api/query-client.ts
+index 4b117c0e73..cf82100480 100644
+--- a/packages/dispatch/web/src/api/query-client.ts
++++ b/packages/dispatch/web/src/api/query-client.ts
+@@ -297,9 +297,9 @@ export class DispatchQueryClient extends QueryClient {
+    *  whether that ended at a bare cancel, one that left no fetch of the query running
+    *  (`#answered`). */
+   #refetch(query: Query, options: RefetchOptions): Promise<boolean> {
+-    const running = fetchOut(query);
++    const running = undefined;
+     if (running === undefined) {
+-      const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });
++      const fetched = query.fetch(undefined, { ...options, cancelRefetch: true });
+       // `query.fetch` has made the fetch's retryer by now, and `query.promise` is its promise,
+       // which a cancel rejects even where `fetched` then answers the data the cancel put back.
+       const rethrow = options.throwOnError === true;
