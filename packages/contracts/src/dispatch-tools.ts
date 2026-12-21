@@ -4670,9 +4670,10 @@ export const dispatchToolSpecs = [
       "person settles any proposal. An agent settles only a proposal whose author (for a block " +
       "of a document, the writer of the version that first held the block) is the author its " +
       "credential proves: the same person for a personal token or a secrets-broker session " +
-      "that names a person, the same session for a broker session that names none, the same " +
-      "workload for a pod's service-account token. Any other is refused with 403 " +
-      "SETTLE_NOT_PERMITTED; the deployment's shared agent token proves no author, so it " +
+      "that names a person, or the same session for a broker session that names none. A " +
+      "projected Kubernetes service-account token is refused with 401 UNAUTHORIZED before any " +
+      "node is read. An admitted caller that proves no matching author gets 403 SETTLE_NOT_PERMITTED; " +
+      "the deployment's shared agent token proves no author, so it " +
       "settles nothing. A gone node is refused with 409 NODE_GONE. A settle on the block of " +
       "an :::ask block returns 409 ASK_HOLDS_STATE and writes nothing, naming the ask whose " +
       "node holds the question's state (its own ask or the source ask for a copy) or saying " +
