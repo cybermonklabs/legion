@@ -53,6 +53,10 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
 	r.boot()
 	probe := r.cfg.ProbeInterval
+	// sweep is one sweep of the rig's runtime (localRuntime.Observe reports every process each
+	// localObserveInterval; ProbeInterval drives no sweep here) and the agent's answer to the ask
+	// that sweep makes (WorkerRPCTimeout): the bound of the turn's end the daemon never read.
+	sweep := localObserveInterval + r.cfg.WorkerRPCTimeout
 
 	r.step("the-implementers-completion-reaches-the-daemon-and-waits", func() {
 		call.awaitReached(r.t, 3*time.Minute)
@@ -168,7 +172,8 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 	}
 
 	r.step("the-held-task-reaches-the-worker-within-one-sweep", func() {
-		r.note("the daemon's probe interval (r.cfg.ProbeInterval) is %s; the step watches for %s from the dropped end", probe, 3*probe)
+		r.note("the rig's runtime sweeps every %s (localObserveInterval) and the agent answers an ask within %s (WorkerRPCTimeout); the step holds the task to %s from the dropped end and watches for %s, three probe intervals (ProbeInterval %s, a production runtime's sweep)",
+			localObserveInterval, r.cfg.WorkerRPCTimeout, sweep, 3*probe, probe)
 		select {
 		case <-model.task.reached:
 		case <-time.After(time.Until(drop.at.Add(3 * probe))):
@@ -179,10 +184,10 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}
 		sent := model.task.at
 		r.note("a turn carrying testing's task reached the model at %s", missedEndFrom(sent, drop.at))
-		if sent.Sub(drop.at) > probe {
+		if sent.Sub(drop.at) > sweep {
 			r.note("`legion claims list --json` says the tester is %s", missedEndListed(r, tester))
-			r.fails("sent-within-one-sweep", "testing's task reached the tester %s after the dropped end, more than one probe interval (%s)",
-				sent.Sub(drop.at).Round(time.Millisecond), probe)
+			r.fails("sent-within-one-sweep", "testing's task reached the tester %s after the dropped end, more than one sweep of the rig's runtime and the ask's bound (%s)",
+				sent.Sub(drop.at).Round(time.Millisecond), sweep)
 		}
 		var held api.OperatorClaim
 		if !testwait.Holds(probe, 50*time.Millisecond, func() bool {
