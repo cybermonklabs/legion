@@ -1898,11 +1898,11 @@ RUN --mount=type=bind,from=worker-vendor,target=/vendor \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
     gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
     fetch() { \
-      if [ "$WORKER_OFFLINE" = 1 ]; then cp "/vendor/worker-notices/$1/$2/$3" "/in/$4"; \
+      if [ "$WORKER_OFFLINE" = 1 ]; then cp "/vendor/worker-notices/$1/$2/$3.source" "/in/$4"; \
       else curl --retry 1 --retry-all-errors -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; fi; \
     }; \
     source_exists() { \
-      if [ "$WORKER_OFFLINE" = 1 ]; then test -s "/vendor/worker-notices/$1/$2/$3"; \
+      if [ "$WORKER_OFFLINE" = 1 ]; then test -s "/vendor/worker-notices/$1/$2/$3.source"; \
       else curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" "$3")"; fi; \
     }; \
     fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \

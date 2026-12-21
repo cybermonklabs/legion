@@ -118,7 +118,8 @@ def _worker_image_assets_impl(rctx):
     outputs = sorted(downloads)
     for repo, ref, path in raw_sources:
         name = "%s/%s/%s" % (repo, ref, path)
-        file = "worker-notices/" + name
+        # Some source references are BUILD files; do not create Bazel subpackages.
+        file = "worker-notices/" + name + ".source"
         pending.append(rctx.download(url = "https://raw.githubusercontent.com/" + name, output = file, block = False))
         outputs.append(file)
     npm_lock = json.decode(rctx.read(rctx.attr.npm_lock))
