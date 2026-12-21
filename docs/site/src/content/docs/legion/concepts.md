@@ -148,6 +148,9 @@ gate and asks you nothing. The architect above it reviews each version of the ch
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
+A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
+The child's dependencies, the tree's design gate and admission capacity still apply.
+
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an
 open child under it, a child the architect has filed and not released yet included. Before its
 first phase, the architect is told so once, with a notice naming each open child and the Dispatch
