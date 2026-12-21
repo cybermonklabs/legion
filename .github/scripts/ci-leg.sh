@@ -1011,6 +1011,7 @@ cmd_ordinary() {
   # simple command would start it with SIGINT ignored.
   (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+    --build_event_publish_all_actions --execution_log_compact_file="$legdir/ordinary/exec.log.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
   trap 'forward_cut SIGINT' INT
@@ -1063,6 +1064,29 @@ cmd_ordinary() {
   fi
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
+  # Measurement only: keep the stdout and stderr of each action that makes an earlier release.
+  python3 - "$legdir/ordinary/bep.json" "$legdir/ordinary/release-action-logs" <<'PY' || true
+import json, os, shutil, sys
+from urllib.parse import unquote, urlparse
+bep, out = sys.argv[1], sys.argv[2]
+os.makedirs(out, exist_ok=True)
+seen = 0
+for line in open(bep):
+    e = json.loads(line)
+    a = e.get("action")
+    if not a or not str(a.get("type", "")).startswith("DispatchRelease"):
+        continue
+    label = e["id"].get("actionCompleted", {}).get("label", "unknown")
+    name = label.replace("/", "_").replace(":", "_")
+    for part in ("stdout", "stderr"):
+        uri = (a.get(part) or {}).get("uri", "")
+        if uri.startswith("file://") and os.path.exists(unquote(urlparse(uri).path)):
+            shutil.copy(unquote(urlparse(uri).path), os.path.join(out, "%s.%s.%s" % (name, a["type"], part)))
+    with open(os.path.join(out, "actions.jsonl"), "a") as f:
+        f.write(json.dumps({"label": label, "type": a.get("type"), "success": a.get("success"), "exitCode": a.get("exitCode"), "start": a.get("startTime"), "end": a.get("endTime")}) + "\n")
+    seen += 1
+print("ci-leg: kept the logs of %d release actions" % seen)
+PY
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
   case "$cut" in
     '') ;;

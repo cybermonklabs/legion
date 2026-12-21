@@ -251,7 +251,7 @@ runs:
     # filled by `only: bazel`), the key hits directly; on every other commit the restore-keys prefix
     # takes main's latest save for this platform. Any external repository the shared entry lacks is
     # still downloaded.
-    - if: inputs.restore-cache != 'false'
+    - if: ${{ (inputs.restore-cache != 'false') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/repository-cache
