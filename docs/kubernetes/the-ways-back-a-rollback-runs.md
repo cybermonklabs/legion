@@ -70,7 +70,6 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
 3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
-   When the target release does not know `unheard-pod-alert`, also [clear that project's queued pod alerts](../rollbacks/sections/rolling-back-the-release-that-alerts-on-unheard-pod-notices.md) before the first way back.
 
 4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.
    The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out, as [Rolling back the release that closes an issue when its checks pass](../rollbacks/20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) says.

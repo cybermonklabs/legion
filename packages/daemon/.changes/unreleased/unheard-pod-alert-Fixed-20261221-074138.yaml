@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   When an architect cannot take a pod notice, Legion posts it on the Dispatch issue and queues one deployment alert. Without an alert topic, the daemon logs the alert. The controller gets no copy.
+  Before rolling back to a release that cannot read this alert, clear its queued alerts as described in docs/rollbacks/sections/rolling-back-the-release-that-alerts-on-unheard-pod-notices.md.
 time: 2026-12-21T07:41:38Z
 custom:
   Issue: INFRA-3570
