@@ -70,6 +70,13 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	var submittedSession string
+	if err := rig.broker.Store.Pool.QueryRow(rig.ctx, `select session_id from requests where id=$1`, rig.first.RequestID).Scan(&submittedSession); err != nil {
+		t.Fatal(err)
+	}
+	if submittedSession != "session-a" {
+		t.Fatalf("stored session_id = %q, want the well-formed submitted ID for the wake", submittedSession)
+	}
 	for _, session := range []string{"", "different-omp-session", "malformed session"} {
 		code, out, stderr := rig.as(session, "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL, "--json")
 		var answer RequestResult
