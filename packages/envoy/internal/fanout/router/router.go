@@ -170,11 +170,15 @@ func (cfg Config) logger() *slog.Logger { return cmp.Or(cfg.Logger, slog.Default
 
 func (cfg Config) clock() clock.Clock { return cmp.Or[clock.Clock](cfg.Clock, clock.Real()) }
 
-// withClockSkew is cfg with a ClockSkew of its own where it names none (scan.Config.ClockSkew),
-// which the router and every owner of the replica share.
-func (cfg Config) withClockSkew() Config {
+// withShared is cfg with a ClockSkew and ValidationClaims of its own where it names none
+// (scan.Config.ClockSkew, scan.Config.ValidationClaims), which the router and every owner of the
+// replica share.
+func (cfg Config) withShared() Config {
 	if cfg.ClockSkew == nil {
 		cfg.ClockSkew = store.NewClockSkew(cfg.logger().With("holder", cfg.Holder))
+	}
+	if cfg.ValidationClaims == nil {
+		cfg.ValidationClaims = &store.ValidationClaims{}
 	}
 	return cfg
 }

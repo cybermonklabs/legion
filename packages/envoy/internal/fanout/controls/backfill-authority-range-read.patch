@@ -58,7 +58,7 @@ It must fail TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOu
  		}
 +		msg, err = b.owner.h.client.NextBySubject(ctx, bus.Stream, "notifications.envoy.authority.>", msg.Sequence+1)
  	}
--	read.Sources = c.sources()
+-	read.Sources, read.RaceWrites = c.sources(), c.raceWrites
 -	return read, nil
  }
  

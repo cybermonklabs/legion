@@ -32,4 +32,4 @@ It must fail TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord:
 -			}
  		}
  	}
- 	return protocol.Read{Sources: c.sources()}, nil
+ 	return protocol.Read{Sources: c.sources(), RaceWrites: c.raceWrites}, nil

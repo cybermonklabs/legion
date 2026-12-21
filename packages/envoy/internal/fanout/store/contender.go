@@ -42,6 +42,10 @@ type Config struct {
 	// writes hold while it is past contracts.ClockSkewBound (ClockSkew.Held); nil for one of the
 	// contender's own.
 	ClockSkew *ClockSkew
+	// ValidationClaims are the replica's checks of validation records, which each of its contenders
+	// and owners shares, so each record is checked once in the replica; nil for one of the
+	// contender's own.
+	ValidationClaims *ValidationClaims
 	// AfterOwnerKey, which only a test sets, runs right after the contender's write of the owner
 	// key, with its partition, before any read the takeover makes after that write.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
@@ -175,6 +179,9 @@ type Contender struct {
 func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender, error) {
 	if cfg.ClockSkew == nil {
 		cfg.ClockSkew = NewClockSkew(logger(cfg))
+	}
+	if cfg.ValidationClaims == nil {
+		cfg.ValidationClaims = &ValidationClaims{}
 	}
 	h, err := open(ctx, conn, cfg.ClockSkew, cfg.Unreadable)
 	if err != nil {

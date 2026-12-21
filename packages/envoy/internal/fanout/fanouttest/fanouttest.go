@@ -46,6 +46,9 @@ type Options struct {
 	// loses the messages past the damage, and the stream's deleted list names them though it refuses
 	// every delete.
 	NotificationsAllowDeletes bool
+	// NotificationsAllowMsgTTL makes ENVOY_NOTIFICATIONS allow a per-message TTL (Nats-TTL), for a
+	// case of a reader that must refuse a stream whose messages can leave other than by age.
+	NotificationsAllowMsgTTL bool
 }
 
 // declared are the stores Stores makes, in the order it makes them, with options applied:
@@ -66,18 +69,19 @@ func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
 	notifications := topology.Store{
 		Stream: &natsgo.StreamConfig{
-			Name:       bus.Stream,
-			Subjects:   nativeaccounts.NotificationsSubjects(),
-			Retention:  natsgo.LimitsPolicy,
-			MaxAge:     age,
-			Duplicates: age,
-			MaxBytes:   options.NotificationsMaxBytes,
-			Discard:    natsgo.DiscardNew,
-			DenyDelete: !options.NotificationsAllowDeletes,
-			DenyPurge:  !options.NotificationsAllowDeletes,
-			Storage:    natsgo.FileStorage,
-			Replicas:   3,
-			Metadata:   map[string]string{bus.StreamIDMetadataKey: id.New()},
+			Name:        bus.Stream,
+			Subjects:    nativeaccounts.NotificationsSubjects(),
+			Retention:   natsgo.LimitsPolicy,
+			MaxAge:      age,
+			Duplicates:  age,
+			MaxBytes:    options.NotificationsMaxBytes,
+			Discard:     natsgo.DiscardNew,
+			DenyDelete:  !options.NotificationsAllowDeletes,
+			DenyPurge:   !options.NotificationsAllowDeletes,
+			AllowMsgTTL: options.NotificationsAllowMsgTTL,
+			Storage:     natsgo.FileStorage,
+			Replicas:    3,
+			Metadata:    map[string]string{bus.StreamIDMetadataKey: id.New()},
 		},
 		Owner:  "test fixture",
 		Source: "internal/bus's stream with the native control families and the private wake lane the provisioning table's row of ENVOY_NOTIFICATIONS adds",

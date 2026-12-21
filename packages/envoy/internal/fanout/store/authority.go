@@ -116,15 +116,22 @@ type AuthorityConfig struct {
 // record there expecting Q (validate): a deposed leader can answer a found, older record, and only a
 // write proves which is the last. The validation record carries the subject's own condition, not
 // the copy fence, which it cannot carry beside it; it holds no set and decides nothing, and the
-// term's first record there names it. Before its term's first pass, the writer proves this way the
-// last record of each key its standing names and each key the stream's newest index lists, and
-// takes each key's sets in force, each project's repositories and each key's index entry from
-// those records (prove): never from the state its activation recovered, which a former owner's
-// record stored after its last state batch may have replaced, and with no wait for its core to
-// apply what the stream holds. Each later entry comes from its own acknowledgements. So a term
-// stores at most one validation record on each key subject it proves or writes, and one on the
-// pass subject. A writer hold that gives ENVOY_NOTIFICATIONS a new identity begins a new term of
-// the chains (Forget).
+// term's first record there names it. Its claim holds only as ValidationClaims checks it: one that
+// expects a message stands where a reading of the stream shows deletes and per-message TTLs denied,
+// and one that expects 0 where one scan of its subject finds no message before it; one found makes
+// it a race write, a deposed owner's that expects 0 over the current owner's record among them,
+// which no record of the writer's names, and the writer stores another, expecting the subject's last
+// message then, and a walk goes on from the subject's last real message before it. A record whose
+// claim cannot be checked discards the pass (ErrClaimUnavailable). Before its term's first pass,
+// the writer proves this way the last record of each key its standing names and each key the
+// stream's newest index lists, and takes each key's sets in force, each project's repositories and
+// each key's index entry from those records (prove): never from the state its activation
+// recovered, which a former owner's record stored after its last state batch may have replaced, and
+// with no wait for its core to apply what the stream holds. Each later entry comes from its own
+// acknowledgements. So a term stores one validation record on each key subject it proves or
+// writes, and one on the pass subject, and one more for each of its own that a scan finds a race
+// write. A writer hold that gives ENVOY_NOTIFICATIONS a new identity begins a new term of the
+// chains (Forget).
 //
 // A record, the index or a validation record the stream refuses, ENVOY_NOTIFICATIONS full among
 // the causes, discards the whole pass: it stores nothing further and no pass record, and the next
@@ -409,8 +416,9 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 // and of each key the newest authority index at the stream's leader lists (validate), and takes as
 // each key's sets in force, and as its index entry, the last record of the key's chain at or before
 // the message that validation record proved the subject's last, reached past every validation
-// record. A key whose chain reaches no record, or whose last record lists no repository, has no
-// set and no entry. Each project's repositories are then those the proved sets name it in. A
+// record, and from a race write past its subject's last real message before it (chainReader.past).
+// A key whose chain reaches no record, or whose last record lists no repository, has no set and
+// no entry. Each project's repositories are then those the proved sets name it in. A
 // message the walk needs that the stream does not hold and nothing proves aged out is the proof's
 // error, and the writer takes nothing of it.
 func (a *AuthorityWriter) prove(ctx context.Context) error {
@@ -439,7 +447,7 @@ func (a *AuthorityWriter) prove(ctx context.Context) error {
 			keys[key.Key] = true
 		}
 	}
-	c, err := newChainReader(ctx, a.owner.h, "", a.owner.clock.Now())
+	c, err := newChainReader(ctx, a.owner, "")
 	if err != nil {
 		return err
 	}
@@ -725,44 +733,67 @@ func (a *AuthorityWriter) writeChained(ctx context.Context, subject string, enco
 
 // validate stores a validation record on subject (Owner.storeValidation), expecting the last
 // message the stream's leader answers there, at Q, 0 for none, and answers that message, nil for
-// none: once the validation record is stored, Q is proved the subject's last, and the validation
-// record is the subject's tip. The tip is read by the guard's reader rule (readLast), so a subject
-// the leader lists and cannot read stores no validation record and answers ErrKeyUnavailable. A
-// store the expectation refuses, or one answered as a duplicate, proves nothing by itself: the
-// writer reads again, and where the subject's last message is a validation record expecting the
-// refused store's Q, a wrong last sequence (JetStream 10071 or 10164) answered a store the stream
-// made, or another writer proved the same Q, and that record is the tip. Otherwise the read of the
-// tip was stale, and the writer stores again, maxAttempts times in all, then answers ErrUndecided,
-// which discards the pass.
+// none: once the validation record is stored and its claim holds (proves), Q is proved the
+// subject's last, and the validation record is the subject's tip. The tip is read by the guard's
+// reader rule (readLast), so a subject the leader lists and cannot read stores no validation record
+// and answers ErrKeyUnavailable. A record whose claim does not hold is a race write: the writer
+// reads the subject's last message again and stores another. A store the expectation refuses, or
+// one answered as a duplicate, proves nothing by itself: the writer reads again, and where the
+// subject's last message is a validation record expecting the refused store's Q whose claim holds,
+// a wrong last sequence (JetStream 10071 or 10164) answered a store the stream made, or another
+// writer proved the same Q, and that record is the tip. Otherwise the read of the tip was stale,
+// and the writer stores again, maxAttempts times in all, then answers ErrUndecided, which discards
+// the pass.
 func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.SubjectMessage, error) {
 	var refused bool
 	var refusedLast *bus.SubjectMessage
 	var refusedExpected uint64
 	for range maxAttempts {
+		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
+		if err != nil {
+			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
+		}
+		if found && refused && validates(msg, refusedExpected) {
+			proved, err := a.proves(ctx, subject, msg.Sequence, refusedExpected)
+			if err != nil {
+				return nil, err
+			}
+			if proved {
+				a.tips[subject] = msg.Sequence
+				return refusedLast, nil
+			}
+		}
 		var last *bus.SubjectMessage
 		var expected uint64
-		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
-		case found && refused && validates(msg, refusedExpected):
-			a.tips[subject] = msg.Sequence
-			return refusedLast, nil
-		case found:
+		if found {
 			last, expected = &msg, msg.Sequence
 		}
 		seq, err := a.owner.storeValidation(ctx, subject, expected)
-		if errors.Is(err, errValidationRefused) {
-			refused, refusedLast, refusedExpected = true, last, expected
+		if refused = errors.Is(err, errValidationRefused); refused {
+			refusedLast, refusedExpected = last, expected
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		a.tips[subject] = seq
-		return last, nil
+		proved, err := a.proves(ctx, subject, seq, expected)
+		if err != nil {
+			return nil, err
+		}
+		if proved {
+			a.tips[subject] = seq
+			return last, nil
+		}
 	}
 	return nil, fmt.Errorf("%w: the validation record on %s proved no tip in %d attempts", ErrUndecided, subject, maxAttempts)
+}
+
+// proves reports whether the validation record at seq on subject, which expects expected, proves
+// its claim (ValidationClaims): one that expects a message where the stream denies deletes and
+// per-message TTLs, and one that expects 0 where its subject holds no message before it.
+func (a *AuthorityWriter) proves(ctx context.Context, subject string, seq, expected uint64) (bool, error) {
+	next, err := a.owner.cfg.ValidationClaims.next(ctx, a.owner.h.client, a.owner.h.api.Unreadable, "", subject, seq, expected)
+	return next == expected, err
 }
 
 // validates reports whether msg is a validation record (Owner.storeValidation) expecting expected.

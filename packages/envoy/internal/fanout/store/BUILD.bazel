@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
@@ -54,6 +54,7 @@ go_test(
         "authority_live_test.go",
         "backfill_live_test.go",
         "batch_live_test.go",
+        "claim_test.go",
         "confirmation_live_test.go",
         "control_live_test.go",
         "copy_live_test.go",
@@ -87,11 +88,6 @@ go_test(
     data = ["//packages/envoy/internal/contextstate:source_origin_vectors"],  # keep
     deadline = 600,  # keep
     embed = [":store"],
-    tagged = "natslive",  # keep
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/api",
@@ -121,5 +117,19 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# The tests of store_test's //go:build natslive files, which start their NATS servers and reach
+# them through the network.
+# keep
+go_tagged_test(
+    name = "store_natslive_test",
+    of = "store_test",
+    deadline = 600,
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
