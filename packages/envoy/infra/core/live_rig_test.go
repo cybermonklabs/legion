@@ -256,6 +256,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindOperator, "operator/-/*", natscred.ServiceUser, natsgrant.OperatorInbox},
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
+	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 }
 
 // rigAccountOf is the platform account of kind's entry, and rigTokenOf its token.

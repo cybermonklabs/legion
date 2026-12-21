@@ -1271,14 +1271,14 @@ const CaptureReadInbox = ReplyRoot + "._capture_read"
 // or writes. Like ConsumerAge, it can choose where the server sends a JetStream reply; the grant
 // itself subscribes only to replies under CaptureReadInbox.
 func CaptureRead() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable,
 		},
 		Subscribe: []string{CaptureReadInbox + ".>"},
-	}
+	})
 }
 
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one

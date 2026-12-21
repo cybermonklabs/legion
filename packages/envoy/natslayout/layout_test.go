@@ -157,6 +157,19 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 	}
 }
 
+// The capture reader, though it reads stored notifications, sits in CLIENTS at the first hold and at
+// the containment cut, under its own CONNECT user: a placement row of its own puts it there, not the
+// callout account's default for an occupant no row names.
+func TestCaptureReadSitsInCLIENTSAtBothSteps(t *testing.T) {
+	t.Parallel()
+	capture := Occupant{Kind: "capture-read", User: "capture-read"}
+	for _, step := range []Step{StepFirstHold, StepContainment} {
+		l := declared(t, step, Inputs{})
+		require.Contains(t, l.Placements, Placement{Occupant: capture, Account: "CLIENTS"}, "%s's placements", step)
+		require.Equal(t, "CLIENTS", l.Place(capture), "Place(capture-read) at %s", step)
+	}
+}
+
 // With no layout the declaration is empty: no account, no placement and no callout account, so a
 // caller places every user as it does without a layout, whatever inputs it passes.
 func TestNoLayoutPlacesNothing(t *testing.T) {

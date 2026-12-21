@@ -98,6 +98,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:
 			grant = natsgrant.ConsumerAge()
+		case natsgrant.KindCaptureRead:
+			grant = natsgrant.CaptureRead()
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:

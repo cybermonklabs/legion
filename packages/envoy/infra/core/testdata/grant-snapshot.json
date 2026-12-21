@@ -99,7 +99,8 @@
           "edge-listener/example-edge/P1",
           "operator/-/*",
           "probe/-/*",
-          "consumer-age/-/*"
+          "consumer-age/-/*",
+          "capture-read/-/*"
         ],
         "clickhouse": true
       }
