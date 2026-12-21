@@ -489,12 +489,11 @@ var atCalls = map[SiteKey][]string{
 	// The live read of the check block's attributes the proof judges (checkBlockAttributes, through
 	// the document service's read of the text and its parse), the record's rules, which its
 	// handler runs only after refuseCheckProvedByCI, the negative control's, which it judges under
-	// its locks (recordResultUnderOwnerLocks), the row's insert, and the answer of what those
-	// locks return (recordCheckResultFrom).
+	// its locks (recordResultUnderOwnerLocks), and the row's insert.
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 1}: {"api.refuseCheckProvedByCI",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
 		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.indexedCheckBlock", "api.server.recordResultUnderOwnerLocks",
-		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult", "api.server.recordCheckResultFrom"},
+		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
 	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordDeploy"},
 	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
@@ -757,6 +756,8 @@ var walkStops = map[string]WalkStop{
 	"api.seenBy":                         {Kind: Holds, Reason: "a viewer filter: its access predicate (access.CredentialCovers) leaves out of an answer's body what the caller may not read, and answers no not-found"},
 	"docs.LoggedError":                   {Kind: Holds, Reason: "it renders an error for the operator's log line, and refuses nothing"},
 	"api.server.readThroughPullRequests": {Kind: Drops, Reason: "it stores what GitHub says about a commit's pull requests after the result's own transaction committed; a failure is only logged"},
+	"api.blockContent": {Kind: Drops, Reason: "a typed block's content for its tree, rendered apart from its document: a content pmdoc.Render refuses is logged " +
+		"and answered empty, so it refuses nothing"},
 	"api.searchHitSnippet": {Kind: Drops, Reason: "a search hit's snippet and its tree, which scanSearchRows reads into an answer's body, as the related-item check of a " +
 		"write's advice does after its commit: pmdoc.SearchSnippet answers its cut and no error, and a trace of the hit's source that fails or that the parse " +
 		"refuses is logged and the hit answered with its snippet's plain tree and no ordinals, so it refuses nothing"},
@@ -892,6 +893,7 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.putUploadedFile":                  {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.readResultRequest":                {"": {Count: 3, Reason: unreadOriginsReason}},
 	"api.server.recordAnswer":                     {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.recordCheckResultFrom":            {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.recordDecline":                    {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.recordHandoffInput":               {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.recordPlanReview":                 {"": {Count: 4, Reason: unreadOriginsReason}},
