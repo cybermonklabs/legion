@@ -2952,7 +2952,9 @@ export const dispatchToolSpecs = [
         .optional(),
       project: z
         .array(z.string({ min: 1 }))
-        .describe("Project keys to include, such as DSP or INFRA. Omit to read all visible projects.")
+        .describe(
+          "Project keys to include, such as DSP or INFRA. Omit to read all visible projects."
+        )
         .optional(),
     }),
     strict: true,
