@@ -122,7 +122,8 @@
 #
 # Run from anywhere: .github/scripts/dispatch-worker-image.test.sh
 # Set DISPATCH_WORKER_IMAGE_SCRIPT to test a copy instead of the script beside this file.
-# The copy must sit beside gh-read.sh and workflow-run-pages.jq.
+# The copy must sit beside gh-read.sh, ci-log-guard.sh and ci-log-command.sh, which it sources,
+# ci-log-command, which ci-log-command.sh runs, and workflow-run-pages.jq.
 # CI runs it as //.github/scripts:dispatch_worker_image_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit

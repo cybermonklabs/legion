@@ -216,7 +216,10 @@ def unit_tests(work):
 # Each row names one file-command write: its file, its real run step (for a script, the
 # subcommand that names it, or none), the write as its function and the first argument of each
 # call of it in the step, the value source to plant, and the kind of value it writes.
-ROWS = []
+ROWS = [
+    ('scripts/ci-tools-proof.sh', 'shorten-ladder', ('ci_file_path',), 'temp', 'path'),
+    ('scripts/ci-tools-proof.sh', 'start-fault', ('ci_file_env', '"${line%%=*}"'), 'port', 'env'),
+]
 
 # A fixed row's value is the literal its source assigns, read from that source.
 FIXED_VALUES = {}

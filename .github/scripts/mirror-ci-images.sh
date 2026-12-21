@@ -87,9 +87,12 @@
 # finds for the digest with --repo alone, a read that decides nothing.
 # A person runs it at the root of a checkout, with crane, gh and git on PATH, after the
 # dispatch of image-publish.yaml, or for the tar-build row the push to main, prints the digest.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 case "$#:${1:-}" in
   0:) ;;
@@ -101,7 +104,7 @@ case "$#:${1:-}" in
 esac
 
 if ! command -v crane >/dev/null 2>&1; then
-  echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
+  { printf '%s' 'crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first.' | ci_log_command error file=.github/scripts/mirror-ci-images.sh || exit "$?"; }
   exit 1
 fi
 
@@ -122,6 +125,7 @@ from ci_images import (
     BUILT, BUILT_IMAGES, BUILT_WORKFLOW, DIGEST, REPOSITORY, attestation_verify_args,
     built_image, publisher_identity, recipe_sha256, row_kind, row_tag, split_reference,
 )
+from ci_log_command import emit
 
 IMAGES = Path(".github/ci-images.yaml")
 
@@ -129,7 +133,8 @@ IMAGES = Path(".github/ci-images.yaml")
 def refuse(message):
     message = message.rstrip()
     ending = "" if message.endswith(".") else "."
-    raise SystemExit(f"::error file={IMAGES}::pin-built: {message}{ending} No file was written.")
+    emit("error", f"pin-built: {message}{ending} No file was written.", file=str(IMAGES))
+    raise SystemExit(1)
 
 
 def run(*args):
@@ -340,11 +345,14 @@ except OSError as error:
             unrestored.append(f"{path} ({restore_error})")
     leftovers = discard(staged)
     if unrestored:
-        raise SystemExit(
-            f"::error file={IMAGES}::pin-built: the replace of {failed} failed: {error}, and "
+        emit(
+            "error",
+            f"pin-built: the replace of {failed} failed: {error}, and "
             f"putting back {', '.join(unrestored)} failed too, so those files hold the new digest "
-            f"or tag: restore them with `git checkout -- <path>`.{leftovers}"
+            f"or tag: restore them with `git checkout -- <path>`.{leftovers}",
+            file=str(IMAGES),
         )
+        raise SystemExit(1)
     refuse(f"the replace of {failed} failed: {error}; the files replaced before it were put back.{leftovers}")
 for path in sorted(changed, key=lambda path: path.as_posix()):
     print(f"changed {path.as_posix()}")
@@ -366,6 +374,7 @@ rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHO
 import yaml
 
 from ci_images import BUILT, row_kind, upstream_parts
+from ci_log_command import emit
 
 GOLANG = "library/golang"
 # Which kind a row is, is ci_images.row_kind's, the one reader of that every script of this
@@ -382,12 +391,15 @@ registry = document["registry"]
 for row in document["images"]:
     kind_and_source = row_kind(row)
     if kind_and_source is None:
-        raise SystemExit(
-            "::error file=.github/ci-images.yaml::a row of this file carries neither a "
+        emit(
+            "error",
+            "a row of this file carries neither a "
             "`upstream:` to copy from nor a `built:` this repository builds, so this copy "
             "cannot tell what to do with it. .github/scripts/check-ci-images.sh's rule 1 says "
-            "which shape it is."
+            "which shape it is.",
+            file=".github/ci-images.yaml",
         )
+        raise SystemExit(1)
     kind, source = kind_and_source
     # A row this repository builds names a Dockerfile where a copied row names an upstream, and
     # nothing here copies it: .github/workflows/ci-image-build.yaml builds and pushes it. That
@@ -409,14 +421,14 @@ for row in document["images"]:
 PY
 )
 if [ -z "$rows" ]; then
-  echo "::error file=.github/ci-images.yaml::this file holds no row, so there is nothing to copy" >&2
+  { printf '%s' 'this file holds no row, so there is nothing to copy' | ci_log_command error file=.github/ci-images.yaml || exit "$?"; }
   exit 1
 fi
 
 # image_go <reference>: the GOLANG_VERSION of that image's config, which library/golang's own
 # build writes there. Prints nothing where the config carries no such entry.
 image_go() {
-  crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
+  ci_log_guard_stderr crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
 import sys
 
@@ -431,12 +443,12 @@ check_go() {
   local reference=$1 claimed_go=$2 upstream=$3 carried_go carries
   carried_go=$(image_go "$reference")
   if [ "$carried_go" != "$claimed_go" ]; then
-    carries="Go $carried_go"
+    carries="Go $(ci_log_first_line <<<"$carried_go")"
     [ -n "$carried_go" ] || carries="no GOLANG_VERSION, which every library/golang image declares"
-    echo "::error file=.github/ci-images.yaml::$reference carries $carries, and this row's upstream tag names Go $claimed_go. The row's label and its bytes disagree, and every other gate reads the label: it is the row's upstream text that says which Go this image is. That read named $reference, which holds this row's digest. Write the digest $upstream names now, or label this row with the version its digest carries." >&2
+    { printf '%s' "$reference carries $carries, and this row's upstream tag names Go $claimed_go. The row's label and its bytes disagree, and every other gate reads the label: it is the row's upstream text that says which Go this image is. That read named $reference, which holds this row's digest. Write the digest $upstream names now, or label this row with the version its digest carries." | ci_log_command error file=.github/ci-images.yaml || exit "$?"; }
     exit 1
   fi
-  echo "go     $reference carries Go $carried_go, the version its upstream tag names"
+  ci_log_guard echo "go     $reference carries Go $carried_go, the version its upstream tag names"
 }
 
 held=0
@@ -470,10 +482,10 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
     check_go "$source" "$claimed_go" "${source%@*}"
   fi
   echo "copy   $source -> $registry:$tag"
-  crane copy "$source" "$registry:$tag"
-  have=$(crane digest "$registry:$tag")
+  ci_log_guard crane copy "$source" "$registry:$tag"
+  have=$(ci_log_guard_stderr crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
-    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
+    { printf '%s' "$registry:$tag landed at $(ci_log_first_line <<<"$have"), and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." | ci_log_command error file=.github/ci-images.yaml || exit "$?"; }
     exit 1
   fi
   echo "copied $registry:$tag $digest"

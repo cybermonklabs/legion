@@ -19,6 +19,7 @@
 # the script ends naming uv among the tools that answered a version their rows do not pin.
 # CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check every tool is
 # the version its row pins".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -76,7 +77,7 @@ refusals='read'
 "$proof" refusals github.com || refusals=refused
 "$proof" refusals get.helm.sh || refusals=refused
 if [ -n "$wrong" ]; then
-  echo "::error::$wrong answered a version its row does not pin, so the source that served it served something else" >&2
+  { printf '%s' "$wrong answered a version its row does not pin, so the source that served it served something else" | ci_log_command error || exit "$?"; }
 fi
 if [ -n "$wrong" ] || [ "$plugin" = refused ] || [ "$bunx" = refused ] || [ "$refusals" = refused ]; then
   exit 1

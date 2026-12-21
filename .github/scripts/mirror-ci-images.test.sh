@@ -224,6 +224,10 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/state"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command.sh" "$root/.github/scripts/ci-log-command.sh"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -594,6 +598,10 @@ move_fixture() {
   git init -q -b main "$root"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command.sh" "$root/.github/scripts/ci-log-command.sh"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   printf 'FROM %s@%s\nRUN echo the browser host image\n' "$REGISTRY" "$NATS" \
     > "$root/$BROWSER_DOCKERFILE"
   printf 'FROM %s@%s\nRUN echo the pgvector textsearch image\n' "$REGISTRY" "$NATS" \
@@ -701,13 +709,14 @@ run_pin_on() {
 run_pin() { run_pin_on "$work/pin-bin:$PATH" "$@"; }
 
 # path_without <tool>: a directory to be the whole PATH of a run that has every program
-# pin-built runs but <tool>: bash, dirname and python3 for the script, the machine's git and the
-# two stand-ins. Echoes it. Leaving the stand-ins' directory off PATH is not enough, since the
-# machine's PATH can hold a real crane, gh or git.
+# pin-built runs but <tool>: bash, dirname and python3 for the script, head and cat for the step
+# writer (ci-log-command) its refusals go through, the machine's git and the two stand-ins.
+# Echoes it. Leaving the stand-ins' directory off PATH is not enough, since the machine's PATH
+# can hold a real crane, gh or git.
 path_without() {
   local dir="$work/without-$1" name
   mkdir "$dir"
-  for name in bash dirname python3 git; do
+  for name in bash cat dirname head python3 git; do
     if [ "$name" != "$1" ]; then
       printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$(command -v "$name")" > "$dir/$name"
       chmod +x "$dir/$name"

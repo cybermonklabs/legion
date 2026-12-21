@@ -29,6 +29,8 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+from ci_log_command import emit
+
 # ---------------------------------------------------------------- reference grammar
 HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?")
 COMPONENT = re.compile(r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*")
@@ -345,7 +347,7 @@ def tagged_digest(registry: str, tag: str) -> str:
             capture_output=True, text=True, timeout=30, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        print(f"::notice::crane could not read {registry}:{tag}: {error}", file=sys.stderr)
+        emit("notice", f"crane could not read {registry}:{tag}: {error}")
         return ""
     found = done.stdout.strip()
     return found if done.returncode == 0 and DIGEST.fullmatch(found) else ""
@@ -368,16 +370,20 @@ def build_outputs(dockerfile: str, context: str) -> None:
 
     image = BUILT_IMAGES.get(dockerfile)
     if image is None:
-        raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+        emit("error", f"{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+        raise SystemExit(1)
     if context != Path(dockerfile).parent.as_posix():
-        raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+        emit("error", f"{context} must be the directory containing {dockerfile}")
+        raise SystemExit(1)
     ref = os.environ.get("GITHUB_REF", "")
     if image.source_ref is not None and ref != image.source_ref:
-        raise SystemExit(
-            f"::error::{dockerfile}'s image is built and attested on {image.source_ref} alone, "
+        emit(
+            "error",
+            f"{dockerfile}'s image is built and attested on {image.source_ref} alone, "
             f"and this run is on {ref or 'no ref'}, so it builds, pushes and attests nothing. "
-            f"Merge the recipe change, and the push to {image.source_ref} publishes the image."
+            f"Merge the recipe change, and the push to {image.source_ref} publishes the image.",
         )
+        raise SystemExit(1)
     images = Path(".github/ci-images.yaml")
     document = yaml.safe_load(images.read_text())
     rows = [
@@ -385,13 +391,14 @@ def build_outputs(dockerfile: str, context: str) -> None:
         if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == Path(dockerfile)
     ]
     if len(rows) > 1:
-        raise SystemExit(f"::error file={images}::{len(rows)} rows are built from {dockerfile}. Leave one row.")
+        emit("error", f"{len(rows)} rows are built from {dockerfile}. Leave one row.", file=str(images))
+        raise SystemExit(1)
     recipe = recipe_sha256(dockerfile, BUILT_WORKFLOW)
     # The first push publishes without a row. A later push records the digest it printed.
     digest = rows[0]["digest"] if rows else ""
     if image.source_ref is not None:
         if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            print(f"::notice::a dispatch on {ref} publishes {dockerfile}'s image whatever label the row's image carries", file=sys.stderr)
+            emit("notice", f"a dispatch on {ref} publishes {dockerfile}'s image whatever label the row's image carries")
             digest = ""
         else:
             digest = tagged_digest(document["registry"], recipe_tag(dockerfile, recipe)) or digest

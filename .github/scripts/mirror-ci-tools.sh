@@ -102,6 +102,7 @@
 # CI runs it in the ci-images job of .github/workflows/image-publish.yaml, after that job's image
 # copy, under the login that job already holds for the package. Its tests are the Bazel test
 # //.github/scripts:mirror_ci_tools_test.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -111,10 +112,13 @@ cd "$script_dir/../.."
 
 # The fetch helper every install goes through, which is where this script reads the manifest,
 # the digest check, the token, the fetch and the blob's address from, so the filler and the
-# reader of a copy cannot disagree about any of them. It defines only ci_tools_* names and runs
-# nothing at load.
+# reader of a copy cannot disagree about any of them. It defines the ci_tools_* names this script
+# calls, and runs nothing at load.
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$script_dir/ci-tools.sh"
+# The log guard, around the registry's answers this script reads and quotes.
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$script_dir/ci-log-guard.sh"
 
 manifest=${CI_TOOLS_MANIFEST:-.github/ci-tools.yaml}
 CI_TOOLS_MANIFEST=$manifest
@@ -124,7 +128,7 @@ MEMBER_LAYER=application/octet-stream
 CONFIG_TYPE=application/vnd.oci.image.config.v1+json
 MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 
-error() { printf '::error file=%s::%s\n' "$manifest" "$*" >&2; }
+error() { { printf '%s' "$*" | ci_log_command error "file=$manifest" || exit "$?"; }; }
 
 if [ -z "${GITHUB_ACTOR:-}" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
   error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package image-publish.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
@@ -173,7 +177,7 @@ origin="$origin_scheme://$origin_host"
 # command line. None follows a redirect, so neither the token nor the credential it is minted
 # with reaches an origin a redirect names.
 if ! token=$(ci_tools_ghcr_token "" pull,push "$GITHUB_ACTOR:$GITHUB_TOKEN"); then
-  error "the registry would not answer a pull,push token request for $registry ($token), so this run reads nothing and fills nothing."
+  error "the registry would not answer a pull,push token request for $registry ($(ci_log_first_line <<<"$token")), so this run reads nothing and fills nothing."
   exit 1
 fi
 
@@ -204,7 +208,7 @@ header_value() {
 push_blob() {
   local row=$1 file=$2 digest=$3 what=$4 status location separator
   status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X POST -o /dev/null -D "$headers" -w '%{http_code}' \
+    ci_log_guard_stderr curl -sS -X POST -o /dev/null -D "$headers" -w '%{http_code}' \
       -H @- -H 'Content-Length: 0' "$registry_url/blobs/uploads/") || status=000
   if [ "$status" != 202 ]; then
     error "$row: the upload of the $what started with POST $registry_url/blobs/uploads/, and the package answered $status where the registry API answers 202. The copy of this row is unchanged."
@@ -215,7 +219,7 @@ push_blob() {
     http://* | https://*) ;;
     /*) location="$origin$location" ;;
     *)
-      error "$row: the upload of the $what answered 202 with Location '$location', and this run reads an absolute URL or a path. The copy of this row is unchanged."
+      error "$row: the upload of the $what answered 202 with Location '$(ci_log_first_line <<<"$location")', and this run reads an absolute URL or a path. The copy of this row is unchanged."
       return 1
       ;;
   esac
@@ -224,11 +228,11 @@ push_blob() {
     *) separator='?' ;;
   esac
   status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X PUT -o /dev/null -w '%{http_code}' \
+    ci_log_guard_stderr curl -sS -X PUT -o /dev/null -w '%{http_code}' \
       -H @- -H 'Content-Type: application/octet-stream' \
       --data-binary "@$file" "${location}${separator}digest=sha256:$digest") || status=000
   if [ "$status" != 201 ]; then
-    error "$row: the $what was PUT to $location and the package answered $status where the registry API answers 201. The copy of this row is unchanged."
+    error "$row: the $what was PUT to $(ci_log_first_line <<<"$location") and the package answered $status where the registry API answers 201. The copy of this row is unchanged."
     return 1
   fi
 }
@@ -257,7 +261,8 @@ PY
   config_digest=${config_digest%% *}
   config_size=$(wc -c < "$config")
   push_blob "$row" "$config" "$config_digest" "config of the copy" || return 1
-  PYTHONDONTWRITEBYTECODE=1 python3 - "$document" "$MANIFEST_TYPE" "$CONFIG_TYPE" \
+  # The size is the registry's content-length header, which python's int() error would quote.
+  PYTHONDONTWRITEBYTECODE=1 ci_log_guard_stderr python3 - "$document" "$MANIFEST_TYPE" "$CONFIG_TYPE" \
     "$config_digest" "$config_size" "$media" "$digest" "$size" "$title" <<'PY'
 import json
 import sys
@@ -294,7 +299,7 @@ with open(path, "w") as handle:
     handle.write(json.dumps(document, separators=(",", ":")))
 PY
   status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X PUT -o /dev/null -w '%{http_code}' \
+    ci_log_guard_stderr curl -sS -X PUT -o /dev/null -w '%{http_code}' \
       -H @- -H "Content-Type: $MANIFEST_TYPE" \
       --data-binary "@$document" "$registry_url/manifests/$tag") || status=000
   if [ "$status" != 201 ]; then
@@ -382,8 +387,8 @@ for name in $rows; do
   ci_tools_curl "$asset" "$max_time" "$(ci_tools_github_url "$from")" || status=$?
   if [ "$status" -ne 0 ]; then
     printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
-    printf '::warning::%s\n' \
-      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
+    { printf '%s' \
+      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." | ci_log_command warning || exit "$?"; }
     rm -f -- "$asset"
     cold=$((cold + 1))
     continue

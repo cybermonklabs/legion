@@ -189,9 +189,9 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: every Dockerfile directory and the build workflow, and runs the check's package
-    # mode, which reads the pins of every file of CI's reach.
+    # Job test-arm64: the CI image mirror, over a stand-in crane. A case hashes this repository's
+    # recipes, every Dockerfile directory and the build workflow, and runs check-ci-images.sh's
+    # package mode, which reads the pins of every file of CI's reach.
     tool_harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
@@ -268,6 +268,7 @@ def images_targets():
         name = "ci_tools_proof_test",
         src = "ci-tools-proof.test.sh",
         data = [
+            "ci-file-command.sh",
             "ci-tools.sh",
             "ci-tools-proof.sh",
             "test-lib.sh",

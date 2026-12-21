@@ -1,6 +1,7 @@
 load(":families/browser.bzl", "browser_targets")
 load(":families/ci_run.bzl", "ci_run_targets")
 load(":families/ci_size.bzl", "ci_size_targets")
+load(":families/ci_step.bzl", "ci_step_targets")
 load(":families/github.bzl", "github_targets")
 load(":families/images.bzl", "images_targets")
 load(":families/release.bzl", "release_targets")
@@ -27,6 +28,8 @@ browser_targets()
 ci_run_targets()
 
 ci_size_targets()
+
+ci_step_targets()
 
 github_targets()
 
