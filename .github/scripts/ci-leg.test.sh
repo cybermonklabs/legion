@@ -106,6 +106,8 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
+# Every stand-in Bazel call of every case, which the harness prints at its end.
+export STUB_ALL_LOG="$work/every-call.log"
 
 # has <text> <line>: true when the text holds the line whole.
 has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
@@ -211,6 +213,7 @@ interrupted() {
 [ -z "${STUB_ORDINARY_STALL:-}" ] || trap interrupted INT
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_LOG"
+[ -z "${STUB_ALL_LOG:-}" ] || printf '%s\n' "$*" >> "$STUB_ALL_LOG"
 while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
 shift
@@ -281,6 +284,7 @@ case "$command" in
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
+      */drill/canary-*/bep.json) source=${STUB_CANARY_BEP:-} status=${STUB_CANARY_EXIT:-0} ;;
       '')
         if [ "${!#}" = "${STUB_FAILING_BUILD:-}" ]; then
           echo "stand-in bazel: the build of ${!#} failed" >&2
@@ -2584,5 +2588,109 @@ check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
 check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
+
+# ------------------------------------------------------------ the drill of a scratch branch
+
+# The drill's own driver is controlled by synthetic_driver_controls.py; here a stand-in logs each
+# call to $STUB_LOG and $STUB_ALL_LOG, records restrict's status ($STUB_RESTRICT_EXIT, 0 by
+# default) and restore's 0 in the evidence directory, and judges every result as linux-sandbox's.
+mkdir -p "$root/.github/drill"
+cat > "$root/.github/drill/declared-inputs-drill.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'drill %s\n' "$*" >> "$STUB_LOG"
+printf 'drill %s\n' "$*" >> "$STUB_ALL_LOG"
+case "$1" in
+  restrict) printf '%s\n' "${STUB_RESTRICT_EXIT:-0}" > "$3/restrict-status"; exit "${STUB_RESTRICT_EXIT:-0}" ;;
+  restore) printf '0\n' > "$3/restore-status" ;;
+esac
+STUB
+canary=//.github/drill:sandbox_canary
+canary_uuid=drill-canary-uuid
+jq -c --arg canary "$canary" --arg uuid "$canary_uuid" \
+  'walk(if type == "string" then gsub("//:pass_test"; $canary) else . end) | if .started then .started.uuid = $uuid else . end' \
+  "$shapes/cold/bep.json" > "$work/canary-bep.json"
+jq --arg canary "$canary" 'walk(if type == "string" then gsub("//:pass_test"; $canary) else . end)' \
+  "$work/verdicts/$cold_uuid.json" > "$work/verdicts/$canary_uuid.json"
+
+# drill_leg <mode>: a test-arm64 leg in drill mode over //:pass_test and the canary, through service.
+drill_leg() {
+  printf '%s\n' "$1" > "$root/.github/drill/mode"
+  select_leg test-arm64 1 "[\"//:pass_test\", \"$canary\"]"
+  leg validate test-arm64 1
+  leg service test-arm64 1
+  export CI_LEG_FRESH=true STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_CANARY_BEP="$work/canary-bep.json"
+  unset STUB_RESTRICT_EXIT
+}
+# line_of <fixed string>: the number of the first line of $calls that holds it, 0 for none.
+line_of() { grep -nF -- "$1" <<<"$calls" | head -n 1 | cut -d: -f1 | grep . || echo 0; }
+
+new_case "drill: build, canary, rules, canary under them, the other labels uncached in linux-sandbox, restore"
+drill_leg head
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "the targets' requested set is the part without the canary" "$(is "$(cat "$temp/leg/ordinary/requested.txt")" //:pass_test)"
+build_at=$(line_of "--bazelrc=$temp/runtime.bazelrc build --config=ci --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")
+before_at=$(line_of "test --config=ci --nocache_test_results --strategy=TestRunner=linux-sandbox --test_arg=connect --build_event_json_file=$temp/leg/drill/canary-before/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs $canary")
+restrict_at=$(line_of "drill restrict --evidence-dir $temp/leg/drill --docker-canary-image ghcr.io/cybermonklabs/legion/ci@sha256:")
+during_at=$(line_of "test --config=ci --nocache_test_results --strategy=TestRunner=linux-sandbox --test_arg=deny --build_event_json_file=$temp/leg/drill/canary-during/bep.json")
+main_at=$(line_of "--bazelrc=$temp/runtime.bazelrc test --config=ci --nocache_test_results --strategy=TestRunner=linux-sandbox $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json")
+restore_at=$(line_of "drill restore --evidence-dir $temp/leg/drill")
+check "in order: build, canary before, restrict, canary under the rules, the targets, restore ($build_at $before_at $restrict_at $during_at $main_at $restore_at)" \
+  "$(is "$( [ "$build_at" -gt 0 ] && [ "$build_at" -lt "$before_at" ] && [ "$before_at" -lt "$restrict_at" ] && [ "$restrict_at" -lt "$during_at" ] && [ "$during_at" -lt "$main_at" ] && [ "$main_at" -lt "$restore_at" ] && echo yes)" yes)"
+check "the targets' call runs the requested set" "$(contains "$calls" "--target_pattern_file=$temp/leg/ordinary/requested.txt$")"
+check "head mode edits no execution requirement" "$(is "$(count "$calls" "--modify_execution_info")" 0)"
+echo "  the stand-in Bazel's and the drill's calls of this case:"
+grep -v '^env \|^images \|^stack \|^omp \|^registry ' <<<"$calls" | sed 's/^/    /'
+leg verdict test-arm64 1
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict judges the targets over the requested set" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/ordinary/requested.txt $temp/leg/ordinary/bep.json")"
+check "verdict judges each canary run" \
+  "$(is "$(count "$calls" "-- verdict --command test --requested $temp/leg/drill/canary.txt $temp/leg/drill/canary-")" 2)"
+check "verdict asks the drill's judge about the targets and both canaries" "$(is "$(count "$calls" "drill judge --bep ")" 3)"
+
+new_case "drill base mode: the execution-requirement edit on the targets' call alone, never the canary's"
+drill_leg base
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "the targets' call strips no-sandbox and requires-network" \
+  "$(contains "$calls" "test --config=ci --nocache_test_results --strategy=TestRunner=linux-sandbox --modify_execution_info=TestRunner=-no-sandbox,TestRunner=-requires-network $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json")"
+check "one call carries it" "$(is "$(count "$calls" "--modify_execution_info=")" 1)"
+check "neither canary call carries it" "$(is "$(grep -F -- "/leg/drill/canary-" <<<"$calls" | grep -cF -- "--modify_execution_info" || true)" 0)"
+echo "  the stand-in Bazel's test calls of this case:"
+grep -F ' test --config=ci' <<<"$calls" | sed 's/^/    /'
+
+new_case "drill: no fresh dispatch, a part without the canary and the canary alone fail by name"
+drill_leg head
+unset CI_LEG_FRESH
+leg ordinary test-arm64 1
+check "without fresh: exits 1" "$(is "$status" 1)"
+check "names -f fresh=true" "$(contains "$err" "dispatch it with -f fresh=true")"
+check "runs no test" "$(is "$(count "$calls" " test ")" 0)"
+select_leg test-arm64 1 '["//:pass_test"]'
+export CI_LEG_FRESH=true
+leg ordinary test-arm64 1
+check "without the canary: exits 1" "$(is "$status" 1)"
+check "names the canary" "$(contains "$err" "the part holds no $canary")"
+select_leg test-arm64 1 "[\"$canary\"]"
+leg ordinary test-arm64 1
+check "the canary alone: exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "the part holds the drill's canary alone")"
+
+new_case "drill: a canary through the rules fails the step by name, runs no target, and the trap still restores"
+drill_leg head
+export STUB_RESTRICT_EXIT=1
+leg ordinary test-arm64 1
+check "a canary through the rules: exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "the drill's restrict exited 1: a canary connected under the rules")"
+check "runs no target" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 0)"
+check "the trap still restores" "$(is "$(count "$calls" "drill restore --evidence-dir $temp/leg/drill")" 1)"
+unset STUB_RESTRICT_EXIT CI_LEG_FRESH STUB_CANARY_BEP
+rm -rf "$root/.github/drill"
+
+echo
+echo "every bazel test call of this harness, from the stand-in Bazel's argument log:"
+grep -F ' test ' "$STUB_ALL_LOG" | sed 's/^/  /'
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"
