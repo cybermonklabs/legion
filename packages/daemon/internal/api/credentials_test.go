@@ -18,7 +18,7 @@ type tokenSource struct{}
 
 // Token leases the role's App: the implement App is legion-implementer[bot], the review App
 // legion-reviewer[bot].
-func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
+func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
 	name := "legion-implementer[bot]"
 	if role == appauth.Review {
 		name = "legion-reviewer[bot]"
@@ -27,8 +27,8 @@ func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string, _ []
 }
 
 // ReadToken is Token's lease with "-read" appended to the token text.
-func (s tokenSource) ReadToken(ctx context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
-	lease, err := s.Token(ctx, role, "", []string{"legion"})
+func (s tokenSource) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
+	lease, err := s.Token(ctx, role, "")
 	lease.Token += "-read"
 	return lease, err
 }
