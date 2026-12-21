@@ -5293,6 +5293,31 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 				}
 			}})
 	}
+	conflict := pr
+	conflict.MergeState, conflict.ConflictingHead = "", conflict.Head
+	conflictStart := caseReviewing(workflow.ReviewDecision{}, conflict, false)
+	conflictStart.Tasks[0].Round, conflictStart.LastEffect = 72, 72
+	unread := conflict
+	unread.Mergeability = workflow.MergeabilityUnknown
+	mergeable := pr
+	mergeable.Mergeability = workflow.MergeabilityMergeable
+	mergeState := func(at core.Time, pr workflow.PullRequest) workflow.Event {
+		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseMergeState, PullRequest: pr})
+	}
+	cases = append(cases, stepCase{name: "conflict completes old round and waits for mergeable head", start: conflictStart,
+		events: []workflow.Event{workflow.NewReport(200, approve), mergeState(300, unread), mergeState(400, mergeable)},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			wantKinds(t, "conflict waits for its technical read before opening another obligation", effects[0],
+				workflow.EffectReadMergeState, workflow.EffectClose)
+			if close := effects[0][1].Close; close.Kind != "round" || close.Episode != 72 || close.Outcome != core.Answered {
+				t.Fatalf("recording the completion did not answer round 72 last: %+v", close)
+			}
+			if states[0].Tasks[0].At != 4 || states[1].Tasks[0].At != 4 || states[2].Tasks[0].At != 5 {
+				t.Fatalf("review places after report, unknown and mergeable: %d, %d, %d",
+					states[0].Tasks[0].At, states[1].Tasks[0].At, states[2].Tasks[0].At)
+			}
+		}})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			states, effects := c.answers()
