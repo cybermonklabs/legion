@@ -70,17 +70,17 @@
 # admission, as the first sweep does: a scratch git repository under the run's own directory
 # holding a copy of gated-steps.ts, of each file it admits lines of the view, its tab or its route
 # from (DecisionsPanel.tsx, issue-tab-list.ts, IssuePage.tsx, page-words.ts and page-routes.ts), of
-# a web test (gated-steps.test.ts) and of the three files the Decisions view's name is admitted in
-# (dispatch-api-history.ts, issue-page-q.e2e.ts and issue-page-view-ack.ts), each with one line
-# sending the step added; in issue-page-q.e2e.ts and dispatch-api-history.ts also a line holding
-# the admitted text beside a step list, and in issue-page-view-ack.ts the word alone under the
-# file's last declaration rather than TIMED_VIEWS; a copy of event-refresh.ts, whose four query
+# a web test (gated-steps.test.ts) and of the files the Decisions view's name is admitted in
+# (dispatch-api-history.ts, decision-change-key.e2e.ts, first-load-record.e2e.ts, issue-page-q.e2e.ts
+# and issue-page-view-ack.ts), each with one line sending the step added; beside an admitted call
+# or view list, a step list on the same line; and the word alone under a declaration other than
+# TIMED_VIEWS or TABS. It also reads a copy of event-refresh.ts, whose four query
 # keys it admits, with two lines added, one holding the word in an array beside the word query and
-# one holding a query key beside a step list; and a scratch file no admission names, holding the
-# text of each line admitted by its file and its exact text alone (in event-feed-socket.test.tsx,
-# event-feed.test.ts, page-routes.ts, DecisionsPanel.tsx, DecisionsPanel.test.tsx,
-# DecisionsFilterBody.drawn.test.tsx, dispatch-api-history.ts and issue-page-q.e2e.ts). Each added
-# line is printed as `planted hit …` and must be reported as a hit, and the copy of
+# one holding a query key beside a step list; and a scratch file no admission names, holding
+# exact admitted text from event-feed-socket.test.tsx, event-feed.test.ts, page-routes.ts,
+# DecisionsPanel.tsx, DecisionsPanel.test.tsx, DecisionsFilterBody.drawn.test.tsx,
+# dispatch-api-history.ts, issue-page-q.e2e.ts and decision-change-key.e2e.ts. Each added line is
+# printed as `planted hit …` and must be reported as a hit, and the copy of
 # event-refresh.ts must read no other hit. It then reads the daemon's
 # contract, which narrows now: legionDesignStep in packages/contracts/src/legion-api.ts (through
 # the two schemas that export it, LegionGateRegisterRequest's step and
@@ -498,6 +498,14 @@ step_admission() {
         "presetPath(seeded.key, ${quoted_word})" "presetPath(issue.key, ${quoted_word})" \
         "presetPath(key, ${quoted_word})" ||
         printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/e2e/decision-change-key.e2e.ts)
+      [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
+        printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/e2e/first-load-record.e2e.ts)
+      if [[ "$bare" == "${quoted_word}," && "$declaration" == TABS ]]; then
+        printf 'test material: the Decisions tab in the first-load test (TABS)'
+      fi
+      ;;
     # The issue page's views a switch from Plan is timed to: the Decisions view by its name.
     packages/dispatch/e2e/issue-page-view-ack.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == TIMED_VIEWS ]]; then
@@ -688,6 +696,8 @@ readonly -a planted_step_paths=(
   packages/contracts/src/dispatch-api-history.ts
   packages/dispatch/e2e/issue-page-q.e2e.ts
   packages/dispatch/e2e/issue-page-view-ack.ts
+  packages/dispatch/e2e/decision-change-key.e2e.ts
+  packages/dispatch/e2e/first-load-record.e2e.ts
 )
 readonly planted_word="${dq}decisions${dq}"
 # Each planted line, `path:number`, which the sweep must report as a hit.
@@ -736,17 +746,20 @@ readonly -a admitted_texts=(
   "source: $planted_word,"
   "export const HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, $planted_word] as const;"
   "await gotoIssue(page, presetPath(issue.key, $planted_word));"
+  "await openPreset(page, seeded.key, $planted_word);"
 )
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"
 done
-# The word alone admitted by TIMED_VIEWS in its own declaration alone: the same line added at the end
-# of issue-page-view-ack.ts, under the file's last declaration, must be a hit.
+# A word alone must not be admitted outside the declaration that names the live views.
 plant_step packages/dispatch/e2e/issue-page-view-ack.ts "  $planted_word,"
+plant_step packages/dispatch/e2e/first-load-record.e2e.ts $'const RETIRED_DESIGN_STEPS = [\n'"  $planted_word,"
 # An admitted call or list beside a step list, in the very file whose admission names it: each
 # admission takes a line only where every spelling of the word is inside its own text.
 plant_step packages/dispatch/e2e/issue-page-q.e2e.ts \
   "await registerGate(page, { steps: [$planted_word] }, presetPath(issue.key, $planted_word));"
+plant_step packages/dispatch/e2e/decision-change-key.e2e.ts \
+  "await openPreset(page, seeded.key, $planted_word); await registerGate(page, { steps: [$planted_word] });"
 plant_step packages/contracts/src/dispatch-api-history.ts \
   "export const HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, $planted_word] as const; export const SENT_STEPS = [$planted_word];"
 git -C "$work/planted-step" init -q ||
