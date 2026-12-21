@@ -70,14 +70,10 @@ func (c *apiClient) refuseWriteRedirects() {
 
 // mainHead answers the scratch repository's main head commit and its tree.
 func (c *apiClient) mainHead(ctx context.Context, repo string) (string, string, error) {
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if err := c.get(ctx, "/repos/"+repo+"/git/ref/heads/main", &ref); err != nil {
+	sha, err := c.mainSHA(ctx, repo)
+	if err != nil {
 		return "", "", err
 	}
-	tree, err := c.tree(ctx, repo, ref.Object.SHA)
-	return ref.Object.SHA, tree, err
+	tree, err := c.tree(ctx, repo, sha)
+	return sha, tree, err
 }

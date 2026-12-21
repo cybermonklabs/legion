@@ -693,9 +693,10 @@ retains the collected evidence, including an unsuccessful check.
   the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
   `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
   cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
-  moved after its test, which the pinned `sha` must refuse. When `main` requires a code owner's
-  review, it refuses before its first write if the CODEOWNERS GitHub applies gives any of its files
-  a code owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
+  moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
+  approving review with a code owner's review, as ruleset 12331919 does; other rules refuse the run
+  before its first write, and so does a CODEOWNERS GitHub applies that gives any of its files a code
+  owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
   before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
   that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
   bypass a ruleset merges past its rules. One of `--no-merge-method`, `--lower-unposted`,

@@ -109,26 +109,28 @@ that branches be up to date (`strict_required_status_checks_policy` false: the p
 `main` before the stack merges), and `merge-bot` required from App 5341240. GitHub sends only the
 rules of an active ruleset in `main`'s rules, so a disabled or evaluate-only ruleset leaves them
 unmet. Other required checks may stand: the run waits for each of them at every head before it
-posts. A rule that requires one approving review stands too, since the run approves every pull
-request it merges, once, as App 5341240. Rules that the three identities cannot meet refuse the
-run: more than one approving review (`required_approving_review_count` above 1), reviewers required
-by name (`required_reviewers`), or another required check pinned to App 5341240, which posts only
-`merge-bot` in the run. A required-checks rule that records no
+posts. Its `pull_request` rule must require exactly one approving review with a code owner's review
+(`required_approving_review_count` 1 and `require_code_owner_review` true), as legion's ruleset
+12331919 does: the run approves every pull request it merges, once, as App 5341240, and under a rule
+that needs no approval GitHub merges without one, so a pass would not show that the approval
+counts. Any other count, a rule that records none, or a rule without the code owner's review
+refuses the run before its first write. Rules that the three identities cannot meet refuse it too:
+reviewers required by name (`required_reviewers`), or another required check pinned to App 5341240,
+which posts only `merge-bot` in the run. A required-checks rule that records no
 `strict_required_status_checks_policy` gives UNKNOWN.
 
-A rule that requires a code owner's review (`require_code_owner_review`) stands only while no code
-owner owns the run's files, which all sit under `merge-bot-stack-<nonce>/`. A code owner is a user
-or a team, never an App, so App 5341240's approval cannot be a code owner's review, and GitHub would
-refuse every merge. Under such a rule the run reads CODEOWNERS at `main`'s head before its first
-write, from `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` in that order, and judges the
-first one GitHub finds, as GitHub does. A line owns a file when it is the last line whose pattern
-matches that file and it names an owner; a later line with no owner leaves the file unowned. The
-patterns follow gitignore's rules as GitHub keeps them: `*` and `/` match every file, a pattern
-ending in `/*` matches only the files directly in its directory, and `!`, `[ ]` and `\` are plain
-characters. A line that owns any of the run's files refuses the run before its first write, naming
-the file and the pattern, and so does a CODEOWNERS place it cannot read. The record keeps the read:
-`main`'s head, the files the run writes, and each place's HTTP status and text. legion's
-`.github/CODEOWNERS` owns none of those paths.
+The code owner's review stands only while no code owner owns the run's files, which all sit under
+`merge-bot-stack-<nonce>/`. A code owner is a user or a team, never an App, so App 5341240's
+approval cannot be a code owner's review, and GitHub would refuse every merge. So the run reads
+CODEOWNERS at `main`'s head before its first write, from `.github/CODEOWNERS`, `CODEOWNERS` and
+`docs/CODEOWNERS` in that order, and judges the first one GitHub finds, as GitHub does. A line owns
+a file when it is the last line whose pattern matches that file and it names an owner; a later line
+with no owner leaves the file unowned. The patterns follow gitignore's rules as GitHub keeps them:
+`*` and `/` match every file, a pattern ending in `/*` matches only the files directly in its
+directory, and `!`, `[ ]` and `\` are plain characters. A line that owns any of the run's files
+refuses the run before its first write, naming the file and the pattern, and so does a CODEOWNERS
+place it cannot read. The record keeps the read: `main`'s head, the files the run writes, and each
+place's HTTP status and text. legion's `.github/CODEOWNERS` owns none of those paths.
 
 It acts as three identities, as production's common case does, and reads each one's token from the
 environment; no flag takes a token, and none reaches the record:
@@ -224,13 +226,15 @@ that a missing approval refuses none of them:
   its missing `merge-bot`, and the check could not tell that refusal from the pin's.
 
 A refusal is an answer to the call that GitHub judged (an HTTP 4xx other than 401, 403, 404 or 429,
-and for `merge-async` other than 400 and 409 too, except in `moved-head`) or a result that reads
-`failed`, and the record keeps GitHub's message. For `merge-async`, GitHub answers 400 after only
-its basic pull request checks, with no rule run, and 409 when another request is already pending,
-so neither speaks to the other cases. GitHub answers `PUT .../merge` at a sha that is not the head
-with 409 `Head branch was modified`, and may answer `merge-async` the same way, so in `moved-head`
-the text decides. After a refused call, or a result that reads `failed`, the run posts `merge-bot`
-failure on each head where it posted success, so no success stands on a head it did not merge.
+and for `merge-async` other than 400 and 409 too, except in `moved-head` and a `--moved-layer` run)
+or a result that reads `failed`, and the record keeps GitHub's message. For `merge-async`, GitHub
+answers 400 after only its basic pull request checks, with no rule run, and 409 when another request
+is already pending, so neither speaks to the other cases. GitHub answers `PUT .../merge` at a sha
+that is not the head with 409 `Head branch was modified`, and may answer `merge-async` the same way,
+so in `moved-head` the text decides, and in a `--moved-layer` run, whose group calls at the stale
+sha, a 400 or 409 refuses the group's call and fails the run. After a refused call, or a result that
+reads `failed`, the run posts `merge-bot` failure on each head where it posted success, so no
+success stands on a head it did not merge.
 
 It gives UNKNOWN for unreadable stack state (a stack object, the stack's `open`) or `main` history
 (a merge commit, its parents, `main`'s tree), an author or a review it cannot read, a missing
@@ -241,8 +245,8 @@ outcome cannot be read or that did not test what it names (its approvals, each s
 than its call; its posts, each App 5341240's success posted before its call and right after a read
 of the case's tested main; its call; and for `moved-head` the read of the moved head before the
 first post), a record with no writes, a missing read of `current_user_can_bypass` on a ruleset of
-the route's rules or one that is not `never`, and, under a code-owner rule, a missing or unreadable
-read of CODEOWNERS or one whose file owns the run's files. A replay needs the record's `--layers`.
+the route's rules or one that is not `never`, and a missing or unreadable read of CODEOWNERS or one
+whose file owns the run's files. A replay needs the record's `--layers`.
 On every exit the command keeps the pull requests and refs as evidence.
 
 A live run's control plants one fault in its group, alone, with one flag, and opens no negative

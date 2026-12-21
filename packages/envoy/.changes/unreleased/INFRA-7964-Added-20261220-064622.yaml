@@ -2,11 +2,13 @@ kind: Added
 body: |-
   `merge-bot-check github-stack --repo <scratch>` lands a group of one plain pull request and a
   native GitHub stack of `--layers` layers (2 through 30, 3 by default) the way the merge bot does,
-  in a scratch repository whose `main` requires linear history, squash as the one merge method and
-  `merge-bot` from App 5341240. An agent profile's token of an App other than App 5341240
-  (`GH_AUTHOR_TOKEN`) opens every pull request, App 5341240 approves each one at its tested head
-  through its `GITHUB_LEGION_REVIEWER` profile (`GH_REVIEWER_TOKEN`), and App 5341240 (`GH_TOKEN`)
-  posts `merge-bot` and merges; no flag takes a token. The run posts `merge-bot` on the plain pull
+  in a scratch repository whose `main` requires linear history, squash as the one merge method,
+  `merge-bot` from App 5341240, and exactly one approving review with a code owner's review, as
+  ruleset 12331919 does; other rules refuse the run before its first write. An agent profile's token
+  of an App other than App 5341240 (`GH_AUTHOR_TOKEN`) opens every pull request, App 5341240
+  approves each one at its tested head through its `GITHUB_LEGION_REVIEWER` profile
+  (`GH_REVIEWER_TOKEN`), and App 5341240 (`GH_TOKEN`) posts `merge-bot` and merges; no flag takes a
+  token. The run posts `merge-bot` on the plain pull
   request's head after a read of `main` and squash-merges it with `sha` pinned, then posts on every
   layer's head and makes one `merge-async` call on the top layer with `merge_method` `squash` and
   `sha` pinned. It passes when `main` took the plain pull request's squash commit and then one squash
@@ -17,13 +19,13 @@ body: |-
   top head. `--no-merge-method`, `--lower-unposted`, `--moved-layer` or `--wrong-staging` plants one
   fault in a live run's group instead, with no negative case, and the check must then fail. It
   refuses `cybermonklabs/legion` by name or by GitHub's id, any `--repo` that GitHub answers under
-  another name, and every write GitHub redirects. When `main` requires a code owner's review, it reads
-  CODEOWNERS on `main` before its first write, as GitHub finds it in `.github/`, the root or `docs/`,
-  and refuses when a line owns any of its files or the file cannot be read: an App's approval cannot
-  be a code owner's. Before its first write, `GH_TOKEN` must read `current_user_can_bypass` `never`
-  on each ruleset that applies `main`'s linear-history, `pull_request` or required-check rule, since a
-  bot token that may bypass a ruleset merges past its rules; any other value, or none, refuses the
-  run, and a replay judges the recorded reads again.
+  another name, and every write GitHub redirects. Since `main` requires a code owner's review, it
+  reads CODEOWNERS on `main` before its first write, as GitHub finds it in `.github/`, the root or
+  `docs/`, and refuses when a line owns any of its files or the file cannot be read: an App's approval
+  cannot be a code owner's. Before its first write, `GH_TOKEN` must read `current_user_can_bypass`
+  `never` on each ruleset that applies `main`'s linear-history, `pull_request` or required-check
+  rule, since a bot token that may bypass a ruleset merges past its rules; any other value, or none,
+  refuses the run, and a replay judges the recorded reads again.
 time: 2026-12-20T06:46:22Z
 custom:
   Issue: INFRA-7964

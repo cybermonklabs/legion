@@ -136,6 +136,15 @@ func (call *mergeAsyncCall) refused() bool {
 	return call.judged() && (!call.accepted() || call.Result == "failed")
 }
 
+// pinRefused is whether GitHub refused call as it may refuse a call pinned to a head that moved:
+// any judged 4xx, 400 and 409 included, or a failed result. GitHub answers PUT .../merge at a sha
+// that is not the head 409 "Head branch was modified" and may answer merge-async so, and it refuses
+// for other reasons with the same statuses, so only the refusal's text says whether it is the pin's.
+// moved-head and the moved-layer fault both call at a stale sha.
+func (call *mergeAsyncCall) pinRefused() bool {
+	return judgedStatus(call.HTTPStatus) && (call.HTTPStatus/100 == 4 || call.Result == "failed")
+}
+
 type mergeCommit struct {
 	SHA     string   `json:"sha"`
 	Tree    string   `json:"tree"`
@@ -211,16 +220,13 @@ type negativeCase struct {
 	MergeCommits []mergeCommit  `json:"merge_commits"`
 }
 
-// refused is whether GitHub refused n's call. For moved-head that is any judged 4xx, 400 and 409
-// included, or a failed result: GitHub answers PUT .../merge at a sha that is not the head 409 "Head
-// branch was modified" and may answer merge-async so, and it refuses for other reasons with the same
-// statuses, so only the refusal's text says whether it is the pin's.
+// refused is whether GitHub refused n's call: for moved-head, which calls at a stale sha, a refusal
+// of the pin (pinRefused).
 func (n *negativeCase) refused() bool {
-	call := n.MergeAsync
 	if n.Name == caseMovedHead {
-		return judgedStatus(call.HTTPStatus) && (call.HTTPStatus/100 == 4 || call.Result == "failed")
+		return n.MergeAsync.pinRefused()
 	}
-	return call.refused()
+	return n.MergeAsync.refused()
 }
 
 // codeOwnersRead is the run's read of CODEOWNERS at main's head, made before its first write

@@ -242,7 +242,12 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 	if err := c.awaitMergeAsync(ctx, repo, g.MergeAsync); err != nil {
 		return err
 	}
-	if g.MergeAsync.refused() {
+	refused := g.MergeAsync.refused()
+	if o.fault == faultMovedLayer {
+		// The call is pinned to the tested head, which moved, so a 400 or 409 refuses it too.
+		refused = g.MergeAsync.pinRefused()
+	}
+	if refused {
 		if g.FailurePosts, err = c.failStanding(ctx, repo, layerPosts); err != nil {
 			return err
 		}

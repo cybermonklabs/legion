@@ -85,9 +85,9 @@ type branchRule struct {
 		StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
 		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
 
-		// A pull_request rule's approving-review count, whether it requires a code owner's review,
-		// and the reviewers it requires by name.
-		RequiredApprovingReviewCount int               `json:"required_approving_review_count,omitempty"`
+		// A pull_request rule's approving-review count (nil when the rule records none), whether it
+		// requires a code owner's review, and the reviewers it requires by name.
+		RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
 		RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
 		RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
 	} `json:"parameters"`

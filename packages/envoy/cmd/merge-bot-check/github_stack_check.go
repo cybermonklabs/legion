@@ -96,12 +96,14 @@ func checkFaultPlanted(out *result, fault string, g *stackGroup) {
 
 // checkStackRules needs the rules GitHub applies to main to be the route's, and ones the run's three
 // identities can meet: linear history, squash as the one merge method, no merge_queue rule, no
-// requirement that branches be up to date, merge-bot required from App 5341240, at most one
-// approving review, no reviewer required by name, and no other check pinned to App 5341240. The run
-// approves each pull request once, as App 5341240, and that App posts only merge-bot, so under a
-// rule that needs more every merge is refused or every wait for checks runs out. A measurement under
-// other rules proves nothing about the route, so a record of them is UNKNOWN. Other required checks
-// may stand, since the run waits for them.
+// requirement that branches be up to date, merge-bot required from App 5341240, exactly one
+// approving review with a code owner's review, as ruleset 12331919 holds, no reviewer required by
+// name, and no other check pinned to App 5341240. The run approves each pull request once, as App
+// 5341240, and that App posts only merge-bot, so under a rule that needs more every merge is refused
+// or every wait for checks runs out. Under a rule that needs no approval GitHub merges without one,
+// so a PASS would not show that the approver's approval counts. A measurement under other rules
+// proves nothing about the route, so a record of them is UNKNOWN, and so is a pull_request rule that
+// records no approving-review count. Other required checks may stand, since the run waits for them.
 func checkStackRules(out *result, rules *[]branchRule) {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
@@ -119,8 +121,14 @@ func checkStackRules(out *result, rules *[]branchRule) {
 			if methods := rule.Parameters.AllowedMergeMethods; !slices.Equal(methods, []string{"squash"}) {
 				out.unread("main's rules do not allow squash as their one merge method: ruleset %d allows %v", rule.RulesetID, methods)
 			}
-			if n := rule.Parameters.RequiredApprovingReviewCount; n > 1 {
-				out.unread("main's rules require more approvals than the run gives (required_approving_review_count %d, ruleset %d): its one approver is App %d", n, rule.RulesetID, legionAppID)
+			switch n := rule.Parameters.RequiredApprovingReviewCount; {
+			case n == nil:
+				out.unread("main's rules record no required_approving_review_count (ruleset %d)", rule.RulesetID)
+			case *n != 1:
+				out.unread("main's rules hold required_approving_review_count %d (ruleset %d), not the route's 1: the run's one approver is App %d, and a rule that needs no approval lets GitHub merge without it", *n, rule.RulesetID, legionAppID)
+			}
+			if !rule.Parameters.RequireCodeOwnerReview {
+				out.unread("main's rules do not require a code owner's review (require_code_owner_review, ruleset %d), as the route's ruleset 12331919 does", rule.RulesetID)
 			}
 			if len(rule.Parameters.RequiredReviewers) > 0 {
 				out.unread("main's rules require reviewers by name (required_reviewers, ruleset %d): the run's one approver is App %d", rule.RulesetID, legionAppID)
@@ -453,7 +461,13 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	if call.MergeMethod != "squash" || call.accepted() && call.AnsweredMethod != "squash" {
 		out.fail("the group's merge-async asked merge_method %q, and GitHub answered %q; the route asks squash", call.MergeMethod, call.AnsweredMethod)
 	}
-	if !callJudged(out, "the group", call, call.judged()) {
+	// The moved-layer fault calls at the tested head after it moved, so GitHub's 400 or 409 for the
+	// pin is a judged refusal, and fails the run as any refusal does.
+	judged := call.judged()
+	if r.Fault == faultMovedLayer {
+		judged = judged || call.pinRefused()
+	}
+	if !callJudged(out, "the group", call, judged) {
 		return
 	}
 	switch {
