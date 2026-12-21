@@ -113,14 +113,15 @@ func handoffOf(row record.PhaseRow) phaseHandoff {
 }
 
 // onto is row carrying h, with every other field of the row — its claim, its rounds and their
-// counts — left as it stands. The row's report key goes with the report it named: only the
-// workflow core writes one, on the row of a failure it recorded as a defect.
+// counts — left as it stands. The row's report key and the failed tasks its report named go with
+// the report: only the workflow core writes either, the key on the row of a failure it recorded as
+// a defect and the tasks with the report it accepts.
 func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = h.commit, h.dispatchRecord, h.version
 	row.HandoffReport, row.HandoffSession = h.report, h.session
 	row.Verdict, row.Summary, row.Decision = h.verdict, h.summary, h.decision
 	row.CompletedAt = h.completedAt
-	row.HandoffKey = ""
+	row.HandoffKey, row.FailedTasks = "", nil
 	return row
 }
 

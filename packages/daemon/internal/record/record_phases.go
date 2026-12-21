@@ -161,6 +161,14 @@ type PhaseRow struct {
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
+	// FailedTasks is the tasks the role's accepted report named failed (the completion's failed
+	// tasks), kept with the report so a later fact reads the report's own names and not GitHub's
+	// failure evidence beside it (workflow's reportNamed): an empty list for a report that named
+	// none, and nil for a row that keeps no record of them, a row with no report or one a release
+	// before 20261220120907 wrote, which its readers read as that release did. The workflow core
+	// writes it with the report it accepts (corerun/workflowcore's saveRows); a new entry clears it
+	// with the report (workflow's clearHandoff), and so does a new generation (ClearGeneration).
+	FailedTasks []string
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
 	// reviewer submitted through the daemon (told from any other review-App review by the daemon's
 	// record of it, SubmittedReview) or an account with write access to the repository submitted
