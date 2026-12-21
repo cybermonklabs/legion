@@ -883,45 +883,65 @@ func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // ---- WB-36: B's runs listing names a failed page in go-github's words ----
 
-// wtobWB36WPage and wtobWB36BPage are a failed runs-listing page's prefix in W's words, "page N
-// (after 3 attempts): " (delivery/github_runs.go:269,272 and delivery/github_pages.go:140 at W),
-// and in B's, "list workflow runs (page N): " (githubapp/pages.go:313,318,325 at B, 6261507ab4,
-// #9595), as census 21 recorded them, W's after 3 attempts alone.
-var (
-	wtobWB36WPage = regexp.MustCompile(`page (\d+) \(after 3 attempts\): `)
-	wtobWB36BPage = regexp.MustCompile(`list workflow runs \(page (\d+)\): `)
-)
+// wtobWB36Words are a failed runs-listing page's prefixes in W's words and in B's, each with W's
+// words for B's page number: W's "page N (after 3 attempts): ", "page N: mint installation token: "
+// and "decode page N: " (delivery/github_runs.go:262,269,272,276 and delivery/github_pages.go:140
+// at W), and B's "list workflow runs (page N): ", "mint installation token for workflow runs (page
+// N): " and "decode workflow runs (page N): " (githubapp/pages.go:313,318,325,329 at B, 6261507ab4,
+// #9595), as the censuses recorded them, W's after 3 attempts alone.
+var wtobWB36Words = []wtobWB36Wording{
+	{regexp.MustCompile(`page (\d+) \(after 3 attempts\): `), regexp.MustCompile(`list workflow runs \(page (\d+)\): `), "page ${1} (after 3 attempts): "},
+	{regexp.MustCompile(`page (\d+): mint installation token: `), regexp.MustCompile(`mint installation token for workflow runs \(page (\d+)\): `), "page ${1}: mint installation token: "},
+	{regexp.MustCompile(`decode page (\d+): `), regexp.MustCompile(`decode workflow runs \(page (\d+)\): `), "decode page ${1}: "},
+}
+
+// wtobWB36Wording is one wording of a failed page: W's words, B's, and W's words for B's page.
+type wtobWB36Wording struct {
+	w, b *regexp.Regexp
+	asW  string
+}
+
+// wtobWB36Names reports whether text names a failed page in one wording's words of side, W (0) or
+// B (1).
+func wtobWB36Names(text string, side int) bool {
+	return slices.ContainsFunc(wtobWB36Words, func(words wtobWB36Wording) bool {
+		return []*regexp.Regexp{words.w, words.b}[side].MatchString(text)
+	})
+}
 
 // wtobFxPageError puts W's words for each failed page in B's text, where B's text names the same
-// pages, in order, in its own words as W's names in W's, so the bindings that follow judge the rest
-// of the text as before. A B text that names none passes on.
+// pages, in order, in its own words as W's names in W's, wording by wording, so the bindings that
+// follow judge the rest of the text as before. A B text that names none passes on.
 func wtobFxPageError(left, right any) (any, any, bool, error) {
 	l, lok := left.(string)
 	r, rok := right.(string)
 	if !lok || !rok {
 		return left, right, false, nil
 	}
-	bPages := wtobWB36BPage.FindAllStringSubmatch(r, -1)
-	if len(bPages) == 0 {
-		return left, right, false, nil
-	}
-	wPages := wtobWB36WPage.FindAllStringSubmatch(l, -1)
-	if len(wPages) != len(bPages) {
-		return nil, nil, false, fmt.Errorf("B's text names %d failed pages in go-github's words, W's %d in its own", len(bPages), len(wPages))
-	}
-	for i := range bPages {
-		if bPages[i][1] != wPages[i][1] {
-			return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPages[i][1], wPages[i][1])
+	for _, words := range wtobWB36Words {
+		bPages := words.b.FindAllStringSubmatch(r, -1)
+		if len(bPages) == 0 {
+			continue
 		}
+		wPages := words.w.FindAllStringSubmatch(l, -1)
+		if len(wPages) != len(bPages) {
+			return nil, nil, false, fmt.Errorf("B's text names %d failed pages in go-github's words %q, W's %d in its own", len(bPages), words.b, len(wPages))
+		}
+		for i := range bPages {
+			if bPages[i][1] != wPages[i][1] {
+				return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPages[i][1], wPages[i][1])
+			}
+		}
+		r = words.b.ReplaceAllString(r, words.asW)
 	}
-	return l, wtobWB36BPage.ReplaceAllString(r, "page ${1} (after 3 attempts): "), false, nil
+	return l, r, false, nil
 }
 
 // wtobWB36Holds reports whether W's value names a failed page in W's words and B's in B's.
 func wtobWB36Holds(w, b any) bool {
 	ws, wok := w.(string)
 	bs, bok := b.(string)
-	return wok && bok && wtobWB36WPage.MatchString(ws) && wtobWB36BPage.MatchString(bs)
+	return wok && bok && wtobWB36Names(ws, 0) && wtobWB36Names(bs, 1)
 }
 
 // wtobFxMemberAt is the value at path, "$" and dotted member names, of a decoded JSON value.
@@ -934,11 +954,12 @@ func wtobFxMemberAt(v any, path string) any {
 }
 
 // wtobWB36Answer permits B's words for a failed runs-listing page where W's text at the same place
-// has W's: in a delivery read's last_error and freshness members, and in the delivery_settings
-// last_error and github_read_attempts cause a window wrote or found.
+// has W's: in a delivery read's last_error and freshness members, in the healthz read's delivery
+// reconcile cause, and in the delivery_settings last_error and github_read_attempts cause a window
+// wrote or found.
 func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b := identifierDecodedBody(c.W), identifierDecodedBody(c.B)
-	for _, at := range []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error"} {
+	for _, at := range []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error", "$.github.delivery_reconcile.cause"} {
 		if wtobWB36Holds(wtobFxMemberAt(w, at), wtobFxMemberAt(b, at)) {
 			out.Paths = append(out.Paths, wtobFxPath("WB-36", at, wtobFxPageError))
 		}
@@ -949,13 +970,13 @@ func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	}
 	for _, place := range [][2]string{{"delivery_settings", "last_error"}, {"github_read_attempts", "cause"}} {
 		for _, image := range []string{"before", "after"} {
-			holds := func(d *identifierRequestEffectDelta, page *regexp.Regexp) bool {
+			holds := func(d *identifierRequestEffectDelta, side int) bool {
 				return slices.ContainsFunc(d.Tables[place[0]], func(row r4TableRow) bool {
 					text, _ := wtobFxImage(row, image)[place[1]].(string)
-					return page.MatchString(text)
+					return wtobWB36Names(text, side)
 				})
 			}
-			if holds(wd, wtobWB36WPage) && holds(bd, wtobWB36BPage) {
+			if holds(wd, 0) && holds(bd, 1) {
 				out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+place[0]+"[*]."+image+"."+place[1], wtobFxPageError))
 			}
 		}
@@ -964,33 +985,42 @@ func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 // wtobWB36Columns are, by an R4 observation table's name after its case's prefix, the column that
-// holds a failed pass's text.
-var wtobWB36Columns = map[string]string{"delivery_settings": "last_error", "github_read_attempts": "cause", "healthz": "cause"}
+// holds a failed pass's text, members of a column's object written dotted.
+var wtobWB36Columns = map[string]string{
+	"delivery_settings": "last_error", "github_read_attempts": "cause", "healthz": "cause", "pass_log": "error",
+	"diagnostics": "text", "named": "cause", "freshness_notify": "last_error", "live_frame": "freshness.last_error",
+	"backfill_log": "error",
+}
 
-// wtobWB36Observation permits the same words in an R4 observation's own delivery_settings,
-// github_read_attempts and healthz rows and in the error attribute of its error-log lines.
+// wtobWB36Streams are the R4 log streams, a part of a stream's name between its "|"s, whose lines'
+// error attribute holds a failed pass's or backfill step's text.
+var wtobWB36Streams = []string{"error-log", "pass-log", "backfill-log"}
+
+// wtobWB36Observation permits the same words in the column of wtobWB36Columns of an R4
+// observation's own rows, and in the error attribute of the lines of its wtobWB36Streams.
 func wtobWB36Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	base := func(name string) string { return name[strings.LastIndex(name, "|")+1:] }
 	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
 		column := wtobWB36Columns[base(name)]
-		holds := func(rows []r4TableRow, page *regexp.Regexp) bool {
+		holds := func(rows []r4TableRow, side int) bool {
 			return slices.ContainsFunc(rows, func(row r4TableRow) bool {
-				text, _ := row.Columns[column].(string)
-				return page.MatchString(text)
+				text, _ := wtobFxMemberAt(map[string]any(row.Columns), "$."+column).(string)
+				return wtobWB36Names(text, side)
 			})
 		}
-		if column != "" && holds(c.W.Tables[name], wtobWB36WPage) && holds(c.B.Tables[name], wtobWB36BPage) {
+		if column != "" && holds(c.W.Tables[name], 0) && holds(c.B.Tables[name], 1) {
 			out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+name+"[*]."+column, wtobFxPageError))
 		}
 	}
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
-		holds := func(lines []r4LogEntry, page *regexp.Regexp) bool {
+		holds := func(lines []r4LogEntry, side int) bool {
 			return slices.ContainsFunc(lines, func(line r4LogEntry) bool {
 				text, _ := line.Attrs["error"].(string)
-				return page.MatchString(text)
+				return wtobWB36Names(text, side)
 			})
 		}
-		if base(stream) == "error-log" && holds(c.W.Logs[stream], wtobWB36WPage) && holds(c.B.Logs[stream], wtobWB36BPage) {
+		named := slices.ContainsFunc(strings.Split(stream, "|"), func(part string) bool { return slices.Contains(wtobWB36Streams, part) })
+		if named && holds(c.W.Logs[stream], 0) && holds(c.B.Logs[stream], 1) {
 			out.Paths = append(out.Paths, wtobFxPath("WB-36", "log:"+stream+"[*].error", wtobFxPageError))
 		}
 	}
