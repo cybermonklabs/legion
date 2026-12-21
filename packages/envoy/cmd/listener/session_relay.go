@@ -522,7 +522,7 @@ type sessionRelays struct {
 	// framesMu guards frames, each relay's outstanding and unanswered frames, refusedLoggedAt
 	// and refusedHeld: when onReply last wrote its line for a reply naming another session than
 	// its frame's, and how many such replies it has held back since (relayRefusedReplyLogEvery),
-	// retired receipts, and refusals with each run's returned (relayRun.returned).
+	// retired receipts and their binding generation, and refusals with each run's returned.
 	framesMu sync.Mutex
 	// frames maps the token of every frame awaiting done or nak to it: the random last token of
 	// its reply subject, 128 random bits (publishFrame, bus.SessionReplySubject), so a session that
@@ -536,6 +536,7 @@ type sessionRelays struct {
 	refusedLoggedAt time.Time
 	refusedHeld     int
 	retiredReceipts relayRetiredReceipts
+	receiptBinding  uint64
 	// refusals holds, by session, each stored message of the session's consumer that the session
 	// refused, by a nak or a refusal's class, and of which no frame has been answered done since
 	// (relayRefused). A redelivery is another frame with another token, so the stored message is
@@ -1138,6 +1139,9 @@ type relayRun struct {
 	// message moves only to a run at least as new as the one that owns it (relayRunAtLeastAsNew).
 	// Set by start before the run's goroutine starts, and read-only after.
 	startID uint64
+	// First-handling replies may cross a connection epoch, but not a loss of the binding.
+	receiptBinding uint64
+	ctx            context.Context
 	// returned is set, under sessionRelays.framesMu, once the run's goroutine has settled its
 	// session's refused messages as it returned (settleRefusals). The loop reads it under that lock
 	// after it cancels the run for a session that left the relay (endReturnedRefusals), so whether
@@ -1353,91 +1357,120 @@ type relayFrame struct {
 	nakUntil   time.Time
 }
 
-// The old token may still be in the host's queue while the relay waits to rewind and resend.
-// Allow one consumer ack wait plus the longest pause backoff for that in-flight reply. The
-// listener keeps at most one full consumer window of retired tokens across all its sessions.
-const (
-	relayRetiredReceiptGrace = bus.SessionConsumerAckWait + relayPauseMax
-	relayRetiredReceiptCap   = bus.SessionConsumerMaxAckPending
-)
+// A paused host can hold a token until it answers a frame, with no wall-clock bound.
+// Keep one full consumer window of publications across the listener's sessions, evicting
+// the oldest entry under pressure. Each keeps at most its oldest and latest retired tokens.
+const relayRetiredReceiptCap = bus.SessionConsumerMaxAckPending
 
-// A receipt always names a publication, never a consumer position. The run ID keeps a
-// replacement run's receipts separate from the one that retired the token.
 type relayReceiptPublication struct {
-	runID       uint64
 	attempt     bus.DirectSendAttempt
 	publication bus.DirectSendPublication
 }
 
 func (f *relayFrame) receiptPublication() relayReceiptPublication {
-	return relayReceiptPublication{runID: f.run.startID, attempt: f.directSend, publication: f.publication}
+	return relayReceiptPublication{attempt: f.directSend, publication: f.publication}
 }
 
-type relayRetiredReceipt struct {
-	token           string
-	key             relayReceiptPublication
-	expires         time.Time
-	canceled, ended <-chan struct{}
+type relayReceiptAlias struct {
+	token    string
+	run, seq uint64
+}
+
+func (a relayReceiptAlias) before(b relayReceiptAlias) bool {
+	return a.run < b.run || (a.run == b.run && a.seq < b.seq)
 }
 
 type relayReceiptState struct {
-	tokens   int
-	answered bool
+	key          relayReceiptPublication
+	oldest, last relayReceiptAlias
+	answered     bool
 }
 
-// relayRetiredReceipts holds no ackers or frames. Its ring evicts the oldest insertion in
-// constant time. Tokens for the same publication share its first-reply decision, including
-// with live frames sent after a rewind. All access is under framesMu.
+// Retired tokens share the publication's first reply with live replacements. The state has no
+// frame or acker. All access is under framesMu.
 type relayRetiredReceipts struct {
-	slots        []relayRetiredReceipt
+	slots        []relayReceiptState
 	next         int
 	byToken      map[string]int
-	publications map[relayReceiptPublication]relayReceiptState
+	publications map[relayReceiptPublication]int
 }
 
-func (r *relayRetiredReceipts) add(receipt relayRetiredReceipt) {
-	if r.publications[receipt.key].answered {
-		return
+func (r *relayRetiredReceipts) slot(key relayReceiptPublication) int {
+	if slot, ok := r.publications[key]; ok {
+		return slot
 	}
 	if r.byToken == nil {
-		r.slots = make([]relayRetiredReceipt, 0, relayRetiredReceiptCap)
+		r.slots = make([]relayReceiptState, 0, relayRetiredReceiptCap)
 		r.byToken = make(map[string]int, relayRetiredReceiptCap)
-		r.publications = make(map[relayReceiptPublication]relayReceiptState, relayRetiredReceiptCap)
+		r.publications = make(map[relayReceiptPublication]int, relayRetiredReceiptCap)
 	}
 	slot := len(r.slots)
+	state := relayReceiptState{key: key}
 	if slot < relayRetiredReceiptCap {
-		r.slots = append(r.slots, receipt)
+		r.slots = append(r.slots, state)
 	} else {
 		slot = r.next
-		old := r.slots[slot]
-		delete(r.byToken, old.token)
-		state := r.publications[old.key]
-		if state.tokens == 1 {
-			delete(r.publications, old.key)
-		} else {
-			state.tokens--
-			r.publications[old.key] = state
-		}
-		r.slots[slot] = receipt
+		r.remove(slot)
+		r.slots[slot] = state
 		r.next = (slot + 1) % relayRetiredReceiptCap
 	}
-	r.byToken[receipt.token] = slot
-	state := r.publications[receipt.key]
-	state.tokens++
-	r.publications[receipt.key] = state
+	r.publications[key] = slot
+	return slot
 }
 
-// answer lets the first reply decide whether the publication can record its first handling.
-// A live frame with no retired token still uses its own first-reply check.
-func (r *relayRetiredReceipts) answer(key relayReceiptPublication) bool {
-	if state, ok := r.publications[key]; ok {
-		if state.answered {
-			return false
-		}
-		state.answered = true
-		r.publications[key] = state
+func (r *relayRetiredReceipts) remove(slot int) {
+	state := &r.slots[slot]
+	delete(r.byToken, state.oldest.token)
+	delete(r.byToken, state.last.token)
+	delete(r.publications, state.key)
+	*state = relayReceiptState{}
+}
+
+func (r *relayRetiredReceipts) retire(alias relayReceiptAlias, key relayReceiptPublication) {
+	slot := r.slot(key)
+	state := &r.slots[slot]
+	if state.answered || alias.token == state.oldest.token || alias.token == state.last.token {
+		return
 	}
+	// A batch can retire frames in any order (run.outstanding is a map).
+	switch {
+	case state.oldest.token == "":
+		state.oldest = alias
+	case alias.before(state.oldest):
+		if state.last.token == "" {
+			state.last = state.oldest
+		} else {
+			delete(r.byToken, state.oldest.token)
+		}
+		state.oldest = alias
+	case state.last.token == "" || state.last.before(alias):
+		delete(r.byToken, state.last.token)
+		state.last = alias
+	default:
+		return
+	}
+	r.byToken[alias.token] = slot
+}
+
+// answer takes the first decision, invalidating both retired aliases. Leave the decision
+// in the bounded cache so an ordinary receipt cannot become a first claim on a replacement.
+func (r *relayRetiredReceipts) answer(slot int) bool {
+	state := &r.slots[slot]
+	if state.answered {
+		return false
+	}
+	delete(r.byToken, state.oldest.token)
+	delete(r.byToken, state.last.token)
+	state.oldest, state.last, state.answered = relayReceiptAlias{}, relayReceiptAlias{}, true
 	return true
+}
+
+func (r *relayRetiredReceipts) keepReceiver(sessionID, receiver string) {
+	for key, slot := range r.publications {
+		if key.attempt.Session == sessionID && (receiver == "" || receiptEpochReceiver(key.publication.Epoch) != receiver) {
+			r.remove(slot)
+		}
+	}
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -1510,7 +1543,17 @@ func (m *sessionRelays) clk() clock.Clock {
 // it stops every relay. The consumer sweep hears of each gain and loss (sweep), so that its next
 // pass after a gain waits for the list the loop makes for it.
 func (m *sessionRelays) setOwned(owned bool) {
-	if m == nil || m.owned.Swap(owned) == owned {
+	if m == nil {
+		return
+	}
+	m.framesMu.Lock()
+	changed := m.owned.Swap(owned) != owned
+	if changed && !owned {
+		m.receiptBinding++
+		m.retiredReceipts = relayRetiredReceipts{}
+	}
+	m.framesMu.Unlock()
+	if !changed {
 		return
 	}
 	if owned {
@@ -1676,8 +1719,13 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
 	if ours, why := m.wanted(sessionID); !ours {
+		m.framesMu.Lock()
 		if run != nil {
 			run.cancel(why)
+		}
+		m.retiredReceipts.keepReceiver(sessionID, "")
+		m.framesMu.Unlock()
+		if run != nil {
 			delete(m.relays, sessionID)
 			m.endReturnedRefusals(run, why)
 		}
@@ -1687,6 +1735,11 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		delete(m.givenBack, sessionID)
 		m.repositoryGapsMu.Unlock()
 		return
+	}
+	if event&relayRestart != 0 {
+		m.framesMu.Lock()
+		m.retiredReceipts.keepReceiver(sessionID, m.receiptReceiver(sessionID))
+		m.framesMu.Unlock()
 	}
 	switch {
 	case run == nil:
@@ -1749,6 +1802,39 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 	return true, relayCancelUnknown
 }
 
+// receiptReceiver reads the live local session cache, not JetStream. The connection suffix
+// can change while the process that received the Send stays the same.
+func (m *sessionRelays) receiptReceiver(sessionID string) string {
+	if !m.owned.Load() || m.ctx.Err() != nil {
+		return ""
+	}
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil || entry.Delivery != session.DeliveryConsumer || entry.MachineID != m.machineID ||
+		!bus.FirstHandlingEpoch(entry.Epoch) {
+		return ""
+	}
+	return receiptEpochReceiver(entry.Epoch)
+}
+
+func receiptEpochReceiver(epoch string) string {
+	receiver, _, _ := strings.Cut(epoch, ".")
+	return receiver
+}
+
+func (m *sessionRelays) ownsReceiptLocked(frame *relayFrame) bool {
+	if frame.publication.Epoch == "" || frame.run.receiptBinding != m.receiptBinding ||
+		(frame.run.ctx.Err() != nil && relayCancelledFor(frame.run.ctx) != relayCancelNewEpoch) {
+		return false
+	}
+	return m.receiptReceiver(frame.run.sessionID) == receiptEpochReceiver(frame.publication.Epoch)
+}
+
+func (m *sessionRelays) retireReceiptLocked(token string, frame *relayFrame) {
+	if !frame.answered && m.ownsReceiptLocked(frame) {
+		m.retiredReceipts.retire(relayReceiptAlias{token: token, run: frame.run.startID, seq: frame.sentSeq}, frame.receiptPublication())
+	}
+}
+
 // listConsumers reads every session consumer at once (bus.SessionConsumers.ListSessionConsumers)
 // for the relays that gaining the durable binding starts together, so a relay whose consumer a
 // restart would keep unchanged starts pulling with no call of its own (sessionRelays.restart). It
@@ -1784,6 +1870,9 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
 	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, startID: m.runStarts}
+	m.framesMu.Lock()
+	run.receiptBinding, run.ctx = m.receiptBinding, ctx
+	m.framesMu.Unlock()
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
@@ -2352,7 +2441,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 
 // rememberProbe orders the pause transition with replies. A reply that already answered the
 // selected frame leaves the normal loop running; one after the transition wakes the pause.
-func (m *sessionRelays) rememberProbe(ctx context.Context, run *relayRun, sent uint64) bool {
+func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	if len(run.unanswered) == 0 {
@@ -2362,20 +2451,11 @@ func (m *sessionRelays) rememberProbe(ctx context.Context, run *relayRun, sent u
 	if frame.answered || frame.sentMark != sent {
 		return false
 	}
-	var expires time.Time
 	for token, held := range run.outstanding {
 		if held != frame {
 			delete(m.frames, token)
 			delete(run.outstanding, token)
-			if !held.answered && held.publication.Epoch != "" {
-				if expires.IsZero() {
-					expires = m.clk().Now().Add(relayRetiredReceiptGrace)
-				}
-				m.retiredReceipts.add(relayRetiredReceipt{
-					token: token, key: held.receiptPublication(), expires: expires,
-					canceled: ctx.Done(), ended: run.done,
-				})
-			}
+			m.retireReceiptLocked(token, held)
 		}
 	}
 	run.unanswered = nil
@@ -2391,7 +2471,7 @@ func (m *sessionRelays) probeAnswered(run *relayRun) bool {
 }
 
 // retireProbe atomically retires the retained probe token and detaches run.probe under framesMu.
-// Any reply arriving after this commit point is ignored as stale.
+// A later reply can record first handling but cannot reach the probe's acker.
 func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Time) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
@@ -2399,8 +2479,9 @@ func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Ti
 	if frame == nil {
 		return nil, "", time.Time{}
 	}
-	for token := range run.outstanding {
+	for token, frame := range run.outstanding {
 		delete(m.frames, token)
+		m.retireReceiptLocked(token, frame)
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -2812,7 +2893,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				if m.rememberProbe(ctx, run, sent) {
+				if m.rememberProbe(run, sent) {
 					return relayPaused
 				}
 				continue
@@ -3319,24 +3400,22 @@ func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool)
 	return oldest.sentAt.Add(m.receiptWait), oldest.sentMark, true
 }
 
-// forget drops every frame of run still awaiting an answer and returns them by their tokens: a
-// reply to one is ignored from here on. It answers nothing to the server, so each dropped frame's
-// message is delivered again only once its ack wait has passed, or at the next restart at the ack
-// floor. That is right for a pull that ended for a reason of the run's own (relayNATS), for the
-// frames of a pull that itself ended, lost with its connection or failed, once a restart has
-// started the next pull, or once the run returns still holding the session (relayRun.lost,
-// sessionRelays.relay), and wrong for a run that lost its session, which hands its frames over
-// through release instead (handOver).
+// forget drops every frame of run still awaiting an answer and returns them by their tokens.
+// Later replies can record first handling for the current receiver but cannot reach an acker.
+// Each dropped frame's message is delivered again only once its ack wait has passed or at the next
+// restart at the ack floor. That is right for a pull that ended for a reason of the run's own
+// (relayNATS) or lost with its connection or failed, once a restart has started the next pull or
+// the run returns still holding the session (relayRun.lost, sessionRelays.relay). A run that lost
+// its session instead hands its frames over through release (handOver).
 //
-// It hands back the run's own map rather than a copy of it, since the map is the run's no longer:
-// the common caller throws the result away, and framesMu, the one lock every session's replies
-// wait on, is held over no allocation.
+// It hands back the run's own map rather than a copy of it, since the map is the run's no longer.
 func (m *sessionRelays) forget(run *relayRun) map[string]*relayFrame {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	dropped := run.outstanding
-	for token := range dropped {
+	for token, frame := range dropped {
 		delete(m.frames, token)
+		m.retireReceiptLocked(token, frame)
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -3509,9 +3588,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	if !frame.answered && frame.publication.Epoch != "" {
-		first := m.retiredReceipts.answer(frame.receiptPublication())
-		if first && firstHandling {
+	if !frame.answered && m.ownsReceiptLocked(frame) {
+		slot := m.retiredReceipts.slot(frame.receiptPublication())
+		if m.retiredReceipts.answer(slot) && firstHandling {
 			m.recordFirstHandlingLocked(frame.directSend, frame.publication, requestKey, token)
 		}
 	}
@@ -3602,20 +3681,12 @@ func (m *sessionRelays) answerRetiredReceiptLocked(sessionID, token, requestKey 
 	if !ok {
 		return
 	}
-	receipt := &m.retiredReceipts.slots[slot]
-	if receipt.key.attempt.Session != sessionID || !m.owned.Load() || !m.clk().Now().Before(receipt.expires) {
+	key := m.retiredReceipts.slots[slot].key
+	if key.attempt.Session != sessionID || m.receiptReceiver(sessionID) != receiptEpochReceiver(key.publication.Epoch) {
 		return
 	}
-	select {
-	case <-receipt.canceled:
-		return
-	case <-receipt.ended:
-		return
-	default:
-	}
-	first := m.retiredReceipts.answer(receipt.key)
-	if first && firstHandling {
-		m.recordFirstHandlingLocked(receipt.key.attempt, receipt.key.publication, requestKey, token)
+	if m.retiredReceipts.answer(slot) && firstHandling {
+		m.recordFirstHandlingLocked(key.attempt, key.publication, requestKey, token)
 	}
 }
 

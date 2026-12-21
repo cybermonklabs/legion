@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -81,10 +82,14 @@ type DirectSendPublication struct {
 }
 
 func (p DirectSendPublication) suffix() string {
-	if !consumerNameToken(p.StreamID) || p.Sequence == 0 || !consumerNameToken(p.EventID) || !FirstHandlingEpoch(p.Epoch) {
+	if !p.valid() {
 		return ""
 	}
 	return p.StreamID + "." + strconv.FormatUint(p.Sequence, 10) + "." + p.EventID
+}
+
+func (p DirectSendPublication) valid() bool {
+	return consumerNameToken(p.StreamID) && p.Sequence != 0 && consumerNameToken(p.EventID) && FirstHandlingEpoch(p.Epoch)
 }
 
 // PublishEnrolledDirectSend preserves the Send's existing deduplication. The headers locate the
@@ -119,10 +124,11 @@ func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSe
 // RecordDirectSendOrigin is called only for a nonduplicate acknowledgement from authenticated
 // Dispatch ingress. A duplicate acknowledging an older copy is never enrolled by a later Send.
 func (c *Client) RecordDirectSendOrigin(ctx context.Context, key DirectSendAttempt, pub DirectSendPublication) error {
-	if key.suffix() == "" || pub.suffix() == "" {
+	attempt := key.suffix()
+	if attempt == "" || !pub.valid() {
 		return ErrInvalidSubject
 	}
-	return writeDirectSendRecord(ctx, c, DirectSendReceiptPrefix+"origin."+key.suffix(), pub)
+	return writeDirectSendRecord(ctx, c, DirectSendReceiptPrefix+"origin."+attempt, pub)
 }
 
 type directSendHandled struct {
@@ -135,10 +141,15 @@ type directSendHandled struct {
 // RecordDirectSendHandling writes once for this exact publication. A redelivery's invocation
 // must not overwrite the first invocation or give the stored proof a newer time.
 func (c *Client) RecordDirectSendHandling(ctx context.Context, key DirectSendAttempt, pub DirectSendPublication, requestKey, token string, at time.Time) error {
-	if key.suffix() == "" || pub.suffix() == "" || !FirstHandlingKey(requestKey) || !FirstHandlingToken(token) || at.IsZero() {
+	attempt := key.suffix()
+	if attempt == "" || !FirstHandlingKey(requestKey) || !FirstHandlingToken(token) || at.IsZero() {
 		return ErrInvalidSubject
 	}
-	return writeDirectSendRecord(ctx, c, DirectSendReceiptPrefix+"handled."+key.suffix()+"."+pub.suffix(), directSendHandled{pub, requestKey, token, at.UTC()})
+	publication := pub.suffix()
+	if publication == "" {
+		return ErrInvalidSubject
+	}
+	return writeDirectSendRecord(ctx, c, DirectSendReceiptPrefix+"handled."+attempt+"."+publication, directSendHandled{pub, requestKey, token, at.UTC()})
 }
 
 // Set a lane-specific message ID as well as the create-only sequence precondition: a direct
@@ -216,12 +227,8 @@ func awaitDirectSendRecord[T any](ctx context.Context, c *Client, subject string
 		if found || err != nil {
 			return value, err
 		}
-		timer := time.NewTimer(25 * time.Millisecond)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return value, ctx.Err()
+		if err := clock.Real().Sleep(ctx, 25*time.Millisecond); err != nil {
+			return value, err
 		}
 	}
 }

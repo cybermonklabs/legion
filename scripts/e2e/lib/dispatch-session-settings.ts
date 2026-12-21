@@ -863,6 +863,12 @@ async function lateDirectSend({ main, page, S, services }: Context): Promise<voi
     };
     await checkView();
     if (delayed) {
+      const delivery = accepted?.[0];
+      const age = delivery?.accepted_at
+        ? Date.parse(delivery.accepted_at) - Date.parse(delivery.created_at)
+        : Number.NaN;
+      expect(age > 60_000, `Dispatch accepted the delayed attempt at age ${age} ms, want >60000`);
+      note(`Dispatch accepted the delayed attempt at age ${age} ms`);
       await page.reload();
       await checkView();
       await page.shot("late-direct-send");
