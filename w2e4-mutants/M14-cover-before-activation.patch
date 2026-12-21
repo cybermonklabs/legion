@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..beb3f5056a9 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -243,7 +243,7 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied,
+ 	}
+ 	var after bool
+ 	if err := tx.QueryRow(ctx, `select exists (select 1 from ci_lane_controls where generation = $3 and op = 'activate'
+-		and (stream_epoch, stream_seq) <= ($1::bigint, $2::bigint))`, r.BoundaryEpoch, int64(r.Boundary), cover.Activation).Scan(&after); err != nil || !after {
++		and $1::bigint = $1::bigint and $2::bigint = $2::bigint)`, r.BoundaryEpoch, int64(r.Boundary), cover.Activation).Scan(&after); err != nil || !after {
+ 		return applied, err
+ 	}
+ 	components := uniqueStrings(cover.Components)

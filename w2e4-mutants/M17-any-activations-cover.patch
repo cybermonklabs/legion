@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..6dad6988c60 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -141,7 +141,7 @@ const readLaneState = `with latest as (
+ 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
+ 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
+ 		coalesce((select generation from latest), 0), (select recorded_at from latest),
+-		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
++		exists (select 1 from ci_lane_covers c, latest l where c.generation <= l.generation and c.repo = lower($1) and c.head_sha = $2),
+ 		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2)`
+ 
+ func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {

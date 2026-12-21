@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..6dd0414cb8b 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -89,7 +89,7 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
+ 		return Applied{}, fmt.Errorf("%w: %w: %s", ErrPoison, errLaneControlOrder, fmt.Sprintf(format, args...))
+ 	}
+ 	switch {
+-	case c.Generation == generation && digest == held:
++	case c.Generation == generation:
+ 		return Applied{}, nil
+ 	case c.Generation == generation:
+ 		return refuse("generation %d holds another request (%s, not %s)", generation, held, digest)

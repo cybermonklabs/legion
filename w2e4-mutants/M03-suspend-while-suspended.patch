@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..a76df7ff021 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -97,7 +97,7 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
+ 		return refuse("generation %d is not the next, %d", c.Generation, generation+1)
+ 	case c.Op == contracts.LaneActivate && op == contracts.LaneActivate:
+ 		return refuse("the lane is active at generation %d: suspend it first", generation)
+-	case c.Op == contracts.LaneSuspend && op != contracts.LaneActivate:
++	case false:
+ 		return refuse("the lane is not active (latest %q at generation %d)", op, generation)
+ 	}
+ 	var taken bool

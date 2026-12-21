@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/record_statuses.go b/packages/envoy/internal/dispatch/cievents/record_statuses.go
+index a9f06ac2537..498c01b78a7 100644
+--- a/packages/envoy/internal/dispatch/cievents/record_statuses.go
++++ b/packages/envoy/internal/dispatch/cievents/record_statuses.go
+@@ -52,7 +52,7 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
+ 		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
+ 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap})
+ 		}
+-		if lane && !madeAfter(r.CreatedAt, cutoff) {
++		if lane {
+ 			h.laneHolds = append(h.laneHolds, Gap{Name: r.Context, Reason: GapBeforeActivation})
+ 		}
+ 	}

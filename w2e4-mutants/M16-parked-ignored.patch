@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..92343f5ab82 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -255,8 +255,6 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied,
+ 	switch {
+ 	case err != nil:
+ 		return applied, err
+-	case parks > 0:
+-		return applied, nil
+ 	case applies < len(components):
+ 		return Applied{}, fmt.Errorf("%w: %d of the %d answers the cover names are not applied yet", RetryLater, len(components)-applies, len(components))
+ 	}

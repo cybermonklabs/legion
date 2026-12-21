@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/record.go b/packages/envoy/internal/dispatch/cievents/record.go
+index 19f7e599796..9ce57291b82 100644
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -550,7 +550,7 @@ func (h *Head) readRunSources(ctx context.Context, q store.Queryer, held []runRo
+ 		if r.Stub || r.Status == "" {
+ 			continue
+ 		}
+-		source := r.SuiteCreatedAt
++		source := r.StartedAt
+ 		if source == nil {
+ 			source = suiteCreated[r.CheckSuiteID]
+ 		}

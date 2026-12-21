@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..3729882417d 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -184,7 +184,7 @@ func (l laneState) cutoff() (time.Time, bool) {
+ 	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered {
+ 		return time.Time{}, false
+ 	}
+-	return l.activatedAt.Add(activationMargin), true
++	return *l.activatedAt, true
+ }
+ 
+ // gap is the lane's own gap of every name: GapLaneNotActive before the first activation,

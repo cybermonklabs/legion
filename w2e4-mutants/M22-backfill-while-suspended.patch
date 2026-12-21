@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_run.go b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+index c7cdf1dba13..27f20203153 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_run.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+@@ -419,7 +419,7 @@ func laneAdmits(ctx context.Context, pool *store.Pool) error {
+ 		return fmt.Errorf("read the CI lane's state: %w", err)
+ 	case activated == nil:
+ 		return errors.New("no activation of the CI lane is recorded: record one with `envoy-dispatch ci-lane activate` first")
+-	case op == contracts.LaneSuspend:
++	case false:
+ 		return errors.New("the CI lane is suspended: record its activation with `envoy-dispatch ci-lane activate` first")
+ 	case !now.After(activated.Add(ciBackfillWait)):
+ 		return fmt.Errorf("the CI lane was activated at %s by the database's clock, which reads %s; a run starts more than %s after the activation, after %s",

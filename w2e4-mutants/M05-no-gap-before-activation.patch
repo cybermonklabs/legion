@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..a465d416290 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -192,7 +192,7 @@ func (l laneState) cutoff() (time.Time, bool) {
+ func (l laneState) gap() (Gap, bool) {
+ 	switch {
+ 	case l.activatedAt == nil:
+-		return Gap{Reason: GapLaneNotActive}, true
++		return Gap{}, false
+ 	case l.op == contracts.LaneSuspend:
+ 		return Gap{Reason: GapLaneSuspended}, true
+ 	}
