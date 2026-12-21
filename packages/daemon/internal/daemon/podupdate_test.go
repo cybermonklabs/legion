@@ -3096,12 +3096,19 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 		<-held
 	})
 	decided := make(chan error, 1)
-	release = sync.OnceFunc(func() {
+	// A flag on the test goroutine, not sync.OnceFunc: the wait below fails the test with
+	// t.FailNow where the decision never ends, which a OnceFunc turns into a panic of the binary.
+	released := false
+	release = func() {
+		if released {
+			return
+		}
+		released = true
 		close(held)
 		if err := testwait.Receive(t, who+"'s held decision to end", decided); err != nil {
 			t.Errorf("%s's held decision ended with %v, want nil: the probe found the process alive", who, err)
 		}
-	})
+	}
 	t.Cleanup(release)
 	// The decision runs beside the test, so it takes a hold mark of its own
 	// (pg.Worker): the mark is one flag per context, and a connection the decision
