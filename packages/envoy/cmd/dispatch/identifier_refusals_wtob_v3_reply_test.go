@@ -1,0 +1,498 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// ---- WB-51: B keeps a send to a role no live session holds, and its holder answers the kept attempt ----
+
+// wtobWB51Source is the commit whose send keeps an item for a role no session holds (f1a4fdbcbe,
+// #6218): B publishes it on the role's topic and records the attempt queued (sendResolvedDelivery,
+// keptForIssueRole and publishForRole, api/comment_delivery.go:257,317-329,425-443 at B 58d974a3),
+// where W's listener answers 404 no holder and W records the attempt failed with that text
+// (api/envoy_resolve.go:226-237,443-445 at W 6cece6d2).
+const wtobWB51Source = "f1a4fdbcbe (#6218)"
+
+// wtobWB51Unpinned are the steps of a kept reply sent before the case's accepted first reply pins
+// the attempt to its replier: the LF and CRLF spellings, which B refuses with the attempt still
+// kept, and the first reply itself.
+var wtobWB51Unpinned = []string{"lf", "crlf", "first"}
+
+// wtobWB51Envelope is an envelope id as B's publish mints it: 32 lowercase hex digits.
+var wtobWB51Envelope = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// wtobWB51RoleRead is the role call reads, and the status it answered, where call is a read of a
+// role's holder as both builds' listener clients make it: GET /v1/roles/<role>?include=unresponsive.
+func wtobWB51RoleRead(call map[string]any) (role, status string, ok bool) {
+	escaped, _ := call["escaped_path"].(string)
+	name, found := strings.CutPrefix(escaped, "/v1/roles/")
+	if call["method"] != http.MethodGet || !found || name == "" || strings.Contains(name, "/") {
+		return "", "", false
+	}
+	role, err := url.PathUnescape(name)
+	query, _ := call["query"].(map[string]any)
+	include, listed := wtobFxStrings(query["include"])
+	if err != nil || !listed || len(query) != 1 || !slices.Equal(include, []string{"unresponsive"}) {
+		return "", "", false
+	}
+	return role, wtobFxText(call["status"]), true
+}
+
+// wtobWB51RoleReads is the index of each read of a role's holder among d's listener calls, and an
+// error naming side where one reads a role other than role or answered other than 200.
+func wtobWB51RoleReads(side string, d *identifierRequestEffectDelta, role string) ([]int, error) {
+	var out []int
+	for i, call := range d.Calls["listener"] {
+		read, status, ok := wtobWB51RoleRead(call)
+		switch {
+		case !ok:
+			continue
+		case read != role:
+			return nil, fmt.Errorf("WB-51: %s read role %s, where the case sent its item to %s", side, read, role)
+		case status != "200":
+			return nil, fmt.Errorf("WB-51: %s's read of role %s answered %s, where the entry holds 200", side, role, status)
+		}
+		out = append(out, i)
+	}
+	return out, nil
+}
+
+// wtobWB51Answer permits what the reply steps of a case's kept branch show of B's kept send, each
+// from the case's own inputs (identifierWToBFixture.KeptReply): the role the seed sent to while no
+// session held it, the session that then claimed it and the step's place.
+//
+//   - Before the first reply pins the attempt (lf, crlf, first), both builds read the role through
+//     the role-holder rule (api/role_route_reply.go:45, lookUpRoleHolderReply :106-114 at B), and
+//     B reads it again for an attempt it kept (keptRoleAttempt and keptRoleHolder,
+//     api/comment_delivery.go:446-496, read at :485; keptMentionReplier :504-530 and
+//     keptMessageReplier, api/message_delivery.go:1576). W must read the role once and B twice,
+//     each 200; B's second read is taken out with one listener_requests.
+//   - On repeat, a new key after the accepted first reply, B's attempt names the replier, so B
+//     reads no role (api/role_route_reply.go:109-111, api/comment_delivery.go:453-455 at B), and
+//     W's attempt still names none, so W reads it once (api/role_route_reply.go:107-112 at W). W's
+//     read is taken out with one listener_requests.
+//   - On first, the seed's attempt row (wtobWB51AttemptRow) and, on a message route, the replier's
+//     session node and its two tuples B records (wtobWB51SessionRows).
+//
+// A read count, a role, a status or a row the inputs do not predict is an error naming the entry.
+func wtobWB51Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	k := c.Fixture.KeptReply
+	w, b, ok := wtobFxObserved(c)
+	if k == nil || !ok {
+		return nil
+	}
+	wReads, err := wtobWB51RoleReads("W", w, k.Role)
+	if err != nil {
+		return err
+	}
+	bReads, err := wtobWB51RoleReads("B", b, k.Role)
+	if err != nil {
+		return err
+	}
+	switch {
+	case slices.Contains(wtobWB51Unpinned, k.Step):
+		if len(wReads) != 1 || len(bReads) != 2 {
+			return fmt.Errorf("WB-51: on %s, before the first reply pins the kept attempt, W read role %s %d times and B %d, where the entry holds W once and B twice",
+				k.Step, k.Role, len(wReads), len(bReads))
+		}
+		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-51", "B's second read of the role of the attempt it kept ("+wtobWB51Source+")", 1, "listener", bReads[1:], b, "listener_requests"))
+	case k.Step == "repeat":
+		if len(wReads) != 1 || len(bReads) != 0 {
+			return fmt.Errorf("WB-51: on repeat, after the first reply pinned B's kept attempt, W read role %s %d times and B %d, where the entry holds W once and B never",
+				k.Role, len(wReads), len(bReads))
+		}
+		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-51", "W's read of the role its failed attempt still names ("+wtobWB51Source+")", 0, "listener", wReads, w, "listener_requests"))
+	}
+	if k.Step != "first" {
+		return nil
+	}
+	table := wtobWB51AttemptTable(*k)
+	if !slices.ContainsFunc(b.Tables[table], func(row r4TableRow) bool { return wtobWB51SeedRow(*k, wtobFxImage(row, "before"), 1) }) {
+		return fmt.Errorf("WB-51: B's window of the first reply holds no change of the seed's attempt row in %s", table)
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-51", "table:"+table+"[*]", wtobWB51AttemptRow(*k)))
+	if k.Comment {
+		return nil
+	}
+	return wtobWB51SessionRows(*k, w, b, out)
+}
+
+func wtobWB51Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB51AttemptTable is the table that holds the attempt of k's item.
+func wtobWB51AttemptTable(k identifierWToBKeptReply) string {
+	if k.Comment {
+		return "comment_deliveries"
+	}
+	return "message_deliveries"
+}
+
+// wtobWB51SeedRow is whether image is attempt 1 of the item side's seed sent to k's role.
+func wtobWB51SeedRow(k identifierWToBKeptReply, image map[string]any, side int) bool {
+	if image == nil || wtobFxText(image["attempt"]) != "1" {
+		return false
+	}
+	if k.Comment {
+		return image["comment_id"] == k.Items[side] && image["target"] == "role:"+k.Role
+	}
+	return image["message_id"] == k.Items[side]
+}
+
+// wtobWB51AttemptRow permits, on the first reply of a kept branch, the attempt row of the seed's
+// send as each build moves it, every value from the case's inputs:
+//
+//   - W before: failed, its error the listener's "no holder for role <role>", the same text as
+//     resolve_error on a comment's row, no envelope and no session (null on a comment's row, ""
+//     on a message's); W after: sent, no error, and its resolve_error, envelope and session as
+//     before.
+//   - B before: queued, no error, resolve_error or session, and an envelope its publish minted;
+//     B after: sent, its session the replier the case seeded (api/message_delivery.go:1421-1431,
+//     api/comment_delivery.go:2077-2083 at B), and the same envelope.
+//
+// Those cells are taken out of both images, and every other column stays compared. A row of
+// another item passes as it is.
+func wtobWB51AttemptRow(k identifierWToBKeptReply) func(left, right any) (any, any, bool, error) {
+	noSession := any(nil)
+	before := []string{"state", "error", "resolve_error", "envelope_id"}
+	after := []string{"resolve_error", "envelope_id", "session_id"}
+	if !k.Comment {
+		noSession = ""
+		before, after = []string{"state", "error", "envelope_id"}, []string{"envelope_id", "session_id"}
+	}
+	text := "no holder for role " + k.Role
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		lb, la := l["before"], l["after"]
+		rb, ra := r["before"], r["after"]
+		lBefore, _ := lb.(map[string]any)
+		lAfter, _ := la.(map[string]any)
+		rBefore, _ := rb.(map[string]any)
+		rAfter, _ := ra.(map[string]any)
+		if !wtobWB51SeedRow(k, lBefore, 0) && !wtobWB51SeedRow(k, rBefore, 1) {
+			return left, right, false, nil
+		}
+		if lBefore == nil || lAfter == nil || rBefore == nil || rAfter == nil {
+			return nil, nil, false, errors.New("the seed's attempt row must change in the first reply's window on both sides")
+		}
+		want := func(side, image string, got map[string]any, column string, value any) error {
+			if v, has := got[column]; !has || !jsonEqualExact(v, value) {
+				return fmt.Errorf("%s's attempt %s %s is %s, where WB-51 predicts %s", side, image, column, wtobFxShownJSON(v), wtobFxShownJSON(value))
+			}
+			return nil
+		}
+		checks := []error{
+			want("W", "before", lBefore, "state", "failed"),
+			want("W", "before", lBefore, "error", text),
+			want("W", "before", lBefore, "envelope_id", nil),
+			want("W", "before", lBefore, "session_id", noSession),
+			want("W", "after", lAfter, "state", "sent"),
+			want("W", "after", lAfter, "error", nil),
+			want("W", "after", lAfter, "envelope_id", nil),
+			want("W", "after", lAfter, "session_id", noSession),
+			want("B", "before", rBefore, "state", "queued"),
+			want("B", "before", rBefore, "error", nil),
+			want("B", "before", rBefore, "session_id", noSession),
+			want("B", "after", rAfter, "state", "sent"),
+			want("B", "after", rAfter, "session_id", k.Replier),
+			want("B", "after", rAfter, "envelope_id", rBefore["envelope_id"]),
+		}
+		if k.Comment {
+			checks = append(checks,
+				want("W", "before", lBefore, "resolve_error", text),
+				want("W", "after", lAfter, "resolve_error", text),
+				want("B", "before", rBefore, "resolve_error", nil),
+				want("B", "after", rAfter, "resolve_error", nil))
+		}
+		if err := errors.Join(checks...); err != nil {
+			return nil, nil, false, err
+		}
+		if envelope, _ := rBefore["envelope_id"].(string); !wtobWB51Envelope.MatchString(envelope) {
+			return nil, nil, false, fmt.Errorf("B's kept attempt holds envelope %s, not an id its publish minted", wtobFxShownJSON(rBefore["envelope_id"]))
+		}
+		cut := func(row map[string]any, beforeImage, afterImage map[string]any) map[string]any {
+			o := maps.Clone(row)
+			o["before"] = wtobWithout(beforeImage, before...)
+			o["after"] = wtobWithout(afterImage, after...)
+			return o
+		}
+		return cut(l, lBefore, lAfter), cut(r, rBefore, rAfter), false, nil
+	}
+}
+
+// wtobWB51SessionRows takes out of B's side, on the first reply of a message route's kept branch,
+// the replier's session node and its two tuples B records once its accepted reply names the
+// replier (api/message_delivery.go:1541-1543, queueAnsweredDelivery, api/comment_delivery.go:
+// 2346-2355, graphstore/people.go:289-299 at B); W's attempt names no session, so W's
+// queueAnsweredDelivery returns at once (api/comment_delivery.go:1912-1914 at W). The node is
+// {kind session, id <replier>, supertag session, state live, visibility project, no project, made
+// by the replier, no attributes or parties}, and the tuples <replier> state live and <replier>
+// visibility project, each asserted by the replier, all at the time and with the source event of
+// the reply's own message.answered event in B's window. W holding any of them, B holding another
+// tuple of the replier, or a value of its own, is an error naming the entry.
+func wtobWB51SessionRows(k identifierWToBKeptReply, w, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
+	var replies []map[string]any
+	for _, row := range wtobFxAdded(b, "events") {
+		if image := wtobFxImage(row, "after"); image["type"] == "message.answered" {
+			replies = append(replies, image)
+		}
+	}
+	if len(replies) != 1 {
+		return fmt.Errorf("WB-51: B's first reply window appended %d message.answered events, where the reply appends one", len(replies))
+	}
+	event, made := wtobFxText(replies[0]["id"]), replies[0]["created_at"]
+	at, ok := wtobFxTime(made)
+	if !ok {
+		return fmt.Errorf("WB-51: the reply's event %s has no time", event)
+	}
+	actor := map[string]any{"kind": "session", "id": k.Replier}
+	sameTime := func(v any) bool { t, ok := wtobFxTime(v); return ok && t.Equal(at) }
+	nodeKey := "kind=session,id=" + k.Replier
+	if slices.ContainsFunc(w.Tables["graph_nodes"], func(row r4TableRow) bool { return row.Key == nodeKey }) {
+		return fmt.Errorf("WB-51: W recorded the replier's session node %s, which W's answered delivery names no session to record", k.Replier)
+	}
+	i := slices.IndexFunc(b.Tables["graph_nodes"], func(row r4TableRow) bool { return row.Key == nodeKey })
+	if i < 0 || wtobFxOperation(b.Tables["graph_nodes"][i]) != "added" {
+		return fmt.Errorf("WB-51: B's first reply window adds no session node for the replier %s", k.Replier)
+	}
+	node := wtobFxImage(b.Tables["graph_nodes"][i], "after")
+	wantNode := map[string]any{"kind": "session", "id": k.Replier, "supertag": "session", "state": "live", "visibility": "project",
+		"project_key": nil, "made_by": actor, "attributes": map[string]any{}, "parties": nil}
+	for column, value := range wantNode {
+		if !jsonEqualExact(node[column], value) {
+			return fmt.Errorf("WB-51: B's session node %s holds %s %s, where the entry predicts %s", k.Replier, column, wtobFxShownJSON(node[column]), wtobFxShownJSON(value))
+		}
+	}
+	if wtobFxText(node["source_event"]) != event || !sameTime(node["made_at"]) || len(node) != len(wantNode)+2 {
+		return fmt.Errorf("WB-51: B's session node %s is not made at the reply's event %s: %s", k.Replier, event, wtobFxShownJSON(node))
+	}
+	fromReplier := func(row r4TableRow) bool {
+		image := wtobFxRowImage(row)
+		return image["from_kind"] == "session" && image["from_id"] == k.Replier
+	}
+	if slices.ContainsFunc(w.Tables["graph_tuples"], fromReplier) {
+		return fmt.Errorf("WB-51: W recorded a tuple of the replier's session %s", k.Replier)
+	}
+	var keys []string
+	values := map[string]string{}
+	for _, row := range b.Tables["graph_tuples"] {
+		if !fromReplier(row) {
+			continue
+		}
+		tuple := wtobFxImage(row, "after")
+		if wtobFxOperation(row) != "added" || tuple["to_kind"] != "value" || tuple["asserted"] != true || !jsonEqualExact(tuple["who"], actor) ||
+			wtobFxText(tuple["source_event"]) != event || !sameTime(tuple["at"]) || tuple["legacy_source_seq"] != nil {
+			return fmt.Errorf("WB-51: B's tuple %s of the replier %s is not asserted by the replier at the reply's event %s: %s", row.Key, k.Replier, event, wtobFxShownJSON(tuple))
+		}
+		kind, _ := tuple["kind"].(string)
+		value, _ := tuple["to_id"].(string)
+		values[kind] = value
+		keys = append(keys, row.Key)
+	}
+	if len(keys) != 2 || !maps.Equal(values, map[string]string{"state": "live", "visibility": "project"}) {
+		return fmt.Errorf("WB-51: B recorded %d tuples of the replier %s (%v), where the entry predicts state live and visibility project", len(keys), k.Replier, values)
+	}
+	source := "the replier's session node B records for the answered kept attempt (" + wtobWB51Source + ")"
+	out.TakeOuts = append(out.TakeOuts,
+		identifierWToBTakeOut{Entry: "WB-51", Source: source, Side: 1, Table: "graph_nodes", Rows: []string{nodeKey}},
+		identifierWToBTakeOut{Entry: "WB-51", Source: source, Side: 1, Table: "graph_tuples", Rows: keys})
+	return nil
+}
+
+// ---- WB-52: definitions carry B's model aid times ----
+
+// wtobWB52Schema is WB-52's family: the columns 41c4cb205b (#10083) adds to definitions and
+// ask_rewrites, which W's schema lacks.
+var wtobWB52Schema = wtobSchemaEntry{id: "WB-52", family: []string{"definitions", "ask_rewrites"}, migrations: []wtobWB43Migration{
+	{"41c4cb205b", "20261217084804_model_aid_times.up.sql", nil,
+		[]string{"ask_rewrites.first_text_at", "ask_rewrites.refined_at", "definitions.started_at", "definitions.finished_at"}},
+}}
+
+// wtobWB52Judge is WB-52's judge of W's schema against B's (wtobSchemaJudge).
+func wtobWB52Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]string, error) {
+	return wtobSchemaJudge(wtobWB52Schema, mode, w, b)
+}
+
+// wtobWB52Columns are the definitions columns of WB-52's migration, as createDefinition takes them:
+// started at its start, finished after its model calls (api/definitions.go:196,319-325 at B).
+var wtobWB52Columns = []string{"started_at", "finished_at"}
+
+// wtobWB52Answer permits, on a reply case's step that answers a definition its seed created
+// (identifierWToBFixture.DefinitionSeed), B's definitions row's model aid times (wtobWB52Row).
+func wtobWB52Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	seed := c.Fixture.DefinitionSeed
+	w, b, ok := wtobFxObserved(c)
+	if seed == nil || !ok || len(w.Tables["definitions"]) == 0 || !slices.ContainsFunc(b.Tables["definitions"], wtobWB52Stamped) {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:definitions[*]", wtobWB52Row(seed.Span)))
+	return nil
+}
+
+func wtobWB52Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB52Stamped is whether an image of row holds one of WB-52's columns.
+func wtobWB52Stamped(row r4TableRow) bool {
+	for _, name := range []string{"before", "after"} {
+		image := wtobFxImage(row, name)
+		if slices.ContainsFunc(wtobWB52Columns, func(column string) bool { _, has := image[column]; return has }) {
+			return true
+		}
+	}
+	return false
+}
+
+// wtobWB52Row permits B's started_at and finished_at in each image of a definitions row whose
+// images W's lack them: started_at no later than finished_at, both within span, the definition
+// seed's POST on B from the harness's send to its answer (its start at the microsecond Postgres
+// keeps), and each the same in the before and after images, since the row is the seed's and the
+// step's window only updates it. The two are taken out of B's images.
+func wtobWB52Row(span identifierTimeWindow) func(left, right any) (any, any, bool, error) {
+	from := span.Start.Truncate(time.Microsecond)
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		o := maps.Clone(r)
+		seen := map[string]time.Time{}
+		for _, name := range []string{"before", "after"} {
+			lImage, _ := l[name].(map[string]any)
+			rImage, _ := r[name].(map[string]any)
+			if lImage == nil || rImage == nil {
+				continue
+			}
+			times := map[string]time.Time{}
+			for _, column := range wtobWB52Columns {
+				if _, wHas := lImage[column]; wHas {
+					return nil, nil, false, fmt.Errorf("W's definitions row holds %s, a column W's schema lacks", column)
+				}
+				at, ok := wtobFxTime(rImage[column])
+				if !ok {
+					return nil, nil, false, fmt.Errorf("B's definitions %s image holds %s %s, not a time", name, column, wtobFxShownJSON(rImage[column]))
+				}
+				if at.Before(from) || at.After(span.End) {
+					return nil, nil, false, fmt.Errorf("B's definitions %s %s is outside the definition seed's POST, %s to %s",
+						column, at.Format(time.RFC3339Nano), span.Start.Format(time.RFC3339Nano), span.End.Format(time.RFC3339Nano))
+				}
+				if earlier, ok := seen[column]; ok && !earlier.Equal(at) {
+					return nil, nil, false, fmt.Errorf("the window changed B's definitions %s from %s to %s", column, earlier.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+				}
+				seen[column], times[column] = at, at
+			}
+			if times["finished_at"].Before(times["started_at"]) {
+				return nil, nil, false, fmt.Errorf("B's definitions finished_at %s is before its started_at %s", times["finished_at"].Format(time.RFC3339Nano), times["started_at"].Format(time.RFC3339Nano))
+			}
+			o[name] = wtobWithout(rImage, wtobWB52Columns...)
+		}
+		return left, o, false, nil
+	}
+}
+
+// ---- WB-53: B retries a define call that got no status ----
+
+// wtobWB53DeadEndpoint is the endpoint WB-53 predicts a refused connection for: port 1 of the
+// loopback, where no listener runs.
+const wtobWB53DeadEndpoint = "http://127.0.0.1:1"
+
+// wtobWB53CallTries is how many times B tries a model call whose tries fail with no status
+// (callTries, reviewer/model.go:26 at B; a provider error of status 0 is retried at :113-114,129,
+// 139-140, 645aaadc25 #10108), where W tries again only after a malformed reply
+// (reviewer/model.go:112,122 at W). Both record a call's attempts only above 1
+// (api/ask_rewrite.go:340,361-363 at W; :481,502-504 at B).
+const wtobWB53CallTries = 3
+
+// wtobWB53Answer permits, on a reply case's step that answers a definition its seed created on
+// stacks whose Define model group runs at wtobWB53DeadEndpoint, B's attempts of the one define
+// call its definitions row records (wtobWB53Row). A definition seeded with any other endpoint is an
+// error naming the entry.
+func wtobWB53Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	seed := c.Fixture.DefinitionSeed
+	w, b, ok := wtobFxObserved(c)
+	if seed == nil || !ok || len(w.Tables["definitions"]) == 0 || !slices.ContainsFunc(b.Tables["definitions"], wtobWB53Tried) {
+		return nil
+	}
+	if seed.ModelEndpoint != wtobWB53DeadEndpoint {
+		return fmt.Errorf("WB-53: the case's stacks run Define's model group at %q, where the entry predicts B's tries only for the refused endpoint %s", seed.ModelEndpoint, wtobWB53DeadEndpoint)
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-53", "table:definitions[*]", wtobWB53Row))
+	return nil
+}
+
+func wtobWB53Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB53Tried is whether an image of row records a call's attempts.
+func wtobWB53Tried(row r4TableRow) bool {
+	for _, name := range []string{"before", "after"} {
+		calls, _ := wtobFxImage(row, name)["calls"].([]any)
+		if slices.ContainsFunc(calls, func(call any) bool { m, _ := call.(map[string]any); _, has := m["attempts"]; return has }) {
+			return true
+		}
+	}
+	return false
+}
+
+// wtobWB53Call is the error naming how call, side's one define call, departs from a call every try
+// of which was refused: a provider error that served nothing and used no token.
+func wtobWB53Call(side string, call map[string]any) error {
+	if call["fault"] != "provider_error" || call["served"] != "" {
+		return fmt.Errorf("%s's define call has fault %s and served %s, where every try was refused", side, wtobFxShownJSON(call["fault"]), wtobFxShownJSON(call["served"]))
+	}
+	for _, tokens := range []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"} {
+		if wtobFxText(call[tokens]) != "0" {
+			return fmt.Errorf("%s's define call used %s %s, where no try reached the model", side, tokens, wtobFxShownJSON(call[tokens]))
+		}
+	}
+	return nil
+}
+
+// wtobWB53Row permits, in each image of a definitions row, B's one define call to record
+// wtobWB53CallTries attempts where W's one call records none, both calls refused every try
+// (wtobWB53Call); B's attempts are taken out, and every other member of the calls stays compared.
+func wtobWB53Row(left, right any) (any, any, bool, error) {
+	l, lok := left.(map[string]any)
+	r, rok := right.(map[string]any)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	o := maps.Clone(r)
+	for _, name := range []string{"before", "after"} {
+		lImage, _ := l[name].(map[string]any)
+		rImage, _ := r[name].(map[string]any)
+		if lImage == nil || rImage == nil {
+			continue
+		}
+		lCalls, _ := lImage["calls"].([]any)
+		rCalls, _ := rImage["calls"].([]any)
+		if len(lCalls) != 1 || len(rCalls) != 1 {
+			return nil, nil, false, fmt.Errorf("the definitions %s images record %d calls on W and %d on B, where the entry holds one define call each", name, len(lCalls), len(rCalls))
+		}
+		lCall, _ := lCalls[0].(map[string]any)
+		rCall, _ := rCalls[0].(map[string]any)
+		if _, wHas := lCall["attempts"]; wHas {
+			return nil, nil, false, fmt.Errorf("W's define call records attempts %s, where W tries a refused call once", wtobFxShownJSON(lCall["attempts"]))
+		}
+		if wtobFxText(rCall["attempts"]) != fmt.Sprint(wtobWB53CallTries) {
+			return nil, nil, false, fmt.Errorf("B's define call records attempts %s, where B tries a refused call %d times", wtobFxShownJSON(rCall["attempts"]), wtobWB53CallTries)
+		}
+		if err := errors.Join(wtobWB53Call("W", lCall), wtobWB53Call("B", rCall)); err != nil {
+			return nil, nil, false, err
+		}
+		image := maps.Clone(rImage)
+		image["calls"] = []any{wtobWithout(rCall, "attempts")}
+		o[name] = image
+	}
+	return left, o, false, nil
+}

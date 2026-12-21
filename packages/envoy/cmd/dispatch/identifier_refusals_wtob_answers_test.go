@@ -2072,7 +2072,8 @@ func wtobUnchangedRouting(f identifierWToBFixture) bool {
 // wtobWB5Answer permits the refreshed write_recipients and the replay header of a repeat of a
 // B-created kept object key under unchanged routing, the clauses list v2 keeps. A repeat after
 // a routing change is a gap, and the repeat's Vary and interests read are left to the entries that
-// word them (WB-4b, WB-6e).
+// word them (WB-4b, WB-6e), except on the replay of a session's reply in an issue thread, whose
+// two interest reads list v3 words here (wtobIssueReplyReads).
 func wtobWB5Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeObject || c.Origin != wtobReplayBCreated {
 		return nil
@@ -2092,7 +2093,8 @@ func wtobWB5Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		return nil
 	}
 	admits := wtobV1Patterns
-	if wtobDirectReplyReplay(c, want) {
+	issueReply := wtobIssueReplyReplay(c, want)
+	if issueReply || wtobDirectReplyReplay(c, want) {
 		admits |= wtobPersonPattern
 	}
 	pattern, err := wtobContractPattern(c, want, admits)
@@ -2102,6 +2104,9 @@ func wtobWB5Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	rule := wtobContractRule("WB-5", want, pattern, false)
 	rule.HeaderChecks["Idempotency-Replayed"] = wtobHeader("WB-5", "Idempotency-Replayed", wtobReplayedLine, wtobReplayedLine)
 	out.Answer = append(out.Answer, rule)
+	if issueReply {
+		return wtobIssueReplyReads(c, out)
+	}
 	return nil
 }
 
