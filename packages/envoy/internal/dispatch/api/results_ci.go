@@ -564,6 +564,9 @@ func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, na
 			read.runs[name] = &ciRun{name: name, status: "in_progress"}
 		case slices.Contains(checks.Successful, name):
 			read.runs[name] = &ciRun{name: name, status: ciRunCompleted, conclusion: "success"}
+			if contracts.NamesCIOK(name) {
+				read.runs[name].startedAt = contracts.CIOKEvidenceEnd.Add(-time.Second)
+			}
 		default:
 			read.unread[name] = view + " holds no check run named " + name + " that passed, failed or is running."
 		}
