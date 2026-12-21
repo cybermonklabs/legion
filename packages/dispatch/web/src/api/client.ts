@@ -1628,13 +1628,14 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
-    press: NamedPress | undefined
+    press: NamedPress | undefined,
+    init: RequestInit = {}
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query);
+    if (timing === undefined) return this.read(pattern, params, query, init);
     return this.exchange(
       routeUrl(pattern, params, query),
-      {},
+      init,
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       timing
@@ -2586,20 +2587,21 @@ export class DispatchApiClient {
    *  the decision block `blockId` needs before it draws, read from one state of the document with
    *  no room or socket: the block's node with its server-owned attributes (`invalid` among them),
    *  its entry of the text read's asks, the document state both come from, and the admission the
-   *  document's socket would give a page of `schemaVersion` and `schemaCreatable`. */
+   *  document's socket would give a page of `schemaVersion` and `schemaCreatable`. A decision
+   *  question's press times it (`press`). */
   blockReadiness(
     artifactId: string,
     blockId: string,
     schemaVersion: number,
     schemaCreatable: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    press?: NamedPress
   ): Promise<BlockReadiness> {
-    return this.json<BlockReadiness>(
-      routeUrl(
-        "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
-        { block_id: blockId, id: artifactId },
-        { schema_creatable: schemaCreatable, schema_version: schemaVersion }
-      ),
+    return this.#inboxRead(
+      DISPATCH_TIMING_GET_ROUTES.readiness,
+      { block_id: blockId, id: artifactId },
+      { schema_creatable: String(schemaCreatable), schema_version: String(schemaVersion) },
+      press,
       { signal }
     );
   }

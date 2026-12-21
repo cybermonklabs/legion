@@ -169,6 +169,9 @@ export type InboxOpenReader = <T extends object>(
   request: (press?: NamedInboxPress) => Promise<T>
 ) => Promise<T>;
 
+/** A read no open times. */
+export const untimedRead: InboxOpenReader = (request) => request();
+
 export function readInboxOpen<T extends object>(
   client: QueryClient,
   open: InboxOpenTiming | undefined,
@@ -207,15 +210,18 @@ export function inboxOpenResultSelector(threadId: string, target: "thread" | "as
 
 /** Watches for the draw of the open's result once its data is there. The reading pane also calls
  *  this with no data for a thread, so each ready call holds its own count until its cleanup.
- *  An empty call cannot clear another call's readiness. */
+ *  An empty call cannot clear another call's readiness. The mark names the open's timed read only
+ *  where the result is drawn from that read's answer: `response`, the answer the result is drawn
+ *  from where that is not `data` itself. */
 export function useInboxOpenResult(
   open: InboxOpenTiming | undefined,
   data: object | undefined,
   threadId: string,
-  target: "thread" | "ask" = "thread"
+  target: "thread" | "ask" = "thread",
+  response: object | undefined = data
 ): void {
   const hasResult = data !== undefined;
-  const matchesResponse = hasResult && open?.result === data;
+  const matchesResponse = hasResult && open?.result === response;
   const generation = useInboxOpenGeneration();
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;

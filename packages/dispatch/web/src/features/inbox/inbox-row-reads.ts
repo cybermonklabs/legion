@@ -22,6 +22,7 @@ import {
   type InboxOpenReader,
   type InboxOpenTiming,
   readInboxOpen,
+  untimedRead,
   useInboxOpenRead,
 } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
@@ -33,8 +34,6 @@ export function useInboxAskRead(threadId: string) {
   const thread = useQuery(inboxAskQuery(threadId, read));
   return { open, thread };
 }
-
-const untimedRead: InboxOpenReader = (request) => request();
 
 /** A post as its byline names it: by its author, and by whoever deleted it. */
 interface Byline {
@@ -144,13 +143,22 @@ export function startPressRead<T, TKey extends QueryKey>(
 /** Sends the reads a decision block's column draws its early form from (`DocumentPane`) - its
  *  issue's and its block's readiness, under that column's own keys - from the ask's own facts, so
  *  they are out before the column has drawn the ask and mounted. The column then joins them, and
- *  keeps the queries and their errors. */
+ *  keeps the queries and their errors. A decision question comes with its facts in its row, so
+ *  its readiness read is the read its result waits on, which its press times for `open`. */
 function startDecisionDocumentReads(
   client: QueryClient,
-  ask: Pick<Ask, "issue_key"> & AskDecisionBlock
+  ask: Pick<Ask, "issue_key"> & AskDecisionBlock,
+  open?: InboxOpenTiming
 ): void {
   if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
-  startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
+  let queryHash: string;
+  const options = client.defaultQueryOptions(
+    decisionReadinessQuery(ask.block_artifact.id, ask.block_id, (request) =>
+      readInboxOpen(client, open, queryHash, true, request)
+    )
+  );
+  queryHash = options.queryHash;
+  startPressRead(client, options);
 }
 
 /** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose
@@ -209,9 +217,10 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
  *  deleted either; a question's asker, resolver and replies' authors), which the open's
  *  completion waits on; its body keeps the queries and their errors. A question comes with its
  *  facts in its row, so no read of it goes out here, and a decision question's document reads go
- *  out from those facts. A decision block's ask opens its document's column, whose reads need the
- *  ask's block: they go out from the ask's answer while `selected`, the Inbox's selection as it
- *  stands now (`PaneSelection.selectedNow`), is still the row, timed or not. */
+ *  out from those facts, its readiness read timed for the open. A decision block's ask opens its
+ *  document's column, whose reads need the ask's block: they go out, untimed, from the ask's
+ *  answer while `selected`, the Inbox's selection as it stands now (`PaneSelection.selectedNow`),
+ *  is still the row, timed or not. */
 export function startInboxRowRead(
   client: QueryClient,
   row: InboxListRow | undefined,
@@ -220,7 +229,7 @@ export function startInboxRowRead(
 ): void {
   if (row?.kind === "ask") {
     startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
-    if (isDecisionAsk(row.ask)) startDecisionDocumentReads(client, row.ask);
+    if (isDecisionAsk(row.ask)) startDecisionDocumentReads(client, row.ask, open);
     return;
   }
   if (row?.kind !== "thread") return;

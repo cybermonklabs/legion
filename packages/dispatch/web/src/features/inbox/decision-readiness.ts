@@ -11,19 +11,28 @@ import { queryOptions } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { compiledBlockSchema, compiledSchemaCreatable } from "../doc/schema";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { type InboxOpenReader, untimedRead } from "./inbox-open-timing";
 
 /** The block's readiness for this page's own schema. Its answer comes once the page's headless
- *  engine has loaded too, since the node is read with that engine's schema (`readinessNode`). */
-export function decisionReadinessQuery(artifactId: string, blockId: string) {
+ *  engine has loaded too, since the node is read with that engine's schema (`readinessNode`).
+ *  `read` times the request for the open that makes it (`readInboxOpen`). */
+export function decisionReadinessQuery(
+  artifactId: string,
+  blockId: string,
+  read: InboxOpenReader = untimedRead
+) {
   return queryOptions({
     queryFn: async ({ signal }): Promise<BlockReadiness> => {
       const [readiness] = await Promise.all([
-        api.blockReadiness(
-          artifactId,
-          blockId,
-          compiledBlockSchema.version,
-          compiledSchemaCreatable,
-          signal
+        read((press) =>
+          api.blockReadiness(
+            artifactId,
+            blockId,
+            compiledBlockSchema.version,
+            compiledSchemaCreatable,
+            signal,
+            press
+          )
         ),
         warmMarkdownRenderer(),
       ]);
