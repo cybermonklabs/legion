@@ -102,6 +102,7 @@ harness_test(
         "entry-test.sh",
         ":Cores.Workflow.AuxiliaryAttestation",
         ":Cores.Workflow.GateRepair",
-        ":Cores.Workflow.GateInputHeads",
+        ":Cores.Workflow.GateRepairCarrier",
+        ":Cores.Workflow.Witnesses.GatePassedOnMainRepair",
     ],
 )

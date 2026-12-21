@@ -88,11 +88,12 @@ inductive AuxStage where
   | given
   | running
   | completed
+  | mooted
   deriving DecidableEq, Repr, Inhabited
 
 /-- Queued, waiting, given or running: pending or active. -/
 def AuxStage.active : AuxStage → Bool
-  | .completed => false
+  | .completed | .mooted => false
   | _ => true
 
 /-- One auxiliary entry: its run (the identity Task, Place, Role, Claim, Entry, with entry 0 until it is given), its read
@@ -175,12 +176,15 @@ def requestAux (admit : AuxAdmit) (c : AuxCarrier) (r : AuxRequest) : AuxCarrier
     | .queue => { c with entries := c.entries ++ [entryOf c.st.s r] }
   else c
 
-/-- Apply the real gate selector to the typed carrier. A rejoin uses the ordinary
-core transition; an auxiliary start carries its own read beside that transition. -/
+/-- Apply one gate repair without moving an on-main attester back. -/
+def applyRepairMove (admit : AuxAdmit) (c : AuxCarrier) (move : StaleAttesterMove) : AuxCarrier :=
+  match move with
+  | .rejoin i => { c with st := rejoinFinishedAt c.st i }
+  | .oweOnMain i p head inputs => requestAux admit c (requestOf c.st i p head inputs)
+
+/-- Use the same selector as ordinary settle, adding the typed auxiliary starts to the carrier. -/
 def repairAux (admit : AuxAdmit) (c : AuxCarrier) : AuxCarrier :=
-  (staleAttesterMoves c.st.s).foldl (fun current move => match move with
-    | .rejoin i => { current with st := rejoinFinishedAt current.st i }
-    | .oweOnMain i p head inputs => requestAux admit current (requestOf current.st i p head inputs)) c
+  (staleAttesterMoves c.st.s).foldl (applyRepairMove admit) c
 
 /-- The repair runs after the last ordinary settle pass; existing auxiliary entries
 remain visible to the carrier so the next settle cannot allocate a duplicate. -/
@@ -259,6 +263,7 @@ def answers (e : AuxEntry) (r : Report) : Bool :=
 /-- What a completion does. -/
 inductive AuxOutcome where
   | ignored
+  | mooted
   | refused (code : String)
   | passed
   | failed (inputs : List String)
@@ -285,15 +290,22 @@ def recorded (c : AuxCarrier) (e : AuxEntry) (r : Report) : AuxCarrier :=
   { st := keepAll c.st (keptOf (taskOf c.st.s.tasks e.run.task).1 e r (judged e r).1),
     entries := replace c.entries e { e with stage := .completed } }
 
-/-- The completion `r`. If no entry answers it, it changes nothing. A report refused by the ordinary rules
-(`attestationReport`, or a failure only of work on main, `onMainFailure`) changes nothing, and its entry stays active.
-A pass keeps the evidence and completes the entry. A fail also returns the failed inputs by the ordinary return
-(`returnInputs`). -/
+/-- Entry identity does not make an old input head current. -/
+def auxInputsCurrent (s : State) (e : AuxEntry) : Bool :=
+  e.read.inputs.all fun input =>
+    let (t, found) := taskOf s.tasks input.key
+    found && t.passedHead == input.head
+
+/-- A report must answer the exact entry. When an input head has moved, moot the entry
+before recording evidence or returning any task. The next settle can request a new read.
+An ordinary refusal leaves the current entry active. A valid failure returns its inputs. -/
 def completeAux (c : AuxCarrier) (r : Report) : AuxOutcome × AuxCarrier :=
   match c.entries.find? (answers · r) with
   | none => (.ignored, c)
   | some e =>
-    if (judged e r).2.1 != "" then (.refused (judged e r).2.1, c)
+    if !auxInputsCurrent c.st.s e then
+      (.mooted, { c with entries := replace c.entries e { e with stage := .mooted } })
+    else if (judged e r).2.1 != "" then (.refused (judged e r).2.1, c)
     else if onMainFailure c.st.s (judged e r).1 then (.refused "FAILED_INPUTS_ON_MAIN", c)
     else if r.verdict == VerdictFail then
       (.failed (judged e r).1,
@@ -521,6 +533,26 @@ theorem requestAux_entries (admit : AuxAdmit) (c : AuxCarrier) (r : AuxRequest) 
     · exact ⟨entryOf c.st.s r, rfl, rfl, rfl, rfl, rfl, rfl, Or.inr rfl⟩
   · exact Or.inl rfl
 
+/-- Progress in the abstract carrier: an accepted on-main repair adds a pending or active
+entry for that exact ordinal and read, and leaves every task in place. This result is not a
+`NextMove` statement about the operational state before the carrier is wired. -/
+theorem abstractCarrier_onMainMove (admit : AuxAdmit) (c : AuxCarrier)
+    (i : Nat) (p : Int64) (head : String) (inputs : List Input)
+    (h : accepts c (requestOf c.st i p head inputs) = true) :
+    let r := requestOf c.st i p head inputs
+    let out := applyRepairMove admit c (.oweOnMain i p head inputs)
+    out.st.s.tasks = c.st.s.tasks ∧
+      ∃ e, out.entries = c.entries ++ [e] ∧ e.run.task = r.task ∧ e.run.place = p ∧
+        e.read = { head, inputs } ∧ e.run.movedBack = false ∧ e.stage.active = true := by
+  refine ⟨(requestAux_keeps admit c _).1, ?_⟩
+  dsimp only [applyRepairMove]
+  unfold requestAux
+  rw [if_pos h]
+  split
+  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- **Exact nonempty tested head and sorted relevant input heads.** An accepted request names an existing task and an
 actual step ordinal of it. Its tested head is not empty. It names at least one input. Each input head is not empty and
 is an input that the step at that ordinal attests. The keys strictly ascend. No other entry is open at that task and
@@ -638,9 +670,18 @@ theorem completeAux_tasks (c : AuxCarrier) (r : Report) :
     · split
       · exact Or.inl rfl
       · split
-        · rename_i hf
-          exact Or.inr (beq_iff_eq.mp hf)
-        · exact Or.inl ((keepAll_frame _ _).1)
+        · exact Or.inl rfl
+        · split
+          · rename_i hf
+            exact Or.inr (beq_iff_eq.mp hf)
+          · exact Or.inl ((keepAll_frame _ _).1)
+
+/-- Mooting an exact stale result writes no stepping state or effect. -/
+theorem completeAux_moots_stale {c : AuxCarrier} {r : Report} {e : AuxEntry}
+    (answer : c.entries.find? (answers · r) = some e) (stale : auxInputsCurrent c.st.s e = false) :
+    completeAux c r =
+      (.mooted, { c with entries := replace c.entries e { e with stage := .mooted } }) := by
+  simp [completeAux, answer, stale]
 
 /-! ## Witnesses -/
 
@@ -850,6 +891,7 @@ end Witness
 #print axioms merge_blocked
 #print axioms answers_exact
 #print axioms Witness.on_main_attester_scheduled
+#print axioms abstractCarrier_onMainMove
 
 end AuxiliaryAttestation
 

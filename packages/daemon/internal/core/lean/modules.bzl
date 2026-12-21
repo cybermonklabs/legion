@@ -1140,6 +1140,10 @@ MODULES = {
     "Cores.Workflow.GateRepair": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.GateRepairCarrier": [
+        "Cores.Workflow.AuxiliaryAttestation",
+        "Cores.Workflow.GateRepair",
+    ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
     ],
@@ -1660,6 +1664,10 @@ MODULES = {
     "Cores.Workflow.Witnesses.GatePassedOnMainContract": [
         "Cores.Workflow.Witnesses.GatePassedOnMain",
         "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+    ],
+    "Cores.Workflow.Witnesses.GatePassedOnMainRepair": [
+        "Cores.Workflow.AuxiliaryAttestation",
+        "Cores.Workflow.Witnesses.GatePassedOnMain",
     ],
     "Cores.Workflow.Witnesses.GateUnreadable": [
         "Cores.Workflow.GateUnreadRules",
