@@ -1063,7 +1063,7 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 
 // place is checks with each result placed, by block id: for the subjects open pull requests are
 // at where former is nil, and for the former head former alone otherwise.
-func (p *checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
+func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
 		results := slices.Clone(check.Results)

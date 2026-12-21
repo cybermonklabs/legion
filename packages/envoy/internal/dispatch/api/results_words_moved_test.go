@@ -19,12 +19,13 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, before, after string
-		missing             bool
+		missing, deferred   bool
 	}{
 		{name: "add", after: wordsMovedBranch},
 		{name: "change", before: ` branches="` + partRef + ` ` + wholeIssueRef + `"`, after: wordsMovedBranch},
 		{name: "remove", before: wordsMovedBranch},
 		{name: "missing recorded text", after: wordsMovedBranch, missing: true},
+		{name: "texts recorded by later indexing", after: wordsMovedBranch, deferred: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,6 +58,16 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 			if check.SHA256 == pass.CheckSHA256 || check.Version <= pass.CheckVersion {
 				t.Fatalf("edit did not move both index stamps: version %d -> %d, digest %s -> %s",
 					pass.CheckVersion, check.Version, pass.CheckSHA256, check.SHA256)
+			}
+			if row.deferred {
+				// A later indexing pass can date a block's text to an earlier version without
+				// recording that it indexed that whole version.
+				deleted, err := rig.database.Pool.Exec(t.Context(), `delete from document_indexed_versions
+					where artifact_id = $1 and version in ($2, $3)`, rig.verification, pass.CheckVersion, check.Version)
+				if err != nil || deleted.RowsAffected() != 2 {
+					t.Fatalf("delete the indexed-version markers: %d rows (%v)", deleted.RowsAffected(), err)
+				}
+				check = checkOf(t, readResults(t, route, rig.issue), id)
 			}
 			assertWordsMoved(t, "v1 results", check, pass, row.missing)
 			v2 := "/api/v2/issues/" + rig.issue + "/checks"
