@@ -558,7 +558,7 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.isEmpty then
     failure
-  let returnable := failed
+  let returnable := failed.filter fun id => !onMain (taskOf st.s.tasks id).1
   let mut st := engineWait st ti
   for id in returnable do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
@@ -720,8 +720,8 @@ infra-6532/t-g1-wom-p2-go 845d8e1e): the report fails as the core's `reportFails
 decide (`reportPasses_core`): its verdict is a fail, or it names a failed input (`named`, Go's `reportNamed`: the
 failure evidence of its run's entry and the task's join attempt, `failedInputs`) and is not itself a pass. It passes
 otherwise. -/
-def engineReportPasses (verdict : String) (_named : List String) : Bool :=
-  verdict != VerdictFail
+def engineReportPasses (verdict : String) (named : List String) : Bool :=
+  verdict != VerdictFail && (verdict == VerdictPass || named.isEmpty)
 
 /-- Go's `reportStale` (`review.go` at bc6afda6): the report of the review step of `t`, an attester on a plan that
 attests at a step that attests inputs, no longer decides that step where its join holds an input's head no longer
@@ -729,8 +729,10 @@ attests at a step that attests inputs, no longer decides that step where its joi
 fail of work on main alone (`mergedFailure`), as the core's settle rejoins such an attester (`settleAttestations`:
 `joinedCurrent`, `left`, `mayRejoinAttester`; `ReviewLeft`). A task that implements, or a step that attests nothing, is
 never stale here. The task's own pull request is the copy's `pullState` and `pullHead` (Go's `own`). -/
-def engineReportStale (_s : State) (_t : Task) (_mergedFailure : Bool) : Bool :=
-  false
+def engineReportStale (s : State) (t : Task) (mergedFailure : Bool) : Bool :=
+  s.attests && !implements t && !(attestedInputs s t t.«at»).isEmpty &&
+    (!joinedCurrent s.tasks t ||
+      t.pullState != "" && t.joinedHead != "" && t.pullHead != t.joinedHead && !mergedFailure)
 
 /-- Go's `requeueJoin` (`attestation.go:371-379`): the step of the task at `ti`, running, waits for a new join at its
 place (`WaitForJoin`: its wait for the join and its join attempt raised, `record/plan_tasks.go`), and its waited start is
