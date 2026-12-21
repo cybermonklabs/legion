@@ -23,7 +23,7 @@ A gap of a suite touches that suite's check names and every name the record does
 The record keeps the newest status of each context at a commit (`ci_commit_statuses`), in any state, `pending` included, ordered by GitHub's `created_at` and then the status id, with its creator: the delivery's sender, or the creator in the commit's status list; GitHub's `ghost` placeholder or none is an unknown creator.
 A newer status replaces the row whole, its creator included.
 Only statuses from the webhook of the listener's App reach the lane.
-A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while it was last stored before the greatest `gap_to` of the recorded lane gaps; a newer status of the context, or a backfill answer for it, clears that.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last message came before the greatest `gap_to` of the recorded lane gaps; any later message of the context clears that, an older status delivered again or a repair or backfill answer included.
 
 Only one Dispatch process holds the intake lease at a time.
 It creates a missing consumer but never deletes or changes an existing consumer on takeover.
