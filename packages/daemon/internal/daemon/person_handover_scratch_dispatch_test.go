@@ -271,8 +271,9 @@ type scratchReview struct {
 // architect the proof names at its hand-over until the proof reads that claim (handoverHold,
 // heldStartTask); tune, when set, adjusts the daemon's test overrides at each boot, as a proof
 // that holds the outbox or a registration sets them, and tuneRuntime, when set, is given each
-// boot's fake runtime before the daemon starts on it, so a proof sets the runtime's hooks
-// (OnSpawn, OnResume) before any launch reads them. scratch is the scratch Dispatch itself,
+// boot's fake runtime before the daemon starts and answers the runtime the daemon runs on (the
+// fake, or a proof's wrapper of it), so a proof sets the runtime's hooks (OnSpawn, OnResume)
+// before any launch reads them. scratch is the scratch Dispatch itself,
 // which a proof that writes a row Dispatch's API refuses reaches through its database, and which
 // a second project's rig shares (newProjectRigOn). experimentSource, set before boot, is the
 // random source the booted daemon draws a `random` experiment with; nil is the daemon's own.
@@ -292,7 +293,7 @@ type personHandoverRig struct {
 	architects       map[string]rigArchitect
 	handovers        handoverHold
 	tune             func(*overrides)
-	tuneRuntime      func(*fake.Runtime)
+	tuneRuntime      func(*fake.Runtime) runtime.Runtime
 	experimentSource func(uint64) (uint64, error)
 	daemonLog        io.Writer
 }
@@ -541,10 +542,11 @@ func (r *personHandoverRig) boot() {
 	// A pods runtime provisions each claim's workspace itself, so the daemon clones nothing: these
 	// issues name a repository that exists only in this test's GitHub stand-in.
 	rt.InPod = true
+	var on runtime.Runtime = rt
 	if r.tuneRuntime != nil {
-		r.tuneRuntime(rt)
+		on = r.tuneRuntime(rt)
 	}
-	o := fakeRuntime(rt, &built{})
+	o := fakeRuntime(on, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github
 	o.controllerFirstWake = time.Hour
