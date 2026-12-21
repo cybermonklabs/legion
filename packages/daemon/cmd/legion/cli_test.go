@@ -112,8 +112,15 @@ func legionBuildCommand(dir, binary, ldflags string) (*exec.Cmd, error) {
 	return build, nil
 }
 
+// The CLI, release, and invalid-stamp builds share one Go build cache. Compile and
+// link one variant at a time so the later variants reuse the packages compiled by
+// the first instead of compiling the same cold packages in parallel.
+var legionBuildMu sync.Mutex
+
 // runLegionBuild runs build and answers its failure with what go build printed.
 func runLegionBuild(build *exec.Cmd) error {
+	legionBuildMu.Lock()
+	defer legionBuildMu.Unlock()
 	if out, err := build.CombinedOutput(); err != nil {
 		return fmt.Errorf("go build: %v\n%s", err, out)
 	}
