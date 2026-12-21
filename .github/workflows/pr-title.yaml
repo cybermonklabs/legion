@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes (check-workflow-files.sh holds the two equal), for gh-read.sh's wait
     permissions:
       contents: read
       pull-requests: read

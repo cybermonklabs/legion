@@ -17,6 +17,8 @@ const (
 
 const StagingRunEvent = "push"
 
+// judgeRun reads ci-ok once at the staging head, after every job has completed.
+// A missing verdict or an unknown conclusion never makes the run green.
 func judgeRun(jobs []RunJob, head string) RunState {
 	ci, red := false, false
 	for _, job := range jobs {

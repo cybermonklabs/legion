@@ -21,5 +21,6 @@
 # Keep the trailing newline(s) Git wrote without leaving a file or replacing the final exec.
 hook_input=$(cat && printf '.') || exit
 hook_input=${hook_input%.}
-"${0%/*}/private-names" "$@" < <(printf '%s' "$hook_input") || exit
-exec '/opt/legion/bin/legion' leak-check pre-push "$@" < <(printf '%s' "$hook_input")
+# Either check can clear a push before reading stdin. Its exit status, not the pipe's, is the verdict.
+"${0%/*}/private-names" "$@" < <(printf '%s' "$hook_input" 2>/dev/null) || exit
+exec '/opt/legion/bin/legion' leak-check pre-push "$@" < <(printf '%s' "$hook_input" 2>/dev/null)

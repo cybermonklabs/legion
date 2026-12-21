@@ -83,9 +83,11 @@ It carries:
   The build's last step asserts that each wrapper is first on `PATH` with the real binary behind it and that the hook is root's and executable;
 
 - the check that runs first for pushes to [`cybermonklabs/legion`](https://github.com/cybermonklabs/legion):
-  the hook runs `/opt/legion/bin/gitleaks` through `/opt/legion/githooks/private-names`, with the deployment's rules file named by `PRIVATE_NAMES_GITLEAKS_CONFIG`.
-  The image includes the executable at the Go module's version, not the rules.
-  The check reads the lines added by the commits, their messages and touched paths, and the ref names; it refuses the push if it finds a match or cannot read the rules.
+  `/opt/legion/githooks/private-names` runs `gitleaks` from `PATH`, with the deployment's rules file named by `PRIVATE_NAMES_GITLEAKS_CONFIG`.
+  The image installs the Go module's version at `/opt/legion/bin/gitleaks`, but does not include the rules.
+  Without that setting, the hook looks for `${XDG_CONFIG_HOME:-$HOME/.config}/gitleaks/private-names.toml`.
+  The check reads the lines added by the commits, their messages and touched paths, and the ref names.
+  It refuses the push on a match, unreadable rules, or an error from Git or Gitleaks during the scan.
   After this check clears, or for any other push destination, the hook runs `legion leak-check pre-push` as described below.
 
 - what `legion leak-check pre-push` clears with no check, a push that can only write to a local path:

@@ -32,6 +32,7 @@ export LEGION_TEST_HOOK_UPDATES=$updates LEGION_TEST_HOOK_ARGS=$args
 cat > "$scratch/bin/legion" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$LEGION_TEST_HOOK_ARGS" || exit
+if [[ ${LEGION_TEST_SKIP_INPUT:-0} == 1 ]]; then exit "${LEGION_TEST_STATUS:-0}"; fi
 cat > "$LEGION_TEST_HOOK_UPDATES" || exit
 exit "${LEGION_TEST_STATUS:-0}"
 SH
@@ -110,28 +111,35 @@ check_malformed_rules() {
 }
 
 check_many_known_refs() {
-  local many=$scratch/many/github.com/cybermonklabs/legion.git
-  local url=file://$many ref=refs/heads/many-known-refs known i count
-  git init -q --bare "$many"
+  local public=$scratch/many-$1/github.com/cybermonklabs/legion.git
+  local url=file://$public ref=refs/heads/many-known-refs known i count
+  git init -q --bare "$public"
   known=$(git rev-parse HEAD)
-  git --git-dir="$many" fetch -q --no-tags "$PWD" HEAD
+  git --git-dir="$public" fetch -q --no-tags "$PWD" HEAD
   # The hook's batch returns one entry per ref even when all tags point to the same commit.
   {
     printf '# pack-refs with: sorted\n'
     for ((i = 1; i <= 25000; i++)); do
       printf '%s refs/tags/fixture-%05d\n' "$known" "$i"
     done
-  } > "$many/packed-refs"
+  } > "$public/packed-refs"
   count=$(git ls-remote --refs --tags "$url" | wc -l) || fail 'could not read the guarded tag advertisement'
   [[ $count -eq 25000 ]] || fail "expected 25000 advertised tags, found $count"
 
   git commit -qm 'Clean write with many known refs' --allow-empty
   git push "$url" "HEAD:$ref" > "$push_log" 2>&1 || fail "push to $ref failed"
-  landed "$many" "$ref" "$(git rev-parse HEAD)"
+  landed "$public" "$ref" "$(git rev-parse HEAD)"
+
+  rm -f "$updates" "$args"
+  printf '%s\n' zebracorn-fixture > many-ref.txt
+  git add many-ref.txt
+  git commit -qm 'Add a file with many known refs'
+  refused "$url" refs/heads/many-known-refs-content fixture-term
 }
 
 check_unavailable_promisor() (
-  local seed=$scratch/merge-source clone=$scratch/partial
+  local public=$scratch/promisor-$1/github.com/cybermonklabs/legion.git
+  local seed=$scratch/merge-source-$1 clone=$scratch/partial-$1
   local ref=refs/heads/partial-merge left right merge blob patch
   local fetch_error='^[^ ]+ ERR \[git\] .*could not fetch .* from promisor remote'
   git init -q --bare "$public"
@@ -188,12 +196,28 @@ check_unavailable_promisor() (
     --log-opts="--no-ext-diff --no-textconv --no-color --text --remerge-diff --no-walk $merge" . \
     < /dev/null > "$push_log" 2>&1 || fail 'Gitleaks did not return zero after the failed Git read'
   grep -qE "$fetch_error" "$push_log" || fail 'Gitleaks did not log the failed promisor fetch'
+  rm -f "$updates" "$args"
 
   LC_ALL=C GIT_NO_LAZY_FETCH=0 refused "$public" "$ref" 'private-names:'
   grep -qE "$fetch_error" "$push_log" || fail 'the push did not reach the failed remerge read in Gitleaks'
   git -C "$seed" push "$public" HEAD:refs/heads/full-merge > "$push_log" 2>&1 || fail 'the same merge with its blobs did not push'
   landed "$public" refs/heads/full-merge "$merge"
 )
+
+check_early_hook_exit() {
+  local oid i log
+  oid=$(git rev-parse HEAD)
+  for ((i = 1; i <= 1500; i++)); do
+    printf 'refs/heads/main %s refs/heads/fixture-%04d %040d\n' "$oid" "$i" 0
+  done > "$scratch/large-update"
+
+  # Git ignores SIGPIPE when it runs a hook.
+  if ! log=$(trap '' PIPE; LEGION_TEST_SKIP_INPUT=1 "$scratch/hooks/pre-push" unrelated "$other" \
+    < "$scratch/large-update" 2>&1); then
+    fail "early exit changed the hook's success: $log"
+  fi
+  [[ -z $log ]] || fail "early exit printed a pipe error: $log"
+}
 
 exercise() {
   local mode=$1 base updated clean_merge
@@ -289,10 +313,13 @@ exercise() {
   fi
   git push origin :refs/heads/merge > "$push_log" 2>&1
   landed "$public" refs/heads/merge ''
-  if [[ $mode == standalone ]]; then
-    check_malformed_rules
-    check_many_known_refs
+  if [[ $mode == composed ]]; then
+    check_early_hook_exit
   fi
+  rm -f "$updates" "$args"
+  check_malformed_rules
+  check_many_known_refs "$mode"
+  check_unavailable_promisor "$mode"
   cd -- "$scratch"
   rm -rf -- "$scratch/work" "$public" "$other"
   rm -f "$updates" "$args"
@@ -300,5 +327,4 @@ exercise() {
 
 exercise composed
 exercise standalone
-check_unavailable_promisor
 printf '%s\n' 'PASS: composed and standalone private-name pre-push hooks'
