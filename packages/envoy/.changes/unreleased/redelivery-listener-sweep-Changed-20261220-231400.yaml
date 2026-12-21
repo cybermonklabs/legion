@@ -9,16 +9,29 @@ body: |-
   Dispatch's last one stopped. It takes no lease: every redelivery is claimed by a compare-and-set
   on the delivery's record, so two processes sweeping at once ask GitHub for no delivery twice.
 
-  Each sweep lists the App webhook's attempts down to 30 seconds below the newest attempt the last
-  complete sweep judged, by GitHub's own id and `delivered_at`, and by time never further back
-  than that sweep's start less two minutes, where it listed back to that start less two minutes
-  every time. At about 700 to 4,500 deliveries a minute those two minutes were 1,400 to 9,000
-  attempts the sweep before had already judged, about half of each sweep's pages (median 67). An
+  Each sweep lists the App webhook's failed attempts alone (`status=failure`, status codes 400 to
+  599), where it listed every status: at about 700 to 4,500 deliveries a minute nearly every
+  attempt is OK, and in Dispatch's logs of 2026-12-18T23:25Z to 2026-12-20T01:24Z the sweep read a
+  median of 68 pages to find 0 or 1 failure. The listing runs down
+  to 30 seconds below the newest failed attempt the last complete sweep judged, by GitHub's own id
+  and `delivered_at`, and by time never further back than that sweep's start less two minutes; an
   attempt GitHub lists above the judged one is listed whatever its time. The bucket's `cursor`
   holds the judged attempt as `judged` (`id`, `delivered_at`); the `listing` progress holds as
   `judged` the id of the newest attempt the sweep that left it unfinished judged, and each owed
   stretch the judged id of the listing it is the rest of. A cursor without `judged` lists back to
   that sweep's start less two minutes by time alone.
+
+  A redelivery's OK answer is not in that listing, so each request marks its record `awaiting`
+  (the request's time) and the next sweep reads the OK attempts (`status=success`) back to the
+  oldest request awaiting its answer, less 30 seconds, and closes the record on its OK answer; a
+  failed answer is in the listing of failed attempts. A record is not asked for again while its
+  answer is unread; an answer older than ten minutes is given up with a WARN (`webhook redelivery
+  read no answer to its request; asking GitHub again may deliver it twice`). A sweep with no
+  request awaiting its answer reads no OK attempt, so it nearly always sends one listing request.
+  The summary line counts the pages of OK attempts in `answer_requests=`. An attempt that got no
+  HTTP answer, for which GitHub documents no status code, is in neither listing and is not
+  redelivered; every failed attempt Dispatch's sweep redelivered in the seven days before
+  2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.
 
   The sweep measures how late GitHub logs failed attempts below the judged attempt, from what it
   reads anyway: each record keeps `seen`, the newest failed attempt a sweep decided the delivery
@@ -40,11 +53,10 @@ body: |-
   The summary line drops `would_redeliver`.
 
   One sweep reads at most 600 pages of GitHub's listing and leaves the rest to the next, which
-  bounds the first listing after a gap: that listing is as long as the gap, since no cursor
-  covers it, and at 4,500 deliveries a minute six hours of gap would otherwise be 16,200 requests
-  in one sweep. The cursor keeps every other sweep far below the cap.
+  bounds the first listing after a gap in which every delivery failed, the listener down: at 4,500
+  deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep.
 
-  An older build ignores `judged`, `seen`, `measured`, `widened_until` and `hold`.
+  An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting` and `hold`.
 time: 2026-12-20T23:14:00Z
 custom:
   Issue: INFRA-3663

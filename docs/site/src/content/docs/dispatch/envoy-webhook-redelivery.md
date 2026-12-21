@@ -8,8 +8,13 @@ sidebar:
 
 GitHub does not redeliver a webhook delivery that failed.
 The [Envoy listener](/legion/dispatch/envoy/) that receives the GitHub App's webhook on `/webhook/github` redelivers them itself when `ENVOY_WEBHOOK_REDELIVERY=on`, following GitHub's documented approach.
-At startup and after each [jittered wait between sweeps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/redeliver/sweep.go), longer than nine tenths of two minutes and at most two minutes, the sweep lists the App webhook's attempts (`GET /app/hook/deliveries`) and judges each delivery by its GUID, as GitHub's own redelivery script does:
-a GUID with an `OK` attempt is delivered, whatever its failures, and it asks GitHub to redeliver each other GUID with an attempt whose status is not `OK` (`POST /app/hook/deliveries/{id}/attempts`).
+At startup and after each [jittered wait between sweeps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/redeliver/sweep.go), longer than nine tenths of two minutes and at most two minutes, the sweep lists the App webhook's failed attempts (`GET /app/hook/deliveries?status=failure`, status codes 400 to 599) and asks GitHub to redeliver each delivery among them (`POST /app/hook/deliveries/{id}/attempts`).
+GitHub judges a delivery by its GUID: one with an `OK` attempt is delivered, whatever its failures, and the `OK` attempt a failed delivery can have is a redelivery's answer.
+So each request leaves its delivery awaiting that answer, and the next sweep reads GitHub's `OK` attempts (`status=success`) back to the oldest request awaiting its answer, less 30 seconds, and closes each delivery whose `OK` answer it finds; a failed answer is in the listing of failed attempts.
+A delivery is not asked for again while its answer is unread, and an answer older than ten minutes, after a gap in the sweeps, is given up with `level=WARN msg="webhook redelivery read no answer to its request; asking GitHub again may deliver it twice"`.
+With no request awaiting its answer, a sweep reads no `OK` attempt, so a sweep nearly always sends one listing request, whatever the webhook's traffic.
+GitHub documents no status code for an attempt that got no HTTP answer, which neither listing returns, so the sweep never redelivers one; in the seven days before 2026-12-21T03:33Z every failed attempt Dispatch's sweep redelivered (4,619) had a status code of 500, 502, 503 or 504.
+An `OK` redelivery a person asked GitHub for, of a failure no sweep has decided yet, is not seen either, and the sweep asks for that delivery too.
 Both endpoints accept only an App JWT, so the listener signs each of these calls with the App's private key, and makes no other call with it.
 A redelivery carries the original `X-GitHub-Delivery`, and the listener publishes GitHub envelopes under a JetStream MsgId of it.
 So redelivering a delivery that did reach the stream adds nothing to the stream.
@@ -74,9 +79,9 @@ The listener's NATS user must hold the bucket's KV calls, its create and update 
   one the listing returned, one whose index entry is keyed to the sweep's own minute with its request later in that minute, since the index is keyed by the minute and brings back only the deliveries due by it, or one whose entry the sweep adopts because a build without the sweep's index rewrote its record, which the sweep indexes again before it waits, whatever minute that entry is keyed to.
   `claimed_elsewhere` is a delivery another sweep is asking GitHub for.
   A delivery the sweep's cap of 300 requests left over is not counted; the next sweep takes it.
-  One sweep also reads at most 600 pages of GitHub's listing and leaves the rest to the next, which bounds the first listing after a gap (a listener that has not swept for hours, or a bucket with no cursor): that listing is as long as the gap, and at 4,500 deliveries a minute six hours of gap would otherwise be 16,200 requests in one sweep.
+  One sweep also reads at most 600 pages of GitHub's listing and leaves the rest to the next, which bounds the first listing after a gap in which every delivery failed (the listener down): at 4,500 deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep.
   The line also carries `widened`, `late`, `late_caught` and `max_lateness` (below).
-  The listener counts the sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total`, by `call` (`list` for a page of the listing, `redeliver` for a redelivery request) and `caller` (`webhook_redelivery`, or `webhook_redelivery_late` for a delivery the look-back missed).
+  The listener counts the sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total`, by `call` (`list` for a page of either listing, `redeliver` for a redelivery request) and `caller` (`webhook_redelivery`, or `webhook_redelivery_late` for a delivery the look-back missed); the summary line's `answer_requests` counts the pages of `OK` attempts among its `listing_requests`.
   It counts each sweep in `envoy_webhook_redelivery_sweeps_total` by `result`: `complete` (the sweep read its whole listing), `cut_short` (a cap, a rate limit or a failed page left it unfinished, and the next sweep takes it up) or `failed` (it stopped at an error, such as NATS not connected or a key GitHub turns down).
   All three series start at 0 when the listener starts, so a `complete` series that stops rising says the sweep is no longer recovering anything, and GitHub drops a delivery nobody asks for within 72 hours.
 
@@ -105,10 +110,10 @@ The listener's NATS user must hold the bucket's KV calls, its create and update 
   These refusals show the target as `githubapp.ShownBody` shows it.
   It also refuses a next link whose cursor go-github cannot read, so the listing never ends there as if it were whole.
 
-- The running sweep lists from GitHub's newest attempt down to 30 seconds below the newest attempt the last complete sweep judged, by GitHub's own id and `delivered_at` (`listingLookback` in `redeliver/sweep.go`), and by time never further back than that sweep's start less two minutes.
+- The running sweep lists from GitHub's newest failed attempt down to 30 seconds below the newest one the last complete sweep judged, by GitHub's own id and `delivered_at` (`listingLookback` in `redeliver/sweep.go`), and by time never further back than that sweep's start less two minutes.
   The 30 seconds take in an attempt GitHub logs below a newer one, such as one whose answer took up to GitHub's 10-second limit, unless an attempt GitHub lists above it already lies past the listing's end; an attempt GitHub lists above the judged one is listed whatever its time.
-  A redelivery is a new attempt above every attempt the sweep that asked for it had listed, so the next sweep lists GitHub's answer to it.
-  So a sweep sends one listing request for each 100 attempts from GitHub's newest down to that end, and one for the page that reaches past them: at 1,000 deliveries a minute the 30 seconds alone are 500 attempts, five requests.
+  A redelivery is a new attempt above every attempt the sweep that asked for it had listed, so the next sweep lists a failed answer to it, and reads an `OK` one among the `OK` attempts since the request.
+  So a sweep sends one listing request for each 100 failed attempts from GitHub's newest down to that end, and one for each 100 `OK` attempts since the oldest request awaiting its answer: nearly always one request in all, and about 35 more in the sweep after a request at 28 deliveries a second.
   A cursor that names no judged attempt sends the sweep back to that sweep's start less two minutes by time alone.
   After a listing an earlier sweep left unfinished, the newest attempts are listed back to that sweep's start less two minutes, and at no attempt GitHub lists above the newest one that sweep judged; the rest of the unfinished listing ends at no attempt GitHub lists above the judged one either.
   To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.

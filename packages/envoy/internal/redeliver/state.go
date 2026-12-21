@@ -92,14 +92,21 @@ func (r record) decidedFrom(attempt int64) bool { return r.closed() || attempt <
 // request was sent, which the listing brings back itself.
 func (r record) open() bool { return !r.closed() && r.Delivery.GUID != "" }
 
-// awaitingSince is when the request lies whose answer no sweep has read: Awaiting, or for a
-// record an older build wrote, which holds neither Awaiting nor Seen since that build read every
-// answer from a listing of every status, the time of its last request, so a sweep reads that
-// answer once too. A closed record and one a claim holds await nothing.
-func (r record) awaitingSince() time.Time {
+// awaitingSince is when the request lies whose answer no sweep has read, as of now: Awaiting; the
+// later of that and the claim, for a claim that has run out, since its sweeper may have sent the
+// request before it died; or for a record an older build wrote, which holds neither Awaiting nor
+// Seen since that build read every answer from a listing of every status, the time of its last
+// request, so a sweep reads that answer once too. A closed record awaits nothing, and nor does one
+// a live claim holds: its sweeper writes the answer's due time itself.
+func (r record) awaitingSince(now time.Time) time.Time {
 	switch {
-	case !r.open() || r.InFlight:
+	case !r.open():
 		return time.Time{}
+	case r.InFlight:
+		if now.Before(r.claimEndsAt()) {
+			return time.Time{}
+		}
+		return later(r.Awaiting, r.ClaimedAt)
 	case !r.Awaiting.IsZero():
 		return r.Awaiting
 	case r.Seen == 0 && r.Attempts+r.Refusals > 0:

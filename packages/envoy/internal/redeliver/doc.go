@@ -15,11 +15,22 @@
 // attempt the sweep saw: GitHub keeps a delivery 72 hours, and a 404 to the request says it no
 // longer has it.
 //
-// The listing takes every attempt and judges each GUID as GitHub's own redelivery script does: a
-// GUID with an OK attempt is delivered, whatever its failures, and every attempt whose status is
-// not OK is a failure. GitHub's status=failure filter takes only status codes from 400 to 599, and
+// The sweep lists the failed attempts alone (GitHub's status=failure, status codes 400 to 599): at
+// 700 to 4,500 deliveries a minute nearly every attempt is OK, and a listing of every status read
+// all of them to find 0 or 1 failure. GitHub judges a GUID with an OK attempt delivered, whatever
+// its failures, and the OK attempt a GUID with a failure can have is a redelivery's answer. So each
+// request marks its record awaiting that answer (record.Awaiting), the record is due at once, and
+// the next sweep reads GitHub's OK attempts (status=success) back to the oldest request awaiting
+// its answer, less listingLookback, and closes the record on its OK answer; a failed answer is in
+// the listing of failed attempts. A record is not asked for again while its answer is unread, and
+// an answer older than answersReach, ten minutes, is given up with a WARN, since a later request
+// may then deliver it twice. With no request awaiting, a sweep reads no OK attempt (answerWindow).
 // GitHub documents no status code for an attempt that got no HTTP answer (a timeout, a refused or
-// reset connection); the listing also needs the OK redeliveries, which close their records.
+// reset connection), which neither listing returns, so the sweep never redelivers one: in the
+// seven days before 2026-12-21T03:33Z, Dispatch's sweep, listing every status, redelivered 4,619
+// failed attempts, every one with a status code of 500, 502, 503 or 504. An OK redelivery a person
+// asked GitHub for, of a failure no sweep has decided yet, is not seen either: the sweep asks for
+// that delivery too, which delivers it twice.
 //
 // GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
 // answer to any request stops the sweep, which then sends GitHub nothing until the time GitHub
@@ -29,27 +40,27 @@
 // sweep that reaches the floor of the App's budget its answers name (appBudgetReserve) holds every
 // sweep until GitHub resets that budget.
 //
-// The running sweep lists GitHub's attempts back to the newest attempt the last sweep that ran
+// The running sweep lists GitHub's failed attempts back to the newest one the last sweep that ran
 // whole judged, by GitHub's own id and delivered_at (the cursor's judged), less listingLookback,
 // 30 seconds, and by time never further back than the cursor, the start of that sweep, less
 // cursorOverlap; an attempt GitHub lists above the judged one is listed whatever its time. So each
-// attempt is listed by the first sweep after GitHub logs it, and again only while it lies inside
-// the look-back. An attempt GitHub logged below a newer one is still listed while it lies inside
-// the look-back, unless an attempt GitHub lists above it already lies past the listing's end. A
+// failed attempt is listed by the first sweep after GitHub logs it, and again only while it lies
+// inside that window. An attempt GitHub logged below a newer one is still listed while it lies
+// inside the window, unless an attempt GitHub lists above it already lies past the listing's end. A
 // cursor that names no judged attempt sends the listing back to the cursor less cursorOverlap by
 // time alone; a first sweep, with no cursor, lists the 72 hours GitHub keeps. After a listing an
 // earlier sweep left unfinished, the newest attempts are listed back to that sweep's start less
 // cursorOverlap, and at no attempt GitHub lists above the newest one that sweep judged (the listing
-// progress's judged). What a sweep's listing costs follows the deliveries since the sweep before,
-// one request for each page of up to 100 attempts, and not a fixed window. It reads a page at a
-// time and decides that page's deliveries before it asks for the next, so it never holds the
-// attempts it listed (listing.go). A delivery is decided when the listing names it: a failed
-// attempt brings it into the sweep, and so does an OK redelivery of a delivery whose record is
-// still open, which closes that record (openRedelivered). A listing a failure, a rate limit or a
-// cap cuts short leaves its progress, and the next sweep takes it up at the first page this one
-// did not finish. One sweep reads at most defaultListingPages pages, which bounds the first
-// listing after a gap -- as long as the gap, since no cursor covers it -- and which the cursor
-// keeps every other sweep far below.
+// progress's judged). What a sweep's listing costs follows the failures since the sweep before, and
+// the OK attempts since a request awaiting its answer, one request for each page of up to 100
+// attempts, and not the webhook's traffic: nearly always one page. It reads a page at a time and
+// decides that page's deliveries before it asks for the next, so it never holds the attempts it
+// listed (listing.go). A delivery is decided when the listing names it: a failed attempt brings it
+// into the sweep, and so does an OK redelivery of a delivery whose record is still open, which
+// closes that record (openRedelivered). A listing a failure, a rate limit or a cap cuts short leaves
+// its progress, and the next sweep takes it up at the first page this one did not finish; the OK
+// attempts read for answers keep no progress. One sweep reads at most defaultListingPages pages,
+// which bounds the first listing after a gap in which every delivery failed, the listener down.
 //
 // A sweep whose cursor names a judged attempt measures how late GitHub logs failed attempts
 // (lateness.go), with no request more than it sends anyway: every attempt down to the end of its

@@ -116,7 +116,7 @@ func (w answerWindow) covers(since, now time.Time) bool {
 func (r *sweepRun) awaitedFrom(due []openRecord) (time.Time, bool) {
 	var from time.Time
 	for _, open := range due {
-		since := open.record.awaitingSince()
+		since := open.record.awaitingSince(r.now)
 		if r.decided[open.guid] || since.IsZero() || since.Before(r.now.Add(-answersReach)) {
 			continue
 		}

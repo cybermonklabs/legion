@@ -578,10 +578,12 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		}
 		// The claimant died between its claim and its outcome write. The claim wrote nothing but
 		// itself and Delivery, so this is the record the claimant decided to ask from, and the
-		// delivery is decided, and asked for, again.
+		// delivery is decided, and asked for, again, once the sweep has read for the answer to the
+		// request the claimant may have sent (awaitingSince).
+		current.Awaiting = later(current.Awaiting, current.ClaimedAt)
 		current.InFlight, current.ClaimedAt = false, time.Time{}
 	}
-	since := current.awaitingSince()
+	since := current.awaitingSince(now)
 	// Whatever this decision writes keeps the attempt it was decided from; a delivery that waits
 	// writes it alone, below, which is the one write a measure of GitHub's lateness costs.
 	decision.unseen = !current.decidedFrom(newest.ID)
