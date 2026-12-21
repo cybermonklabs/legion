@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,23 +112,32 @@ func TestDriverMemory(t *testing.T) {
 // driver's own part of a step costs more there (control: a driver that reads the whole log at
 // each step).
 func TestStepOverhead(t *testing.T) {
+	reportedDurability := false
 	for _, m := range modes {
 		t.Run(string(m), func(t *testing.T) {
 			r := newRig(t, m)
+			if !reportedDurability {
+				r.logStepDurability()
+				reportedDurability = true
+			}
 			r.startAll()
 			c := r.dial()
+			pairBarrier(t, "fresh")
 			fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
 			t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
 			r.file("work/e2e-file-steps.txt", "a line\n")
+			pairBarrier(t, "read")
 			reads := r.steps(c, r.session(c), "e2e-file-steps", "file-steps", 100)
 			t.Logf("%s: 100 read steps: %s", m, reads)
 			if reads.p99 > stepP99Target {
 				t.Logf("REPORT: over target: %s: p99 read step overhead %s, above %s", m, reads.p99, stepP99Target)
 			}
+			pairBarrier(t, "fixture")
 			long, _ := r.fixture(200)
 			if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
 				t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
 			}
+			pairBarrier(t, "deep")
 			deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
 			t.Logf("%s: 50 steps on 200 MiB of history: %s", m, deep)
 			if fresh.p99 > stepP99Target {
@@ -140,6 +151,65 @@ func TestStepOverhead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (r *rig) logStepDurability() {
+	t := r.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+	conn, err := pgxConnect(ctx, r.dsn)
+	if err != nil {
+		t.Logf("Postgres durability unknown: %v", err)
+		return
+	}
+	defer conn.Close(r.ctx)
+	var fsync, commit, pages string
+	if err := conn.QueryRow(ctx, `SELECT current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes')`).Scan(&fsync, &commit, &pages); err != nil {
+		t.Logf("Postgres durability unknown: %v", err)
+		return
+	}
+	t.Logf("Postgres durability: fsync=%s, synchronous_commit=%s, full_page_writes=%s", fsync, commit, pages)
+}
+
+// Keep a faster side from starting a different workload while its peer is still measuring.
+func pairBarrier(t *testing.T, workload string) {
+	t.Helper()
+	dir := os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR")
+	if dir == "" {
+		return
+	}
+	side, other := os.Getenv("LEGION_HARNESS_E2E_PAIR_SIDE"), os.Getenv("LEGION_HARNESS_E2E_PAIR_OTHER")
+	if !(side == "base" && other == "head" || side == "head" && other == "base") {
+		t.Fatalf("invalid paired measurement sides: %q and %q", side, other)
+	}
+	if err := os.WriteFile(filepath.Join(dir, side+"."+workload), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("pair: %s reached %s", workload, time.Now().UTC().Format(time.RFC3339Nano))
+	peer := filepath.Join(dir, other+"."+workload)
+	done := filepath.Join(dir, other+".done")
+	exists := func(path string) bool {
+		_, err := os.Stat(path)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	testwait.Eventually(t, "the other side of the pair to reach "+workload, func() bool {
+		if exists(peer) {
+			return true
+		}
+		if exists(done) {
+			// The peer could reach the barrier between the two checks.
+			if !exists(peer) {
+				t.Fatalf("the other side of the pair ended before %s", workload)
+			}
+			return true
+		}
+		return false
+	})
+	t.Logf("pair: %s both sides at %s", workload, time.Now().UTC().Format(time.RFC3339Nano))
 }
 
 // A log timestamp is taken at insert, so each stage includes the end of the previous
