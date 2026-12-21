@@ -1,10 +1,6 @@
 // packages/envoy/internal/cipher/requests/target.go
-// A request's target (record.Target) against the GitHub profile it narrows: the scope a release
-// of the profile mints for it (gitHubScope), the refusal Create and an approval make of a target
-// the profile cannot serve (checkTarget), and the words such a refusal names the profile in
-// (profileWords). The release (machine_read.go), Create and an approval (machine_state.go) and
-// Create's check mint (profile_check.go) all read a target through these, with what Dispatch
-// answered of the requesting credential's projects' repositories (project_repositories.go).
+// A request's target against the GitHub profile it narrows. Create, approval and release use
+// the same scope and refusal rules.
 package requests
 
 import (
@@ -46,16 +42,7 @@ import (
 // tokens a minter made ahead of the request, which cannot be cut once they are minted, so a
 // target of it names its account alone, and one naming repositories is refused
 // (ErrTargetRepositoriesRefused).
-//
-// A profile whose repositories are the project form (policy.RepositoriesProject) names none of
-// its own, so the target is the whole of what it reaches, and is held to what project, Dispatch's
-// answer read for this call (projectRepositories), says: no target and the account form are
-// refused before project is read at all, since they would reach every repository the
-// installation does; a credential that names no project is refused; and each repository of the
-// target must be one the issues of a project the credential names resolve to, compared without
-// regard to case. A nil project is no answer, which refuses the scope ErrProjectAccessUnavailable
-// rather than mint on nothing.
-func gitHubScope(name string, served policy.Secret, target record.Target, project *projectRepositories) (*secrets.GitHubScope, error) {
+func gitHubScope(name string, served policy.Secret, target record.Target) (*secrets.GitHubScope, error) {
 	profile := served.Profile
 	if profile == nil || profile.GitHub == nil {
 		if target.Account != "" {
@@ -70,9 +57,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target, projec
 	minted := served.Type() == policy.TypeGitHubInstallations
 	scope := &secrets.GitHubScope{Accounts: block.Accounts, Permissions: block.Permissions, Value: block.Value}
 	if target.Account == "" {
-		if block.ProjectRepositories() {
-			return nil, projectNeedsRepositories(name)
-		}
 		if block.Value == githubname.ValueToken && len(block.Accounts) > 1 {
 			form := "ACCOUNT[/REPOSITORY]"
 			if minted {
@@ -103,9 +87,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target, projec
 	scope.Accounts = []string{target.Account}
 	scope.Repositories = reached
 	if len(target.Repositories) == 0 {
-		if block.ProjectRepositories() {
-			return nil, projectNeedsRepositories(name)
-		}
 		return scope, nil
 	}
 	if minted {
@@ -127,55 +108,28 @@ func gitHubScope(name string, served policy.Secret, target record.Target, projec
 	}
 	slices.Sort(scope.Repositories)
 	scope.Repositories = slices.Compact(scope.Repositories)
-	if block.ProjectRepositories() {
-		if err := project.holds(name, scope.Repositories); err != nil {
-			return nil, err
-		}
-	}
 	return scope, nil
 }
 
-// projectNeedsRepositories is the refusal of a target that names no repository of a profile in
-// the project form: no target, or the account form.
-func projectNeedsRepositories(name string) error {
-	return fmt.Errorf("%w: %s takes only repositories the issues of the requesting credential's projects resolve to, and the target names none: name each with --target ACCOUNT/REPOSITORY", ErrTargetRefused, name)
-}
-
-// checkTarget is the refusal of a request's target (ErrTargetRefused) that Create makes, and an
-// approval that would grant makes again (applyDecisionAttempt), nil where every name can be
-// served with it. target is the target the request's signed locations name, the zero
-// record.Target for none; set is the snapshot Create or the approval evaluates names against;
-// project is what Dispatch answered of the requesting credential's projects' repositories, read
-// before the transaction (projectRepositories). A name set does not serve is passed over, since
-// the evaluation answers it with the policy's own error. Every refusal is gitHubScope's, the rule
-// the release mints by: a target outside a name's profile, a target on a name with no github
-// block or on an app profile, no target on a value-token profile of several accounts, and a
-// target of a project-form profile that names no repository or one outside project. Nobody is
-// asked to approve a release that rule refuses.
-func checkTarget(set *policy.Set, names []string, target record.Target, project *projectRepositories) error {
+// checkTarget refuses a target that a requested profile cannot serve.
+func checkTarget(set *policy.Set, names []string, target record.Target) error {
 	for _, name := range names {
 		served, ok := set.Secrets[name]
 		if !ok {
 			continue
 		}
-		if _, err := gitHubScope(name, served, target, project); err != nil {
+		if _, err := gitHubScope(name, served, target); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// profileWords is a GitHub profile's scope as a refusal of a target names it, so the caller reads
-// what a target may name: its accounts, and its repositories, the repositories of the project
-// form, or every repository its installations reach. It holds nothing but the profiles file's own
-// words.
+// profileWords describes a GitHub profile's accounts and repositories.
 func profileWords(block *policy.GitHubBlock) string {
 	words := "the accounts " + strings.Join(block.Accounts, ", ")
 	if len(block.Accounts) == 1 {
 		words = "the account " + block.Accounts[0]
-	}
-	if block.ProjectRepositories() {
-		return words + " and the repositories of the requesting credential's projects (" + policy.RepositoriesProject + ")"
 	}
 	if block.Repositories == nil {
 		return words + " and every repository the App's installations on them reach"
