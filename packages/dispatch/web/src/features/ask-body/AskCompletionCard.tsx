@@ -278,6 +278,54 @@ export function OrphanedAnchorNotice({
   );
 }
 
+function AskRecordContext({
+  approvalState,
+  ask,
+  documentLink,
+  framed,
+  inBlock,
+  notice,
+  palette,
+  place,
+}: {
+  approvalState: ReactNode;
+  ask: Ask;
+  documentLink: boolean;
+  framed: boolean;
+  inBlock: boolean;
+  notice?: ReactNode;
+  palette: AskPalette;
+  place: "answered" | "resolved";
+}): ReactNode {
+  const tones = TONES[palette];
+  const linkTone = place === "answered" ? `font-medium ${tones.answeredInk}` : tones.link;
+  return (
+    <>
+      {framed ? (
+        <div className="mt-2 empty:hidden" data-ask-about="">
+          <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
+          {notice}
+          {inBlock ? null : (
+            <p className="mt-1 empty:hidden">
+              <AskBlockLink ask={ask} />
+            </p>
+          )}
+        </div>
+      ) : null}
+      {ask.kind === "approval" && documentLink ? (
+        <p className={`mt-1 text-sm ${linkTone}`}>
+          <AskApprovalLink ask={ask} />
+        </p>
+      ) : null}
+      {approvalState === undefined ? null : (
+        <div className="mt-2" data-quote-skip="">
+          {approvalState}
+        </div>
+      )}
+    </>
+  );
+}
+
 function AnsweredAsk({
   agentNames,
   answers,
@@ -399,27 +447,11 @@ function AnsweredAsk({
               })}
             </div>
           )}
-          {framed ? (
-            <div className="mt-2 empty:hidden" data-ask-about="">
-              <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
-              <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
-              {inBlock ? null : (
-                <p className="mt-1 empty:hidden">
-                  <AskBlockLink ask={ask} />
-                </p>
-              )}
-            </div>
-          ) : null}
-          {ask.kind === "approval" && documentLink ? (
-            <p className={`mt-1 text-sm font-medium ${tones.answeredInk}`}>
-              <AskApprovalLink ask={ask} />
-            </p>
-          ) : null}
-          {approvalState === undefined ? null : (
-            <div className="mt-2" data-quote-skip="">
-              {approvalState}
-            </div>
-          )}
+          <AskRecordContext
+            {...{ approvalState, ask, documentLink, framed, inBlock, palette }}
+            notice={<OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />}
+            place="answered"
+          />
           <AskEditHistory
             agentNames={agentNames}
             ask={ask}
@@ -563,26 +595,10 @@ function ResolvedAsk({
               })}
             </div>
           )}
-          {framed ? (
-            <div className="mt-2 empty:hidden" data-ask-about="">
-              <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
-              {inBlock ? null : (
-                <p className="mt-1 empty:hidden">
-                  <AskBlockLink ask={ask} />
-                </p>
-              )}
-            </div>
-          ) : null}
-          {ask.kind === "approval" && documentLink ? (
-            <p className={`mt-1 text-sm ${tones.link}`}>
-              <AskApprovalLink ask={ask} />
-            </p>
-          ) : null}
-          {approvalState === undefined ? null : (
-            <div className="mt-2" data-quote-skip="">
-              {approvalState}
-            </div>
-          )}
+          <AskRecordContext
+            {...{ approvalState, ask, documentLink, framed, inBlock, palette }}
+            place="resolved"
+          />
           <AskOptionList
             options={ask.options ?? []}
             palette={palette}
