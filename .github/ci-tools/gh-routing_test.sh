@@ -31,9 +31,11 @@ expect_browse() {
 }
 
 expect_routed() {
-  local remotes
+  local remotes fetch push
   remotes=$(git remote -v)
-  [[ $remotes == "origin"$'\t'"$cache/$1.git (fetch)"$'\n'"origin"$'\t'"$cache/$1.git (push)" ]] ||
+  fetch="origin"$'\t'"$cache/$1.git (fetch)"
+  push="origin"$'\t'"$cache/$1.git (push)"
+  [[ $remotes == "$fetch"$'\n'"$push" || $remotes == "$fetch [blob:none]"$'\n'"$push" ]] ||
     fail "parent git did not list the cache for fetch and push: $remotes"
 }
 
@@ -71,6 +73,11 @@ if (($# == 0)); then
   export GIT_CONFIG_COUNT=4
   expected=$(printf 'kept\n%s\n%s\n/dev/null\n/dev/null' "$route" "$work/other.gitconfig")
   [[ $(gh route-config) == "$expected" ]] || fail 'gh changed an unrelated pair or dropped an index'
+  # shellcheck disable=SC2016 # The alias reads the environment of gh's child.
+  "$stock" alias set caller-env --shell 'printf "%s\n" "$count" "$i" "$key" "$value"'
+  caller_env=$'caller-count\ncaller-index\ncaller-key\ncaller-value'
+  [[ $(count=caller-count i=caller-index key=caller-key value=caller-value gh caller-env) == "$caller_env" ]] ||
+    fail 'gh changed caller environment variables'
   expect_routed cli/cli
   printf 'gh routing: stock and first-only controls failed discovery; wrapper preserved discovery, other pairs, and the parent route\n'
   exit
