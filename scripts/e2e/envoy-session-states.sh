@@ -260,6 +260,8 @@ begin() { echo "== $1"; }
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 # ---- the selection ------------------------------------------------------------------------------
 selected=()
@@ -755,6 +757,11 @@ if [ -n "$needs_claude" ]; then
 fi
 
 mkdir -p "$work/bin" "$work/registered" "$work/home/.omp" "$work/agent" "$work/tmp" "$work/omp-cwd"
+# The agent sessions and the dispatch command run under a HOME of their own and start bun by name:
+# Claude Code's hooks, and the command's launcher. So bun goes first on PATH by its own path
+# (lib/host-tools.sh).
+host_bin=$(host_tools "$work/host-bin" bun) || fail "bun has no path of its own; host_tool said why above"
+PATH=$host_bin:$PATH
 (
   umask 077
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/envoy-token"
@@ -828,7 +835,7 @@ if [ -n "$needs_claude" ]; then
   # Code sets that variable for a hook itself, so a server told any other directory — including
   # one named in this launch's own environment, which Claude Code overrides for the hook — never
   # meets the handoff and never adopts the new id.
-  jq -n --arg bun "$(command -v bun)" --arg channel "$work/claude-envoy/dist/envoy-channel.js" \
+  jq -n --arg bun "$host_bin/bun" --arg channel "$work/claude-envoy/dist/envoy-channel.js" \
     --arg data "$work/claude-config/plugins/data/claude-envoy-inline" \
     '{mcpServers:{legion:{command:$bun,args:[$channel],env:{CLAUDE_PLUGIN_DATA:$data}}}}' >"$work/claude-mcp.json"
   note "Claude Code $installed from $claude_pin, with this checkout's claude-envoy as its one MCP server"

@@ -164,7 +164,6 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -213,7 +212,25 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# The listener e2e-refill.sh's interrupt(stop) phase starts (//packages/envoy/scripts:e2e_refill):
+# its session registry ends a read that delivers nothing for 2 s as timed out, not 10 s, and reads
+# the bucket again 500 ms later, not 5 s, so the phase does not wait out the production waits for
+# the read it stops.
+# keep
+go_binary(
+    name = "listener_test_quick_reread",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
+    x_defs = {
+        "main.sessionRereadDelayBuild": "500ms",
+        "main.sessionScanIdleBuild": "2s",
+    },
 )
 
 # keep
@@ -221,7 +238,6 @@ go_binary(
     name = "listener_test_prompt",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["prompt"]},
 )
 
@@ -230,7 +246,6 @@ go_binary(
     name = "listener_test_silent_cut",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
 )
 
@@ -239,7 +254,6 @@ go_binary(
     name = "listener_test_short_grant",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_grant"]},
 )
 
@@ -248,7 +262,6 @@ go_binary(
     name = "listener_test_short_budget",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_budget"]},
 )
 
@@ -257,7 +270,6 @@ go_binary(
     name = "listener_test_held_windows",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_windows"]},
 )
 
@@ -275,7 +287,6 @@ go_binary(
     name = "listener_test_alone",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["alone"]},
 )
 
@@ -284,7 +295,6 @@ go_binary(
     name = "listener_test_store_wait",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
@@ -293,7 +303,6 @@ go_binary(
     name = "listener_test_held_bounds",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_bounds"]},
 )
 
@@ -302,7 +311,6 @@ go_binary(
     name = "listener_test_held_request_wait",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
@@ -614,6 +622,8 @@ go_test(
         "repeat_answer_test.go",
         "replicated_conflict_test.go",
         "restart_test.go",
+        "retention_binary_test.go",
+        "retention_session_test.go",
         "rig_helpers_test.go",
         "role_acts_read_the_record_test.go",
         "role_claim_copy_behind_test.go",
@@ -634,6 +644,7 @@ go_test(
         "role_handoff_copy_behind_test.go",
         "role_handoff_leader_only_test.go",
         "role_handoff_session_copy_behind_test.go",
+        "role_holder_stale_episode_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
@@ -667,6 +678,7 @@ go_test(
         "role_publish_stored_late_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
+        "role_stale_episode_decisions_test.go",
         "role_takeover_constants_test.go",
         "role_takeover_copies_test.go",
         "role_takeover_crash_rig_test.go",
@@ -1091,4 +1103,11 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/agenthistory:__pkg__",
     ],
+)
+
+# The nested models command validates this path in the committed manifest.
+# keep
+exports_files(
+    ["merge_state.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

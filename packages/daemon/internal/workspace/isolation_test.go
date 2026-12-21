@@ -330,12 +330,14 @@ func TestProvisionSendsTheTokenOnlyToGitHub(t *testing.T) {
 	}
 }
 
-// The one-shot credential is git's own URL match: a helper for https://github.com, after a reset
-// of every helper configured before it — the operator's, and the tree's own in the shared clone.
-// git asks it for every repository on github.com, whatever credential.useHttpPath says (an
-// operator's global configuration can set it), and never for another scheme, host, or port.
 func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 	t.Parallel()
+	noHelperCall := func(path, scope string) {
+		t.Helper()
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("the %s credential helper was called: %v", scope, err)
+		}
+	}
 	credential, err := newProvisioningCredential(t.TempDir(), "test-installation-token")
 	if err != nil {
 		t.Fatal(err)
@@ -343,12 +345,15 @@ func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 	defer func() { _ = credential.remove() }()
 	repository := t.TempDir()
 	runSetup(t, repository, fixturegit.InitWorkTree("", "")...)
-	treeHelper := "!f() { echo username=tree; echo password=tree-planted; }; f"
+	treeCalls := filepath.Join(t.TempDir(), "local-helper")
+	treeHelper := "!" + shellprefix.Literal(recordingScript(t, "local", treeCalls, "exit 0"))
 	runSetup(t, repository, "git", "config", "credential.helper", treeHelper)
 	runSetup(t, repository, "git", "config", "credential.https://github.com.helper", treeHelper)
 	for _, useHTTPPath := range []bool{false, true} {
 		global := filepath.Join(t.TempDir(), "gitconfig")
-		if err := os.WriteFile(global, []byte(fmt.Sprintf("[credential]\n\tuseHttpPath = %t\n", useHTTPPath)), 0o600); err != nil {
+		globalCalls := filepath.Join(t.TempDir(), "global-helper")
+		globalHelper := "!" + shellprefix.Literal(recordingScript(t, "global", globalCalls, "exit 0"))
+		if err := os.WriteFile(global, []byte(fmt.Sprintf("[credential]\n\tuseHttpPath = %t\n\thelper = %s\n", useHTTPPath, globalHelper)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
@@ -383,7 +388,9 @@ func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 				t.Errorf("useHttpPath %t, %s: password %q (%v), want no credential", useHTTPPath, tc.url, got, err)
 			}
 		}
+		noHelperCall(globalCalls, "global")
 	}
+	noHelperCall(treeCalls, "local")
 }
 
 // The repository's legacy configuration file, planted with its config-id gone (the one case jj
