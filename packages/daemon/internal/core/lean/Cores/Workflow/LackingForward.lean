@@ -156,8 +156,7 @@ theorem returnLacking_verifying_runs (st : Stepping) (hv : aTaskVerifies st.s.ta
           (lackingStep st.s t p).s.runs = st.s.runs
         unfold lackingStep
         split
-        · rw [if_pos hv]
-          exact hhold _
+        · exact hhold _
         · split
           · rcases rejoin_of_verifying p (taskIndex p.s.tasks t.id).1 hp.1 with he | he
             · rw [he]; exact hp
@@ -225,7 +224,7 @@ theorem returnLacking_verifying_guards (st : Stepping) (hc : Contract st.s)
   have hcontains := Progress.Close.containsAttestationHeads_agree hview hKD.2.2.1 t
   have hruns := returnLacking_verifying_runs st hv
   simp only [returnsLacking, rejoinsUnread, readLacksInput, unreadable, passMoved,
-    ha, hl, hdone, hread, hstands, hcurrent, hcontains, hruns]
+    ha, hl, hdone, hread, hstands, hcurrent, hcontains, hruns, true_and]
 
 /-- A forward read due in the output's fallback was already asked by the first pass. -/
 theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s)
@@ -257,15 +256,16 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
     · have htX : t = Waited X := hget.symm.trans he
       rw [htX] at hr hq hf ⊢
       have hpass : X.state = TaskPassed := by
-        by_contra hn
-        have hn' : (Waited X).state ≠ TaskPassed := by simpa [Waited] using hn
-        have hw : (Waited X).state = TaskRunning → (Waited X).wait ≠ WaitAttestation := by
-          intro _
-          change WaitVerifying ≠ WaitAttestation
-          decide
-        have hno := forwardWaits_no_state (returnLacking st).s (Waited X) hn' hw
-        rw [hf] at hno
-        contradiction
+        by_cases hn : X.state = TaskPassed
+        · exact hn
+        · have hn' : (Waited X).state ≠ TaskPassed := by simpa [Waited] using hn
+          have hw : (Waited X).state = TaskRunning → (Waited X).wait ≠ WaitAttestation := by
+            intro _
+            change WaitVerifying ≠ WaitAttestation
+            decide
+          have hno := forwardWaits_no_state (returnLacking st).s (Waited X) hn' hw
+          rw [hf] at hno
+          contradiction
       have hlack : readLacksInput st.s (Waited X) = readLacksInput st.s X := by rfl
       have hunread : unreadable st.s (Waited X) = unreadable st.s X := by rfl
       have hmoved : passMoved st.s (Waited X) = passMoved st.s X := by

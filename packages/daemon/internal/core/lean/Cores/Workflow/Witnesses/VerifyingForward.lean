@@ -36,24 +36,29 @@ private def mergeStep : LineStep :=
   { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
 
 private def verifier : Task :=
-  { (default : Task) with id := "v", line := [mergeStep], «at» := 1, state := TaskVerifying,
+  { (default : Task) with
+    id := "v", line := [mergeStep], «at» := 1, state := TaskVerifying,
     passedHead := "hv", joinedHead := "hv", pullState := PullRequestMerged, pullHead := "hv" }
 
 private def emptyP : Task :=
-  { (default : Task) with id := "p", state := TaskPassed, passedHead := "h1", joinedHead := "h1",
+  { (default : Task) with
+    id := "p", state := TaskPassed, passedHead := "h1", joinedHead := "h1",
     pullState := PullRequestOpen, pullHead := "h2" }
 
 private def unreadX : Task :=
-  { (default : Task) with id := "x", line := [implStep], «at» := 1, state := TaskPassed,
+  { (default : Task) with
+    id := "x", line := [implStep], «at» := 1, state := TaskPassed,
     passedHead := "h1", joinedHead := "h1", pullState := PullRequestOpen, pullHead := "h2" }
 
 private def attesterQ : Task :=
-  { (default : Task) with id := "q", line := [reviewStep], «at» := 1, state := TaskPassed,
+  { (default : Task) with
+    id := "q", line := [reviewStep], «at» := 1, state := TaskPassed,
     passedHead := "h1", joinedHead := "h1", pullState := PullRequestOpen, pullHead := "h2" }
 
 /-- `r` has a current-generation run and a standing own-head read, but no answer for h1..h2. -/
 private def readableR : Task :=
-  { (default : Task) with id := "r", line := [implStep], «at» := 1, state := TaskPassed,
+  { (default : Task) with
+    id := "r", line := [implStep], «at» := 1, state := TaskPassed,
     passedHead := "h1", joinedHead := "h1", joinedInputs := [{ key := "head:r", head := "h1" }],
     readComparedKnown := true, pullState := PullRequestOpen, pullHead := "h2" }
 
@@ -187,7 +192,8 @@ theorem missing_own_head_also_asks :
     returnsLacking s t = false ∧ rejoinsUnread s t = false ∧ (forwardWaits s t).2 = true ∧
     let out := step s (NewSettle 100)
     out.1.tasks = [t, verifier] ∧ out.1.lastEffect = 9 ∧
-    out.2 = [{ (default : Effect) with id := 8, kind := EffectReadInputs,
+    out.2 = [{ (default : Effect) with
+                id := 8, kind := EffectReadInputs,
                 inputs := { task := "r", attempt := 0, position := 1, entry := 1 } },
               forwardEffect 9 "r"] := by
   decide +kernel
@@ -209,7 +215,8 @@ theorem nonempty_rejoin_is_held :
 
 /-- Both held branches and both fallback branches in the same settle; reads follow task order. -/
 theorem mixed_branches_one_settle :
-    let s : State := { (default : State) with attests := true, runningAgentsKnown := true, lastEffect := 7,
+    let s : State := { (default : State) with
+      attests := true, runningAgentsKnown := true, lastEffect := 7,
       tasks := [emptyP, unreadX, attesterQ, readableR, verifier], runs := [runR] }
     aTaskVerifies s.tasks = true ∧ returnsLacking s unreadX = true ∧ rejoinsUnread s attesterQ = true ∧
     rejoinsUnread s emptyP = true ∧ emptyP.line = [] ∧ returnsLacking s readableR = false ∧
@@ -291,7 +298,9 @@ theorem old_tasks_only_frame_refuted :
   refine ⟨by decide +kernel, by decide +kernel, ?_⟩
   rintro ⟨L, h⟩
   have different : (returnLacking emptyStart).effects ≠ emptyStart.effects := by decide +kernel
-  exact different (congrArg Stepping.effects h)
+  have heq := congrArg (fun st : Stepping => st.effects) h
+  change (returnLacking emptyStart).effects = emptyStart.effects at heq
+  exact different heq
 
 /-! ## The old unread frame needs the no-verifier premise
 
@@ -390,7 +399,8 @@ attester's own-head read stands, and the negative forward answer moves its pass 
 -/
 
 private def movedAttester : Task :=
-  { attesterQ with joinedInputs := [{ key := "head:q", head := "h1" }], readComparedKnown := true,
+  { attesterQ with
+    joinedInputs := [{ key := "head:q", head := "h1" }], readComparedKnown := true,
     forward := { «from» := "h1", to := "h2", carries := false } }
 
 /-- Refutes the unconditional old form of `GateUnreadRules.rejoinsUnread_iff`: the pass moved,
@@ -435,7 +445,8 @@ hold. The related Go read control is `TestAnUnansweredForwardReadIsAskedOncePerS
 -/
 
 private def soloReadableState : State :=
-  { (default : State) with attests := true, runningAgentsKnown := true, lastEffect := 7,
+  { (default : State) with
+    attests := true, runningAgentsKnown := true, lastEffect := 7,
     tasks := [readableR], runs := [runR] }
 
 private def soloReadable : Stepping := { s := soloReadableState, effects := [], «at» := 100 }
