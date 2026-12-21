@@ -10,9 +10,10 @@ usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
   --image-evidence <signature and provenance record, JSON>
   --selection-record <the record that selected the image, JSON>
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>]
-  --head-commit <40-hex> [--role recovery|rehearsal] [--fill-pass natural|forced|negative-control]
+  --head-commit <40-hex> [--role recovery|rehearsal] [--fill-pass natural|forced|forced-retention|negative-control]
   [--base-commit <40-hex> --enforcement-commit <40-hex> --target-commit <40-hex> --p-commit <40-hex>
-   [--rehearsal-parts all|inventory]]   (with --role rehearsal, and only with it)
+   [--rehearsal-parts all|inventory]]   (with --role rehearsal, and only with it;
+   --base-commit also, and only, with --fill-pass forced-retention)
   --namespace <namespace> --node-selector <key=value>[,<key=value>...]
   [--label <key=value>]... [--annotation <key=value>]...
   --out gs://<bucket>/<prefix>
@@ -26,6 +27,8 @@ image's /usr/local/bin/envoy-dispatch, and fails unless every assertion, the run
 image binding and both evidence uploads pass. With --role rehearsal it also runs
 TestIdentifierRefusalsRehearsalLive inside a container of the image itself.
 --fill-pass forced makes the image's first pass of the display tree fill run in any hour;
+--fill-pass forced-retention does so once the legacy window has aged, and holds what the
+image's retention deletes to what B (--base-commit) deletes on a copy of the same database;
 --fill-pass negative-control leaves that fill owed by H, and always fails.
 USAGE
 }
@@ -127,6 +130,16 @@ harness_main() {
   go version -m /work/bin-w > /work/out/w-go-version-m.txt
   go version -m /work/bin-h > /work/out/h-go-version-m.txt
   sha256sum /work/bin-w /work/bin-h > /work/out/binaries.sha256
+  if [ "$FILL_PASS" = forced-retention ]; then
+    say "fetching and building B $BASE_COMMIT, whose display tree retention the image's is held to"
+    fetch_source "$BASE_COMMIT" /work/base
+    go -C /work/base/packages/envoy build \
+      -ldflags "-X main.buildCommit=$BASE_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=$BASE_COMMIT" \
+      -o /work/bin-b ./cmd/dispatch > /work/out/b-build.log 2>&1
+    go version -m /work/bin-b > /work/out/b-go-version-m.txt
+    sha256sum /work/bin-b >> /work/out/binaries.sha256
+    export IDENTIFIER_REFUSALS_E2E_BASE_BIN=/work/bin-b IDENTIFIER_REFUSALS_E2E_BASE_COMMIT=$BASE_COMMIT
+  fi
   local ready=0 test_rc=0 missing
   for _ in {1..120}; do
     if (echo > /dev/tcp/127.0.0.1/5432) 2>/dev/null; then ready=1; break; fi
@@ -216,14 +229,26 @@ harness_main() {
     }
     const fillBytes = Buffer.from(await Bun.file(`${root}/recovery-fill-pass.json`).arrayBuffer());
     const fill = JSON.parse(fillBytes.toString("utf8"));
-    const removals = {natural: ["after W stops, before H starts"], forced: ["after W stops, before H starts", `after H stops, before ${report.target_label} starts`]}[process.env.FILL_PASS];
+    const removed = ["removed", "after W stops, before H starts"], removedBeforeR = ["removed", `after H stops, before ${report.target_label} starts`];
+    const plan = {natural: [removed], forced: [removed, removedBeforeR],
+      "forced-retention": [removed, ["aged", "after H stops, the legacy window aged"], removedBeforeR]}[process.env.FILL_PASS];
     if (digest(fillBytes) !== report.fill_pass_sha256 || report.fill_pass !== process.env.FILL_PASS || fill.fill_pass !== process.env.FILL_PASS ||
         fill.head_commit !== process.env.HEAD_COMMIT || fill.warning_commit !== process.env.WARNING_COMMIT ||
         fill.recovery_commit !== process.env.RECOVERY_COMMIT || fill.selection_record_sha256 !== process.env.SELECTION_RECORD_SHA256 ||
-        !removals || JSON.stringify((fill.steps ?? []).map(step => step.label)) !== JSON.stringify(removals) ||
-        !fill.steps.every(step => step.action === "removed" && step.rows?.length === 2 && step.pass_lines?.length > 0 &&
+        !plan || JSON.stringify((fill.steps ?? []).map(step => [step.action, step.label])) !== JSON.stringify(plan) ||
+        !fill.steps.every(step => step.action !== "removed" || step.rows?.length === 2 && step.pass_lines?.length > 0 &&
           step.rows.every(row => Date.parse(row.boundary) === Date.parse(step.boundary)))) {
-      throw new Error("the display tree fill record does not bind, or does not hold the removals its fill pass makes");
+      throw new Error("the display tree fill record does not bind, or does not hold the steps its fill pass takes");
+    }
+    if (process.env.FILL_PASS === "forced-retention") {
+      const retentionBytes = Buffer.from(await Bun.file(`${root}/recovery-retention.json`).arrayBuffer());
+      const retention = JSON.parse(retentionBytes.toString("utf8"));
+      if (digest(retentionBytes) !== report.retention_sha256 || retention.base_commit !== process.env.BASE_COMMIT ||
+          !Array.isArray(retention.problems) || retention.problems.length !== 0 || !retention.r_deleted?.text_trees?.length ||
+          JSON.stringify(retention.r_deleted) !== JSON.stringify(retention.b_deleted) ||
+          JSON.stringify(retention.r_deleted) !== JSON.stringify(retention.selected) || !retention.reads?.length) {
+        throw new Error("the retention record does not bind B, or names a problem, or R and B did not delete exactly what retainBoundQuery selects");
+      }
     }
   '
   say "every recovery assertion passed"
@@ -351,8 +376,10 @@ while [ "$#" -gt 0 ]; do
 done
 case "$role" in
   recovery)
-    [ -z "$base_commit$enforcement_commit$target_commit$p_commit$rehearsal_parts" ] ||
-      refuse "--base-commit, --enforcement-commit, --target-commit, --p-commit and --rehearsal-parts go with --role rehearsal alone"
+    [ -z "$enforcement_commit$target_commit$p_commit$rehearsal_parts" ] ||
+      refuse "--enforcement-commit, --target-commit, --p-commit and --rehearsal-parts go with --role rehearsal alone"
+    [ -z "$base_commit" ] || [ "$fill_pass" = forced-retention ] ||
+      refuse "--base-commit goes with --role rehearsal or --fill-pass forced-retention alone"
     ;;
   rehearsal)
     banner='recovery route rehearsed, not actual future image proved'
@@ -368,8 +395,9 @@ case "$role" in
 esac
 case "$fill_pass" in
   natural | forced) ;;
+  forced-retention) [ "$role" = recovery ] || refuse "--fill-pass forced-retention goes with --role recovery alone" ;;
   negative-control) notice="${notice:+$notice; }NEGATIVE CONTROL, NEVER A PROOF: H leaves the display tree fill owed and the image's pass of it is forced" ;;
-  *) refuse "--fill-pass must be natural, forced or negative-control" ;;
+  *) refuse "--fill-pass must be natural, forced, forced-retention or negative-control" ;;
 esac
 set -e
 set -o pipefail
@@ -389,6 +417,9 @@ if [ "$role" = rehearsal ]; then
   for pair in "--base-commit:$base_commit" "--enforcement-commit:$enforcement_commit" "--target-commit:$target_commit" "--p-commit:$p_commit"; do
     [[ ${pair#*:} =~ $commit_re ]] || refuse "${pair%%:*} must be a 40-char lowercase hex SHA with --role rehearsal"
   done
+fi
+if [ "$fill_pass" = forced-retention ]; then
+  [[ $base_commit =~ $commit_re ]] || refuse "--fill-pass forced-retention needs --base-commit, B's 40-char lowercase hex SHA, whose retention the image's is held to"
 fi
 if [ -n "$recovery_index_digest" ]; then
   [[ $recovery_index_digest =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "--recovery-index-digest must be sha256:<64 hex>"
@@ -498,6 +529,11 @@ have_commit() {
 }
 have_commit --recovery-commit "$recovery_commit"
 have_commit --head-commit "$head_commit"
+if [ "$fill_pass" = forced-retention ]; then
+  have_commit --base-commit "$base_commit"
+  git -C "$repo_root" merge-base --is-ancestor "$base_commit" "$head_commit" ||
+    refuse "--base-commit $base_commit is not an ancestor of --head-commit $head_commit"
+fi
 cp "$selection_record" "$work/selection-record.json"
 selection_record_sha256=$(python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$repo_root" "$head_commit" <<'PY'
 import hashlib, json, pathlib, re, subprocess, sys
@@ -692,9 +728,14 @@ rehearsal = e['RECOVERY_ROLE'] == 'rehearsal'
 if rehearsal:
     inputs.update({k.lower(): e[k] for k in ('BASE_COMMIT', 'ENFORCEMENT_COMMIT', 'TARGET_COMMIT', 'PRESTAGE_COMMIT',
                                              'P_COMMIT', 'REHEARSAL_PARTS', 'REHEARSAL_HISTORY_SHA256')})
+retention = e['FILL_PASS'] == 'forced-retention'
+if retention:
+    inputs['base_commit'] = e['BASE_COMMIT']
 (p / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
 env = {k: e[k] for k in ('RECOVERY_ROLE', 'FILL_PASS', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
                          'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'BANNER', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256')}
+if retention:
+    env['BASE_COMMIT'] = e['BASE_COMMIT']
 # The record's exact bytes, so that the test's digest of the file it reads is the one recorded here.
 env.update({'SELECTION_RECORD': (p / 'selection-record.json').read_bytes().decode('utf-8'),
             'INPUT_MANIFEST': json.dumps(inputs), 'PATH': '/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin',
