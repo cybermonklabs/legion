@@ -73,7 +73,7 @@ func TestMoveSkippedWhenBaseIsForkPoint(t *testing.T) {
 				t.Fatal("moved unchanged base")
 			}
 			if !same {
-				if len(fake.requests) != 1 || string(fake.requests[0].CarryPaths[0]) != ".lake/build" || result.Carried != 1 {
+				if len(fake.requests) != 1 || len(fake.requests[0].CarryPaths) != 1 || string(fake.requests[0].CarryPaths[0]) != ".lake/build" || result.Carried != 1 {
 					t.Fatalf("move = %v, result %+v", fake.requests, result)
 				}
 				if !strings.Contains(log.String(), "launcher: workspace moved to "+fork) {
@@ -112,7 +112,7 @@ func TestMoveRefusedLeavesRolesRunning(t *testing.T) {
 	if err != nil || result.Commit != "" || len(fake.requests) != 1 {
 		t.Fatalf("busy move = %+v, %v, requests %d", result, err, len(fake.requests))
 	}
-	if !strings.Contains(out.String(), "workspace is in use") {
+	if log := out.String(); !strings.Contains(log, mover.dir) || !strings.Contains(log, "holder identity unavailable (other process namespace)") || !strings.Contains(log, "workspace is in use") {
 		t.Fatalf("log = %s", out.String())
 	}
 	role.mu.Lock()
@@ -197,7 +197,7 @@ func TestMoveNeverRequestsWindowForCheckoutMount(t *testing.T) {
 	}
 }
 
-// The replacement keeps only explicitly carried entries, as the sidecar does.
+// The replacement models the sidecar's implicit root metadata and explicit carries.
 type replacingMoveClient struct {
 	moveVWSFake
 	dir string
@@ -208,6 +208,14 @@ func (f *replacingMoveClient) MoveBase(_ context.Context, req *vwsv1.MoveBaseReq
 	stage := f.dir + "-replacement"
 	if err := os.Mkdir(stage, 0700); err != nil {
 		return nil, err
+	}
+	carried := uint64(len(req.CarryPaths))
+	for _, name := range []string{".jj", ".git"} {
+		if err := os.Rename(filepath.Join(f.dir, name), filepath.Join(stage, name)); err == nil {
+			carried++
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
 	}
 	for _, path := range req.CarryPaths {
 		if err := os.Rename(filepath.Join(f.dir, string(path)), filepath.Join(stage, string(path))); err != nil {
@@ -220,7 +228,7 @@ func (f *replacingMoveClient) MoveBase(_ context.Context, req *vwsv1.MoveBaseReq
 	if err := os.Rename(stage, f.dir); err != nil {
 		return nil, err
 	}
-	return &vwsv1.MoveBaseResult{Carried: uint64(len(req.CarryPaths))}, nil
+	return &vwsv1.MoveBaseResult{Carried: carried}, nil
 }
 func TestMovePreservesWorkingCopyMetadata(t *testing.T) {
 	t.Parallel()
@@ -243,6 +251,9 @@ func TestMovePreservesWorkingCopyMetadata(t *testing.T) {
 	result, err := m.execute(t.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(client.requests) != 1 || len(client.requests[0].GetCarryPaths()) != 0 {
+		t.Fatalf("launcher must leave metadata to the sidecar: %+v", client.requests)
 	}
 	data, err := os.ReadFile(file)
 	if err != nil || string(data) != "registered workspace" || result.Commit != strings.Repeat("b", 40) {

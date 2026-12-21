@@ -177,18 +177,22 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 	if err := movePathNames(ctx, m.dir); err != nil {
 		return shimwire.WorkspaceMoved{}, err
 	}
-	carry := make([][]byte, len(status.Carry)+1)
-	// Reserved metadata is deliberately absent from jj's record summary.
-	carry[len(status.Carry)] = []byte(".jj")
+	carry := make([][]byte, len(status.Carry))
 	for i, path := range status.Carry {
 		carry[i] = []byte(path)
 	}
 	moved, err := m.client.MoveBase(ctx, &vwsv1.MoveBaseRequest{WorkspacePath: m.dir, CommitId: commit, CarryPaths: carry})
 	if err != nil {
 		var refused *vwsclient.Error
-		if !errors.As(err, &refused) || (refused.Code != vwsv1.Error_BUSY && refused.Code != vwsv1.Error_UNAVAILABLE) {
-			m.failed = fmt.Errorf("the base move has an unknown outcome; roles stay stopped: %w", err)
+		if errors.As(err, &refused) {
+			if refused.Code == vwsv1.Error_BUSY {
+				return shimwire.WorkspaceMoved{}, fmt.Errorf("%s: holder identity unavailable (other process namespace): %w", m.dir, err)
+			}
+			if refused.Code == vwsv1.Error_UNAVAILABLE {
+				return shimwire.WorkspaceMoved{}, err
+			}
 		}
+		m.failed = fmt.Errorf("the base move has an unknown outcome; roles stay stopped: %w", err)
 		return shimwire.WorkspaceMoved{}, err
 	}
 	if _, err := m.jj(ctx, "workspace", "update-base", "--base", status.Fork); err != nil {
@@ -203,7 +207,7 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 // A complete walk is required: ignored directories may hide names jj never reports.
 // WalkDir does not follow links. Any unreadable directory refuses the destructive move.
 func movePathNames(ctx context.Context, root string) error {
-	metadata := filepath.Join(root, ".jj")
+	jjMetadata, gitMetadata := filepath.Join(root, ".jj"), filepath.Join(root, ".git")
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("inspect workspace names before base move: %w", err)
@@ -214,7 +218,7 @@ func movePathNames(ctx context.Context, root string) error {
 		if !utf8.ValidString(entry.Name()) {
 			return fmt.Errorf("refuse base move: invalid UTF-8 filename %q", path)
 		}
-		if path == metadata && entry.IsDir() {
+		if entry.IsDir() && (path == jjMetadata || path == gitMetadata) {
 			return filepath.SkipDir
 		}
 		return nil
