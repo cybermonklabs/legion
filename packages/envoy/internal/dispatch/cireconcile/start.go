@@ -447,7 +447,7 @@ func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batc
 	query, variables := rollupQuery(batch)
 	body, status, header, times, err := r.GitHub.GraphQLTimed(ctx, token, query, variables, githubapp.GraphQLBulk)
 	took = times.GitHub
-	if times.Sent {
+	if limited, ok := githubapp.AsRateLimit(err); !ok || !limited.Held {
 		c.queries++
 	}
 	if err == nil {
