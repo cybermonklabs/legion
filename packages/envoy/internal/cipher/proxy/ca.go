@@ -407,11 +407,13 @@ func (a *Authority) take(s *signer, root *x509.Certificate) error {
 		a.released = rootsPEM(root, a.releaseRoots)
 	}
 	a.previous, a.signer = a.signer, s
-	a.mu.Unlock()
+	// Logged before the lock is released, so a reader that sees the new signer also sees its line,
+	// and one that waits on the line finds the signer in place.
 	a.log.Info("proxy intermediate", "serial", fmt.Sprintf("%x", s.cert.SerialNumber),
 		"names", strings.Join(s.cert.PermittedDNSDomains, " "),
 		"not_before", s.cert.NotBefore.UTC().Format(time.RFC3339), "not_after", s.cert.NotAfter.UTC().Format(time.RFC3339),
 		"self_signed", s.cert == root)
+	a.mu.Unlock()
 	return nil
 }
 

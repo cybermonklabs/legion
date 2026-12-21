@@ -83,6 +83,9 @@ type SessionEntry struct {
 	// (its registration had no "host"), and HostOrMachine falls back to MachineID so every display
 	// caller sees a populated value.
 	Host string `json:"host,omitempty"`
+	// MachineLabel is the registration's machine label (listenerwire.SubscribeRequest.MachineLabel),
+	// empty where it named none.
+	MachineLabel string `json:"machine_label,omitempty"`
 	// TmuxPlace is where the session's process sits in tmux, as its own client read it and sent
 	// it with this registration. Nil for a session that is in no pane — one started outside
 	// tmux, or one whose tmux server has gone — and for a session whose plugin predates the
@@ -820,7 +823,7 @@ func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 // CompleteRead removes every row and fence entry the read found no evidence of: the bucket no
 // longer holds that session. Each removed row keeps its last heartbeat and its retention deadline
 // (removedLocked), and reports one lapse as well as one change (sweptLocked), whatever its cached
-// deadline says. The copy follows its bucket from here (kvwatch.Watcher.completeRead calls this
+// deadline says. The copy follows its bucket from here (kvwatch.Watcher.finishRead calls this
 // and only then records that it does), so a row retained past its deadline while the copy did not
 // follow leaves the live view no earlier than this read (departedLocked). Rows the read keeps are
 // judged against their age again from now. A recreated bucket's first read reports the rows of

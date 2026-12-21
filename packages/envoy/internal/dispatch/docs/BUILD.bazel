@@ -26,6 +26,7 @@ go_library(
         "ask_authors.go",
         "ask_block_text.go",
         "ask_blocks.go",
+        "ask_inline_code.go",
         "ask_lifecycle.go",
         "ask_option_keep.go",
         "ask_option_merge.go",
@@ -235,6 +236,7 @@ go_test(
         "ask_lifecycle_retry_test.go",
         "ask_lifecycle_test.go",
         "ask_node_reads_test.go",
+        "ask_options_keep_code_test.go",
         "ask_readings_test.go",
         "ask_roll_window_test.go",
         "ask_row_line_feeds_test.go",
@@ -448,7 +450,6 @@ go_test(
         "review_order_plan_test.go",
         "room_appends_test.go",
         "room_behind_head_test.go",
-        "room_catch_up_cause_test.go",
         "room_catch_up_plan_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
@@ -502,7 +503,6 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
-        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -510,6 +510,7 @@ go_test(
         "storedorder_test.go",
         "suppress_slot_test.go",
         "swept_preload_test.go",
+        "table_row_insert_test.go",
         "task_progress_backoff_test.go",
         "task_progress_bounds_test.go",
         "task_progress_test.go",
@@ -520,6 +521,7 @@ go_test(
         "token_step_test.go",
         "tokens_test.go",
         "touched_blocks_test.go",
+        "typed_block_anchor_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "unobserved_commit_test.go",
@@ -558,6 +560,9 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # edits_test.go's R19 rows read these two made-up documents.
+        "testdata/trailing-space/alternating-lists.md",  # keep
+        "testdata/trailing-space/one-list.md",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":docs"],

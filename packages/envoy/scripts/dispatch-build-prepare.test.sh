@@ -132,7 +132,6 @@ want() {
   case "$1" in
   previous) printf '%s\n' "$newest" ;;
   first-rollout) printf '%s\n' "$first_rollout" ;;
-  same) printf '%s\n' "$tip" ;;
   esac
 }
 
@@ -263,12 +262,12 @@ printf 'PASS: a current whole clone resolves without fetching objects\n'
 # --- A whole clone whose HEAD is older than the floor: build-dispatch-build.sh's own answer. ---
 whole_clone old yes yes
 git -C "$work/old" -c advice.detachedHead=false checkout -q --detach "$before"
-resolve old-same old same
-{ [[ "$status" -ne 0 && ! -s "$work/old-same.out" ]] &&
-  grep -q "^build-dispatch-build: HEAD ($before) is older than the release legion-envoy-v30.11.0" "$work/old-same.err"; } ||
-  fail "resolve same at a HEAD older than the floor does not give build-dispatch-build.sh's own refusal" old-same
-! grep -q '^dispatch-build-prepare: ' "$work/old-same.err" ||
-  fail "resolve same at a HEAD older than the floor, in a whole clone, tried to fetch" old-same
+resolve old-first-rollout old first-rollout
+{ [[ "$status" -ne 0 && ! -s "$work/old-first-rollout.out" ]] &&
+  grep -q '^build-dispatch-build: legion-envoy-v30.12.0 .* is not an ancestor of HEAD' "$work/old-first-rollout.err"; } ||
+  fail "resolve first-rollout at a HEAD older than the floor does not give build-dispatch-build.sh's own refusal" old-first-rollout
+! grep -q '^dispatch-build-prepare: ' "$work/old-first-rollout.err" ||
+  fail "resolve first-rollout at a HEAD older than the floor, in a whole clone, tried to fetch" old-first-rollout
 # prepare reads resolve's answer through a command substitution: a refusal there ends prepare, with
 # no second refusal after it.
 status=0
@@ -299,7 +298,7 @@ printf 'PASS: a shallow clone whose cut is below the floor and that holds every 
 
 # --- Each shape that lacks part of the history: each build resolves as in the whole clone. ---
 for shape in agent pod pull-request no-origin-main no-tags; do
-  for build in previous first-rollout same; do
+  for build in previous first-rollout; do
     name="$shape-$build"
     case "$shape" in
     agent) agent_clone "$name" ;;
@@ -313,20 +312,16 @@ for shape in agent pod pull-request no-origin-main no-tags; do
       fail "resolve $build in the $shape shape exited $status, not 0 with $(want "$build")" "$name"
     holds_refs "$name" || fail "resolve $build in the $shape shape left the checkout without a ref, or shallow" "$name"
   done
-  printf 'PASS: resolve previous, first-rollout and same in the %s shape print what a whole clone resolves, and leave the private main ref, the tags and a whole history\n' "$shape"
+  printf 'PASS: resolve previous and first-rollout in the %s shape print what a whole clone resolves, and leave the private main ref, the tags and a whole history\n' "$shape"
 done
 
 # --- An unpushed commit on HEAD, which origin lacks: the fetch leaves HEAD out. ---
 agent_clone unpushed
 git -C "$work/unpushed" commit -q --allow-empty -m unpushed
-unpushed=$(git -C "$work/unpushed" rev-parse HEAD)
-resolve unpushed-same unpushed same
-resolved unpushed-same "$unpushed" ||
-  fail "resolve same with an unpushed commit on HEAD exited $status, not 0 with $unpushed" unpushed-same
 resolve unpushed-previous unpushed previous
 resolved unpushed-previous "$newest" ||
   fail "resolve previous with an unpushed commit on HEAD exited $status, not 0 with $newest" unpushed-previous
-printf 'PASS: with an unpushed commit on HEAD, a shallow clone resolves same and previous\n'
+printf 'PASS: with an unpushed commit on HEAD, a shallow clone resolves previous\n'
 
 # --- A fetch whose first attempt fails: the second attempt fetches the refs. ---
 # A git first on PATH fails the first fetch it is asked for and runs the real git for every other

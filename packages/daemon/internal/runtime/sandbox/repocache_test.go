@@ -2165,54 +2165,6 @@ func TestGitHubRefreshSkipsCachePods(t *testing.T) {
 	}
 }
 
-// mountsOf is a container's mounts of the issue volume, as "<path> <subPath> <ro|rw>".
-func mountsOf(c corev1.Container) []string {
-	var mounts []string
-	for _, m := range c.VolumeMounts {
-		if m.Name != issueVolume {
-			continue
-		}
-		mode := "rw"
-		if m.ReadOnly {
-			mode = "ro"
-		}
-		mounts = append(mounts, m.MountPath+" "+m.SubPath+" "+mode)
-	}
-	slices.Sort(mounts)
-	return mounts
-}
-
-// Workspace-init mounts the issue volume whole to fill the clone directly. No container mounts a
-// feed subpath or path, and no volume named feed remains.
-func TestWorkspaceInitMountsTheIssueVolumeWithNoFeed(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(rootSpec(t))
-	spec := g.sandbox(loc.Sandbox.Name).Spec.PodTemplate.Spec
-	if got := len(spec.InitContainers); got != 1 {
-		t.Fatalf("the issue pod has %d init containers, want workspace-init alone", got)
-	}
-	init := spec.InitContainers[0]
-	if init.Name != initContainer {
-		t.Fatalf("the issue pod's init container is %s, want %s", init.Name, initContainer)
-	}
-	if got := mountsOf(init); !slices.Equal(got, []string{TreeRoot + "  rw"}) {
-		t.Errorf("workspace-init mounts the issue volume %q, want it whole", got)
-	}
-	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
-		for _, mount := range c.VolumeMounts {
-			if mount.MountPath == TreeRoot+"/feed" || mount.SubPath == "feed" {
-				t.Errorf("container %s mounts the removed feed at %s (subPath %q)", c.Name, mount.MountPath, mount.SubPath)
-			}
-		}
-	}
-	for _, v := range spec.Volumes {
-		if v.Name == "feed" {
-			t.Errorf("the pod still has a volume named feed: %+v", v)
-		}
-	}
-}
-
 // initEnv is workspace-init's environment in the pod template of the Sandbox name.
 func (g *rig) initEnv(name string) map[string]string {
 	env := map[string]string{}

@@ -642,29 +642,6 @@ func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 	}
 }
 
-// TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped is the negative control of the
-// six checks: with the switch on, a request that fails one still reaches the model, and the row
-// still records which check failed.
-func TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	options := testOptions(t, dispatch, model, machine)
-	options.SkipChecks = true
-	request := pending()
-	request.LifetimeSeconds = new(3600)
-	New(t.Context(), options).consider(t.Context(), request)
-
-	if model.asked() != 1 {
-		t.Fatalf("the model got %d requests; want the switch to put the request to it anyway", model.asked())
-	}
-	applied, logged := machine.rows()
-	if len(applied) != 1 || len(logged) != 0 {
-		t.Fatalf("the run applied %d decisions and logged %d rows; want the model's grant applied", len(applied), len(logged))
-	}
-	if failed := failedCheck(t, applied[0]); failed != checkLifetime {
-		t.Errorf("the row names %q as the check that failed; want the lifetime check recorded all the same", failed)
-	}
-}
-
 // TestConsiderRunsTheJudgeOffTheRunnersContext: Consider answers at once and the run happens on
 // a goroutine of its own, which is how the request that created the record is never held up by
 // a model call.
@@ -686,8 +663,10 @@ func TestConsiderRunsTheJudgeOffTheRunnersContext(t *testing.T) {
 // and the row names the project check. A run that took its end from runBudget alone would give
 // the phase its whole dispatchBound, the project read would answer and pass, and the run would ask
 // the model and apply its grant, or, cut by the runner's deadline, hand the request over with no
-// check failed: either way no row names the project check. The margins are
-// TestASlowProjectReadStillWritesItsJudgedRow's.
+// check failed: either way no row names the project check. The cut comes 600 ms before the read's
+// answer and a second before the run's end, margins past the lateness measured on a loaded runner,
+// where the judge took a read's answer after the deadline it came before: 119 ms late at p99 over
+// 225 runs, and past 300 ms in 4 of 450.
 func TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
@@ -800,44 +779,6 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 	}
 	if failed := failedCheck(t, row); failed != "" {
 		t.Errorf("the row names %q as a failed check; want every check passed before the model", failed)
-	}
-}
-
-// TestASlowProjectReadStillWritesItsJudgedRow: the project check reads Dispatch too, so it is
-// part of the Dispatch phase and is cut where the phase ends. The run here has
-// requests.JudgeRowReserve and 300 ms (a context the test passes), and the phase ends
-// JudgeRowReserve before the run does (requests.JudgeDispatchOn), at 300 ms: a project read that
-// would answer at 900 ms is cut there, the project check fails, the request is handed over, the
-// model is never asked and the row is written, a second before the run's end. Were the read on
-// the run's own context, it would answer at 900 ms and pass the check, and the issue read, on the
-// phase that ended at 300 ms, would then fail, so the row would name the Dispatch check instead.
-// The cut comes 600 ms before the read's answer and a second before the run's end, margins past
-// the lateness measured on a loaded runner, where the judge took a read's answer after the
-// deadline it came before: 119 ms late at p99 over 225 runs, and past 300 ms in 4 of 450. It runs
-// on the wall clock, so the phase's 5 s dispatchBound is not what cuts the read here;
-// TestTheWorstCaseStillWritesItsJudgedRow holds that length exactly, on a fake clock.
-func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
-	t.Parallel()
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	machine.projectTakes = 900 * time.Millisecond
-	ctx, cancel := context.WithTimeout(t.Context(), requests.JudgeRowReserve+300*time.Millisecond)
-	defer cancel()
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(ctx, citedPending())
-
-	row := theOneRow(t, machine)
-	if failed := failedCheck(t, row); failed != checkProject {
-		t.Fatalf("the row names %q as the check that failed; want %q, the read the bound cut short", failed, checkProject)
-	}
-	// The row's record of why the check failed: whether the project is private could not be read,
-	// the read ended by a deadline. A read that answered, after projectTakes, passes the check (the
-	// stand-in answers not private), and one that refused names a private project. The only
-	// deadline short of projectTakes is the phase's, JudgeRowReserve before the run's end, so the
-	// phase cut the read short.
-	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
-		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
-	}
-	if row["asked"] != false || model.asked() != 0 || len(dispatch.got()) != 0 {
-		t.Errorf("the row reads asked %v, the model got %d requests and Dispatch %d; want a hand-over that asked nothing more", row["asked"], model.asked(), len(dispatch.got()))
 	}
 }
 

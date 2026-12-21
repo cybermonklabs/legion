@@ -18,20 +18,21 @@
 
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
   NO_ROUTE_MESSAGE_PREFIX,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { bearerCredential } from "../bearer";
-import { runDispatchCli } from "../dispatch-cli";
+import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -134,11 +135,13 @@ type Environment = Record<string, string | undefined>;
 
 /** A pod's environment under `DISPATCH_TOKEN_BROKER=1`, as a role's `dispatch` command reads it:
  *  the host and session the plugin sets, the broker to trade at with the pod's projected token,
- *  the Dispatch server, and this row's own state directory. */
+ *  the Dispatch server, and this row's own state directory. The proxy hands it to its command, a
+ *  Bun child under the stand-ins' fresh HOME, so it carries `bunCacheOff`. */
 function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environment {
   return {
     PATH: process.env.PATH,
     ...podEnvironment(brokerUrl, dispatchUrl),
+    ...bunCacheOff,
     DISPATCH_HOST: "omp",
     DISPATCH_SESSION_ID: SESSION,
     DISPATCH_TOKEN_BROKER: "1",
@@ -968,6 +971,41 @@ test("exits 2, runs no command and names the cause", async () => {
   expect(refusing.trades.length).toBeGreaterThan(0);
   expect(dispatch.received).toEqual([]);
 }, 20_000);
+
+test("checkout warnings stay on stderr before a proxy configuration refusal", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const pod = podProxyEnvironment(broker.url, dispatch.url);
+  const old = join(stateDir, ".opencode", "envoy.json");
+  mkdirSync(dirname(old), { recursive: true });
+  writeFileSync(old, "{}");
+  const socket = socketPath();
+  const home = makeDirectory("home");
+  const chosen = join(home, "envoy.json");
+  writeFileSync(chosen, JSON.stringify({ dispatch: { enabled: false } }));
+  const { code, stdout, stderr } = await ran(["proxy", "--socket", socket, "--", "true"], {
+    ...pod,
+    DISPATCH_URL: undefined,
+    ENVOY_CONFIG_FILE: chosen,
+    HOME: home,
+  });
+
+  expect(code, stderr).toBe(2);
+  expect(stdout).toBe("");
+  expect(stderr).toStartWith(`dispatch: warning: ${old} is not read: mkdir -p `);
+  const problem = `dispatch: ${chosen} sets dispatch.enabled to false: Dispatch is off`;
+  expect(stderr.split("\n")).toEqual([
+    expect.stringMatching(/^dispatch: warning: /),
+    problem,
+    exitLine(0, 0, 0),
+    "",
+  ]);
+  expect(stderr.split("\n")[1]).not.toStartWith("dispatch: warning: ");
+  expect(cliRefusals(stderr)).toEqual([{ line: problem, command: null }]);
+  expect(existsSync(socket)).toBe(false);
+  expect(broker.trades).toEqual([]);
+  expect(dispatch.received).toEqual([]);
+});
 
 test("trades once for 500 requests under a token that lives an hour, for the session DISPATCH_SESSION_ID names, and counts them in its exit line", async () => {
   const broker = stubBroker(3600);

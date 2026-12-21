@@ -464,6 +464,8 @@ _BUN_BUILD_MEMORY = {
 }
 
 def _bun_build_impl(ctx):
+    if bool(ctx.attr.script) == bool(ctx.attr.command):
+        fail("%s: give script (a package.json script) or command (a command and its arguments), exactly one" % ctx.label)
     directory = ctx.attr.directory or ctx.label.package
     sources = {}
     for file in ctx.files.srcs + ctx.files._install_inputs:
@@ -484,7 +486,7 @@ def _bun_build_impl(ctx):
             ctx.attr.out_dir,
             output.path,
             listing.path,
-        ],
+        ] + ctx.attr.command,
         inputs = depset(
             [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
@@ -494,7 +496,7 @@ def _bun_build_impl(ctx):
         # as bun, bunx and node.
         env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
         mnemonic = "BunBuild",
-        progress_message = "Building %%{label} (bun run %s in %s)" % (ctx.attr.script, directory),
+        progress_message = "Building %%{label} (%s in %s)" % ("bun run " + ctx.attr.script if ctx.attr.script else " ".join(ctx.attr.command), directory),
         resource_set = _BUN_BUILD_MEMORY.get(ctx.attr.memory),
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
@@ -507,7 +509,8 @@ bun_build = rule(
             mandatory = True,
             doc = "Every file the script reads, each a source file, copied under its path from the root.",
         ),
-        "script": attr.string(mandatory = True, doc = "The package.json script, run as `bun --bun run <script>`."),
+        "script": attr.string(doc = "The package.json script, run as `bun --bun run <script>`; or else command."),
+        "command": attr.string_list(doc = "A command and its arguments, run as it is with the pinned Bun first on PATH; or else script."),
         "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
         "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
@@ -522,7 +525,7 @@ bun_build = rule(
         "_install_inputs": attr.label(default = "//:bun_install_inputs"),
         "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
     },
-    doc = "A package script's output directory, built with the pinned Bun and the workspace's install.",
+    doc = "A package script's or a command's output directory, built with the pinned Bun and the workspace's install.",
 )
 
 def _bun_output_impl(ctx):

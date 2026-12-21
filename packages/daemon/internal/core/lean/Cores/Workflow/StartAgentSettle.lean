@@ -273,12 +273,12 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
 
-/-- The settle of the attestations keeps the invariant, where every move on keeps it. -/
-theorem settleAttestations_keeps_of
+/-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
+theorem settlePass_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s := by
-  unfold settleAttestations
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settlePass st).s := by
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -310,6 +310,13 @@ theorem settleAttestations_keeps_of
       | with_reducible exact hx
       | with_reducible exact hrej
       | with_reducible exact hmv _ _ _
+
+/-- The settle of the attestations, its pass repeated, keeps the invariant, where every move on keeps it. -/
+theorem settleAttestations_keeps_of
+    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
+  SettleRepeat.settle_inv (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx) st h
 
 /-! ## The return pass -/
 

@@ -507,7 +507,7 @@ test.describe("@machines-two-servers-one-window-id", () => {
     // this machine would name a window on each of the two servers.
     await expect
       .poll(() => new URL(page.url()).searchParams.get("window"))
-      .toBe(`${PERSON_SOCKET}:4242:@1`);
+      .toBe(`${[scene.repeatedHost, PERSON_SOCKET, "4242"].map(encodeURIComponent).join(":")}:@1`);
 
     // The person's server draws its own `@1`: the one pane that window holds and no other.
     await expect(personDrawing).toHaveAttribute("data-window", "@1");
@@ -533,7 +533,8 @@ test.describe("@machines-two-servers-one-window-id", () => {
     page,
     scene,
   }) => {
-    const choice = encodeURIComponent(`${DAEMON_SOCKET}:9001:@1`);
+    const parts = [scene.repeatedHost, DAEMON_SOCKET, "9001"].map(encodeURIComponent);
+    const choice = encodeURIComponent(`${parts.join(":")}:@1`);
     await page.goto(`/machines/${encodeURIComponent(scene.repeatedHost)}?window=${choice}`);
     await expect(page.getByRole("heading", { level: 1, name: scene.repeatedHost })).toBeVisible();
 
