@@ -627,14 +627,14 @@ theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | exact TaskOK.notDone ht rfl (by dsimp only; decide)
     | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
 
-theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (awaitChildren x ti t mb c n) := by
+theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kd_step
   all_goals exact TaskOK.notDone ht rfl (by dsimp only; decide)
 
-theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c n) := by
+theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c reason n) := by
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KeepsDoneP a _
   ok_unfold [Workflow.holdsStart]

@@ -634,14 +634,14 @@ theorem Stays.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
     | exact HoldsOf.live ht rfl rfl rfl rfl (by dsimp only; decide)
     | (split <;> exact HoldsOf.live ht rfl rfl rfl rfl (by dsimp only; decide))
 
-theorem Stays.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Stays id x) (ht : HoldsOf id t) : Stays id (awaitChildren x ti t mb c n) := by
+theorem Stays.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Stays id x) (ht : HoldsOf id t) : Stays id (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ms_step
   all_goals exact HoldsOf.live ht rfl rfl rfl rfl (by dsimp only; decide)
 
-theorem Stays.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Stays id x)
-    (ht : HoldsOf id t) : StaysP id (holdsStart x t mb c n) := by
+theorem Stays.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Stays id x) (ht : HoldsOf id t) : StaysP id (holdsStart x t mb c reason n) := by
   show StaysP id _
   ok_unfold [Workflow.holdsStart]
   repeat' ms_step

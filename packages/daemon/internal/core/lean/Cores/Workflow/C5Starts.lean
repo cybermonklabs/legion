@@ -697,13 +697,13 @@ theorem KeepsStarts.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Ret
   ok_unfold [Workflow.holdRetro]
   repeat' keeps_step
 
-theorem KeepsStarts.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c n) := by
+theorem KeepsStarts.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' keeps_step
 
-theorem KeepsStarts.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsP a (holdsStart x t mb c n) := by
+theorem KeepsStarts.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsStarts a x) : KeepsP a (holdsStart x t mb c reason n) := by
   show KeepsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' keeps_step

@@ -340,23 +340,23 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (awaitChildren st ti t mb c ended) ti t := by
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) : WriteShape st (awaitChildren st ti t mb c reason ended) ti t := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+    WriteShape st (holdsStart st t mb c reason ended).2 (taskIndex st.s.tasks t.id).1 t := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals first
     | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
+    | exact awaitChildren_shape _ _ _ _ _ _ _
     | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
@@ -524,12 +524,13 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
   obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c reason ended).2
+      (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
-    exact holdsStart_shape _ t mb c ended
+    exact holdsStart_shape _ t mb c reason ended
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -603,8 +604,8 @@ theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : S
   repeat' split
   all_goals simp only [emit_attests, tellEnded_attests]
 
-theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    (holdsStart st t mb c ended).2.s.attests = st.s.attests := by
+theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+    (holdsStart st t mb c reason ended).2.s.attests = st.s.attests := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -681,11 +682,11 @@ theorem afterEntry_attests (q : Stepping) (u : Task) (step : LineStep) :
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enter st t mb c reason n).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
+  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c reason n
   rw [forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = r at h ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]

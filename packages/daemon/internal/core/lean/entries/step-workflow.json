@@ -199,6 +199,7 @@
       "Cores.Workflow.Faults.ClearedEntryMoves",
       "Cores.Workflow.Faults.RoundOnlyGate",
       "Cores.Workflow.Faults.ReturnKeepsState",
+      "Cores.Workflow.Faults.HoldReasonDropped",
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
@@ -8442,6 +8443,26 @@
       "test": "TestLean_Faults_ReturnKeepsState_control_here"
     },
     {
+      "name": "Workflow.Faults.HoldReasonDropped.fires",
+      "module": "Cores.Workflow.Faults.HoldReasonDropped",
+      "test": "TestLean_Faults_HoldReasonDropped_fires"
+    },
+    {
+      "name": "Workflow.Faults.HoldReasonDropped.refutes",
+      "module": "Cores.Workflow.Faults.HoldReasonDropped",
+      "test": "TestLean_Faults_HoldReasonDropped_refutes"
+    },
+    {
+      "name": "Workflow.Faults.HoldReasonDropped.control",
+      "module": "Cores.Workflow.Faults.HoldReasonDropped",
+      "test": "TestLean_Faults_HoldReasonDropped_control"
+    },
+    {
+      "name": "Workflow.Faults.HoldReasonDropped.control_here",
+      "module": "Cores.Workflow.Faults.HoldReasonDropped",
+      "test": "TestLean_Faults_HoldReasonDropped_control_here"
+    },
+    {
       "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
       "module": "Cores.Workflow.UnmergedHeads",
       "test": "TestLean_UnmergedHeads_unmergedHeads_lists_held"
@@ -12571,6 +12592,16 @@
       "test": "TestLean_Faults_ReturnKeepsState_refutes",
       "valid": "Workflow.Faults.ReturnKeepsState.control",
       "valid_test": "TestLean_Faults_ReturnKeepsState_control"
+    },
+    {
+      "id": "children-hold-drops-review-reason",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldReasonDropped",
+      "refutes": "Workflow.Faults.HoldReasonDropped.NamesReason",
+      "witness": "Workflow.Faults.HoldReasonDropped.refutes",
+      "test": "TestLean_Faults_HoldReasonDropped_refutes",
+      "valid": "Workflow.Faults.HoldReasonDropped.control",
+      "valid_test": "TestLean_Faults_HoldReasonDropped_control"
     },
     {
       "id": "last-rerun-idles",

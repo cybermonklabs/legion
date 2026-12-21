@@ -1268,13 +1268,13 @@ theorem Adds.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold}
   frame_unfold [Workflow.holdRetro]
   repeat' frame_step
 
-theorem Adds.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Adds a x) : Adds a (awaitChildren x ti t mb c n) := by
+theorem Adds.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Adds a x) : Adds a (awaitChildren x ti t mb c reason n) := by
   frame_unfold [Workflow.awaitChildren]
   repeat' frame_step
 
-theorem Adds.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Adds a x) :
-    OnP (Adds a) (holdsStart x t mb c n) := by
+theorem Adds.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Adds a x) : OnP (Adds a) (holdsStart x t mb c reason n) := by
   frame_unfold [Workflow.holdsStart]
   repeat' frame_step
 
@@ -1768,9 +1768,9 @@ theorem Only.taskIndex {k : Nat} {a b : List Task} (h : Only k a b) (id : String
     Workflow.taskIndex b id = Workflow.taskIndex a id :=
   taskIndex_of_ids id h.ids
 
-theorem holdsStart_only (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+theorem holdsStart_only (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hid : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id) :
-    Only (taskIndex st.s.tasks t.id).1 st.s.tasks (holdsStart st t mb c ended).2.s.tasks := by
+    Only (taskIndex st.s.tasks t.id).1 st.s.tasks (holdsStart st t mb c reason ended).2.s.tasks := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
@@ -1778,7 +1778,7 @@ theorem holdsStart_only (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (en
     rw [h]
     exact Only.put ((congrArg Prod.fst hu).trans hid.symm)
   · split
-    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c ended
+    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c reason ended
       rw [h]
       exact Only.put ((congrArg Prod.fst hu).trans hid.symm)
     · split
@@ -1799,12 +1799,12 @@ theorem enterReady_only (st : Stepping) (t : Task) (step : LineStep) (claim : St
 theorem enter_only (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hid : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id) :
     Only (taskIndex st.s.tasks t.id).1 st.s.tasks (enter st t mb c reason ended).s.tasks := by
-  have h1 := holdsStart_only (forgetRunningAgent st t.id) t mb c ended
+  have h1 := holdsStart_only (forgetRunningAgent st t.id) t mb c reason ended
     (by rw [forgetRunningAgent_tasks]; exact hid)
   rw [forgetRunningAgent_tasks] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id
