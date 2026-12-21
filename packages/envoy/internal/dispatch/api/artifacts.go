@@ -1917,7 +1917,7 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	// routes; any other value, `1` included, answers as without the parameter. `blocks` reads the
 	// same way here.
 	query := r.URL.Query()
-	options := artifactVersionRead{
+	options := artifactVersionOptions{
 		download:       query.Get("download") == "true",
 		blocks:         query.Get("blocks") == "true",
 		taskIdentities: query.Get("task-identities") == "true",
@@ -1936,7 +1936,7 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	s.serveArtifactVersion(w, r, artifact, number, options, nil)
 }
 
-type artifactVersionRead struct {
+type artifactVersionOptions struct {
 	download       bool
 	blocks         bool
 	taskIdentities bool
@@ -1956,7 +1956,7 @@ type artifactVersionRead struct {
 // answers do not change (a file keeps its bare stored hash, a download carries no ETag, and
 // neither reads If-None-Match). A document version's JSON on /api/v2 is tagged by the
 // conditional-read layer (tagAnswers).
-func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options artifactVersionRead, missing error) {
+func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options artifactVersionOptions, missing error) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	refuse := func(err error) {
 		if missing != nil && errors.Is(err, pgx.ErrNoRows) {

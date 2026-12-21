@@ -1163,7 +1163,7 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	s.serveArtifactVersion(w, r, artifact, number, artifactVersionRead{
+	s.serveArtifactVersion(w, r, artifact, number, artifactVersionOptions{
 		download:       query.Download,
 		blocks:         slices.Contains(query.Include, "blocks"),
 		taskIdentities: query.TaskIdentities,
