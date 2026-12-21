@@ -358,17 +358,23 @@ func TestAResultGrantHoldsItsRun(t *testing.T) {
 		Repository: repository, WorkflowRef: repository + "/" + resultsWorkflow + "@" + resultsWorkflowRef, JobWorkflowSHA: workflowSHA, Ref: resultsBranch,
 		SHA: commitSHA, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 	}
-	raw, err := json.Marshal(grant.Extra[oauthwire.ClaimCI])
+	if grant.Claims.CI == nil || *grant.Claims.CI != want {
+		t.Fatalf("the grant holds the run %+v, want %+v", grant.Claims.CI, want)
+	}
+	// The run is stored as the JSON object CIRun's tags spell, as introspection reads it back.
+	raw, err := json.Marshal(grant.Claims)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var run oauthwire.CIRun
-	if err := json.Unmarshal(raw, &run); err != nil || run != want {
-		t.Fatalf("the grant holds the run %s (%v), want %+v", raw, err, want)
+	var stored struct {
+		CI oauthwire.CIRun `json:"ci"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil || stored.CI != want {
+		t.Fatalf("the grant's stored claims %s hold the run %+v (%v), want %+v", raw, stored.CI, err, want)
 	}
 	if grant.Session != resultsSession || !reflect.DeepEqual(grant.Scopes, []string{oauthwire.ScopeResults}) ||
-		grant.Extra[oauth.ClaimSession] != resultsSession || grant.Extra[oauth.ClaimPerson] != person ||
-		grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopeResults || grant.Extra[oauth.ClaimProjects] != project {
+		grant.Claims.Session != resultsSession || grant.Claims.Person != person ||
+		grant.Claims.ProjectScope != oauthwire.ProjectScopeResults || !reflect.DeepEqual(grant.Claims.Projects, []string{project}) {
 		t.Errorf("the grant = %+v, want session %s, the scope results, person %s, the project scope results and the project %s", grant, resultsSession, person, project)
 	}
 }
