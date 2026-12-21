@@ -107,7 +107,10 @@ type TargetResult struct {
 	// Key is the route's complete input key of the target's test action. The GitHub legs keep no
 	// execution log in their artifacts, so a native result's Key is empty, and a key is compared
 	// only with a key of its own route.
-	Key    string `json:"key"`
+	Key string `json:"key"`
+	// KeyRun is the run whose compact execution log holds Key, set only where the key came from an
+	// earlier run.
+	KeyRun string `json:"key_run,omitempty"`
 	Cached bool   `json:"cached"`
 }
 

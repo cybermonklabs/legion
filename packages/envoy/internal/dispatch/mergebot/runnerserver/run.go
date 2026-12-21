@@ -400,7 +400,14 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 		p.reason, p.reasonDetail = runner.ReasonRunBound, "the run passed its bound of "+r.s.RunBound.String()
 	}
 	evidence := runner.RunnerEvidence{Selection: p.selection, Checks: p.checks, Targets: p.targets, ExcludedTags: r.s.ExcludeTags}
-	verdict, reason := verdictOf(verdictInput{Arches: []string{r.s.Arch}, Evidence: evidence, ExitCodes: p.exits,
+	startedOutcomes := func(exits map[string]int) map[string]bazelOutcome {
+		out := make(map[string]bazelOutcome, len(exits))
+		for key, exit := range exits {
+			out[key] = bazelOutcome{Exit: exit, Started: true}
+		}
+		return out
+	}
+	verdict, reason := verdictOf(verdictInput{Arches: []string{r.s.Arch}, Evidence: evidence, Commands: startedOutcomes(p.exits),
 		Elapsed: r.now().Sub(started), Bound: r.s.RunBound, Unavailable: p.reason})
 	evidence.Verdict = verdict
 	r.finish(rec, func(res *runner.Result) {

@@ -25,6 +25,7 @@ import (
 	repb "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -36,7 +37,9 @@ import (
 // The states of a probe, as /v1/health names them: queued, the service holds the action and no
 // worker has taken it; executing, a worker runs it; executed, it ran and exited 0; and the faults:
 // refused (no worker serves the set), failed (it ran and did not exit 0, or the service answered it
-// with another fault), auth_failed and unreachable.
+// with another fault), auth_failed and unreachable. A run's probe has one more state, unavailable:
+// the service answered UNAVAILABLE, as a scheduler does in its first seconds, and the probe asks
+// again; the health's probe asks once, so it names that answer unreachable.
 const (
 	probeQueued      = "queued"
 	probeExecuting   = "executing"
@@ -45,23 +48,40 @@ const (
 	probeFailed      = "failed"
 	probeAuthFailed  = "auth_failed"
 	probeUnreachable = "unreachable"
+	probeUnavailable = "unavailable"
 )
+
+// probePriority is the REAPI priority of every probe. A smaller value runs sooner, and the run's
+// own actions run at Bazel's default, 0, so a pool takes the probe before the run's queued work: a
+// probe that stays queued says no worker takes work, not that the run's own work fills the pool.
+const probePriority = -100
+
+// firstRetry is the wait before a run's probe asks again a service it did not reach; each later
+// wait is twice the one before.
+const firstRetry = 250 * time.Millisecond
 
 // signal says a probe's state shows that the service runs work: a worker took the action, or it
 // completed with exit 0, which a service that reports no EXECUTING stage gives alone.
 func signal(state string) bool { return state == probeExecuting || state == probeExecuted }
 
-// fault is the run's unavailable reason for a probe's fault state of set, "" for none.
-func fault(state, set string) string {
+// unreachable says a probe's state shows no service that answers it.
+func unreachable(state string) bool { return state == probeUnreachable || state == probeUnavailable }
+
+// notStarted is the reason of a run that no executor started, with its detail.
+func notStarted(detail string) string { return runner.ReasonNoExecutorStarted + ":" + detail }
+
+// startFault is the reason a probe's state of set gives a run that has not started, "" for none.
+// A service that answers UNAVAILABLE is asked again until the detection bound, so it gives none.
+func startFault(state, set string) string {
 	switch state {
 	case probeRefused:
-		return runner.ExecutorRefused + ":" + set
+		return notStarted(runner.ExecutorRefused + ":" + set)
 	case probeFailed:
-		return runner.ExecutorFailed + ":" + set
+		return notStarted(runner.ExecutorFailed + ":" + set)
 	case probeAuthFailed:
-		return runner.AuthFailed
+		return notStarted(runner.AuthFailed)
 	case probeUnreachable:
-		return runner.ExecutorUnreachable
+		return notStarted(runner.ExecutorUnreachable)
 	}
 	return ""
 }
@@ -268,14 +288,64 @@ func owedSets(checkout, arch string) ([]probeSet, error) {
 
 // probe sends one small action of set to the service, /bin/true on the set's platform, which no
 // cache may answer, and reports each state the service shows of it until it ends, or until ctx
-// does. It ends on the first fault, and on executed.
-func (e endpoint) probe(ctx context.Context, set probeSet, nonce string, report func(state, detail string)) {
+// does. It ends on executed and on a fault. A channel that does not connect is unreachable, and a
+// service that answers UNAVAILABLE is too, where retry does not hold, as for the health, which
+// reports what it sees at once. Where retry holds, the probe asks again after firstRetry, then
+// after twice the wait before; it is unavailable meanwhile where the service answered UNAVAILABLE,
+// as a scheduler does in its first seconds.
+func (e endpoint) probe(ctx context.Context, set probeSet, nonce string, retry bool, report func(state, detail string)) {
 	conn, err := e.dial()
 	if err != nil {
 		report(probeUnreachable, err.Error())
 		return
 	}
 	defer conn.Close()
+	for wait := firstRetry; ; wait *= 2 {
+		state, detail := probeUnreachable, "no connection to the service at "+e.target
+		if connected(ctx, conn) {
+			state, detail = e.execute(ctx, conn, set, nonce, report)
+			if retry && state == probeUnreachable {
+				state = probeUnavailable
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		report(state, detail)
+		if !retry || !unreachable(state) {
+			return
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// connected says conn reaches the service now: a channel whose connection fails reaches none.
+func connected(ctx context.Context, conn *grpc.ClientConn) bool {
+	conn.Connect()
+	for {
+		switch state := conn.GetState(); state {
+		case connectivity.Ready:
+			return true
+		case connectivity.TransientFailure, connectivity.Shutdown:
+			return false
+		default:
+			if !conn.WaitForStateChange(ctx, state) {
+				return false
+			}
+		}
+	}
+}
+
+// execute uploads the probe's action and asks the service to run it, reporting each stage the
+// service shows before its end, and answers that end: the probe's state and its detail, or no
+// state where ctx ended first.
+func (e endpoint) execute(ctx context.Context, conn *grpc.ClientConn, set probeSet, nonce string, report func(state, detail string)) (string, string) {
 	platform := &repb.Platform{}
 	properties := maps.Clone(set.properties)
 	properties["OSFamily"] = "linux"
@@ -296,31 +366,27 @@ func (e endpoint) probe(ctx context.Context, set probeSet, nonce string, report 
 		{Digest: commandDigest, Data: commandBlob}, {Digest: actionDigest, Data: actionBlob},
 	}})
 	if err != nil {
-		report(stateOf(err), "the upload of the probe: "+err.Error())
-		return
+		return answered(ctx, stateOf(err), "the upload of the probe: "+err.Error())
 	}
 	for _, response := range uploaded.GetResponses() {
 		if code := codes.Code(response.GetStatus().GetCode()); code != codes.OK {
-			report(stateOfCode(code), "the upload of the probe: "+response.GetStatus().GetMessage())
-			return
+			return stateOfCode(code), "the upload of the probe: " + response.GetStatus().GetMessage()
 		}
 	}
-	stream, err := repb.NewExecutionClient(conn).Execute(ctx, &repb.ExecuteRequest{InstanceName: e.instance, ActionDigest: actionDigest, SkipCacheLookup: true})
+	stream, err := repb.NewExecutionClient(conn).Execute(ctx, &repb.ExecuteRequest{
+		InstanceName: e.instance, ActionDigest: actionDigest, SkipCacheLookup: true,
+		ExecutionPolicy: &repb.ExecutionPolicy{Priority: probePriority},
+	})
 	if err != nil {
-		report(stateOf(err), err.Error())
-		return
+		return answered(ctx, stateOf(err), err.Error())
 	}
 	for {
 		operation, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			report(probeFailed, "the service ended the probe's stream before the probe completed")
-			return
+			return probeFailed, "the service ended the probe's stream before the probe completed"
 		}
 		if err != nil {
-			if ctx.Err() == nil {
-				report(stateOf(err), err.Error())
-			}
-			return
+			return answered(ctx, stateOf(err), err.Error())
 		}
 		var progress repb.ExecuteOperationMetadata
 		if operation.GetMetadata().UnmarshalTo(&progress) == nil && progress.GetStage() == repb.ExecutionStage_EXECUTING {
@@ -332,25 +398,29 @@ func (e endpoint) probe(ctx context.Context, set probeSet, nonce string, report 
 			continue
 		}
 		if failure := operation.GetError(); failure != nil {
-			report(stateOfCode(codes.Code(failure.GetCode())), failure.GetMessage())
-			return
+			return stateOfCode(codes.Code(failure.GetCode())), failure.GetMessage()
 		}
 		var response repb.ExecuteResponse
 		if err := operation.GetResponse().UnmarshalTo(&response); err != nil {
-			report(probeFailed, "the probe's answer is no ExecuteResponse: "+err.Error())
-			return
+			return probeFailed, "the probe's answer is no ExecuteResponse: " + err.Error()
 		}
 		if code := codes.Code(response.GetStatus().GetCode()); code != codes.OK {
-			report(stateOfCode(code), response.GetStatus().GetMessage())
-			return
+			return stateOfCode(code), response.GetStatus().GetMessage()
 		}
 		if exit := response.GetResult().GetExitCode(); exit != 0 {
-			report(probeFailed, fmt.Sprintf("/bin/true exited %d on the set's worker", exit))
-			return
+			return probeFailed, fmt.Sprintf("/bin/true exited %d on the set's worker", exit)
 		}
-		report(probeExecuted, "")
-		return
+		return probeExecuted, ""
 	}
+}
+
+// answered is a probe's end on a call's error: none where ctx ended, since the call then ended
+// with the probe's cancel, not with the service's answer.
+func answered(ctx context.Context, state, detail string) (string, string) {
+	if ctx.Err() != nil {
+		return "", ""
+	}
+	return state, detail
 }
 
 // blob is a message's bytes and its SHA-256 digest.
@@ -379,24 +449,61 @@ func stateOfCode(code codes.Code) string {
 	return probeFailed
 }
 
-// noExecutor is the cause of a run that the start signal stopped: no executor started its work.
+// noExecutor is the cause with which the start signal stops a run: reason is the run's whole
+// reason (no_executor_started:<detail>, executor_stopped or runner_setup:inotify), and detail what
+// the probes and the build events showed.
 type noExecutor struct{ reason, detail string }
 
 func (e *noExecutor) Error() string { return e.reason + ": " + e.detail }
 
-// startSignal watches whether the executor service starts the run's work: a probe for each set
-// the run owes, and the build events of the run's Bazel commands. A probe's fault stops the run at
-// once; at the detection bound, counted from the run's request, a run with no signal from some
-// set's probe and no progress in its build events (a test result the executor or a cache gave) is
-// stalled, and stops. Progress ends the watch at once; a signal of every set lets the bound pass;
-// the run's end ends it too.
+// startSignal is what the watch of a run's start signal shows: each set's latest probe, whether the
+// run has started, and how many detection bounds passed after the start with no progress.
 type startSignal struct {
 	sets    []probeSet
 	mu      sync.Mutex
 	states  map[string]string
 	details map[string]string
+	started bool
+	quiet   int
 	// done is closed when the watch ends.
 	done chan struct{}
+}
+
+// signalWatch follows a run's start signal, from one goroutine. Until the run starts, a probe of
+// each set the run owes: a probe's fault stops the run at once, and the run starts once its build
+// events show progress (a test result the executor or a cache gave) or every set's probe completed.
+// At the detection bound, counted from the run's request, a run whose every set's probe started or
+// completed starts, and any other is stalled; a probe that started is not cancelled before that,
+// since it can still fail on its worker. After the start, Bazel's build events name no action
+// still running, so a busy pool and a lost one look alike: each time no progress shows for the
+// detection bound, each set with no probe in flight is probed again, and a probe the service
+// refuses or fails, or one that reaches no service through a whole bound, stops the run,
+// executor_stopped. A probe that stays queued stops nothing.
+type signalWatch struct {
+	p       *pass
+	e       endpoint
+	w       *startSignal
+	events  *buildEvents
+	reports chan probeReport
+	// cancelStart ends the start's probes.
+	cancelStart context.CancelFunc
+	started     bool
+	bound       <-chan time.Time
+	// round counts the bounds that sent probes after the start; rounds is each set's latest
+	// probe's round, and inFlight says that probe has not ended.
+	round    int
+	rounds   map[string]int
+	inFlight map[string]bool
+	// answered says a set's probe reached the service since the last bound passed.
+	answered map[string]bool
+}
+
+// probeReport is a state a probe of set showed, or its end; round 0 is the start's probes.
+type probeReport struct {
+	set           string
+	round         int
+	state, detail string
+	ended         bool
 }
 
 // watchStart starts the watch of p's run. stop cancels the run with its cause; the watch ends
@@ -404,62 +511,53 @@ type startSignal struct {
 func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 	e, err := readEndpoint(p.r.s.Bazelrc)
 	if err != nil {
-		stop(&noExecutor{runner.ExecutorUnreachable, err.Error()})
+		stop(&noExecutor{notStarted(runner.ExecutorUnreachable), err.Error()})
 		return
 	}
 	sets, err := owedSets(p.checkout.dir, p.r.s.Arch)
 	if err != nil {
-		stop(&noExecutor{runner.ExecutorRefused + ":arch=" + p.r.s.Arch, err.Error()})
+		stop(&noExecutor{notStarted(runner.ExecutorRefused + ":arch=" + p.r.s.Arch), err.Error()})
 		return
 	}
-	w := &startSignal{sets: sets, states: map[string]string{}, details: map[string]string{}, done: make(chan struct{})}
 	// The build event files of the run's Bazel commands, followed by the kernel's notice of each
 	// write (inotify), not read on a clock.
 	watch, grew, err := watchBuildEvents(p.temp)
 	if err != nil {
-		stop(&noExecutor{runner.ReasonRunnerSetup, "the run's build events cannot be watched: " + err.Error()})
+		stop(&noExecutor{runner.ReasonRunnerSetup + ":inotify", "the run's build events cannot be watched: " + err.Error()})
 		return
 	}
-	probes, cancelProbes := context.WithCancel(ctx)
-	faults := make(chan *noExecutor, len(sets))
+	s := &signalWatch{
+		p: p, e: e, events: &buildEvents{offsets: map[string]int64{}}, reports: make(chan probeReport),
+		w:      &startSignal{sets: sets, states: map[string]string{}, details: map[string]string{}, done: make(chan struct{})},
+		rounds: map[string]int{}, inFlight: map[string]bool{}, answered: map[string]bool{},
+	}
+	start, cancelStart := context.WithCancel(ctx)
+	s.cancelStart = cancelStart
 	for _, set := range sets {
-		go e.probe(probes, set, p.req.Run, func(state, detail string) {
-			w.mu.Lock()
-			// A queued stage after a worker took the action takes no signal back.
-			if !(state == probeQueued && signal(w.states[set.name])) {
-				w.states[set.name], w.details[set.name] = state, detail
-			}
-			w.mu.Unlock()
-			if reason := fault(state, set.name); reason != "" {
-				faults <- &noExecutor{reason, detail}
-			}
-		})
+		s.send(start, set)
 	}
 	go func() {
-		defer close(w.done)
-		defer cancelProbes()
+		defer close(s.w.done)
+		defer cancelStart()
 		defer watch.Close()
-		bound := p.r.detectBound(p.requestedAt.Add(p.r.s.DetectBound), w)
-		events := &buildEvents{offsets: map[string]int64{}}
-		if events.progress(p.temp) {
-			return
+		s.bound = p.r.detectBound(p.requestedAt.Add(p.r.s.DetectBound), s.w)
+		if s.events.progress(p.temp) {
+			s.begin()
 		}
 		for {
+			var cause *noExecutor
 			select {
 			case <-ctx.Done():
 				return
-			case fault := <-faults:
-				stop(fault)
-				return
+			case report := <-s.reports:
+				cause = s.take(report)
 			case <-grew:
-				if events.progress(p.temp) {
-					return
-				}
-			case <-bound:
-				if events.progress(p.temp) || w.signalled() {
-					return
-				}
-				stop(&noExecutor{runner.ExecutorStalled, fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's request: %s", p.r.s.DetectBound, w.describe())})
+				s.progress()
+			case <-s.bound:
+				cause = s.passed(ctx)
+			}
+			if cause != nil {
+				stop(cause)
 				return
 			}
 		}
@@ -469,12 +567,144 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 // clockBound passes a run's detection bound at at, on the clock.
 func clockBound(at time.Time, _ *startSignal) <-chan time.Time { return time.After(time.Until(at)) }
 
-// signalled says each set the run owes has a probe that shows a signal.
-func (w *startSignal) signalled() bool {
+// send starts a probe of set in the current round, whose reports reach the watch until it ends.
+func (s *signalWatch) send(ctx context.Context, set probeSet) {
+	round := s.round
+	s.rounds[set.name], s.inFlight[set.name] = round, true
+	s.w.forget(set.name)
+	report := func(r probeReport) {
+		select {
+		case s.reports <- r:
+		case <-s.w.done:
+		}
+	}
+	go func() {
+		s.e.probe(ctx, set, fmt.Sprintf("%s/%d", s.p.req.Run, round), true, func(state, detail string) {
+			report(probeReport{set: set.name, round: round, state: state, detail: detail})
+		})
+		report(probeReport{set: set.name, round: round, ended: true})
+	}()
+}
+
+// begin starts the run: the start's probes end, and the detection bound counts from now.
+func (s *signalWatch) begin() {
+	s.started = true
+	s.w.mu.Lock()
+	s.w.started = true
+	s.w.mu.Unlock()
+	s.cancelStart()
+	clear(s.inFlight)
+	s.arm()
+}
+
+// arm counts the detection bound from now.
+func (s *signalWatch) arm() {
+	s.bound = s.p.r.detectBound(s.p.r.now().Add(s.p.r.s.DetectBound), s.w)
+}
+
+// progress reads the build events' new lines: progress starts the run, or counts its bound again.
+func (s *signalWatch) progress() bool {
+	if !s.events.progress(s.p.temp) {
+		return false
+	}
+	if s.started {
+		s.arm()
+	} else {
+		s.begin()
+	}
+	return true
+}
+
+// take records a probe's report and answers the cause that stops the run, nil for none.
+func (s *signalWatch) take(r probeReport) *noExecutor {
+	if r.round != s.rounds[r.set] || r.round == 0 && s.started {
+		return nil
+	}
+	if r.ended {
+		s.inFlight[r.set] = false
+		return nil
+	}
+	s.w.record(r.set, r.state, r.detail)
+	if !s.started {
+		if reason := startFault(r.state, r.set); reason != "" {
+			return &noExecutor{reason, r.detail}
+		}
+		if s.w.every(func(state string) bool { return state == probeExecuted }) {
+			s.begin()
+		}
+		return nil
+	}
+	switch {
+	case r.state == probeRefused || r.state == probeFailed || r.state == probeAuthFailed:
+		return &noExecutor{runner.ReasonExecutorStopped, fmt.Sprintf("after %s with no test result from the executor or a cache, the service answered the probe of %s %s: %s", s.p.r.s.DetectBound, r.set, r.state, r.detail)}
+	case !unreachable(r.state):
+		s.answered[r.set] = true
+	}
+	return nil
+}
+
+// passed is the detection bound's passing: a run not started is stalled, and a started run probes
+// each set again whose probe has ended.
+func (s *signalWatch) passed(ctx context.Context) *noExecutor {
+	if s.progress() {
+		return nil
+	}
+	if !s.started {
+		if s.w.every(signal) {
+			s.begin()
+			return nil
+		}
+		return &noExecutor{notStarted(runner.ExecutorStalled), fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's request: %s", s.p.r.s.DetectBound, s.w.describe())}
+	}
+	for _, set := range s.w.sets {
+		if state, detail := s.w.state(set.name); s.rounds[set.name] > 0 && !s.answered[set.name] && unreachable(state) {
+			return &noExecutor{runner.ReasonExecutorStopped, fmt.Sprintf("for %s with no test result from the executor or a cache, the probe of %s reached no service: %s", s.p.r.s.DetectBound, set.name, detail)}
+		}
+	}
+	clear(s.answered)
+	s.round++
+	for _, set := range s.w.sets {
+		if !s.inFlight[set.name] {
+			s.send(ctx, set)
+		}
+	}
+	s.w.mu.Lock()
+	s.w.quiet++
+	s.w.mu.Unlock()
+	s.arm()
+	return nil
+}
+
+// record keeps a state of set's latest probe; a queued stage after a worker took the action takes
+// no signal back.
+func (w *startSignal) record(set, state, detail string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !(state == probeQueued && signal(w.states[set])) {
+		w.states[set], w.details[set] = state, detail
+	}
+}
+
+// forget drops set's state, for a new probe of it.
+func (w *startSignal) forget(set string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.states, set)
+	delete(w.details, set)
+}
+
+func (w *startSignal) state(set string) (string, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.states[set], w.details[set]
+}
+
+// every says each set the run owes has a probe whose state holds of holds.
+func (w *startSignal) every(holds func(state string) bool) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, set := range w.sets {
-		if !signal(w.states[set.name]) {
+		if !holds(w.states[set.name]) {
 			return false
 		}
 	}
@@ -577,7 +807,7 @@ func (r *Runner) healthProbes(ctx context.Context, wait time.Duration) map[strin
 	for _, set := range sets {
 		out[set.name] = probeQueued
 		wg.Go(func() {
-			e.probe(ctx, set, "health-"+r.now().UTC().Format(time.RFC3339Nano), func(state, _ string) {
+			e.probe(ctx, set, "health-"+r.now().UTC().Format(time.RFC3339Nano), false, func(state, _ string) {
 				mu.Lock()
 				out[set.name] = state
 				mu.Unlock()
