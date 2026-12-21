@@ -27,7 +27,7 @@ import (
 
 // This tree (store.OwnerLockProtocol) serialises an owner's writers on the owner's advisory lock.
 // A build before the owner lock (server_processes.owner_lock_protocol 0) serialised them on the
-// owner's row instead, and migration 20261221015254_owner_lock_gate_retired refuses its dashboard
+// owner's row instead, and migration 20261221082654_owner_lock_gate_retired refuses its dashboard
 // publish and its registration, so it cannot serve beside this tree.
 // dispatch_twobuild_previous_test pairs this tree with the pinned previous release,
 // dispatch_twobuild_newest_release_test with the newest release (or the release a dispatch names),
@@ -281,7 +281,7 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 // ───── a build at owner lock protocol 0 is refused ──────────────────────────
 
 // protocolZeroRefusal is what both refusal triggers say after the table's name (migration
-// 20261221015254_owner_lock_gate_retired).
+// 20261221082654_owner_lock_gate_retired).
 const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 
 // requireOwnerLockRefusal fails the test unless p, a boot the database refused, exited 1 without

@@ -27,7 +27,7 @@ const OwnerLockNamespace int32 = 0x4F574E52
 // 20261115200014_owner_lock_legacy_gate; dashboard.Publish): 1, a build that serialises an
 // owner's writers on its advisory lock (LockOwner) and takes the owner's row only in its write
 // phase. Both inserts refuse a build whose row reads the column's default, 0 (migration
-// 20261221015254_owner_lock_gate_retired).
+// 20261221082654_owner_lock_gate_retired).
 const OwnerLockProtocol = 1
 
 // OwnerLockLegacyWindow is how long after its last heartbeat a server_processes row of an earlier

@@ -2,7 +2,7 @@ kind: Removed
 body: |-
   Dispatch no longer reads the fleet, takes the owner-lock gate or locks the owner's row
   when taking an owner lock in the read phase.
-  Before deploying migration `20261221015254_owner_lock_gate_retired`, make sure no process
+  Before deploying migration `20261221082654_owner_lock_gate_retired`, make sure no process
   at owner-lock protocol 0 is still running or booting. The migration refuses while a
   protocol-0 process row has a heartbeat in the last 70 minutes, a protocol-0 build row has a
   `last_live_at` in the last hour, or a protocol-0 build row has a `last_started_at` in the
