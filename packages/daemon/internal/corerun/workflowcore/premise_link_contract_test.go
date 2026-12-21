@@ -14,13 +14,21 @@ import (
 
 // The loader's links, read at each load of the core state (the copy's LinkContract): each pull
 // request in State.Linked is open, merged or closed; a link whose pull request is open sets
-// State.CloseHeld; and a link not refused whose row is the issue's own, closed without merging or
-// merged into another issue's branch (no merge of the issue), sets State.LinkedClosed. Task m, the
+// State.CloseHeld; a link not refused whose row is the issue's own, closed without merging or
+// merged into another issue's branch (no merge of the issue), sets State.LinkedClosed; and a link
+// not refused whose row is the issue's own, merged onto the base as the issue's, sets
+// State.LinkedMerged. LinkedMerged says one such merge exists; the finish of a merge with no pull
+// request of its own reads it with CloseHeld and LinkedClosed both false (the core's mergeTrigger),
+// which together say the set holds links and every one of them merged onto the base. Task m, the
 // plan's one task that merges, stands at its merge with no pull request of its own; the issue links
 // acme/deploy pull requests in the states each case names, and the state is loaded for a pull
 // request event of m, as the core loads it. A fork's link is refused out of the set, so its closed
-// pull request sets nothing. The case with no link is the control that CloseHeld and LinkedClosed
-// can be false, and "a merged link" the control that a merge to main sets neither.
+// pull request sets nothing. The case with no link is the control that CloseHeld, LinkedClosed and
+// LinkedMerged can be false, and "a merged link" the control that a merge to main sets
+// LinkedMerged alone. The fault the LinkedMerged column catches is a loader that reads the set's
+// merge from the absence of an open link: it loads LinkedMerged with no link at all, or with only a
+// link closed without merging, merged into another issue's branch, or refused, and the core then
+// finishes a merge nothing merged.
 func TestPremiseTheLoaderReadsEachLinkByTheLinkContract(t *testing.T) {
 	t.Parallel()
 	type link struct {
@@ -29,23 +37,34 @@ func TestPremiseTheLoaderReadsEachLinkByTheLinkContract(t *testing.T) {
 		fork    bool
 		offBase bool
 	}
+	merged := func(number int) link { return link{number: number, state: record.PullRequestMerged} }
 	for _, tc := range []struct {
 		name         string
 		links        []link
 		closeHeld    bool
 		linkedClosed bool
+		linkedMerged bool
 		linked       int
 	}{
 		{name: "no link"},
 		{name: "an open link", links: []link{{number: 1, state: record.PullRequestOpen}}, closeHeld: true, linked: 1},
-		{name: "a merged link", links: []link{{number: 2, state: record.PullRequestMerged}}},
+		{name: "a merged link", links: []link{merged(2)}, linkedMerged: true},
+		{name: "two merged links", links: []link{merged(2), merged(6)}, linkedMerged: true},
 		{name: "a link closed without merging", links: []link{{number: 3, state: record.PullRequestClosed}}, linkedClosed: true},
 		{name: "a link merged into another issue's branch", links: []link{{number: 5, state: record.PullRequestMerged, offBase: true}},
 			linkedClosed: true},
 		{name: "a fork's refused link, closed without merging", links: []link{{number: 4, state: record.PullRequestClosed, fork: true}}},
-		{name: "every kind together", links: []link{{number: 1, state: record.PullRequestOpen}, {number: 2, state: record.PullRequestMerged},
+		{name: "a merged link beside an open one", links: []link{merged(2), {number: 1, state: record.PullRequestOpen}},
+			closeHeld: true, linkedMerged: true, linked: 1},
+		{name: "a merged link beside one closed without merging", links: []link{merged(2), {number: 3, state: record.PullRequestClosed}},
+			linkedClosed: true, linkedMerged: true},
+		{name: "a merged link beside one merged into another issue's branch",
+			links: []link{merged(2), {number: 5, state: record.PullRequestMerged, offBase: true}}, linkedClosed: true, linkedMerged: true},
+		{name: "a merged link beside a fork's refused link, closed without merging",
+			links: []link{merged(2), {number: 4, state: record.PullRequestClosed, fork: true}}, linkedMerged: true},
+		{name: "every kind together", links: []link{{number: 1, state: record.PullRequestOpen}, merged(2),
 			{number: 3, state: record.PullRequestClosed}, {number: 4, state: record.PullRequestClosed, fork: true}},
-			closeHeld: true, linkedClosed: true, linked: 1},
+			closeHeld: true, linkedClosed: true, linkedMerged: true, linked: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -103,6 +122,18 @@ func TestPremiseTheLoaderReadsEachLinkByTheLinkContract(t *testing.T) {
 			if s.LinkedClosed != tc.linkedClosed {
 				t.Errorf("LinkedClosed = %t, want %t: a link not refused whose pull request closed without merging, or merged into another issue's branch, sets it",
 					s.LinkedClosed, tc.linkedClosed)
+			}
+			if s.LinkedMerged != tc.linkedMerged {
+				t.Errorf("LinkedMerged = %t, want %t: a link not refused whose pull request merged onto the base as the issue's sets it, and nothing else does",
+					s.LinkedMerged, tc.linkedMerged)
+			}
+			everyMerged := tc.linkedMerged
+			for _, l := range tc.links {
+				everyMerged = everyMerged && (l.fork || l.state == record.PullRequestMerged && !l.offBase)
+			}
+			if finishes := s.LinkedMerged && !s.CloseHeld && !s.LinkedClosed; finishes != everyMerged {
+				t.Errorf("the links finish the merge (LinkedMerged %t, CloseHeld %t, LinkedClosed %t) = %t, want %t: they finish it only where the set holds a link and every link not refused merged onto the base",
+					s.LinkedMerged, s.CloseHeld, s.LinkedClosed, finishes, everyMerged)
 			}
 		})
 	}
