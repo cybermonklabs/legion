@@ -54,10 +54,8 @@ import (
 // a kit whose hook's copy puts it first (gitKit), since git puts its exec path, which holds a git,
 // first on a hook's PATH, and any other program through the push's own PATH (prepushPush.path).
 //
-// Every go command the harness runs, its builds of legion, runs in the checkout (testcheckout),
-// since under Bazel the test's working directory is in its runfiles, which hold no Go module; the
-// files it copies into a commit or a kit it reads from its working directory, which its data puts
-// in the runfiles.
+// Bazel supplies the Legion executable as a runfile. A native Go test builds it once in the
+// checkout (testcheckout). In both modes the harness reads its scripts from the test's own files.
 //
 // The harness's parts are files of their own: the kits (prepush_kit_test.go), the rig, the push
 // runner and the checks of what a push did (prepush_rig_test.go), the /proc census and the strace

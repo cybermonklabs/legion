@@ -1,6 +1,7 @@
 package leakguard_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -184,7 +186,7 @@ func boundKit(t *testing.T) *prepushKit {
 	})
 }
 
-// prepushNoList is the trusted list steplessKit's legion links (prepushRepositoriesFile): a path
+// prepushNoList is the trusted list steplessKit gives its fixture: a path
 // with no file, which trusts no repository.
 const prepushNoList = "/nonexistent/legion-prepush-harness-no-list"
 
@@ -225,7 +227,7 @@ func gitProductionKit(t *testing.T) *prepushKit {
 func gitKitBuild(bound prepushBound) func(t *testing.T, dir string) kitBuild {
 	return func(t *testing.T, dir string) kitBuild {
 		bin := standInBin(t, filepath.Join(dir, "stand-in"), map[string]func(string) string{"git": gitStandIn})
-		legion := shellprefix.Literal(filepath.Join(dir, "legion"))
+		legion := shellprefix.Literal(filepath.Join(dir, leakguardtest.PrepushFixtureName))
 		return kitBuild{bound: bound, prefix: "PATH=" + shellprefix.Literal(bin) + ":$PATH\n" +
 			"if [ -n \"${" + prepushHarnessHookStatus + ":-}\" ]; then\n" +
 			"  trap : INT TERM HUP\n" +
@@ -274,21 +276,16 @@ func gitStandIn(real string) string {
 		"exec " + shellprefix.Literal(real) + " \"$@\"\n"
 }
 
-// kitBuild is what a kit's legion and hook are built with beyond what every kit has: the deadline
-// its legion links (programbound's linkedDeadline, none where empty), lines the hook's copy runs
-// before it execs legion (prefix), the trusted list its legion links (list), the kit's own list
-// file where empty, and the bound its copy of prepush-check holds (bound), the production bound
-// where zero.
+// kitBuild configures the test deadline, the hook's optional prefix, the trusted list and the
+// script bound. Empty list and bound select the kit's own list and the production bound.
 type kitBuild struct {
 	deadline, prefix, list string
 	bound                  prepushBound
 }
 
-// buildKit builds a kit in dir: legion, in the checkout (testcheckout), with the link flags
-// cmd/legion's tests link into the `legion` they build (leakguardtest.LegionLinkFlags): a role
-// state and a TLS stamps directory of dir's, and the list's and the script's paths files of dir,
-// so the built legion runs no curl of the machine's and reaches no state of the pod's; and the
-// rest as b says. Its hooks directory holds the head's prepush-check and prepush-work, since
+// buildKit sets up a kit's trusted list, hook and wrappers, and points it at the one test
+// executable each kit can run with its own state and bounds.
+// Its hooks directory holds the head's prepush-check and prepush-work, since
 // prepush-check runs the prepush-work beside it, each copied byte for byte but for the line of
 // prepush-check that names its bound, which must be the production bound's line exactly once
 // (prepushProductionBound) and which a kit on another bound rewrites to that bound's. Its copy of
@@ -296,7 +293,7 @@ type kitBuild struct {
 func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	t.Helper()
 	k := &prepushKit{
-		dir: dir, legion: filepath.Join(dir, "legion"), hooks: filepath.Join(dir, "hooks"),
+		dir: dir, legion: filepath.Join(dir, leakguardtest.PrepushFixtureName), hooks: filepath.Join(dir, "hooks"),
 		list: filepath.Join(dir, "prepush-repositories.txt"), bin: filepath.Join(dir, "bin"),
 		git: fixturegit.CompiledGit(t), jj: fixturegit.CompiledJJ(t), listed: map[string]int{},
 	}
@@ -312,12 +309,15 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.list != "" {
 		list = b.list
 	}
-	built := kitLegion{
-		dir: testcheckout.Dir(t), out: k.legion, roleState: filepath.Join(dir, "role-state"),
-		stamps: filepath.Join(dir, "tls-stamps"), list: list, check: filepath.Join(k.hooks, "prepush-check"), deadline: b.deadline,
+	config, err := json.Marshal(leakguardtest.PrepushFixture{TrustedList: list, Deadline: b.deadline})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if out, err := buildLegion(built); err != nil {
-		t.Fatalf("go build legion: %v\n%s", err, out)
+	if err := os.WriteFile(k.legion+".json", config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(prepushFixture(t), k.legion); err != nil {
+		t.Fatal(err)
 	}
 	bound := b.bound
 	if bound == (prepushBound{}) {
@@ -354,44 +354,30 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	return k
 }
 
-// legionCompiled holds every build of legion behind the first one that succeeds: that build
-// compiles the packages legion is built from into the go command's build cache, so each build after
-// it, which differs in its link flags alone, compiles package main and links. Two first builds at
-// once would each compile all of those packages, since the go command shares no compile between
-// processes, and every test of the binary that needs a kit would wait on both.
-var legionCompiled struct {
-	mu   sync.Mutex
-	done bool
+var prepushExecutable struct {
+	once sync.Once
+	path string
+	err  error
 }
 
-// kitLegion is a kit's legion as buildLegion builds it: in dir, the checkout, to out, linking
-// leakguardtest.LegionLinkFlags of roleState, stamps, list, check and deadline. Its caller names
-// each of these strings, which as seven arguments in a row would still compile with two swapped.
-type kitLegion struct {
-	dir, out, roleState, stamps, list, check, deadline string
-}
-
-// buildLegion builds legion as l says and answers what go build printed. The link is composed
-// here, beside the build, because cmd/legion's
-// TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead reads each build's link in the
-// declaration that makes it. A build runs alone until one has succeeded (legionCompiled), and
-// beside the others after.
-func buildLegion(l kitLegion) ([]byte, error) {
-	ldflags := leakguardtest.LegionLinkFlags(l.roleState, l.stamps, l.list, l.check, l.deadline)
-	build := func() ([]byte, error) {
-		command := exec.Command("go", "build", "-ldflags", ldflags, "-o", l.out, "github.com/sjawhar/legion/daemon/cmd/legion")
-		command.Dir = l.dir
-		return command.CombinedOutput()
+func prepushFixture(t *testing.T) string {
+	t.Helper()
+	prepushExecutable.once.Do(func() {
+		if root := os.Getenv("TEST_SRCDIR"); root != "" {
+			prepushExecutable.path, prepushExecutable.err = testbuild.Runfile(root, os.Getenv("LEGION_PREPUSH_FIXTURE"))
+			return
+		}
+		prepushExecutable.path = filepath.Join(leakguard.PrepushHarnessDir, "legion.test")
+		command := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", prepushExecutable.path, "github.com/sjawhar/legion/daemon/cmd/legion")
+		command.Dir = testcheckout.Dir(t)
+		if out, err := command.CombinedOutput(); err != nil {
+			prepushExecutable.err = fmt.Errorf("compile Legion's test executable: %w\n%s", err, out)
+		}
+	})
+	if prepushExecutable.err != nil {
+		t.Fatal(prepushExecutable.err)
 	}
-	legionCompiled.mu.Lock()
-	if legionCompiled.done {
-		legionCompiled.mu.Unlock()
-		return build()
-	}
-	defer legionCompiled.mu.Unlock()
-	printed, err := build()
-	legionCompiled.done = err == nil
-	return printed, err
+	return prepushExecutable.path
 }
 
 // prepushJJForce is docker/jj's assignment of its force word, the `--config=git.executable-path=`
