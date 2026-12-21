@@ -212,25 +212,36 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 	t.Setenv("TMPDIR", scratch)
 	for _, tc := range []struct {
 		name       string
+		limit      int64
 		serve      http.HandlerFunc
 		code       int
 		diagnostic string
 	}{
-		{"large ignored member", func(w http.ResponseWriter, r *http.Request) {
+		{"large ignored member", 0, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeContent(w, r, "leg.zip", time.Time{}, io.NewSectionReader(archive, 0, info.Size()))
 		}, 0, "PASS: staging"},
-		{"truncated zip", func(w http.ResponseWriter, _ *http.Request) {
+		{"truncated zip", 0, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(small.Body.Bytes()[:small.Body.Len()-22])
-		}, 3, "UNKNOWN:"},
-		{"corrupt zip", func(w http.ResponseWriter, _ *http.Request) {
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"corrupt zip", 0, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "not a zip archive")
-		}, 3, "UNKNOWN:"},
-		{"declared archive past the disk bound", func(w http.ResponseWriter, _ *http.Request) {
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"declared archive past the disk bound", 0, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "2147483649")
 			w.WriteHeader(http.StatusOK)
-		}, 3, "2147483649 bytes, exceeds 2147483648-byte limit"},
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is 2147483649 bytes, exceeds 2147483648-byte limit"},
+		// No Content-Length: the flush starts a chunked body, so only the bounded copy can refuse it.
+		{"streamed archive past the disk bound", 1 << 20, func(w http.ResponseWriter, _ *http.Request) {
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(make([]byte, 1<<20+1))
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is more than 1048576 bytes, exceeds the limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.limit != 0 {
+				bound := artifactLimit
+				artifactLimit = tc.limit
+				t.Cleanup(func() { artifactLimit = bound })
+			}
 			live := stagingLiveHandler(t, fixture)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/601/zip" {
