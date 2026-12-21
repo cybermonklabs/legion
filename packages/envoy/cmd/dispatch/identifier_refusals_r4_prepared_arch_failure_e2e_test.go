@@ -178,9 +178,9 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	path, pattern := r4PreparedArchSyncRoute(shape)
 	before := r4PreparedArchCatalog(t, s, "architecture_sources")
 	win := identifierTimeWindow{Start: time.Now()}
-	ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, "", header)
+	ans, transferEncoding, effects := s.windowedCallFramed(t, credPersonalPerson, http.MethodPost, path, "", header)
 	win.End = time.Now()
-	r4PreparedObserveAnswer(obs, answer, http.MethodPost, ans, win)
+	r4PreparedObserveFramedAnswer(obs, answer, http.MethodPost, ans, transferEncoding, win)
 	r4PreparedObserveSent(obs, answer, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Headers: header, Credential: credPersonalPerson}, pattern)
 	r4ObserveWindow(obs, answer, effects)
 	// A kept replay answers the stored answer, whose last_sync_at the first send's failure record
@@ -190,6 +190,62 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	})
 	r4PreparedObserveSources(t, obs, s)
 	return ans
+}
+
+// TestR4PreparedArchSyncKeepsItsFraming holds the sync answer's capture to the framing check of an
+// answer whose body WB-1 explains (verifyWrittenFramings): an answer past net/http's buffer comes
+// chunked with no Content-Length, which the check takes only from the Transfer-Encoding the capture
+// kept (r4PreparedObserveFramedAnswer). An observation that drops it, as r4PreparedObserveAnswer
+// does, fails by name, as both sides of census 22's architecture-failure/line-cap and rune-cap did
+// at 4,818 and 4,879 bytes; a short answer with its Content-Length passes either way.
+func TestR4PreparedArchSyncKeepsItsFraming(t *testing.T) {
+	t.Parallel()
+	win := identifierTimeWindow{Start: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)}
+	win.End = win.Start.Add(time.Second)
+	answer := func(n int) httpAnswer {
+		body := []byte(`{"value":"` + strings.Repeat("a", n-len(`{"value":""}`+"\n")) + `"}` + "\n")
+		header := http.Header{"Content-Type": {"application/json"}}
+		if len(body) <= identifierBufferBeforeChunkingLength {
+			header.Set("Content-Length", strconv.Itoa(len(body)))
+		}
+		return httpAnswer{status: http.StatusOK, header: header, body: body}
+	}
+	framed := func(name string, observe func(obs *r4Observation, ans httpAnswer)) identifierComparisonResult {
+		left, right := r4PreparedNewObservation("W"), r4PreparedNewObservation("B")
+		observe(left, answer(4818))
+		observe(right, answer(4879))
+		var res identifierComparisonResult
+		verifyWrittenFramings(left.Answers[name], right.Answers[name], &res)
+		return res
+	}
+	kept := framed("sync", func(obs *r4Observation, ans httpAnswer) {
+		r4PreparedObserveFramedAnswer(obs, "sync", http.MethodPost, ans, []string{"chunked"}, win)
+	})
+	if len(kept.Differences) != 0 {
+		t.Fatalf("chunked answers whose capture kept their Transfer-Encoding must frame as their bytes give them: %v", kept.Differences)
+	}
+	for _, side := range []string{"left", "right"} {
+		if !slices.ContainsFunc(kept.Bindings, func(b identifierBindingRecord) bool {
+			return b.Kind == "derived-written-framing" && strings.HasPrefix(b.Source, side+" ")
+		}) {
+			t.Errorf("the %s side's framing must be bound as derived from its written bytes: %+v", side, kept.Bindings)
+		}
+	}
+	dropped := framed("sync", func(obs *r4Observation, ans httpAnswer) {
+		r4PreparedObserveAnswer(obs, "sync", http.MethodPost, ans, win)
+	})
+	for _, side := range []string{"left", "right"} {
+		want := side + ` framing Content-Encoding="" Content-Length="" Transfer-Encoding="" is not the ""/""/"chunked"`
+		if !slices.ContainsFunc(dropped.Differences, func(d string) bool { return strings.HasPrefix(d, want) }) {
+			t.Errorf("a capture that drops the Transfer-Encoding must fail naming %q: %v", want, dropped.Differences)
+		}
+	}
+	short := func(obs *r4Observation, _ httpAnswer) {
+		r4PreparedObserveFramedAnswer(obs, "sync", http.MethodPost, answer(600), nil, win)
+	}
+	if res := framed("sync", short); len(res.Differences) != 0 {
+		t.Errorf("a short answer with its Content-Length must frame as its bytes give it: %v", res.Differences)
+	}
 }
 
 // r4PreparedObserveArchFailure adds to obs what the failure left: both sources' rows, every event
