@@ -2866,12 +2866,15 @@ test("Escape from a question's More actions menu, its split button wheeled out o
   ).toBe(true);
   expect(
     await page.evaluate(
-      ({ marks, row }) =>
-        window.__completion?.marks.slice(marks).filter((mark) => mark.item === row).length ?? -1,
-      { marks: from.marks, row: target.row }
+      ({ from, row }) => {
+        const state = window.__completion;
+        if (state === undefined) throw new Error("the completion record is not on this page");
+        return state.aimedMark(state.marks, from, row) ?? null;
+      },
+      { from, row: target.row }
     ),
     "cannot decide: the open was marked before Escape"
-  ).toBe(0);
+  ).toBeNull();
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-ask-menu]"), "Escape closes the menu").toHaveCount(0);
   await expect(chevron, "the chevron takes the focus back from the menu").toBeFocused();
@@ -2973,11 +2976,12 @@ test("a decision whose readiness read is held past the open's target is timed fr
     );
     await page.waitForFunction((until) => performance.now() >= until, clicked + READINESS_HOLD_MS);
     const released = await page.evaluate(
-      ({ from, row }) => ({
-        at: performance.now(),
-        marks: window.__completion?.marks.slice(from).filter((mark) => mark.item === row).length,
-      }),
-      { from: from.marks, row: target.row }
+      ({ from, row }) => {
+        const state = window.__completion;
+        if (state === undefined) throw new Error("the completion record is not on this page");
+        return { at: performance.now(), mark: state.aimedMark(state.marks, from, row) ?? null };
+      },
+      { from, row: target.row }
     );
     readiness.release();
     const opened = await awaitMark(page, from, target);
@@ -2985,7 +2989,7 @@ test("a decision whose readiness read is held past the open's target is timed fr
       inboxPane(page).locator(EARLY_DECISION),
       "cannot decide: the open did not end on the decision's early form"
     ).toContainText("Which reading ships first?");
-    expect(released.marks, "marks of the open before its readiness read was let go").toBe(0);
+    expect(released.mark, "the mark of the open before its readiness read was let go").toBeNull();
     const judged = expectElementEnd(opened, "the decision opened with its readiness held");
     const press = expectTimedFromPress(opened, "the decision opened with its readiness held");
     expect(

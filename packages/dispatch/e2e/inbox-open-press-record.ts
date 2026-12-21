@@ -109,6 +109,36 @@ function resultShown(
  *  visible)`, for an init script. */
 export const RESULT_SHOWN_SCRIPT = `window.__resultShown = (results, visible) => (${resultShown.toString()})(results, visible, ${JSON.stringify(PANE_HEAD)});`;
 
+/**
+ * Whether the Inbox open mark the page sent at `at`, by its own clock, with `context`, is the mark
+ * of an open pressed at or after `since`, on that clock: its own press, `press_to_mark_ms` back
+ * from `at`, stands at `since` or after it, less 2 ms. A harness takes its press's mark by it: an
+ * open whose watch took its frame estimate ends there when the next press stops that watch, so the
+ * mark of the open before can come after the press, under the pressed row.
+ *
+ * Serialized into the page (`MARK_PRESSED_SINCE_SCRIPT`), so it names nothing outside its
+ * arguments.
+ */
+export function markPressedSince(
+  at: number,
+  context: Readonly<Record<string, unknown>>,
+  since: number
+): boolean {
+  const pressToMark = context.press_to_mark_ms;
+  return typeof pressToMark === "number" && at - pressToMark >= since - 2;
+}
+
+/** The source text that installs `markPressedSince` in a page as `window.__markPressedSince`, for
+ *  an init script. */
+export const MARK_PRESSED_SINCE_SCRIPT = `window.__markPressedSince = ${markPressedSince.toString()};`;
+
+declare global {
+  interface Window {
+    /** Installed by `MARK_PRESSED_SINCE_SCRIPT`. */
+    __markPressedSince: typeof markPressedSince;
+  }
+}
+
 export type Mode = "gate" | "profile";
 /** `insertion`: the insertion probe (`insertionProbeScript`) watches every press, in either
  *  mode; `off`: the page gets no probe of the recorder but profile mode's. */
