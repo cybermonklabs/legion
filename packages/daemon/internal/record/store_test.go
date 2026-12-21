@@ -953,12 +953,8 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	})
 }
 
-// A gate records the changes request the architect was told of, its version, the reviewer's
-// reason and the review's place in the issue's Dispatch event log, so a registration or a gate seed
-// that re-reads the same review from Dispatch knows it was told, and where Dispatch recorded the
-// approval it holds. An approval of that version clears the record. The store keeps the shape
-// itself: a mark or a reason is written only with its version, and a row an older daemon left with
-// a version cleared and its mark still set reads back with no mark.
+// A historical row an older daemon left with a version cleared and its mark still set must
+// read back with no mark.
 func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -986,11 +982,6 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 		must(t, records.PutGate(ctx, tx, closed))
 		if got := read(); !reflect.DeepEqual(got, &closed) {
 			t.Fatalf("gate = %#v, want %#v", got, closed)
-		}
-		forArtifact, err := records.GatesForArtifact(ctx, tx, closed.ArtifactID)
-		must(t, err)
-		if !reflect.DeepEqual(forArtifact, []DesignGate{closed}) {
-			t.Fatalf("gates for artifact = %#v, want %#v", forArtifact, []DesignGate{closed})
 		}
 		must(t, records.PutGate(ctx, tx, timeOnly))
 		if got := read(); !reflect.DeepEqual(got, &timeOnly) {

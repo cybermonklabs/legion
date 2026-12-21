@@ -78,7 +78,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
-  A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
+  The workflow core opens it once, at the later of the work start and any required approval, and a later draft never closes it; it holds no start and no merge.
+  A new implementation step waits instead for the approval of the version and scope its task cites; a step already started runs on through drafts.
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox.
 
 - Handoffs are Dispatch records, not commits, so the branch carries only work.

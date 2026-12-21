@@ -774,9 +774,11 @@ func ImplementationTask(ctx context.Context, tx pgx.Tx, ref StepRef) (typ plan.T
 // The executor still reads Dispatch and decides each task; the event itself authorizes nothing.
 func WakeImplementationStarts(ctx context.Context, store Store, tx pgx.Tx, issue string, now time.Time) error {
 	rows, err := tx.Query(ctx, `select o.id, o.issue from outbox o
-		where o.project = (select project from issues where key = $1) and o.kind = 'supervise'
+		join issues reviewed on reviewed.key = $1 and reviewed.project = o.project
+		join issues member on member.key = o.issue and member.project = o.project
+		where o.kind = 'supervise'
 		and o.next_at > $2 and (o.lease_until is null or o.lease_until <= $2)
-		and (o.issue = $1 or exists (
+		and (o.issue = $1 or (reviewed.key = reviewed.tree and member.tree = reviewed.key) or exists (
 			select 1 from plan_tasks t where t.issue = o.issue and t.generation::text = o.payload->>'generation'
 				and t.task = o.payload->>'planTask'
 				and t.requirements @> jsonb_build_array(jsonb_build_object('issue', $1::text))))

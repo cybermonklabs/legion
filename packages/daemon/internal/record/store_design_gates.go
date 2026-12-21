@@ -75,11 +75,7 @@ func scanGate(row scanner) (DesignGate, error) {
 
 // GatesOf is every gate issue holds, by step. An issue with no gate gives an empty map.
 //
-// A row of a step that is not one of DesignSteps is left out here, and in Gates and
-// GatesForArtifact: the `decisions` rows an earlier release wrote stay in the table, which still
-// admits that step, and no reader of this release is handed one, so none acts on it, writes it
-// again or publishes it to Dispatch (GateDocuments). Nothing of this release deletes such a row
-// either, but for the clear of a re-admitted tree's whole generation (clearGates).
+// Ignore obsolete step names such as decisions; the historical rows remain in the table.
 func (s *Postgres) GatesOf(ctx context.Context, tx pgx.Tx, issue string) (map[DesignStep]DesignGate, error) {
 	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where issue = $1 order by step`, issue)
 	if err != nil {
@@ -136,98 +132,6 @@ func (s *Postgres) Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[s
 	return gates, nil
 }
 
-// GatedIssues is the key of each issue of project that holds at least one design gate and that
-// Dispatch does not show as done, in key order. It is the boot's look over every recorded gate
-// (the daemon's queueRecordedGatesPublish), which publishes the gates of these issues (Gates):
-// two queries whatever the number of issues the project has recorded, rather than a read per
-// record. The done ones are left out here rather than by the caller, since the rows nobody
-// publishes are rows nobody need read, and the key is the whole of what the caller carries on
-// with. The status read is dispatch_status, what Dispatch last showed (DoneStatus), rather than
-// status, which is what the daemon means by the issue.
-func (s *Postgres) GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select key from issues
-		where project = $1 and dispatch_status <> 'done'
-		and exists (select 1 from design_gates where design_gates.issue = issues.key)
-		order by key`, project)
-	if err != nil {
-		return nil, fmt.Errorf("list the gated issues of project %s: %w", project, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the gated issues of project %s: %w", project, err)
-	}
-	return keys, nil
-}
-
-// GatesForArtifact is every gate registered on artifactID, in issue and then step order: one row
-// for each step of the document's owner that names it, and each copy a hand-over carried to a
-// child of its tree. Each row carries its own step.
-func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	return gatesWhere(ctx, tx, "artifact_id = $1", artifactID, "for artifact "+artifactID)
-}
-
-// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
-// standing or pending, of every tree, in issue and then step order. PutGate writes the basis
-// columns only while a basis stands or waits, so an ended basis names no document here. The
-// condition is the indexed prefilter, and the row as read decides, as GatesRestingOn's does: a row
-// whose basis an earlier release moved still names the document in basis_artifact_id, but reads
-// back with no basis (basisAsWritten), so it is no step on that document and is left out.
-func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", artifactID, "on the ancestor's document "+artifactID)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
-}
-
-// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, of every
-// tree, in issue and then step order.
-func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error) {
-	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
-}
-
-// GatesOnBasisOfOtherProjects is every gate of an issue of project, which Dispatch does not show
-// done, whose basis names an issue of another project, standing or pending, in issue and then
-// step order. An issue key's project is the text before its first "-", as everywhere the daemon
-// reads one. PutGate writes basis_issue only while a basis stands or waits, and the row as read
-// decides, as GatesForBasisArtifact's does: a row an earlier release left naming an ancestor reads
-// back with no basis (basisAsWritten) and is left out. A done issue is left out as GatedIssues
-// leaves it out: its steps are read by nothing.
-func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error) {
-	gates, err := gatesWhere(ctx, tx, `basis_issue is not null and split_part(basis_issue, '-', 1) <> $1
-		and issue in (select key from issues where project = $1 and dispatch_status <> 'done')`, project, "of project "+project+" on a basis of another project")
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
-}
-
-// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
-// still in the outbox reads, by issue, kind and step; a finished row has left the outbox. A gate
-// seed with no step, written before a deployment named steps, reads the spec step
-// (DesignStep.OrSpec).
-func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
-	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $2) from outbox
-		where kind in ('`+string(OutboxKindGateSeed)+`', '`+string(OutboxKindPendingBasisSeed)+`') and project = $1`,
-		project, string(DesignStepSpec))
-	if err != nil {
-		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
-	}
-	defer rows.Close()
-	queued := map[SeedStep]struct{}{}
-	for rows.Next() {
-		var seed SeedStep
-		if err := rows.Scan(&seed.Issue, &seed.Kind, &seed.Step); err != nil {
-			return nil, fmt.Errorf("scan a queued seed of %s: %w", project, err)
-		}
-		queued[seed] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
-	}
-	return queued, nil
-}
-
 // GatesRestingOn is every gate that rests on one of ancestors in this generation
 // (DesignGate.RestsOnIssue), of every tree, in issue and then step order: rests_on names each
 // ancestor a basis opened the step on, and basis_issue the ancestor of the basis the step stands
@@ -282,10 +186,12 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 // rule is written). Go names no missing field at build time, so a caller that forgets the step
 // would otherwise be found only by the stored column's check, at run time, in whatever deployment
 // reached that path first. A basis that names no ancestor, document, version or registration time,
-// or a pending one that names no request, is refused for the same reason: the readers that find a
-// step by its basis (GatesForBasisArtifact, GatesByPendingAsk, GatesRestingOn) and the waiting
-// line's moment (TreeGate.OpenedAt) read each. A verdict that names no version is refused too:
-// the version is the one GateOpen holds against the latest.
+// or a pending one that names no request, is refused so historical rows still name the ancestor
+// they rest on and preserve the approval or request the basis records.
+// A verdict that names no version is refused: GateOpen compares it with the latest version.
+//
+// A gate that has opened keeps that mark even if its approval is cleared, and a write adds
+// ancestors to rests_on without dropping those the row already names.
 func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) error {
 	step := gate.Step.OrSpec()
 	approvedSeq, approvedAt := markValues(gate.ApprovedMark)
@@ -340,16 +246,6 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 			toldOpen = *gate.ToldOpen
 		}
 	}
-	// ever_opened only ever rises: the write ORs what the row holds with what this gate opens with,
-	// because a changes request's write carries a gate whose approval it has just cleared and would
-	// otherwise put out a mark a past approval lit. What counts as opened is the one statement of
-	// it (GateOpen), which classify.DesignGateOpen calls too, and which reads a step a basis opened
-	// as open. rests_on only ever grows, for the same reason: each ancestor a basis opened the step
-	// on is rested on until a re-admission deletes the row (DesignGate.RestsOn), and a registration
-	// builds the step afresh, carrying the one ancestor it opens the step on. So the write keeps
-	// every ancestor the row names and adds those the gate names that it does not, in the order
-	// each was first written, and a write that carries none takes nothing away.
-	//
 	// basis_moves is the write's own count of the basis moving (DesignGate.BasisMoves): a new
 	// row starts at one where it carries a basis and at zero where it does not, and a write over a
 	// row adds one where the basis it writes differs from the row's in its ancestor, document,

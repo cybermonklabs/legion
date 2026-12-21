@@ -162,6 +162,48 @@ func TestApprovalOfTheDecisionsDocumentIsNotDesignApprovalEvidence(t *testing.T)
 	}
 }
 
+func TestDesignCompletionWaitsForAStandingApprovalBeforeOpening(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedGatedTree(t, pool)
+	apply := applyFactsRaw(t, pool, stepsEngine(twoSteps(), nil))
+	view := &dispatch.Issue{Key: gatedRoot, PrimaryArtifactID: gateDoc, VerificationArtifactID: criteriaDoc}
+	review := func(id, document string, kind intake.DispatchArtifactKind, seq int64, at time.Time) {
+		t.Helper()
+		fact := stepApproval(gatedRoot, document, 1, record.EventMark{Seq: seq, At: at})
+		fact.Issue, fact.Kind = view, kind
+		if result := apply(id, fact); result.Refusal != nil || result.Unspent || result.Duplicate {
+			t.Fatalf("apply %s: %+v", id, result)
+		}
+	}
+	check := func(wantStarted, wantOpen bool) {
+		t.Helper()
+		var started, open bool
+		err := pool.QueryRow(t.Context(), `select work_start is not null,
+			exists (select 1 from design_openings where issue = $1) from issues where key = $1`, gatedRoot).Scan(&started, &open)
+		if err != nil || started != wantStarted || open != wantOpen {
+			t.Fatalf("design started %t, opened %t, err %v; want started %t, opened %t", started, open, err, wantStarted, wantOpen)
+		}
+	}
+	review("spec-approved", gateDoc, intake.DispatchArtifactApproved, 7, stepClock)
+	review("verification-approved", criteriaDoc, intake.DispatchArtifactApproved, 8, stepClock)
+	review("spec-changes-requested", gateDoc, intake.DispatchArtifactChangesRequested, 9, stepClock.Add(-time.Minute))
+	check(false, false)
+	result := apply("design-completed-withdrawn", intake.DesignCompleted{Issue: gatedRoot, Generation: 1,
+		Start: record.WorkStart{Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleArchitect)), Session: "session-architect",
+			Generation: 1, At: stepClock, Summary: "Use the issue plan.", Report: `{"summary":"Use the issue plan."}`},
+		Approvals: dispatch.DesignStartBasis{Spec: gateDoc, Verification: criteriaDoc, VerificationApproved: 1, VerificationApprovedAt: stepClock},
+	})
+	if result.Refusal != nil || result.Unspent || result.Duplicate {
+		t.Fatalf("apply design completion: %+v", result)
+	}
+	check(true, false)
+	review("late-older-spec-approval", gateDoc, intake.DispatchArtifactApproved, 6, stepClock.Add(time.Minute))
+	check(true, false)
+	review("spec-reapproved", gateDoc, intake.DispatchArtifactApproved, 10, stepClock.Add(-time.Minute))
+	check(true, true)
+}
+
 func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder(t *testing.T) {
 	t.Parallel()
 	for _, handoffFirst := range []bool{true, false} {

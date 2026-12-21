@@ -227,7 +227,39 @@ func (r *outbox) sweep(ctx context.Context) {
 			r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", err)
 		}
 	}
+	if r.runsLane(record.LaneLifecycle) {
+		r.finishRetiredApprovalReads(ctx)
+	}
 	r.wakeUnfinished(ctx)
+}
+
+// The lane finder ignores unrecognized kinds. Sweep these two retired kinds explicitly because
+// an older daemon can enqueue them after the migration, but can still hold a live lease on one.
+func (r *outbox) finishRetiredApprovalReads(ctx context.Context) {
+	type finishedRow struct {
+		ID          int64
+		Kind, Issue string
+	}
+	var finished []finishedRow
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `delete from outbox
+			where project = $1 and kind in ('gate_seed', 'pending_basis_seed')
+				and not coalesce(lease_token <> '' and lease_until > now(), false)
+			returning id, kind, issue`, r.dispatchProject)
+		if err != nil {
+			return err
+		}
+		finished, err = pgx.CollectRows(rows, pgx.RowToStructByPos[finishedRow])
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.log.ErrorContext(ctx, "could not finish retired approval reads", "error", err)
+		}
+		return
+	}
+	for _, row := range finished {
+		r.log.InfoContext(ctx, "retired approval read finished", "row", row.ID, "kind", row.Kind, "issue", row.Issue)
+	}
 }
 
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,

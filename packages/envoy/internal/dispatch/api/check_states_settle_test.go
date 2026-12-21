@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -383,6 +384,7 @@ func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testin
 	t.Parallel()
 	const check = "receipt"
 	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
 	approveVersion(t, rig.handler, rig.verification, "alice", 1)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
@@ -411,6 +413,76 @@ func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testin
 		t.Fatalf("approval published %+v, want version 2 of the check for the same pull request, with no result that counts", event.Payload)
 	}
 	wantQuiet(t, "approval made the pass stale", events, false)
+}
+
+func TestRequestingChangesToApprovedVerificationRestoresThePriorApproval(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the approved v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	wantEvents(t, "the approved v2 check", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("settling the approval of v2 left %d marks; requesting changes must supply the next mark", left)
+	}
+
+	review := reviewDocument(t, rig.handler, rig.verification, "alice", "changes_requested", "Keep the receipt optional.")
+	if review.Version != 2 || review.State != "changes_requested" {
+		t.Fatalf("review = %+v, want changes requested on v2", review)
+	}
+	t.Run("settle", func(t *testing.T) {
+		if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
+			t.Fatal("requesting changes to approved Verification v2 left no due check-state mark")
+		}
+		wantEvents(t, "the pass of v1 restored at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+	})
+	t.Run("read", func(t *testing.T) {
+		got := checkOf(t, readResults(t, rig.handler, rig.issue), check)
+		if got.Version != 1 || got.PassStands.Answer != model.PassStandsYes {
+			t.Errorf("current check version = %d, pass = %s; want v1 with its pass restored", got.Version, got.PassStands.Answer)
+		}
+	})
+	t.Run("record", func(t *testing.T) {
+		response := recordResult(t, rig.handler, rig.issue, resultBody(check, "pass", eachHeadH1, nil))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record a pass after requesting changes to v2: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if got := decodeBody[recordedResult](t, response).Result.CheckVersion; got != 1 {
+			t.Errorf("recorded check version = %d, want 1", got)
+		}
+	})
+}
+
+func TestChangingAProjectsApprovalRequirementOwesCheckSettlement(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the original pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	if draft := settleOwed(t, rig); len(draft) != 0 {
+		t.Fatalf("the draft published %v instead of keeping the approved result", eventLines(draft))
+	}
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepCriteria})
+	if marks := marksOf(t, rig.database, rig.issue); marks != 0 {
+		t.Fatalf("changing the named step without changing the approval requirement left %d marks", marks)
+	}
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{})
+	wantEvents(t, "stopping approval at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	wantEvents(t, "requiring approval again at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
 }
 
 // TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN: the loop runs as

@@ -20,7 +20,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		e.logOnCommit(ctx, intake.NotAPersonsApprovalLine, fact.NotAPersonsAttrs()...)
 		return intake.Result{}, nil
 	}
-	if err := e.recordDesignApproval(ctx, tx, fact); err != nil {
+	if err := e.recordDesignReview(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.verificationChanged(ctx, tx, fact); err != nil {

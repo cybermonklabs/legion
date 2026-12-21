@@ -1420,18 +1420,15 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-// lifecycleIndexKinds is the lifecycle lane's kinds, which outbox_project_kind_due's predicate
-// names (20261211232919) with the core-point lane's (projectKindDueKinds).
-// TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
+// lifecycleIndexKinds is the lifecycle lane's live kinds covered by the predicate of
+// outbox_project_kind_due. HeldRows lists them as literals so PostgreSQL can use the index.
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
-	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
+	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
-// projectKindDueKinds is the kinds the partial predicate of outbox_project_kind_due names (store
-// migration 20261217084910_core_point_due_index): the lifecycle lane's, and the core-point lane's,
-// whose every row is due at the time of the point it carries.
-// TestTheProjectKindDueIndexMatchesTheCodeDefinition holds the index's predicate to it.
+// projectKindDueKinds is the live kinds covered by outbox_project_kind_due: the lifecycle and
+// core-point lanes. TestTheProjectKindDueIndexMatchesTheCodeDefinition checks the predicate.
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, each one a kind

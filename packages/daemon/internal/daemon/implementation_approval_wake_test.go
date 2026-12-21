@@ -19,7 +19,7 @@ func TestApprovalWakeMakesOnlyTheQueuedImplementationDue(t *testing.T) {
 	coder := implementationStart(startsRoot, "code", "coder", phase.Step)
 	planner := implementationStart(startsRoot, "plan", claim.RolePlanner, phase.Planning)
 	other := implementationStart(startsRoot, "other-code", "coder", phase.Step)
-	unrelated := implementationStart(startsRoot, "unrelated-code", "builder", phase.Step)
+	ownScope := implementationStart(startsRoot, "child-code", "builder", phase.Step)
 	leased := implementationStart(startsRoot, "leased-code", "developer", phase.Step)
 	otherPlanner := implementationStart(startsRoot, "other-plan", claim.RolePlanner, phase.Planning)
 	const foreignIssue = "OTHER-722"
@@ -27,9 +27,16 @@ func TestApprovalWakeMakesOnlyTheQueuedImplementationDue(t *testing.T) {
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: foreignIssue, Project: "OTHER", Parent: new(startsRoot), Tree: startsRoot,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Other project", Rank: "V",
 		Phase: phase.Admitted, Generation: 1, Status: "in_progress"})
+	const otherTree = "LEGION-723"
+	citedOutsideTree := implementationStart(otherTree, "cited", "coder", phase.Step)
+	unrelated := implementationStart(otherTree, "unrelated", "builder", phase.Step)
+	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: otherTree, Project: "LEGION", Tree: otherTree,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Other tree", Rank: "W",
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress"})
 	seedImplementationStarts(t, r, startsRoot, coder, planner)
-	seedImplementationStarts(t, r, startsChild, other, unrelated, leased, otherPlanner)
+	seedImplementationStarts(t, r, startsChild, other, ownScope, leased, otherPlanner)
 	seedImplementationStarts(t, r, foreignIssue, foreign)
+	seedImplementationStarts(t, r, otherTree, citedOutsideTree, unrelated)
 	later := r.clock.Add(time.Hour)
 	cases := []struct {
 		issue  string
@@ -41,9 +48,11 @@ func TestApprovalWakeMakesOnlyTheQueuedImplementationDue(t *testing.T) {
 		{startsRoot, coder, false, false, r.clock},
 		{startsRoot, planner, false, false, later},
 		{startsChild, other, true, false, r.clock},
-		{startsChild, unrelated, false, false, later},
+		{startsChild, ownScope, false, false, r.clock},
 		{startsChild, leased, true, true, later},
 		{startsChild, otherPlanner, true, false, later},
+		{otherTree, citedOutsideTree, true, false, r.clock},
+		{otherTree, unrelated, false, false, later},
 		{foreignIssue, foreign, true, false, later},
 	}
 	for _, row := range cases {

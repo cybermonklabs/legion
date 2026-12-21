@@ -958,11 +958,17 @@ func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, name
 	var indexed indexedCheck
 	err := q.QueryRow(ctx, `
 		select coalesce(approved.version, 0), coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')
-		from (select $1::uuid as id) a
-		left join lateral (`+latestVerificationApprovalSQL("a.id")+`) approved on true
+		from artifacts a
+		join issues i on i.key = a.issue_key
+		join projects p on p.key = i.project_key
+		left join lateral (`+latestVerificationApprovalSQL+`) approved on true
 		left join document_blocks d on approved.version is null and d.artifact_id = a.id
 		    and d.block_id = $2 and d.type = 'check'
+		where a.id = $1
 	`, check.ArtifactID, check.BlockID).Scan(&indexed.approvedDocumentVersion, &indexed.Version, &indexed.SHA256)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return indexedCheck{}, unknownCheck(named)
+	}
 	if err != nil {
 		return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
 	}

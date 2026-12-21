@@ -58,7 +58,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()
 	case CorePoint:
@@ -88,10 +88,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if of, part, ok := claim.BranchTask(value.Branch); !ok || of != issue || part == "" {
 			return fmt.Errorf("a task copy's removal names the branch of a task of its issue other than the issue's own; %q is not one of %s", value.Branch, issue)
-		}
-	case PendingBasisSeed:
-		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
-			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
 		}
 	case ReparentSeed:
 		if value.Parent == "" || value.Tree == "" || value.Ran == "" {

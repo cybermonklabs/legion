@@ -1,5 +1,5 @@
 kind: Changed
-body: Legion opens the published design gate once, after the owner starts the work and Dispatch records any required approval. Drafts do not stop running work or hold a merge. New implementation checks approval for its cited scope. The daemon removes gate registration at contract entry 20261221085142.
+body: Legion opens the published design gate once, after the owner starts the work and Dispatch records any required approval. Drafts do not stop running work or hold a merge. New implementation checks approval for its cited scope; where approval is required, a new implementation start now needs the Verification document approved too, also in projects whose gate listed only `spec`. A child task that cites only an ancestor's approved requirements is checked against that ancestor's approval; other child tasks, and citations of issues outside the task's own issue and its ancestors, follow the root's gate. The daemon removes gate registration at contract entry 20261221085142.
 time: 2026-12-21T12:08:58.024632883Z
 custom:
     Issue: pr11628

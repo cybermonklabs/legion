@@ -1253,32 +1253,6 @@ type Store interface {
 	// under the fact lock. An issue with no gate has no entry. An empty issues makes no read and
 	// answers an empty map.
 	Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[DesignStep]DesignGate, error)
-	// GatedIssues is the key of each issue of project that holds at least one design gate and that
-	// Dispatch does not show as done, in key order: the issues a pass over every recorded gate
-	// publishes (the daemon's boot publication), read in one query rather than one per record. An
-	// issue with no gate, and one Dispatch shows done, is left out.
-	GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
-	// GatesForArtifact is every gate registered on artifactID, in issue order: the document owner's
-	// gate and each copy a hand-over carried to a child of its tree. Each row carries its own step.
-	GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
-	// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
-	// in issue and then step order: the steps it stands open on and the steps pending on a request
-	// of it, of every tree. A step whose basis has ended is not among them.
-	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
-	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
-	// issue and then step order, of every tree.
-	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
-	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
-	// done whose basis, standing or pending, is an issue of another project (the text of its key
-	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
-	// daemon never hears, since it drops every event of another project's issue, so the controller
-	// tick reads each again. A step whose basis has ended is not among them.
-	GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error)
-	// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
-	// still in the outbox reads, whether it is due, running or waiting out its backoff: a seed
-	// queued for a step is the read another one would make, so the controller tick queues none
-	// beside it. A gate seed written before a deployment named steps reads the spec step.
-	QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error)
 	// GatesRestingOn is every gate that rests on one of ancestors in this generation
 	// (DesignGate.RestsOnIssue), in issue and then step order, of every tree: each a basis on
 	// such an ancestor opened at some point, and each whose basis names one now, standing or

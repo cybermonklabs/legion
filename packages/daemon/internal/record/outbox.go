@@ -29,7 +29,6 @@ const (
 	OutboxKindNotice           OutboxKind = "notice"
 	OutboxKindControllerNotice OutboxKind = "controller_notice"
 	OutboxKindSupervise        OutboxKind = "supervise"
-	OutboxKindGateSeed         OutboxKind = "gate_seed"
 	OutboxKindLingerClose      OutboxKind = "linger_close"
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
@@ -83,12 +82,8 @@ const (
 	// left (MergeQueueRemoval).
 	OutboxKindMergeQueueRead    OutboxKind = "merge_queue_read"
 	OutboxKindMergeQueueRemoval OutboxKind = "merge_queue_removal"
-	// OutboxKindPendingBasisSeed reads the ancestor's approval request a root's step waits on
-	// (PendingBasisSeed), and OutboxKindReparentSeed the new Dispatch parent of a root that ran as
-	// a tree of its own (ReparentSeed). Each applies what it read as a fact, as the gate seed
-	// does.
-	OutboxKindPendingBasisSeed OutboxKind = "pending_basis_seed"
-	OutboxKindReparentSeed     OutboxKind = "reparent_seed"
+	// OutboxKindReparentSeed carries a queued separate-tree notice (ReparentSeed).
+	OutboxKindReparentSeed OutboxKind = "reparent_seed"
 	// OutboxKindDesignChanges reconciles one tree's news of its approved design
 	// (DesignNewsReconcile): it reads what changed between the versions its holders took and the
 	// versions approved now, and queues the starts that tell them. Its issue column is the tree's
@@ -247,11 +242,9 @@ const (
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
-// one lane (TestEveryOutboxKindIsInExactlyOneLane). The three seeds — the gate's, a pending
-// basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
-// run on the lifecycle lane together.
+// one lane (TestEveryOutboxKindIsInExactlyOneLane).
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
@@ -308,14 +301,6 @@ func (k OutboxKind) WaitsForRole() bool {
 type LaneKey struct {
 	Issue string
 	Lane  OutboxLane
-}
-
-// SeedStep names the step of an issue one seed reads, and the seed's kind: OutboxKindGateSeed or
-// OutboxKindPendingBasisSeed (Store.QueuedSeedSteps).
-type SeedStep struct {
-	Issue string
-	Kind  OutboxKind
-	Step  DesignStep
 }
 
 // HeldRow is a due lifecycle row its lane cannot run yet: WaitsOn is the id of the row of its issue
@@ -888,18 +873,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindSupervise:
 		value := SuperviseRequest{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindGateSeed:
-		value := GateSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindPendingBasisSeed:
-		value := PendingBasisSeed{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

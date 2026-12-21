@@ -183,14 +183,9 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the design gates: %v", err)
 	}
-	stepRows, err := pool.Query(ctx, issueGatedStepsStatement, issue.Key)
-	if err != nil {
-		t.Fatalf("query the project's gated steps: %v", err)
-	}
-	steps, err := scanIssueGatedSteps(stepRows)
-	stepRows.Close()
-	if err != nil {
-		t.Fatalf("load the project's gated steps: %v", err)
+	var requiresApproval bool
+	if err := pool.QueryRow(ctx, issueApprovalGateStatement, issue.Key).Scan(&requiresApproval); err != nil {
+		t.Fatalf("read the project's approval requirement: %v", err)
 	}
 	counts, err := refs.BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{issue.Key}, nil)
 	if err != nil {
@@ -206,7 +201,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 		Issue:             issue,
 		Blocks:            blocks,
 		Progress:          progress,
-		ApprovalGate:      issueApprovalGate(issue, steps, artifacts),
+		ApprovalGate:      issueApprovalGate(issue, requiresApproval, artifacts),
 		CommentCount:      comments,
 		Artifacts:         artifactReads(artifacts, nil),
 		OpenAsks:          issueOpenAsksOf(asks, replies, nil),
@@ -564,9 +559,9 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if len(trips) != 2 {
 		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
 	}
-	steps, versions := slices.Index(batched, issueGatedStepsStatement), slices.Index(batched, artifactVersionsStatement)
-	if steps < 0 || versions < 0 || steps >= versions {
-		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
+	gate, versions := slices.Index(batched, issueApprovalGateStatement), slices.Index(batched, artifactVersionsStatement)
+	if gate < 0 || versions < 0 || gate >= versions {
+		t.Errorf("the approval requirement must be batched before the artifact details: %v", issueReadStatementNames(batched))
 	}
 
 	bareKey := bareIssue(t, handler, database, deps)
@@ -595,7 +590,7 @@ func issueReadStatementNames(statements []string) []string {
 		issueExternalLinksStatement: "issueExternalLinksStatement",
 		issueArtifactsStatement:     "issueArtifactsStatement",
 		issueBlocksStatement:        "issueBlocksStatement",
-		issueGatedStepsStatement:    "issueGatedStepsStatement",
+		issueApprovalGateStatement:  "issueApprovalGateStatement",
 		issueChildrenStatement:      "issueChildrenStatement",
 		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",

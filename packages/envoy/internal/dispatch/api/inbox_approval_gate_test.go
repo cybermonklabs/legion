@@ -18,7 +18,7 @@ import (
 
 type gateSeed struct {
 	project, parent    string
-	gated              bool   // the issue is a root of a project with both steps
+	gated              bool   // the issue is a root of a project requiring approval
 	spec, verification string // empty means no document (except the spec, always present)
 }
 
@@ -200,7 +200,6 @@ func versionReads(texts []string) (probes int, beside []string) {
 func createGateProjects(t *testing.T, handler http.Handler) {
 	t.Helper()
 	createReferenceAPIProject(t, handler, "GATE")
-	// Deliberately differ from GatedStepsKnown so the reads must keep the stored order.
 	publishGatedSteps(t, handler, "GATE", []string{model.GatedStepSpec, model.GatedStepCriteria})
 	createReferenceAPIProject(t, handler, "FREE")
 }
@@ -577,38 +576,44 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 		t.Fatal("the gate update did not commit between the page read and its gate read")
 	}
 	requireSeededGate(t, "read that started before the gate changed", seeded, during)
-	seeded.lines = []gateSeededLine{{step: model.GatedStepCriteria}}
+	seeded.lines[0].step = model.GatedStepSpec
+	seeded.lines = append(seeded.lines, gateSeededLine{step: model.GatedStepCriteria})
 	requireSeededGate(t, "next read", seeded, read())
 }
 
-// A stored list that holds the retired `decisions` step reads without it in the gate, as every
-// read of a stored list does (gatedStepsWithout): the issue read and the Inbox draw no line of
-// that step, and a list of that step alone gates the spec.
-func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
+func TestTheApprovalGateShowsBothDocumentsWhenTheProjectRequiresApproval(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	for _, held := range []struct {
 		project string
 		stored  []string
+		gated   bool
 	}{
-		{"GATEHELD", []string{retiredDecisionsStep, model.GatedStepSpec, model.GatedStepCriteria}},
-		{"GATEALONE", []string{retiredDecisionsStep}},
+		{"GATEHELD", []string{retiredDecisionsStep, model.GatedStepCriteria, model.GatedStepSpec}, true},
+		{"GATESPEC", []string{model.GatedStepSpec}, true},
+		{"GATECHECK", []string{model.GatedStepCriteria}, true},
+		{"GATEALONE", []string{retiredDecisionsStep}, false},
+		{"GATEFREE", []string{}, false},
 	} {
 		createReferenceAPIProject(t, handler, held.project)
 		if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {
 			t.Fatalf("store %v on %s as the release before published it: %v", held.stored, held.project, err)
 		}
-		seeded := seedGateIssue(t, handler, gateSeed{project: held.project, gated: true, spec: "draft", verification: "draft"},
-			"A root of a project that stores "+strings.Join(held.stored, ", "))
-		if len(held.stored) == 1 {
-			seeded.lines = seeded.lines[:1]
-		}
-		requireSeededGate(t, "issue detail", seeded, readIssueApprovalGate(t, handler, seeded.issue.Key))
-		rows := gateRows(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice"), "/api/v1/inbox")
-		row := slices.IndexFunc(rows, func(row gateReadRow) bool { return row.Issue != nil && row.Issue.Key == seeded.issue.Key })
-		if row < 0 {
-			t.Fatalf("the Inbox holds no row of %s: %+v", seeded.issue.Key, rows)
-		}
-		requireSeededGate(t, "Inbox", seeded, rows[row].Gate)
+		t.Run(held.project, func(t *testing.T) {
+			seeded := seedGateIssue(t, handler, gateSeed{project: held.project, gated: held.gated, spec: "approved", verification: "changes_requested"},
+				"A root of a project that stores "+strings.Join(held.stored, ", "))
+			t.Run("issue detail", func(t *testing.T) {
+				requireSeededGate(t, "issue detail", seeded, readIssueApprovalGate(t, handler, seeded.issue.Key))
+			})
+			t.Run("Inbox", func(t *testing.T) {
+				const path = "/api/v1/inbox"
+				rows := gateRows(t, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), path)
+				row := slices.IndexFunc(rows, func(row gateReadRow) bool { return row.Issue != nil && row.Issue.Key == seeded.issue.Key })
+				if row < 0 {
+					t.Fatalf("the Inbox holds no row of %s: %+v", seeded.issue.Key, rows)
+				}
+				requireSeededGate(t, "Inbox", seeded, rows[row].Gate)
+			})
+		})
 	}
 }

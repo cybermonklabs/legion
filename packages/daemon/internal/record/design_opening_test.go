@@ -137,6 +137,51 @@ func TestDesignApprovalSupersedesOnlyTheCitedReview(t *testing.T) {
 	})
 }
 
+func TestDesignApprovalEventMarkTakesPrecedenceOverSnapshotsOfTheSameVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const issue = "LEGION-851"
+	snapshotAt := time.Unix(20, 0).UTC()
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issueFixture(issue), phase.Admitted)
+		for _, tc := range []struct {
+			document string
+			eventAt  time.Time
+		}{
+			{"equal-time", snapshotAt},
+			{"older-event-time", time.Unix(10, 0).UTC()},
+		} {
+			t.Run(tc.document, func(t *testing.T) {
+				recordApproval := func(mark EventMark, fresh bool) {
+					t.Helper()
+					got, err := records.RecordDesignApproval(ctx, tx, issue, tc.document, DesignStepSpec, 4, mark)
+					if err != nil || got != fresh {
+						t.Fatalf("record approval at %+v = fresh %t, %v; want %t", mark, got, err, fresh)
+					}
+				}
+				requireMark := func(want EventMark) {
+					t.Helper()
+					var got EventMark
+					err := tx.QueryRow(ctx, `select approval_seq, approval_at from design_approvals
+						where issue = $1 and document = $2 and version = 4`, issue, tc.document).Scan(&got.Seq, &got.At)
+					if err != nil || got.Seq != want.Seq || !got.At.Equal(want.At) {
+						t.Fatalf("stored approval mark = %+v, %v; want %+v", got, err, want)
+					}
+				}
+				snapshot := EventMark{At: snapshotAt}
+				recordApproval(snapshot, true)
+				requireMark(snapshot)
+				event := EventMark{Seq: 5, At: tc.eventAt}
+				recordApproval(event, false)
+				requireMark(event)
+				recordApproval(EventMark{At: snapshotAt.Add(time.Second)}, false)
+				requireMark(event)
+			})
+		}
+	})
+}
+
 type failMemberOpening struct {
 	Store
 	member string

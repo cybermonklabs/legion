@@ -2338,9 +2338,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindSupervise: false,
 		// A declared wait's time wake applies a workflow fact, not a role message.
 		record.OutboxKindWaitDue: false,
-		// Rows queued before the approval cutover do not deliver to any role.
-		record.OutboxKindGateSeed:         false,
-		record.OutboxKindPendingBasisSeed: false,
 		// A reparent notice is recorded through a fact before it reaches a role.
 		record.OutboxKindReparentSeed: false,
 		// Issue and workspace lifecycle rows change records or resources, not role topics.

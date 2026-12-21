@@ -61,7 +61,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
-	publishGatedSteps(t, handler, project, []string{model.GatedStepCriteria, model.GatedStepSpec})
+	publishGatedSteps(t, handler, project, []string{})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "- [x] A task the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",
@@ -100,9 +100,10 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	gate := decodeBody[struct {
 		ApprovalGate []model.ApprovalGateLine `json:"approval_gate"`
 	}](t, response).ApprovalGate
-	if len(gate) != 1 || gate[0].Step != model.GatedStepSpec || gate[0].ArtifactID == nil || *gate[0].ArtifactID != issue.PrimaryArtifactID ||
-		gate[0].Approval == nil || gate[0].Approval.State != "draft" || gate[0].Approval.LatestVersion != 1 {
-		t.Errorf("the issue at the cut gives gate %s, want just its spec as a version 1 draft", abbreviateValue(gate))
+	if len(gate) != 2 || gate[0].Step != model.GatedStepSpec || gate[0].ArtifactID == nil || *gate[0].ArtifactID != issue.PrimaryArtifactID ||
+		gate[0].Approval == nil || gate[0].Approval.State != "draft" || gate[0].Approval.LatestVersion != 1 ||
+		gate[1].Step != model.GatedStepCriteria || gate[1].ArtifactID != nil || gate[1].Approval != nil {
+		t.Errorf("the issue at the cut gives gate %s, want its spec as a version 1 draft and its missing Verification", abbreviateValue(gate))
 	}
 	for _, member := range leftOut {
 		if value, given := read[member]; given {

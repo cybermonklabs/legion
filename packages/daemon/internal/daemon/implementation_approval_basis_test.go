@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,17 +45,20 @@ func TestImplementationApprovalUsesOnlyTheValidatedAncestorScope(t *testing.T) {
 							Serves: []string{cited}, Approver: "user:alice", Approval: record.EventMark{Seq: 10}}},
 					record.DesignStepCriteria: {ArtifactID: child.VerificationArtifactID, ApprovedVersion: new(11), Basis: criteria},
 				}}
-			ref := stepplan.RequirementRef{Issue: startsRoot, Block: "r1", Version: 2}
-			approved := true
-			for _, scope := range implementationScopes(child.Key, []stepplan.RequirementRef{ref}) {
-				ok, err := read.approved(t.Context(), scope)
-				if err != nil {
-					t.Fatal(err)
-				}
-				approved = approved && ok
+			ctx := t.Context()
+			ancestorMissing, err := read.approvalMissing(ctx, implementationScope{Issue: startsRoot, Version: 2, Blocks: []string{"r1"}})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if approved != tc.want {
-				t.Fatalf("approval through the child's existing basis = %t, want %t", approved, tc.want)
+			if ancestorMissing != "" {
+				t.Fatalf("the ancestor citation waits for %s", ancestorMissing)
+			}
+			missing, err := read.approvalMissing(ctx, implementationScope{Issue: child.Key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if approved := missing == ""; approved != tc.want {
+				t.Fatalf("approval through the child's existing basis = %t, want %t (missing %q)", approved, tc.want, missing)
 			}
 		})
 	}

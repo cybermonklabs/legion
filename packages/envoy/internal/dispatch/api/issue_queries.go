@@ -2246,7 +2246,7 @@ type issueDetail struct {
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
 	// has it.
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
-	// ApprovalGate lists this issue's document approvals in the order its project gates them.
+	// ApprovalGate includes both design documents for a root whose project requires approval.
 	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// CommentCount is how many comments the issue holds, each one its comment list (GET
 	// /api/v1/issues/{key}/comments) answers, so a reader of the issue alone knows it has comments
@@ -2344,7 +2344,7 @@ type issueRead struct {
 	children          []model.IssueChild
 	commentCount      int
 	designGates       []issueDesignGate
-	gatedSteps        []string
+	requiresApproval  bool
 	referencedByCount int
 	pullRequest       *issuePullRequest
 }
@@ -2375,7 +2375,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
-		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
+		ApprovalGate: issueApprovalGate(parts.issue, parts.requiresApproval, parts.artifacts),
 	}
 	if counted {
 		read.ReferencedByCount = &parts.referencedByCount
@@ -2471,10 +2471,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.approvalGate {
-		first.Queue(issueGatedStepsStatement, key).Query(func(rows pgx.Rows) error {
-			steps, err := scanIssueGatedSteps(rows)
-			read.gatedSteps = steps
-			return err
+		first.Queue(issueApprovalGateStatement, key).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				if err := rows.Scan(&read.requiresApproval); err != nil {
+					return err
+				}
+			}
+			return rows.Err()
 		})
 	}
 	if parts.commentCount {

@@ -1058,11 +1058,11 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 }
 
-func TestDesignStartBasisReadsTheNewestReviewTimeOfEachHighestApprovedVersion(t *testing.T) {
+func TestDesignStartBasisReadsTheFirstReviewInCommitOrderOfEachHighestApprovedVersion(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v2/issues/LEGION-8", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, map[string]any{"key": "LEGION-8", "primary_artifact_id": "spec", "verification_artifact_id": "verification"})
+		writeJSON(t, w, map[string]any{"key": "LEGION-8", "primary_artifact_id": "spec", "verification_artifact_id": "verification", "last_seq": 20})
 	})
 	mux.HandleFunc("GET /api/v1/artifacts/{id}/reviews", func(w http.ResponseWriter, r *http.Request) {
 		switch r.PathValue("id") {
@@ -1072,6 +1072,7 @@ func TestDesignStartBasisReadsTheNewestReviewTimeOfEachHighestApprovedVersion(t 
 				{"version": 6, "state": "approved", "kind": "plan_review", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-15T00:00:00Z"},
 				{"version": 4, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-14T00:00:00Z"},
 				{"version": 5, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-12T00:00:00Z"},
+				{"version": 7, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-17T00:00:00Z"},
 				{"version": 5, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"bob"}, "created_at": "2026-11-13T00:00:00Z"}
 			]`))
 		case "verification":
@@ -1091,10 +1092,19 @@ func TestDesignStartBasisReadsTheNewestReviewTimeOfEachHighestApprovedVersion(t 
 	}
 	want := DesignStartBasis{
 		Spec: "spec", Verification: "verification", SpecApproved: 5, VerificationApproved: 3,
-		SpecApprovedAt:         time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC),
+		SpecApprovedAt:         time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
 		VerificationApprovedAt: time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC),
+		ReviewedThrough:        20,
+		SpecVerdicts: []DesignReviewVerdict{
+			{Version: 7, At: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)},
+			{Version: 4, Approved: true, At: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)},
+			{Version: 5, Approved: true, At: time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)},
+		},
+		VerificationVerdicts: []DesignReviewVerdict{
+			{Version: 3, Approved: true, At: time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)},
+		},
 	}
-	if basis != want {
+	if !reflect.DeepEqual(basis, want) {
 		t.Fatalf("design start basis = %+v, want %+v", basis, want)
 	}
 }

@@ -650,8 +650,8 @@ func TestANextChangeOfARootAsksNoApproval(t *testing.T) {
 	if got := gatesOf(t, rig.pool, waitRoot); !reflect.DeepEqual(got, gates) {
 		t.Fatalf("the gates after the change's first step = %+v, want them kept, %+v", got, gates)
 	}
-	for _, kind := range []record.OutboxKind{record.OutboxKindGateSeed, record.OutboxKindDesignGatesPublish} {
-		if got := rig.rows(waitRoot, string(kind)); got != 0 {
+	for _, kind := range []string{"gate_seed", string(record.OutboxKindDesignGatesPublish)} {
+		if got := rig.rows(waitRoot, kind); got != 0 {
 			t.Fatalf("%s rows = %d, want none: the change asks no person", kind, got)
 		}
 	}

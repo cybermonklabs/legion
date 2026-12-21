@@ -783,6 +783,22 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 	return run, found, nil
 }
 
+func HasEarlierImplementationRun(ctx context.Context, tx pgx.Tx, ref StepRef) (bool, error) {
+	if ref.zero() {
+		return false, fmt.Errorf("read prior implementation of %s: %w", ref.describe(), errNoRun)
+	}
+	var prior bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from step_starts
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts < $6
+			and (record->>'type' = $7 or (coalesce(record->>'type', '') = '' and role = $8)))`,
+		ref.Issue(), int64(ref.Generation()), ref.task.id, ref.Kind(), ref.Position(), ref.Starts(),
+		string(plan.TypeImplementation), string(claim.RoleImplementer)).Scan(&prior)
+	if err != nil {
+		return false, fmt.Errorf("read prior implementation of %s: %w", ref.describe(), err)
+	}
+	return prior, nil
+}
+
 // Phase is the phase of the run's stored role and place, independent of later plan changes: the
 // phase of that run's place on its task's line, read from the role the run stores (Run.Role,
 // pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as

@@ -5,7 +5,11 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -261,8 +265,8 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // CHECK` validates the rows the table holds, so a list that left any of the eight kinds out would
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
-// validates those rows too. Design opening then drops the pending-basis reread, but not the
-// queued notice about the reparented root.
+// validates those rows too. A project can still use the older daemon after the database upgrade,
+// so the migration leaves its queued reads and reparent notices intact.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -284,7 +288,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		want int
 	}{
 		{"step_record", 1}, {"plan_record", 1}, {"conflict_confirm", 1}, {"merge_forward", 1},
-		{"design_changes", 1}, {"phase_ended", 1}, {"pending_basis_seed", 0}, {"reparent_seed", 1},
+		{"design_changes", 1}, {"phase_ended", 1}, {"pending_basis_seed", 1}, {"reparent_seed", 1},
 	}
 	for _, row := range kinds {
 		if err := queueRowOfKind(store, row.kind); err != nil {
@@ -743,11 +747,9 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				},
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
-					want := slices.DeleteFunc(slices.Sorted(slices.Values(seeded)), func(kind string) bool {
-						return kind == "gate_seed" || kind == "pending_basis_seed"
-					})
+					want := slices.Sorted(slices.Values(seeded))
 					if !slices.Equal(kept, want) {
-						t.Errorf("rows after the upgrade = %v, want the pending rows other than the retired gate reads: %v", kept, want)
+						t.Errorf("rows after the upgrade = %v, want all pending rows: %v", kept, want)
 					}
 					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
 						t.Errorf("outbox_kinds after the upgrade = %v, want no table", got)
@@ -785,20 +787,30 @@ func TestDesignOpeningUpgradeAndWayBackKeepLegacyGates(t *testing.T) {
 			t.Fatalf("queue %s before design opening: %v", kind, err)
 		}
 	}
-	checkRetained := func(stage string) {
+	execAll(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('gate_seed', 'OTHER-208', '{}', 0, now(), ''),
+			('pending_basis_seed', 'OTHER-208', '{}', 0, now(), '')`)
+	const outboxKinds = `select kind || ':' || issue from outbox order by id`
+	wantKinds := []string{"gate_seed:LEGION-208", "pending_basis_seed:LEGION-208", "reparent_seed:LEGION-208",
+		"gate_seed:OTHER-208", "pending_basis_seed:OTHER-208"}
+	if got := rowsAsText(t, store, outboxKinds); !slices.Equal(got, wantKinds) {
+		t.Fatalf("outbox before the upgrade = %v, want %v", got, wantKinds)
+	}
+	legacyOutbox := rowsAsText(t, store, pendingRows)
+	readGates := func(stage string) []string {
 		t.Helper()
-		if got := rowsAsText(t, store, gates); !slices.Equal(got, legacy) {
-			t.Errorf("legacy gate rows %s = %v, want the unchanged rows %v", stage, got, legacy)
+		if got := rowsAsText(t, store, pendingRows); !slices.Equal(got, legacyOutbox) {
+			t.Errorf("outbox %s = %v, want unchanged rows %v", stage, got, legacyOutbox)
 		}
-		if got := rowsAsText(t, store, `select kind from outbox order by id`); !slices.Equal(got, []string{"reparent_seed"}) {
-			t.Errorf("outbox %s = %v, want only the reparent notice", stage, got)
-		}
+		return rowsAsText(t, store, gates)
 	}
 
 	if applied := migrateThrough(t, store, designOpeningVersion); applied != 1 {
 		t.Fatalf("upgrade applied %d migrations, want 1", applied)
 	}
-	checkRetained("after the upgrade")
+	if got := readGates("after the upgrade"); !slices.Equal(got, legacy) {
+		t.Fatalf("upgrade left %v, want the unchanged legacy rows %v", got, legacy)
+	}
 	upgraded := schemaShape(t, store)
 	if got := rowsAsText(t, store, `select project from design_opening_backfills`); !slices.Equal(got, []string{"LEGION"}) {
 		t.Errorf("projects due a design-opening backfill = %v, want [LEGION]", got)
@@ -813,12 +825,56 @@ func TestDesignOpeningUpgradeAndWayBackKeepLegacyGates(t *testing.T) {
 		t.Errorf("approval marks (sequence, time unknown) = %v, want %v", got, want)
 	}
 
+	const newRoot = "LEGION-209"
+	execAll(t, store,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-209', 'LEGION-209', 'LEGION', 'A root opened after upgrade', 'admitted', 1, 'in_progress', 'B', 1)`,
+		`insert into design_approvals (issue, document, step, version, approval_seq, approval_at)
+		values ('LEGION-209', 'spec-209', 'spec', 2, 11, to_timestamp(1100)),
+		       ('LEGION-209', 'spec-209', 'spec', 4, 20, to_timestamp(2000)),
+		       ('LEGION-209', 'spec-209', 'spec', 6, 22, to_timestamp(2200)),
+		       ('LEGION-209', 'criteria-209', 'criteria', 3, 0, to_timestamp(1900))`,
+		`insert into design_review_verdicts (issue, document, step, version, approved, review_seq, review_at)
+		values ('LEGION-209', 'spec-209', 'spec', 4, true, 21, to_timestamp(2100)),
+		       ('LEGION-209', 'spec-209', 'spec', 6, false, 23, to_timestamp(2300))`,
+		`insert into design_openings (issue) values ('LEGION-209')`)
+	readGate := func() record.TreeGate {
+		t.Helper()
+		gate := record.TreeGate{Steps: []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}}
+		inTx(t, store, func(tx pgx.Tx) error {
+			var err error
+			gate.Rows, err = record.NewStore().GatesOf(t.Context(), tx, newRoot)
+			return err
+		})
+		return gate
+	}
+	if gate := readGate(); len(gate.Rows) != 0 {
+		t.Fatalf("post-upgrade root %s already has legacy gates before the way back: %+v", newRoot, gate.Rows)
+	}
+
 	execAll(t, store, wayBackOf(t, designOpeningVersion, "design opening"))
 	if got := schemaShape(t, store); !slices.Equal(got, before) {
 		extra, missing := shapeDiff(got, before)
 		t.Fatalf("way back left a different schema: extra %q, missing %q", extra, missing)
 	}
-	checkRetained("after the way back")
+	restored := readGates("after the way back")
+	if len(restored) != len(legacy)+2 || !slices.Equal(restored[:len(legacy)], legacy) {
+		t.Fatalf("way back left %v, want the unchanged legacy rows %v and two rows for %s", restored, legacy, newRoot)
+	}
+	rebuilt := readGate()
+	if !rebuilt.Open() || !rebuilt.EverOpened() {
+		t.Fatalf("restored gate of %s is not open with an opening mark: %+v", newRoot, rebuilt.Rows)
+	}
+	spec := rebuilt.Rows[record.DesignStepSpec]
+	if spec.ArtifactID != "spec-209" || spec.LatestVersion != 4 ||
+		spec.ApprovedMark.Seq != 20 || !spec.ApprovedMark.At.Equal(time.Unix(2000, 0)) {
+		t.Errorf("restored spec for %s did not take the newest approval still in force and its exact mark: %+v", newRoot, spec)
+	}
+	criteria := rebuilt.Rows[record.DesignStepCriteria]
+	if criteria.ArtifactID != "criteria-209" || criteria.LatestVersion != 3 ||
+		criteria.ApprovedMark.Seq != 0 || !criteria.ApprovedMark.At.Equal(time.Unix(1900, 0)) {
+		t.Errorf("restored criteria for %s did not preserve the approval with no sequence: %+v", newRoot, criteria)
+	}
 
 	if applied := migrateThrough(t, store, designOpeningVersion); applied != 1 {
 		t.Fatalf("roll forward applied %d migrations, want 1", applied)
@@ -827,5 +883,7 @@ func TestDesignOpeningUpgradeAndWayBackKeepLegacyGates(t *testing.T) {
 		extra, missing := shapeDiff(got, upgraded)
 		t.Fatalf("roll forward left a different schema: extra %q, missing %q", extra, missing)
 	}
-	checkRetained("after the roll forward")
+	if got := readGates("after the roll forward"); !slices.Equal(got, restored) {
+		t.Errorf("roll forward left %v, want the unchanged legacy and restored rows %v", got, restored)
+	}
 }

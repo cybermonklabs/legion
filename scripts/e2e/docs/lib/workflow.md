@@ -47,7 +47,8 @@ A role of the deployment, which acts as the App its `github_app` names, and a ro
 Every wait for an issue to reach one phase is `wait_for_phase ISSUE PHASE [SECONDS]`:
 `phase_seconds` (600 s, the proof's budget for an agent's turn), unless the phase's worker runs a whole loop and the caller passes its own bound:
 planning, whose planner runs its gap analyst and its plan-review rounds, which have no limit, before its handoff.
-`wait_for_architect ISSUE` and so `architect_registers_gate` require that architect to be live.
+`wait_for_architect ISSUE` requires a live architect and checks its endpoints.
+In the Claude Code proof, `wait_for_phase ISSUE planning` confirms the architect's design completion.
 
 The handoff checks read the daemon's phase record (the `phases` table joined to `issues`, and the same row as `legion state --json` shows it under `.workers[ROLE]`), not the ids of the facts it processed, so they hold whatever format a handoff event id takes.
 A role's completion of a file-backed phase (planning, implementing, testing, reviewing) carries its handoff report, which the daemon writes as the Dispatch handoff record as itself (`legion-daemon:<project>`, on its broker token), naming the session the role's claim registered as the record's `step_session` (`handoffRecord`:

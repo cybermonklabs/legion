@@ -5,109 +5,28 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// gateRow is one stored design gate of LEGION-208, at version with the approval and the changes
-// request a test gives it.
-func gateRow(step record.DesignStep, artifact string, version int) record.DesignGate {
-	return record.DesignGate{Issue: "LEGION-208", Step: step, ArtifactID: artifact, LatestVersion: version}
-}
-
-// Each step a deployment gates answers its own state, read from that step's own row: the four
-// states a record can say, in the order the deployment gates them. A row of a step the deployment
-// does not gate is in no entry, and a gated step with no row is answered all the same.
-func TestGatedStepsAnswerEachConfiguredStepsOwnState(t *testing.T) {
-	approvedAtFour, approvedBelowLatest := 4, 4
-	criteriaApproved := gateRow(record.DesignStepCriteria, "4c1b8e2a-6f9d-4304-8b5e-1c8a2f6d940b", 4)
-	criteriaApproved.ApprovedVersion = &approvedAtFour
-	criteriaBehind := gateRow(record.DesignStepCriteria, "4c1b8e2a-6f9d-4304-8b5e-1c8a2f6d940b", 5)
-	criteriaBehind.ApprovedVersion = &approvedBelowLatest
-	toldAtTwo := 2
-	specChanges := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", 2)
-	specChanges.ToldChangesVersion, specChanges.ToldChangesReason = &toldAtTwo, "name the rollback path"
-	// A changes request the next version answered: the record keeps it at the version it was told
-	// at, which is below the version Dispatch now holds, so the step waits on a person again.
-	specAnswered := specChanges
-	specAnswered.LatestVersion = 3
-
-	for _, tc := range []struct {
-		name  string
-		steps []record.DesignStep
-		gates map[record.DesignStep]record.DesignGate
-		want  []GatedStepView
-	}{
-		{
-			name:  "a step whose reviewer asked for changes, and a row of a step the deployment does not gate",
-			steps: []record.DesignStep{record.DesignStepSpec},
-			gates: map[record.DesignStep]record.DesignGate{
-				record.DesignStepCriteria: criteriaApproved,
-				record.DesignStepSpec:     specChanges,
-			},
-			want: []GatedStepView{
-				{Step: record.DesignStepSpec, ArtifactID: specChanges.ArtifactID, CurrentVersion: 2, Status: GatedStepChangesRequested, ChangesReason: "name the rollback path"},
-			},
-		},
-		{
-			name:  "an approved step, and a step whose changes request a newer version answered",
-			steps: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
-			gates: map[record.DesignStep]record.DesignGate{
-				record.DesignStepCriteria: criteriaApproved,
-				record.DesignStepSpec:     specAnswered,
-			},
-			want: []GatedStepView{
-				{Step: record.DesignStepCriteria, ArtifactID: criteriaApproved.ArtifactID, CurrentVersion: 4, ApprovedVersion: &approvedAtFour, Status: GatedStepApproved},
-				{Step: record.DesignStepSpec, ArtifactID: specAnswered.ArtifactID, CurrentVersion: 3, Status: GatedStepWaiting},
-			},
-		},
-		{
-			name:  "a step whose approval is a version behind, and a step nobody registered",
-			steps: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
-			gates: map[record.DesignStep]record.DesignGate{
-				record.DesignStepCriteria: criteriaBehind,
-			},
-			want: []GatedStepView{
-				{Step: record.DesignStepCriteria, ArtifactID: criteriaBehind.ArtifactID, CurrentVersion: 5, ApprovedVersion: &approvedBelowLatest, Status: GatedStepWaiting},
-				{Step: record.DesignStepSpec, Status: GatedStepUnregistered},
-			},
-		},
-		{
-			name:  "a deployment that gates no step, whose issue holds a gate all the same",
-			steps: config.DesignGateOff.Steps(),
-			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: specChanges},
-			want:  []GatedStepView{},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := GatedStepViewsOf(tc.steps, tc.gates)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("gatedSteps = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-}
-
-// A deployment on `root-issues` gates the one step spec, so its root answers one entry, and that
-// entry and the `designGate` beside it say the same of the same row: the wire a reader of one
-// gate reads is what it was.
+// The historical wire shape can carry the spec in both designGate and gatedSteps.
 func TestGatedStepsUnderRootIssuesAnswerTheSpecStepBesideTheDesignGate(t *testing.T) {
+	t.Parallel()
+	const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	approved := 6
-	spec := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", 7)
-	spec.ApprovedVersion = &approved
-	gates := map[record.DesignStep]record.DesignGate{record.DesignStepSpec: spec}
-	gate := record.SpecGate(gates)
-	if gate == nil {
-		t.Fatal("the spec row is the gate every reader of one gate takes, and it is not there")
-	}
 	issue := Issue{
 		Key: "LEGION-208",
 		DesignGate: &GateView{
-			ArtifactID:      gate.ArtifactID,
-			CurrentVersion:  gate.LatestVersion,
-			ApprovedVersion: gate.ApprovedVersion,
+			ArtifactID:      artifact,
+			CurrentVersion:  7,
+			ApprovedVersion: &approved,
 		},
-		GatedSteps: GatedStepViewsOf(config.DesignGateRootIssues.Steps(), gates),
+		GatedSteps: []GatedStepView{{
+			Step:            record.DesignStepSpec,
+			ArtifactID:      artifact,
+			CurrentVersion:  7,
+			ApprovedVersion: &approved,
+			Status:          GatedStepWaiting,
+		}},
 	}
 
 	encoded, err := json.Marshal(issue)
@@ -137,15 +56,14 @@ func TestGatedStepsUnderRootIssuesAnswerTheSpecStepBesideTheDesignGate(t *testin
 	}
 }
 
-// An issue with no gated step — a child, an issue the workflow does not record, every issue of a
-// deployment that gates nothing — writes no `gatedSteps` key at all, as it writes no `designGate`:
-// the wire carries no empty list, and a reader before this contract is served none of the field.
+// The historical wire shape omits an empty gatedSteps list.
 func TestGatedStepsOfAnIssueWithNoneAreLeftOffTheWire(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(Issue{
 		Key:        "LEGION-209",
 		Phase:      Unrecorded,
 		Status:     string(Unrecorded),
-		GatedSteps: GatedStepViewsOf(config.DesignGateOff.Steps(), nil),
+		GatedSteps: []GatedStepView{},
 	})
 	if err != nil {
 		t.Fatalf("marshal the issue: %v", err)

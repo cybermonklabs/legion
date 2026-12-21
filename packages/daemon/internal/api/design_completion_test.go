@@ -42,6 +42,57 @@ func TestDesignCompletionAndApprovalMeetInEitherOrder(t *testing.T) {
 	})
 }
 
+func TestDesignCompletionRespectsAWithdrawalNotYetDeliveredToTheDaemon(t *testing.T) {
+	t.Parallel()
+	const key, spec, verification = "LEGION-208", "04d1fab2-4602-47df-b107-e3d4589742c1", "1ce35d8d-65a8-4e09-b104-f8bdc7564d66"
+	steps := []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
+	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: steps})
+	seedIssueAt(t, h, key, phase.Admitted)
+	architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+	view := dispatch.Issue{Key: key, Status: "in_progress", PrimaryArtifactID: spec, VerificationArtifactID: verification, LastSeq: 4}
+	h.handoffs.issues = map[string]dispatch.Issue{key: view}
+	h.handoffs.documents = map[string]string{spec: key, verification: key}
+	approval := dispatch.Review{State: "approved", Version: 1, Actor: dispatch.Actor{Kind: "user", ID: "reviewer"},
+		At: time.Unix(20, 0).UTC()}
+	withdrawal := approval
+	withdrawal.State, withdrawal.At = "changes_requested", time.Unix(10, 0).UTC()
+	h.handoffs.designReviews = map[string][]dispatch.Review{spec: {withdrawal, approval}, verification: {approval}}
+	approve := func(id, document string, seq int64) {
+		t.Helper()
+		result, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", id, intake.DispatchArtifact{Key: key, Issue: &view,
+			ArtifactID: document, Kind: intake.DispatchArtifactApproved, Version: 1,
+			Mark: record.EventMark{Seq: seq, At: approval.At}, Actor: approval.Actor}, engine)
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s: %v, refusal: %+v", id, err, result.Refusal)
+		}
+	}
+	check := func(wantOpen bool) {
+		t.Helper()
+		var open bool
+		err := h.store.Pool().QueryRow(t.Context(), `select exists (select 1 from design_openings where issue = $1)`, key).Scan(&open)
+		if err != nil || open != wantOpen {
+			t.Fatalf("published gate opened %t, err %v; want opened %t", open, err, wantOpen)
+		}
+	}
+	approve("approved-spec", spec, 2)
+	approve("approved-verification", verification, 3)
+	check(false)
+	response := h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": architect.grant(t), "designComplete": true, "summary": "Design is complete", "report": `{"summary":"Use the issue plan."}`,
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("complete design: %d: %s", response.Code, response.Body.String())
+	}
+	if got := readIssue(t, h, key); got == nil || got.WorkStart == nil || got.WorkStart.Claim != architect.token {
+		t.Fatalf("issue after design completion = %+v, want the architect's report", got)
+	}
+	check(false)
+	approve("late-approval", spec, 2)
+	check(false)
+	approve("reapproved-spec", spec, 5)
+	check(true)
+}
+
 func assertDesignCompletion(t *testing.T, needsApproval, approvedFirst, historical, backfilled bool) {
 	t.Helper()
 	const key, spec, verification = "LEGION-208", "04d1fab2-4602-47df-b107-e3d4589742c1", "1ce35d8d-65a8-4e09-b104-f8bdc7564d66"

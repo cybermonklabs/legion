@@ -20,11 +20,18 @@ func (e *Engine) designStarted(ctx context.Context, tx pgx.Tx, issue record.Issu
 		document string
 		version  int
 		at       time.Time
+		verdicts []dispatch.DesignReviewVerdict
 	}{
-		{record.DesignStepSpec, basis.Spec, basis.SpecApproved, basis.SpecApprovedAt},
-		{record.DesignStepCriteria, basis.Verification, basis.VerificationApproved, basis.VerificationApprovedAt},
+		{record.DesignStepSpec, basis.Spec, basis.SpecApproved, basis.SpecApprovedAt, basis.SpecVerdicts},
+		{record.DesignStepCriteria, basis.Verification, basis.VerificationApproved, basis.VerificationApprovedAt, basis.VerificationVerdicts},
 	} {
-		if approved.document != "" && approved.version > 0 {
+		if approved.document == "" {
+			continue
+		}
+		if err := record.RecordDesignVerdicts(ctx, tx, issue.Key, approved.document, approved.step, basis.ReviewedThrough, approved.verdicts); err != nil {
+			return err
+		}
+		if approved.version > 0 {
 			if err := e.takeDesignApproval(ctx, tx, issue, approved.step, approved.document, approved.version, record.EventMark{At: approved.at}); err != nil {
 				return err
 			}
@@ -33,8 +40,9 @@ func (e *Engine) designStarted(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.decideDesignOpening(ctx, tx, issue, basis.Spec, basis.Verification)
 }
 
-func (e *Engine) recordDesignApproval(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
-	if len(e.cfg.Steps) == 0 || !fact.OpensGate() || fact.Issue == nil || fact.ArtifactID == "" || fact.Version <= 0 {
+func (e *Engine) recordDesignReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
+	approved := fact.OpensGate()
+	if len(e.cfg.Steps) == 0 || (!approved && !fact.PersonChangesRequest()) || fact.Issue == nil || fact.ArtifactID == "" || fact.Version <= 0 {
 		return nil
 	}
 	var step record.DesignStep
@@ -48,6 +56,10 @@ func (e *Engine) recordDesignApproval(ctx context.Context, tx pgx.Tx, fact intak
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil || issue == nil {
+		return err
+	}
+	if err := record.RecordDesignVerdicts(ctx, tx, issue.Key, fact.ArtifactID, step, fact.Mark.Seq,
+		[]dispatch.DesignReviewVerdict{{Version: fact.Version, Approved: approved, At: fact.Mark.At}}); err != nil || !approved {
 		return err
 	}
 	if err := e.takeDesignApproval(ctx, tx, *issue, step, fact.ArtifactID, fact.Version, fact.Mark); err != nil {

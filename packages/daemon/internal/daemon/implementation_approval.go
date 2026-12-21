@@ -6,10 +6,12 @@ import (
 	"iter"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/designreview"
 	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -37,6 +39,7 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 	var version int
 	var task string
 	var refs []stepplan.RequirementRef
+	var prior bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.RunOfEntry(ctx, tx, issue.Key, start.Generation, token, start.Role, start.Entry)
 		if err != nil {
@@ -46,28 +49,31 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 			return fmt.Errorf("no step record for the start of %s at entry %d", start.Role, start.Entry)
 		}
 		task = run.Ref.Place().Task
+		typ = stepplan.Type(run.Kept.Type)
 		if start.Phase == phase.Implementing && run.PlanArtifact == "" && run.PlanVersion == 0 && start.PlanTask == "" {
 			typ = stepplan.TypeImplementation
-			return nil
+		} else if typ == "" || typ == stepplan.TypeImplementation {
+			var storedType stepplan.Type
+			storedType, document, version, refs, err = record.ImplementationTask(ctx, tx, run.Ref)
+			if err != nil {
+				return err
+			}
+			if typ == "" {
+				typ = storedType
+			}
+			if run.PlanArtifact != document || run.PlanVersion != version {
+				document, version, refs = run.PlanArtifact, run.PlanVersion, nil
+			}
 		}
-		typ = stepplan.Type(run.Kept.Type)
-		if typ != "" && typ != stepplan.TypeImplementation {
-			return nil
-		}
-		var storedType stepplan.Type
-		storedType, document, version, refs, err = record.ImplementationTask(ctx, tx, run.Ref)
-		if typ == "" {
-			typ = storedType
-		}
-		if err == nil && (run.PlanArtifact != document || run.PlanVersion != version) {
-			document, version, refs = run.PlanArtifact, run.PlanVersion, nil
+		if typ == stepplan.TypeImplementation && run.Ref.Starts() > 0 {
+			prior, err = record.HasEarlierImplementationRun(ctx, tx, run.Ref)
 		}
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("read implementation start of %s: %w", issue.Key, err)
 	}
-	if typ != stepplan.TypeImplementation {
+	if typ != stepplan.TypeImplementation || prior {
 		return nil
 	}
 	if r.dispatch == nil {
@@ -75,10 +81,10 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 	}
 	view, err := r.dispatch.IssueRow(ctx, issue.Key)
 	if err != nil {
-		return fmt.Errorf("read the design documents of %s: %w", issue.Key, err)
+		return wait.Errorf("read the design documents of %s: %w", issue.Key, err)
 	}
 	if view.Key != issue.Key {
-		return fmt.Errorf("read the design documents of %s: Dispatch answered for %s", issue.Key, view.Key)
+		return wait.Errorf("read the design documents of %s: Dispatch answered for %s", issue.Key, view.Key)
 	}
 	if refs == nil && document != "" {
 		refs, err = r.readLegacyTaskCitations(ctx, view, task, document, version)
@@ -87,16 +93,41 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 		}
 	}
 	read := implementationDesign{runner: r, owner: view, issues: map[string]dispatch.Issue{view.Key: view}}
-	for _, scope := range implementationScopes(issue.Key, refs) {
-		approved, err := read.approved(ctx, scope)
+	scopes, err := read.implementationScopes(ctx, refs)
+	if err != nil {
+		return wait.Errorf("implementation of task %s of %s waits for its Dispatch ancestry: %w", task, issue.Key, err)
+	}
+	for _, scope := range scopes {
+		if scope.Issue == issue.Key && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			var open *bool
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				open, err = record.ReadDesignOpening(ctx, tx, issue.Project, issue.Tree)
+				return err
+			}); err != nil {
+				return fmt.Errorf("read design opening of %s for task %s of %s: %w", issue.Tree, task, issue.Key, err)
+			}
+			if open == nil || !*open {
+				return r.implementationApprovalWait(task, issue.Key, scope, fmt.Sprintf("the design gate of tree root %s to open", issue.Tree))
+			}
+			continue
+		}
+		missing, err := read.approvalMissing(ctx, scope)
 		if err != nil {
 			return fmt.Errorf("read implementation approval for task %s of %s: %w", task, issue.Key, err)
 		}
-		if !approved {
-			return wait.Errorf("implementation of task %s of %s waits for approved requirements and verification of %s%s", task, issue.Key, dispatch.DocumentRef(scope.Issue, scope.Slug == "", scope.Slug), scope.pin())
+		if missing != "" {
+			return r.implementationApprovalWait(task, issue.Key, scope, missing)
 		}
 	}
 	return nil
+}
+
+func (r *outbox) implementationApprovalWait(task, issue string, scope implementationScope, missing string) error {
+	ref := dispatch.DocumentRef(scope.Issue, scope.Slug == "", scope.Slug) + scope.pin()
+	// An approval can arrive while the start is leased; the wake skips leased starts.
+	return routineWaiting{err: wait.Until(r.now().Add(10*time.Minute),
+		fmt.Sprintf("implementation of task %s of %s waits for %s (scope %s)", task, issue, missing, ref))}
 }
 
 func (r *outbox) readLegacyTaskCitations(ctx context.Context, issue dispatch.Issue, task, artifact string, version int) ([]stepplan.RequirementRef, error) {
@@ -155,11 +186,17 @@ func (s implementationScope) pin() string {
 	return fmt.Sprintf("@v%d", s.Version)
 }
 
-func implementationScopes(owner string, refs []stepplan.RequirementRef) []implementationScope {
+func (d *implementationDesign) implementationScopes(ctx context.Context, refs []stepplan.RequirementRef) ([]implementationScope, error) {
+	owner := d.owner.Key
 	var scopes []implementationScope
-	own := false
 	for _, ref := range refs {
-		own = own || (ref.Issue == owner && ref.Slug == "")
+		_, included, err := d.ancestor(ctx, ref.Issue)
+		if err != nil {
+			return nil, fmt.Errorf("check citation of %s: %w", ref.Issue, err)
+		}
+		if !included {
+			continue
+		}
 		at := slices.IndexFunc(scopes, func(scope implementationScope) bool {
 			return scope.Issue == ref.Issue && scope.Slug == ref.Slug && scope.Version == ref.Version
 		})
@@ -169,8 +206,8 @@ func implementationScopes(owner string, refs []stepplan.RequirementRef) []implem
 		}
 		scopes[at].Blocks = append(scopes[at].Blocks, ref.Block)
 	}
-	if !own {
-		scopes = append(scopes, implementationScope{Issue: owner})
+	if len(scopes) == 0 {
+		return []implementationScope{{Issue: owner}}, nil
 	}
 	slices.SortStableFunc(scopes, func(a, b implementationScope) int {
 		switch {
@@ -182,14 +219,14 @@ func implementationScopes(owner string, refs []stepplan.RequirementRef) []implem
 			return 0
 		}
 	})
-	return scopes
+	return scopes, nil
 }
 
 type implementationDesign struct {
 	runner               *outbox
 	owner                dispatch.Issue
 	issues               map[string]dispatch.Issue
-	histories            map[string][]core.DesignReview
+	histories            map[string][]designreview.Review
 	gates                map[record.DesignStep]record.DesignGate
 	approvedAncestorRefs []stepplan.RequirementRef
 }
@@ -199,7 +236,10 @@ func (d *implementationDesign) ancestor(ctx context.Context, key string) (dispat
 		return known, true, nil
 	}
 	seen := map[string]bool{d.owner.Key: true}
-	for next := d.owner.Parent; next != nil && !seen[*next]; {
+	for next := d.owner.Parent; next != nil; {
+		if seen[*next] {
+			return dispatch.Issue{}, false, fmt.Errorf("Dispatch ancestry of %s repeats %s", d.owner.Key, *next)
+		}
 		ancestor, ok := d.issues[*next]
 		if !ok {
 			var err error
@@ -220,7 +260,7 @@ func (d *implementationDesign) ancestor(ctx context.Context, key string) (dispat
 	return dispatch.Issue{}, false, nil
 }
 
-func (d *implementationDesign) history(ctx context.Context, document string) ([]core.DesignReview, error) {
+func (d *implementationDesign) history(ctx context.Context, document string) ([]designreview.Review, error) {
 	if read, ok := d.histories[document]; ok {
 		return read, nil
 	}
@@ -228,34 +268,33 @@ func (d *implementationDesign) history(ctx context.Context, document string) ([]
 	if err != nil {
 		return nil, fmt.Errorf("read trusted reviews of %s: %w", document, err)
 	}
-	history := make([]core.DesignReview, 0, len(reviews))
+	history := make([]designreview.Review, 0, len(reviews))
 	for _, row := range reviews {
 		if !row.ByPerson() || (row.State != "approved" && row.State != "changes_requested") {
 			continue
 		}
-		review := core.DesignReview{Version: row.Version, Ask: row.AskID, Approved: row.State == "approved", Reviewer: row.Actor.ID}
-		if row.CarriesVersion != nil {
-			review.CarriesVersion = *row.CarriesVersion
-		}
-		history = append(history, review)
+		history = append(history, designreview.Review{Version: row.Version, Approved: row.State == "approved"})
 	}
 	if d.histories == nil {
-		d.histories = make(map[string][]core.DesignReview)
+		d.histories = make(map[string][]designreview.Review)
 	}
 	d.histories[document] = history
 	return history, nil
 }
 
-func (d *implementationDesign) approved(ctx context.Context, scope implementationScope) (bool, error) {
+func (d *implementationDesign) approvalMissing(ctx context.Context, scope implementationScope) (string, error) {
 	issue, included, err := d.ancestor(ctx, scope.Issue)
-	if err != nil || !included || issue.PrimaryArtifactID == "" || issue.VerificationArtifactID == "" {
-		return false, err
+	if err != nil {
+		return "", err
+	}
+	if !included {
+		return "a cited scope on this issue or an ancestor", nil
 	}
 	spec := issue.PrimaryArtifactID
 	if scope.Slug != "" {
 		artifacts, err := d.runner.dispatch.Artifacts(ctx, issue.Key)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		spec = ""
 		for _, artifact := range artifacts {
@@ -264,76 +303,66 @@ func (d *implementationDesign) approved(ctx context.Context, scope implementatio
 				break
 			}
 		}
-		if spec == "" {
-			return false, nil
-		}
 	}
-	specHistory, err := d.history(ctx, spec)
+	own := issue.Key == d.owner.Key
+	specVersion, err := d.approvedVersion(ctx, spec, scope.Version, record.DesignStepSpec, own && spec == issue.PrimaryArtifactID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	reviews := core.ApprovedDesignVersions(specHistory, scope.Version, "")
-	if len(reviews) == 0 && issue.Key == d.owner.Key && spec == issue.PrimaryArtifactID {
-		version, err := d.basisVersion(ctx, record.DesignStepSpec, spec, scope.Version)
-		if err != nil {
-			return false, err
-		}
-		if version > 0 {
-			reviews = []core.DesignReview{{Version: version}}
-		}
+	if specVersion == 0 {
+		return "a person's spec approval", nil
 	}
-	if len(reviews) == 0 {
-		return false, nil
-	}
-	specReview := reviews[0]
 	if len(scope.Blocks) != 0 {
-		doc, err := d.document(ctx, issue.Key, spec, specReview.Version)
+		doc, err := d.document(ctx, issue.Key, spec, specVersion)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		for _, name := range scope.Blocks {
 			if !slices.ContainsFunc(doc.Blocks, func(block dispatch.DocumentBlock) bool { return block.ID == name && block.Type == "requirement" }) {
-				return false, nil
+				return fmt.Sprintf("an approved spec containing requirement %s", name), nil
 			}
 		}
 	}
-	verificationHistory, err := d.history(ctx, issue.VerificationArtifactID)
+	verificationVersion, err := d.approvedVersion(ctx, issue.VerificationArtifactID, 0, record.DesignStepCriteria, own)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	verification := core.ApprovedDesignVersions(verificationHistory, 0, specReview.Ask)
-	if len(verification) == 0 && issue.Key == d.owner.Key {
-		version, err := d.basisVersion(ctx, record.DesignStepCriteria, issue.VerificationArtifactID, 0)
+	if verificationVersion == 0 {
+		return "a person's Verification approval", nil
+	}
+	if len(scope.Blocks) != 0 {
+		doc, err := d.document(ctx, issue.Key, issue.VerificationArtifactID, verificationVersion)
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		if version > 0 {
-			verification = []core.DesignReview{{Version: version}}
-		}
-	}
-	for _, review := range verification {
-		otherPair := review.Ask != "" && review.Ask != specReview.Ask && slices.ContainsFunc(specHistory, func(spec core.DesignReview) bool {
-			return spec.Ask == review.Ask && spec.Version != specReview.Version
-		})
-		var targets iter.Seq[core.VerificationTarget]
-		if len(scope.Blocks) != 0 {
-			doc, err := d.document(ctx, issue.Key, issue.VerificationArtifactID, review.Version)
-			if err != nil {
-				return false, err
-			}
-			targets = verificationTargets(doc.Blocks, scope)
-		}
-		if core.VerificationCovers(scope.Blocks, specReview.Version, otherPair, targets) {
-			if scope.Issue != d.owner.Key {
-				for _, name := range scope.Blocks {
-					d.approvedAncestorRefs = append(d.approvedAncestorRefs, stepplan.RequirementRef{Issue: scope.Issue, Slug: scope.Slug,
-						Block: name, Version: specReview.Version})
-				}
-			}
-			return true, nil
+		if !core.VerificationCovers(scope.Blocks, specVersion, verificationTargets(doc.Blocks, scope)) {
+			return "the latest approved Verification to cover the cited requirements", nil
 		}
 	}
-	return false, nil
+	if !own {
+		for _, name := range scope.Blocks {
+			d.approvedAncestorRefs = append(d.approvedAncestorRefs, stepplan.RequirementRef{Issue: scope.Issue, Slug: scope.Slug,
+				Block: name, Version: specVersion})
+		}
+	}
+	return "", nil
+}
+
+func (d *implementationDesign) approvedVersion(ctx context.Context, document string, exact int, step record.DesignStep, mayUseBasis bool) (int, error) {
+	if document == "" {
+		return 0, nil
+	}
+	history, err := d.history(ctx, document)
+	if err != nil {
+		return 0, err
+	}
+	if approved := designreview.ApprovedVersions(history, exact); len(approved) != 0 {
+		return approved[0].Version, nil
+	}
+	if mayUseBasis {
+		return d.basisVersion(ctx, step, document, exact)
+	}
+	return 0, nil
 }
 
 func (d *implementationDesign) document(ctx context.Context, issue, artifact string, version int) (dispatch.DocumentVersion, error) {
@@ -406,7 +435,7 @@ func (d *implementationDesign) basisVersion(ctx context.Context, step record.Des
 	if err != nil {
 		return 0, err
 	}
-	if len(core.ApprovedDesignVersions(history, basis.Version, "")) > 0 {
+	if len(designreview.ApprovedVersions(history, basis.Version)) > 0 {
 		return ownVersion, nil
 	}
 	standing, err := d.runner.dispatch.Approval(ctx, basis.ArtifactID)

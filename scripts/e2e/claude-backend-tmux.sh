@@ -628,8 +628,8 @@ start_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
-# The one setting under test is worker_backends; the design gate is off, so the architect's gate
-# registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
+# The one setting under test is worker_backends; no human approval is required, so the architect's
+# design completion starts planning. One runtime.tmux.pane_env block holds every
 # plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
 # which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
 # inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
@@ -1358,8 +1358,8 @@ cat >"$work/instructions.md" <<'EOF'
 
 This is a throwaway workflow proof. A tree's root architect starts its tree from the task its
 start carries and the daemon's `catch-up` notice, as its role says: it writes the spec in the
-issue's own primary document and registers the gate. It gives Legion no plan: it calls no
-`register_plan`. When its design is complete, it calls `handoff_complete` with
+issue's own primary document. It gives Legion no plan: it calls no `register_plan`.
+When its design is complete, it calls `handoff_complete` with
 `design_complete: true`, a `summary` and a `report` containing one JSON object. The issue then runs
 the project's default steps, which this proof walks from its planner on. Apart from that, act only
 on a human Dispatch message sent to your session with the next exact proof operation.
@@ -1392,11 +1392,12 @@ until_true 180 "$issue to be admitted" sh -c \
   "'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\$issue]' >/dev/null"
 pass
 
-begin architect-registers-the-gate
-architect_registers_gate "$issue" "the proof's"
+begin architect-completes-design
+wait_for_architect "$issue"
+until_true 300 "the proof's architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
 wait_for_phase "$issue" planning
 wait_for_worker "$issue" planner
-note "the design gate is off: the architect's registration started planning"
+note "the architect completed its design and the issue reached planning"
 pass
 
 begin planner-handoff

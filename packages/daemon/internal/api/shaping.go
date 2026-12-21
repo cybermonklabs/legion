@@ -1674,11 +1674,7 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 	return "", false
 }
 
-// withoutGatedSteps is the issue with no `gatedSteps`, the field gatedStepsContract added to the
-// state; nothing else of that contract is on the route. The field is `omitempty`, and a root of a
-// deployment that gates no step carries an empty list of it (GatedStepViewsOf), which the wire
-// leaves off as it leaves off a nil one, so the band reports a move only for a list that holds a
-// step.
+// An empty gatedSteps list does not count as a removal because omitempty leaves it off the wire.
 func withoutGatedSteps(issue Issue) (Issue, bool) {
 	moved := len(issue.GatedSteps) > 0
 	issue.GatedSteps = nil

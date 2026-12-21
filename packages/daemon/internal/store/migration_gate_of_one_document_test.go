@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -20,7 +19,7 @@ import (
 // A spec gate open at version 3 is registered on the schema before the release, with a member at
 // work in implementing. After the upgrade the tree's gate is read as the daemon reads it: the
 // steps it is gated on are spec alone (record.TreeSteps), no criteria row exists, and the gate
-// stands open (classify.DesignGatesOpen). The member's told row was seeded at version 3, and the
+// stands open (record.TreeGate.Open). The member's told row was seeded at version 3, and the
 // one rule for news (record.OwedNews) owes it nothing, nor the root's architect.
 //
 // The negative control supplies an imported row with an approval below the latest version.
@@ -70,7 +69,7 @@ func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 	if _, registered := gates[record.DesignStepCriteria]; registered {
 		t.Fatalf("the upgraded tree holds a criteria row %+v, want none: only an architect's registration writes one", gates[record.DesignStepCriteria])
 	}
-	if !classify.DesignGatesOpen(steps, gates) {
+	if !(record.TreeGate{Steps: steps, Rows: gates}).Open() {
 		t.Fatalf("the upgraded gate %+v reads closed, want it open at version 3 as it was registered", gates)
 	}
 	var holder *record.DesignTold
@@ -99,7 +98,7 @@ func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("apply a new version of the spec: %v", err)
 	}
-	if classify.DesignGatesOpen(steps, gates) {
+	if (record.TreeGate{Steps: steps, Rows: gates}).Open() {
 		t.Fatalf("the gate after a new version 4 = %+v reads open, want it closed: the read above could not see a closed gate", gates)
 	}
 }

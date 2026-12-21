@@ -459,7 +459,10 @@
       "mode": "go json tolerant",
       "held": [
         ["daemon/internal/intake/hash_gate_test.go", "TestHashGateDecodesDigestEvents"],
-        ["daemon/internal/workflow/hash_gate_test.go", "TestDispatchDigestDoesNotUpdateTheLegacyGate"]
+        [
+          "daemon/internal/workflow/hash_gate_test.go",
+          "TestDispatchDigestDoesNotUpdateTheLegacyGate"
+        ]
       ],
       "later": []
     },

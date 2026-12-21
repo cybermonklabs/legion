@@ -60,7 +60,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
-		left join lateral (`+latestVerificationApprovalSQL("a.id")+`) approved on true
+		left join lateral (`+latestVerificationApprovalSQL+`) approved on true
 		left join document_blocks d on approved.version is null and d.artifact_id = a.id
 		    and d.type = 'check' and d.block_id = $2
 		where `+aliasedVerificationRole+`
@@ -144,14 +144,32 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 	}, true, nil
 }
 
-func latestVerificationApprovalSQL(artifact string) string {
-	return `select version from artifact_reviews where artifact_id = ` + artifact + ` and state = 'approved'
-		order by ` + docs.ReviewOrder + ` limit 1`
-}
+// Only the newest person's verdict can approve a version. A later request for changes
+// removes that version from consideration, not the approvals of earlier versions.
+const latestVerificationApprovalSQL = `
+	select version
+	from (
+		select distinct on (version) version, state
+		from artifact_reviews
+		where artifact_id = a.id and ` + projectRequiresDesignApproval + `
+		  and kind = '` + docs.ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+		  and state in ('approved', 'changes_requested')
+		order by version, ` + docs.ReviewOrder + `
+	) latest
+	where state = 'approved'
+	order by version desc
+	limit 1`
 
 func approvedVerificationVersion(ctx context.Context, q queryer, artifactID string) (int, error) {
 	var version int
-	err := q.QueryRow(ctx, latestVerificationApprovalSQL("$1"), artifactID).Scan(&version)
+	err := q.QueryRow(ctx, `
+		select approved.version
+		from artifacts a
+		join issues i on i.key = a.issue_key
+		join projects p on p.key = i.project_key
+		cross join lateral (`+latestVerificationApprovalSQL+`) approved
+		where a.id = $1
+	`, artifactID).Scan(&version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}

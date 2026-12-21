@@ -1,7 +1,6 @@
 package classify
 
 import (
-	"reflect"
 	"slices"
 	"testing"
 
@@ -35,6 +34,7 @@ func treeRows(rows ...record.DesignGate) map[record.DesignStep]record.DesignGate
 // the list: a criteria row under `off` and a criteria row under a deployment without spec leave
 // the deployment's own list, and a deployment that gates criteria already names it once.
 func TestTreeStepsAddCriteriaOnlyWhereTheRootRegisteredItBesideSpecAlone(t *testing.T) {
+	t.Parallel()
 	criteria := treeRows(treeRow(record.DesignStepCriteria, false))
 	for _, tc := range []struct {
 		name       string
@@ -54,7 +54,7 @@ func TestTreeStepsAddCriteriaOnlyWhereTheRootRegisteredItBesideSpecAlone(t *test
 			want: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := TreeSteps(tc.deployment, tc.rows); !slices.Equal(got, tc.want) {
+			if got := record.TreeSteps(tc.deployment, tc.rows); !slices.Equal(got, tc.want) {
 				t.Fatalf("TreeSteps(%v, rows of %v) = %v, want %v", tc.deployment, stepsOf(tc.rows), got, tc.want)
 			}
 		})
@@ -63,13 +63,14 @@ func TestTreeStepsAddCriteriaOnlyWhereTheRootRegisteredItBesideSpecAlone(t *test
 	// The deployment's list is the configuration every tree reads, so a tree that adds criteria
 	// never writes it into the room the list's own array has left.
 	backing := []record.DesignStep{record.DesignStepSpec, record.DesignStepSpec}
-	if got := TreeSteps(backing[:1], criteria); !slices.Equal(got, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}) ||
+	if got := record.TreeSteps(backing[:1], criteria); !slices.Equal(got, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}) ||
 		backing[1] != record.DesignStepSpec {
 		t.Fatalf("TreeSteps over a list with room = %v, leaving the list's array %v; want the criteria step added and the array as it was", got, backing)
 	}
 }
 
 func TestTheHistoricalGateReaderIncludesARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
+	t.Parallel()
 	spec, specClosed := treeRow(record.DesignStepSpec, true), treeRow(record.DesignStepSpec, false)
 	criteria, criteriaClosed := treeRow(record.DesignStepCriteria, true), treeRow(record.DesignStepCriteria, false)
 	for _, tc := range []struct {
@@ -77,29 +78,19 @@ func TestTheHistoricalGateReaderIncludesARegisteredCriteriaRowUnderSpecAlone(t *
 		deployment []record.DesignStep
 		rows       map[record.DesignStep]record.DesignGate
 		open       bool
-		// closed is the step FirstClosedStep names, "" when every step is open.
-		closed record.DesignStep
 	}{
-		{name: "the spec approved, the Verification document not", deployment: specOnly, rows: treeRows(spec, criteriaClosed),
-			closed: record.DesignStepCriteria},
-		{name: "neither approved", deployment: specOnly, rows: treeRows(specClosed, criteriaClosed),
-			closed: record.DesignStepSpec},
-		{name: "the Verification document approved, the spec not", deployment: specOnly, rows: treeRows(specClosed, criteria),
-			closed: record.DesignStepSpec},
+		{name: "the spec approved, the Verification document not", deployment: specOnly, rows: treeRows(spec, criteriaClosed)},
+		{name: "neither approved", deployment: specOnly, rows: treeRows(specClosed, criteriaClosed)},
+		{name: "the Verification document approved, the spec not", deployment: specOnly, rows: treeRows(specClosed, criteria)},
 		{name: "both approved", deployment: specOnly, rows: treeRows(spec, criteria), open: true},
 		{name: "the spec approved and no criteria row", deployment: specOnly, rows: treeRows(spec), open: true},
-		{name: "the spec closed and no criteria row", deployment: specOnly, rows: treeRows(specClosed),
-			closed: record.DesignStepSpec},
+		{name: "the spec closed and no criteria row", deployment: specOnly, rows: treeRows(specClosed)},
 		{name: "off, the spec open and a closed criteria row kept", deployment: []record.DesignStep{},
 			rows: treeRows(spec, criteriaClosed), open: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := DesignGatesOpen(tc.deployment, tc.rows); got != tc.open {
-				t.Fatalf("DesignGatesOpen = %v, want %v", got, tc.open)
-			}
-			step, row, closed := FirstClosedStep(tc.deployment, tc.rows)
-			if closed != (tc.closed != "") || step != tc.closed || closed && !reflect.DeepEqual(row, tc.rows[tc.closed]) {
-				t.Fatalf("FirstClosedStep = %q %#v (closed %t), want %q", step, row, closed, tc.closed)
+			if got := (record.TreeGate{Steps: tc.deployment, Rows: tc.rows}).Open(); got != tc.open {
+				t.Fatalf("TreeGate.Open() = %v, want %v", got, tc.open)
 			}
 		})
 	}

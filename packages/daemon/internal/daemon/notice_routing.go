@@ -81,8 +81,8 @@ func (s changesSuperseded) Error() string {
 	return fmt.Sprintf("the person approved version %d of the document after the changes request", s.approved)
 }
 
-// Read the lease and approval in the same snapshot: generation clearing can
-// delete a superseded request along with the gate that would prove it was superseded.
+// Read the lease and the approval evidence in one snapshot, so a changes request that a
+// committed approval has superseded is never sent.
 func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.OutboxPayload) error {
 	leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
 	if err != nil {

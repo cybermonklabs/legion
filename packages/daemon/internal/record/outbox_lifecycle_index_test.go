@@ -18,11 +18,9 @@ func TestLifecycleIndexKindsAreTheLifecycleLanesKinds(t *testing.T) {
 	}
 }
 
-// TestTheProjectKindDueIndexMatchesTheCodeDefinition reads the partial index predicate of
-// outbox_project_kind_due from the database and compares it to the kinds the code says it names
-// (projectKindDueKinds): the lifecycle lane's kinds and the core-point lane's. A kind of either lane
-// added to the code but not to a migration, or removed from the code but not from the migration,
-// fails this test.
+// The index predicate must cover every live kind in both lanes.
+// It also covers the two retired approval reads so the daemon can remove them from its project's outbox.
+// No other extra kinds belong in the predicate.
 func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,13 +46,13 @@ func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
 	}
 	sort.Strings(indexKinds)
 
-	codeKinds := make([]string, len(projectKindDueKinds))
-	for i, kind := range projectKindDueKinds {
-		codeKinds[i] = string(kind)
+	want := []string{"gate_seed", "pending_basis_seed"}
+	for _, kind := range projectKindDueKinds {
+		want = append(want, string(kind))
 	}
-	sort.Strings(codeKinds)
+	sort.Strings(want)
 
-	if !slices.Equal(indexKinds, codeKinds) {
-		t.Fatalf("outbox_project_kind_due predicate kinds differ from projectKindDueKinds:\n  index:  %v\n  code:   %v", indexKinds, codeKinds)
+	if !slices.Equal(indexKinds, want) {
+		t.Fatalf("outbox_project_kind_due predicate kinds = %v, want %v", indexKinds, want)
 	}
 }

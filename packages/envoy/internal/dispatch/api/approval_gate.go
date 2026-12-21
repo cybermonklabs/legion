@@ -14,30 +14,15 @@ import (
 // does not put the issue under that project's gate or remove it from its own.
 const gateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
-// gateStoredSteps is the project's stored list without the retired `decisions` step, as every
-// read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
-// kept for one release: check-narrowings
-const gateStoredSteps = `case when p.gated_steps = array['` + retiredDecisionsStep + `']::text[] then array['` + model.GatedStepSpec + `']::text[] ` +
-	`else array_remove(p.gated_steps, '` + retiredDecisionsStep + `') end`
+// The daemon requires both design documents when any current step is gated.
+const projectRequiresDesignApproval = `cardinality(array_remove(p.gated_steps, '` + retiredDecisionsStep + `')) > 0`
 
-// issueGateSteps is that list for a root and no steps for a child.
-const issueGateSteps = `case when ` + gateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
+const issueRequiresDesignApproval = gateRoot + ` and ` + projectRequiresDesignApproval
 
-// issueGatedStepsStatement reads the steps in the first issue-detail batch. At a cut,
-// unqualified projects and issues resolve to their shadows.
-const issueGatedStepsStatement = `
-	select ` + issueGateSteps + ` from issues i join projects p on p.key = i.project_key where i.key = $1
+// At a cut, unqualified projects and issues resolve to their shadows.
+const issueApprovalGateStatement = `
+	select ` + issueRequiresDesignApproval + ` from issues i join projects p on p.key = i.project_key where i.key = $1
 `
-
-func scanIssueGatedSteps(rows pgx.Rows) ([]string, error) {
-	var steps []string
-	for rows.Next() {
-		if err := rows.Scan(&steps); err != nil {
-			return nil, err
-		}
-	}
-	return steps, rows.Err()
-}
 
 type approvalGateDocuments struct {
 	primary, verification model.ApprovalGateLine
@@ -45,25 +30,17 @@ type approvalGateDocuments struct {
 
 // approvalGate builds the same lines for an issue and its Inbox rows. Missing documents
 // leave their lines in place; an ungated issue has just its primary document and no step name.
-func approvalGate(steps []string, documents approvalGateDocuments) []model.ApprovalGateLine {
-	if len(steps) == 0 {
+func approvalGate(requiresApproval bool, documents approvalGateDocuments) []model.ApprovalGateLine {
+	if !requiresApproval {
 		return []model.ApprovalGateLine{documents.primary}
 	}
-	lines := make([]model.ApprovalGateLine, len(steps))
-	for index, step := range steps {
-		switch step {
-		case model.GatedStepCriteria:
-			lines[index] = documents.verification
-		case model.GatedStepSpec:
-			lines[index] = documents.primary
-		}
-		lines[index].Step = step
-	}
-	return lines
+	documents.primary.Step = model.GatedStepSpec
+	documents.verification.Step = model.GatedStepCriteria
+	return []model.ApprovalGateLine{documents.primary, documents.verification}
 }
 
 // issueApprovalGate uses the documents and approvals already loaded by the issue read.
-func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []model.ApprovalGateLine {
+func issueApprovalGate(issue model.Issue, requiresApproval bool, artifacts []model.Artifact) []model.ApprovalGateLine {
 	line := func(id string) model.ApprovalGateLine {
 		for index := range artifacts {
 			if artifacts[index].ID == id {
@@ -73,27 +50,25 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 		return model.ApprovalGateLine{}
 	}
 	documents := approvalGateDocuments{primary: line(issue.PrimaryArtifactID)}
-	if len(steps) != 0 {
+	if requiresApproval {
 		documents.verification = line(issue.VerificationArtifactID)
 	}
-	return approvalGate(steps, documents)
+	return approvalGate(requiresApproval, documents)
 }
 
-// gateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
-// issue read's role predicates. All three statements in the batch take the same issue keys:
+// All three statements in the batch take the same issue keys:
 // pgx needs their arguments before it reads any result. All three read artifact_retirements
 // through the shared role predicate (aliasedVerificationRole, documentRolePredicate); the last
 // statement (gateVersionsStatement) adds the version probe, and the retired value it returns
 // beside the latest version number.
 var gateArtifactsTerms = `
 	with gate_issues as (
-		select i.key, ` + issueGateSteps + ` as steps
+		select i.key, ` + issueRequiresDesignApproval + ` as requires_approval
 		from issues i join projects p on p.key = i.project_key where i.key = any($1::text[])
 	), gate_artifacts as (
 		select i.key, a.id, a.kind, a.is_primary, ` + aliasedVerificationRole + ` as is_verification
 		from gate_issues i join artifacts a on a.issue_key = i.key
-		where (a.is_primary and (cardinality(i.steps) = 0 or '` + model.GatedStepSpec + `' = any(i.steps)))
-		   or (` + aliasedVerificationRole + ` and '` + model.GatedStepCriteria + `' = any(i.steps))
+		where a.is_primary or (i.requires_approval and ` + aliasedVerificationRole + `)
 	)
 `
 
@@ -120,7 +95,7 @@ var gateOpenAsksAtCutStatement = gateArtifactsTerms + openApprovalAsksAtCutFor(g
 // retired, the two facts applyApprovals takes beside the reviews and requests. The retirement is
 // read as docs.ArtifactColumns reads it for an artifact read (model.Artifact.Retired).
 var gateVersionsStatement = gateArtifactsTerms + `
-	select i.key, i.steps, d.id::text, coalesce(d.is_primary, false), coalesce(d.is_verification, false),
+	select i.key, i.requires_approval, d.id::text, coalesce(d.is_primary, false), coalesce(d.is_verification, false),
 	       case when d.kind = 'doc' then greatest(0,
 	           (select max(v.number) from artifact_versions v where v.artifact_id = d.id)) end,
 	       exists (select 1 from artifact_retirements r where r.artifact_id = d.id)
@@ -139,22 +114,22 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	facts := queueApprovalFacts(ctx, b, keys, gateReviewsStatement, gateOpenAsksStatement, gateOpenAsksAtCutStatement)
 	collect := func(rows pgx.Rows) error {
 		type gateInput struct {
-			steps     []string
-			documents approvalGateDocuments
+			requiresApproval bool
+			documents        approvalGateDocuments
 		}
 		inputs := make(map[string]*gateInput, len(keys))
 		for rows.Next() {
 			var key string
-			var steps []string
+			var requiresApproval bool
 			var id *string
 			var primary, verification, retired bool
 			var latest *int
-			if err := rows.Scan(&key, &steps, &id, &primary, &verification, &latest, &retired); err != nil {
+			if err := rows.Scan(&key, &requiresApproval, &id, &primary, &verification, &latest, &retired); err != nil {
 				return err
 			}
 			input := inputs[key]
 			if input == nil {
-				input = &gateInput{steps: steps}
+				input = &gateInput{requiresApproval: requiresApproval}
 				inputs[key] = input
 			}
 			line := model.ApprovalGateLine{ArtifactID: id}
@@ -172,7 +147,7 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 			return err
 		}
 		for key, input := range inputs {
-			gates[key] = approvalGate(input.steps, input.documents)
+			gates[key] = approvalGate(input.requiresApproval, input.documents)
 		}
 		return nil
 	}

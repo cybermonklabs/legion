@@ -1,6 +1,10 @@
 package daemon
 
 import (
+	"bytes"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -44,5 +48,48 @@ func TestOutboxLaunchesWithNewerDesignDraft(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOutboxSweepFinishesRetiredApprovalReads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	if _, err := pool.Exec(ctx, `insert into outbox
+		(kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
+		values
+			('gate_seed', 'LEGION-208', '{}', 9, now() + interval '1 hour', 'old error', '', null),
+			('pending_basis_seed', 'LEGION-209', '{}', 0, now(), '', 'expired', now() - interval '1 hour'),
+			('gate_seed', 'LEGION-210', '{}', 0, now(), '', 'live', now() + interval '1 hour'),
+			('gate_seed', 'OTHER-208', '{}', 0, now(), '', '', null),
+			('pending_basis_seed', 'OTHER-208', '{}', 0, now(), '', '', null),
+			('reparent_seed', 'LEGION-211', '{}', 0, now(), '', '', null),
+			('newer_kind', 'LEGION-212', '{}', 0, now(), '', '', null)`); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	runner := &outbox{pool: pool, records: record.NewStore(), dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(&log, nil))}
+	assertRows := func(want ...string) {
+		t.Helper()
+		var got []string
+		if err := pool.QueryRow(ctx, `select array_agg(kind || ':' || issue order by id) from outbox`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("outbox rows = %v, want %v", got, want)
+		}
+	}
+	kept := []string{"gate_seed:LEGION-210", "gate_seed:OTHER-208", "pending_basis_seed:OTHER-208",
+		"reparent_seed:LEGION-211", "newer_kind:LEGION-212"}
+	runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneGatewayClass }
+	runner.sweep(ctx)
+	assertRows(append([]string{"gate_seed:LEGION-208", "pending_basis_seed:LEGION-209"}, kept...)...)
+
+	runner.runs = nil
+	runner.sweep(ctx)
+	runner.sweep(ctx)
+	assertRows(kept...)
+	if got := strings.Count(log.String(), `"level":"INFO","msg":"retired approval read finished"`); got != 2 {
+		t.Fatalf("retired approval reads logged at info = %d, want one per finished row:\n%s", got, &log)
 	}
 }

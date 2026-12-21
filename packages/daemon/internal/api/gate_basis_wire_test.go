@@ -1,70 +1,11 @@
 package api
 
 import (
-	"reflect"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-// A step on an ancestor's basis answers words of its own (dispatch://INFRA-3320, R2): a step a
-// basis opened reads `open_on_basis`, never `approved`, with the root's version registered as its
-// `approvedVersion` and the ancestor's approval beside it, and a step that waits on the ancestor's
-// open request reads `pending_on_basis`, never `waiting`, with the person's approval of the root's
-// own earlier version, where it holds one, and the request beside it. Once the wait ends, or a new
-// version of the root's document closes the basis, the step reads as registered on the root's own
-// document with no basis, and its `approvedVersion` is the person's approval it kept, never the
-// version the basis opened.
-func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
-	approvedAt := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
-	approved := record.GateBasis{Issue: "LEGION-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 3,
-		Approval: record.EventMark{Seq: 40, At: approvedAt}, Approver: "user:alice", RegisteredAt: approvedAt.Add(time.Hour)}
-	// LEGION-208's spec at version 4, which a person approved at version 2 before the basis.
-	personal, registered := 2, 4
-	spec := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", registered)
-	spec.ApprovedVersion, spec.ApprovedMark = &personal, record.EventMark{Seq: 12, At: approvedAt.Add(-time.Hour)}
-	open := record.OpenOnBasis(spec, approved)
-	pending := record.PendOnBasis(spec, approved, "c81e5d3a-7f42-4b96-a0d8-3e6f9b1c2a75")
-	// The basis that stood is closed by version 5 of the root's own document.
-	closed := record.CloseBasis(open)
-	closed.LatestVersion = 5
-
-	for _, tc := range []struct {
-		name string
-		gate record.DesignGate
-		want GatedStepView
-	}{
-		{"a step a basis opened", open, GatedStepView{
-			Step: record.DesignStepSpec, ArtifactID: spec.ArtifactID, CurrentVersion: 4, ApprovedVersion: &registered,
-			Status: GatedStepOpenOnBasis,
-			Basis: &GatedStepBasis{Issue: "LEGION-100", ArtifactID: approved.ArtifactID, Version: 3, Approver: "user:alice",
-				ApprovedAt: &approvedAt},
-		}},
-		{"a step that waits on the ancestor's request", pending, GatedStepView{
-			Step: record.DesignStepSpec, ArtifactID: spec.ArtifactID, CurrentVersion: 4, ApprovedVersion: &personal,
-			Status: GatedStepPendingOnBasis,
-			Basis:  &GatedStepBasis{Issue: "LEGION-100", ArtifactID: approved.ArtifactID, Version: 3, AskID: "c81e5d3a-7f42-4b96-a0d8-3e6f9b1c2a75"},
-		}},
-		{"a step whose wait ended", record.EndPendingBasis(pending), GatedStepView{
-			Step: record.DesignStepSpec, ArtifactID: spec.ArtifactID, CurrentVersion: 4, ApprovedVersion: &personal,
-			Status: GatedStepWaiting,
-		}},
-		{"a step whose basis a new version closed", closed, GatedStepView{
-			Step: record.DesignStepSpec, ArtifactID: spec.ArtifactID, CurrentVersion: 5, ApprovedVersion: &personal,
-			Status: GatedStepWaiting,
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := GatedStepViewsOf(config.DesignGateRootIssues.Steps(), map[record.DesignStep]record.DesignGate{record.DesignStepSpec: tc.gate})
-			if want := []GatedStepView{tc.want}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("gatedSteps = %+v (basis %+v), want %+v (basis %+v)", got, got[0].Basis, want, want[0].Basis)
-			}
-		})
-	}
-}
 
 func stateWithLegacyGatedSteps(t *testing.T) State {
 	t.Helper()

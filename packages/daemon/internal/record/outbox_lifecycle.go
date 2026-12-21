@@ -22,40 +22,6 @@ type ClaimRelease struct {
 
 func (ClaimRelease) OutboxKind() OutboxKind { return OutboxKindClaimRelease }
 
-// GateSeed is the persisted payload of a retired design document read.
-type GateSeed struct {
-	ArtifactID string `json:"artifactId"`
-	// Step is the design-gate step the registered document is that of. A row written before a
-	// deployment could name a list carries none, and the facts its seed builds name no step.
-	Step    DesignStep `json:"step,omitempty"`
-	Version int        `json:"version"`
-	// Generation is the issue generation that registered the gate; the seed's fact is that
-	// generation's.
-	Generation uint64 `json:"generation"`
-}
-
-func (GateSeed) OutboxKind() OutboxKind { return OutboxKindGateSeed }
-
-// PendingBasisSeed is the persisted payload of a retired ancestor approval request read.
-type PendingBasisSeed struct {
-	// Step and ArtifactID are the root's step and its own document the step was registered on.
-	Step       DesignStep `json:"step"`
-	ArtifactID string     `json:"artifactId"`
-	// BasisArtifactID is the ancestor's document, and BasisVersion the version of it the request
-	// asks a person to approve.
-	BasisArtifactID string `json:"basisArtifactId"`
-	BasisVersion    int    `json:"basisVersion"`
-	// Ask is the approval request the step waits on (PendingBasis.Ask).
-	Ask string `json:"ask"`
-	// Generation is the root generation that registered the step; the seed's fact is that
-	// generation's.
-	Generation uint64 `json:"generation"`
-	// RegisteredAt identifies the original registration at the store's microsecond precision.
-	RegisteredAt time.Time `json:"registeredAt"`
-}
-
-func (PendingBasisSeed) OutboxKind() OutboxKind { return OutboxKindPendingBasisSeed }
-
 // ReparentSeed holds a separate-tree notice queued by an earlier release.
 type ReparentSeed struct {
 	// Parent is the recorded Dispatch parent that the notice names.

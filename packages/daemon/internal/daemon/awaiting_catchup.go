@@ -420,9 +420,9 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, c
 		if fact == nil {
 			continue
 		}
-		if approval, ok := fact.(intake.DispatchArtifact); ok && approval.OpensGate() {
-			approval.Issue = &current
-			fact = approval
+		if review, ok := fact.(intake.DispatchArtifact); ok && (review.OpensGate() || review.PersonChangesRequest()) {
+			review.Issue = &current
+			fact = review
 		}
 		// A fact of an event the live path applies with no preparation is applied as its live
 		// delivery would be, so its transaction marks the event's Dispatch id as well
@@ -480,9 +480,8 @@ func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact
 	return nil
 }
 
-// preparedLive says whether the live Dispatch consumer prepares fact before it applies it (the
-// daemon's PrepareRepository and PrepareArtifact): every issue fact, and a person's approval,
-// the one review fact whose preparation reads anything (prepareArtifact).
+// The catch-up already has the issue's design document IDs, but not the
+// parked listing that a person's own approval needs to queue a handover.
 func preparedLive(fact intake.Fact) bool {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:

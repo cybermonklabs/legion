@@ -2849,17 +2849,9 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 	return setter, nil
 }
 
-// prepareArtifact readies a Dispatch review event before it is applied (intake's
-// ConsumerSpec.PrepareArtifact), and is the event to apply. The workflow performs no I/O, and
-// decides from Dispatch's view of the issue the review is on whether a person's approval of a
-// parked labelled root's primary document queues that root (intake.DispatchArtifact.Issue), so for
-// a person's own approval that is no carry of an earlier one (intake.DispatchArtifact.PersonApproval:
-// Dispatch records it as a person's and its carries_version is unset) the view is read from
-// Dispatch, one read per such event, a read that fails leaving the event to be retried. Every other
-// review or version event — an approval Dispatch does not record as a person's, a changes request,
-// Dispatch's carry of an approval, a version — asks Dispatch nothing and is applied as decoded,
-// with no view, which queues nothing. An approval that is no person's is logged once, by the
-// workflow that applies it, so the preparation writes no line of it.
+// prepareArtifact reads outside the fact transaction. The parked listing alone
+// can supply the view needed to queue a handover. A project that requires
+// design approval also needs the current document IDs for both verdicts.
 //
 // The view is the issue's row in the listing of its project's parked labelled issues
 // (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and
@@ -2881,7 +2873,8 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // listing's read included. A failed read, or a log the daemon cannot decode, fails the preparation
 // with an error naming the key, so the event is delivered again, as a failed listing read is.
 func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
-	if !fact.OpensGate() {
+	requiresApproval := len(w.gatedSteps) != 0
+	if !fact.OpensGate() && !(requiresApproval && fact.PersonChangesRequest()) {
 		return fact, nil
 	}
 	if fact.PersonApproval() {
@@ -2896,10 +2889,10 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 			fact.Issue = &issue
 		}
 	}
-	if len(w.gatedSteps) != 0 {
+	if requiresApproval {
 		issue, err := w.dispatch.IssueRow(ctx, fact.Key)
 		if err != nil {
-			return fact, fmt.Errorf("read the design documents of %s before recording approval of %s: %w", fact.Key, fact.ArtifactID, err)
+			return fact, fmt.Errorf("read the design documents of %s before recording a review of %s: %w", fact.Key, fact.ArtifactID, err)
 		}
 		if fact.Issue == nil {
 			// Only the parked listing can supply the evidence for a person's handover.

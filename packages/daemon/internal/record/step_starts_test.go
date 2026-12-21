@@ -470,6 +470,44 @@ func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
 	})
 }
 
+func TestImplementationPriorRunStaysWithinItsGenerationAndPlace(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Now()
+	inTx(t, st, func(tx pgx.Tx) {
+		begin := func(gen uint64, task string, position int, typ plan.Type) Run {
+			t.Helper()
+			place := StepPlace{Task: task, Kind: PlaceStep, Place: position}
+			start := runStart(place, "legion-legion-legion-1-coder", now)
+			write := start.Record
+			start.Record = func(ref StepRef) StepRecord {
+				kept := write(ref)
+				kept.Type = string(typ)
+				return kept
+			}
+			run, err := records.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", gen, task), place.TaskPlace(), start)
+			must(t, err)
+			return run
+		}
+		end(t, tx, begin(1, "a", 1, plan.TypeImplementation).Ref)
+		end(t, tx, begin(2, "a", 1, plan.TypeTesting).Ref)
+		end(t, tx, begin(2, "a", 2, plan.TypeImplementation).Ref)
+		end(t, tx, begin(2, "b", 1, plan.TypeImplementation).Ref)
+		first := begin(2, "a", 1, plan.TypeImplementation)
+		prior, err := HasEarlierImplementationRun(t.Context(), tx, first.Ref)
+		if err != nil || prior {
+			t.Fatalf("first implementation at this generation and place: prior=%t, err=%v", prior, err)
+		}
+		end(t, tx, first.Ref)
+		next := begin(2, "a", 1, plan.TypeImplementation)
+		prior, err = HasEarlierImplementationRun(t.Context(), tx, next.Ref)
+		if err != nil || !prior {
+			t.Fatalf("next implementation at the same generation and place: prior=%t, err=%v", prior, err)
+		}
+	})
+}
+
 // A production check's worker (CheckWorker) is the claim of its role's last run on its task at the
 // check's generation, its Generation or else its OpenedGeneration, not a newer generation's run at
 // the same place; a check with neither reads the role's one open run on its task, and refuses two.

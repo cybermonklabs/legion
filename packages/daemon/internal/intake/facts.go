@@ -768,6 +768,10 @@ func (a DispatchArtifact) OpensGate() bool {
 	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
 }
 
+func (a DispatchArtifact) PersonChangesRequest() bool {
+	return a.Kind == DispatchArtifactChangesRequested && dispatch.ByPerson(a.Actor, a.ReviewKind)
+}
+
 // Carry says whether the review is Dispatch's carry of an earlier approval: CarriesVersion is set.
 // It reads no words of the review's reason.
 func (a DispatchArtifact) Carry() bool {

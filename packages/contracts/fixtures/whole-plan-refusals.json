@@ -464,7 +464,12 @@
           "parent": "dispatch://DEMO-21/artifact/plan-md#b-build",
           "serves": "dispatch://DEMO-21/spec#b-r1@v0"
         },
-        { "id": "build", "type": "plan_task", "steps": "implementer reviewer", "owner": "architect" }
+        {
+          "id": "build",
+          "type": "plan_task",
+          "steps": "implementer reviewer",
+          "owner": "architect"
+        }
       ],
       "refused": "malformed-serves"
     },

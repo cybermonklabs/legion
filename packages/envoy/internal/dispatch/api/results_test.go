@@ -640,6 +640,7 @@ func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) 
 	)
 	handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
 	issue := issueInRepository(t, handler, "RESV", repo, "Approve a check change")
+	publishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		`:::check{#`+checkID+` when="before_merge" branches="`+branch+`" surface="cli" run="go test ./..." negative_control="Break the command and watch the check fail."}`+
 			"\n"+firstWords+"\n:::\n")
@@ -701,6 +702,66 @@ func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) 
 
 	approveVersion(t, handler, document, "alice", 2)
 	assertStanding("approved-v2", model.PassStandsNo, true, nil)
+}
+
+func TestVerificationResultsUseLiveChecksWhenNoStepRequiresApproval(t *testing.T) {
+	t.Parallel()
+	const (
+		repo       = "acme/widgets"
+		check      = "receipt"
+		added      = "new-check"
+		firstWords = "The command exits successfully."
+		liveWords  = "The command exits successfully and prints a receipt."
+	)
+	for _, test := range []struct {
+		name  string
+		steps []string
+	}{
+		{"no steps", []string{}},
+		{"only the retired decisions step", []string{"decisions"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
+			issue := issueInRepository(t, handler, "RESN", repo, "Checks without an approval gate")
+			if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = 'RESN'`, test.steps); err != nil {
+				t.Fatalf("set the project's gated steps: %v", err)
+			}
+			owner := "/api/v1/issues/" + issue.Key
+			document := uploadDocument(t, handler, owner, "verification.md", checkStatesBlock(check, ciCheckOrdinary, firstWords)).Artifact.ID
+			approveVersion(t, handler, document, "alice", 1)
+			writeHead(t, database, repo, 7, headCommit, "open", issue.Key)
+			initial := recordResult(t, handler, issue.Key, resultBody(check, "pass", headCommit, nil))
+			if initial.Code != http.StatusCreated {
+				t.Fatalf("record the original pass: status=%d body=%s", initial.Code, initial.Body.String())
+			}
+			original := decodeBody[recordedResult](t, initial).Result
+			draft := uploadDocument(t, handler, owner, "verification.md", checkStatesBlock(check, ciCheckOrdinary, liveWords)+"\n"+
+				checkStatesBlock(added, ciCheckOrdinary, "The receipt identifies the command."))
+			if draft.Version.Number != 2 {
+				t.Fatalf("draft version = %d, want 2", draft.Version.Number)
+			}
+
+			t.Run("read", func(t *testing.T) {
+				read := readResults(t, handler, issue.Key)
+				standsAt(t, read, check, original.ID, "the pass before the live check changed", model.CommitAtBasis, true)
+				if got := checkOf(t, read, added).Version; got != 2 {
+					t.Errorf("added check version = %d, want 2", got)
+				}
+			})
+			for _, id := range []string{check, added} {
+				t.Run("record "+id, func(t *testing.T) {
+					response := recordResult(t, handler, issue.Key, resultBody(id, "pass", headCommit, nil))
+					if response.Code != http.StatusCreated {
+						t.Fatalf("record a pass for %s at v2: status=%d body=%s", id, response.Code, response.Body.String())
+					}
+					got := decodeBody[recordedResult](t, response).Result
+					if got.CheckVersion != 2 || got.CheckSHA256 == "" || got.CheckSHA256 == original.CheckSHA256 {
+						t.Errorf("pass for %s = %+v, want a v2 pass with a new digest", id, got)
+					}
+				})
+			}
+		})
+	}
 }
 
 // resultRead is one result of one check as the read answered it.

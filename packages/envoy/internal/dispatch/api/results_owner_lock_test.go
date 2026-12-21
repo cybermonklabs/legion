@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -266,6 +267,7 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 	)
 	handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
 	issue := issueInRepository(t, handler, "RESW", repo, "Record a result during a draft")
+	publishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
 	document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		checkStatesBlock(check, ciCheckOrdinary, firstWords)).Artifact.ID
 	approveVersion(t, handler, document, "alice", 1)
@@ -302,9 +304,13 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 
 func TestAnUnindexedApprovedVerificationDoesNotUseItsDraft(t *testing.T) {
 	t.Parallel()
-	const check = "receipt"
+	const (
+		check   = "receipt"
+		project = "RESU"
+	)
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "RESU", "An unindexed approval", "A spec\n")
+	issue := createInteractionIssue(t, handler, project, "An unindexed approval", "A spec\n")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + issue.Key
 	document := uploadDocument(t, handler, owner, "verification.md",
 		checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully.")).Artifact.ID
