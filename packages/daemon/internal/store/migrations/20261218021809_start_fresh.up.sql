@@ -1,6 +1,5 @@
 -- 20261218021809_start_fresh.up.sql — a held start keeps that a retry asked for a fresh session.
 --
--- The workflow core takes the operator's retry of a step's worker (its retry event, INFRA-3570 S6).
 -- A retry of a start held for a busy agent keeps that start held, and where the retry asks for a
 -- fresh session (`legion claims retry --fresh-session`) the core holds it again fresh: the start
 -- after the wait must begin its claim in a session of its own. The wait spans facts, so the start

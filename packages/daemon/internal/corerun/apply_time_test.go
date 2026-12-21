@@ -14,9 +14,7 @@ import (
 
 // The times a subject's events are applied at never go back, even where the clock steps back an
 // hour between two applies: the second apply runs at the first one's time, through Apply and through
-// ApplyIn alike. A core's step reads its event at that time (Core.At), so the events of one subject
-// reach the step at times that do not decrease. The workflow core stamps each point it keeps of a
-// lost worker with that time (workflow.LostWorker.At), so the points of one run come in time order.
+// ApplyIn alike. A core's step reads its event at that clamped time (Core.At).
 //
 // The fault it catches is an apply at the clock's own reading, which applies the second event an hour
 // before the first.

@@ -1198,10 +1198,9 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// waitingRefusal refuses act — sign_off or stop_task (actSignOff, actStopTask) — of requester on
-// issue, which stands in awaiting_children (WAITING_ON_CHILDREN, dispatch://INFRA-3320 R11): each
-// acts on a phase or on the task standing in one, and the parent stands in none, so none writes
-// anything. The reason names the open children as the daemon reads them now, the start the parent
+// waitingRefusal refuses sign_off or stop_task on a parent in awaiting_children
+// (WAITING_ON_CHILDREN): each acts on a phase or on a task in one, and the parent stands in none.
+// The reason names the open children as the daemon reads them now, the start the parent
 // holds and where the return takes it on w, the walk of its run, which the caller has read
 // (goesBack). To the architect, whose sign-off and stop these are, it ends with the architect's
 // levers, which are the children, the sentence on a status not taken yet and the rules for ending a

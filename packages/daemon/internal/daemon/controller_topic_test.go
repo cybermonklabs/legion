@@ -35,7 +35,7 @@ import (
 // the failure that ended the claim, and no held notice. The operator spawned this planner with no
 // run of a step on a plan, so the core owes no entry again and counts no restart: the worker-died is
 // the one message. The controller's role topic takes nothing of it, because the controller's skill
-// does nothing for a failure its architect has not escalated (#4065).
+// does nothing for a failure its architect has not escalated.
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
 // outbox row of its own that workflow's claimFailed writes beside the architect's row, once the

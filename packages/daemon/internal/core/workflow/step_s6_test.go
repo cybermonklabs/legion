@@ -518,9 +518,7 @@ func TestStepWorkerLostOwesTheEntryAgain(t *testing.T) {
 // The restart of a lost worker is bounded: where Limit of the points the core keeps of that claim's
 // run, this end counted, fall at that run, whenever each fell, the entry is not owed again and the
 // issue's architect is told that the restarts stopped; the end is kept as a point either way. The
-// count has no time window, so earlier points hours old count as much as points a second old. The
-// control: the same end with the earlier points kept of the claim's run of another step owes the
-// entry again, since each run of a step counts from none.
+// count has no time window. A different place or a new entry at the same place counts from zero.
 func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 	t.Parallel()
 	const hour core.Time = 60 * 60 * 1000
@@ -547,14 +545,28 @@ func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 			t.Errorf("%s kept %+v, want %+v", c.name, next.LostWorkers, want)
 		}
 	}
-	other := s6At(3)
-	other.LostWorkers = []LostWorker{point(1, 2, 2000), point(2, 2, 1000)}
-	next, effects := Step(other, NewWorkerLost(at, lost))
-	if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) {
-		t.Fatalf("the control: an end whose earlier points are of another step's run emitted %v, want owe_entry and open", got)
-	}
-	if want := append(slices.Clone(other.LostWorkers), point(1, 3, 0)); !reflect.DeepEqual(next.LostWorkers, want) {
-		t.Errorf("the control kept %+v, want %+v", next.LostWorkers, want)
+	for _, c := range []struct {
+		name     string
+		oldPlace int64
+		entry    int64
+	}{
+		{name: "another step", oldPlace: 2, entry: 1},
+		{name: "a new entry at the same step", oldPlace: 3, entry: 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := s6At(3)
+			s.Runs[2] = s6Run(3, Tester, "t", c.entry)
+			s.LostWorkers = []LostWorker{point(1, c.oldPlace, 2000), point(2, c.oldPlace, 1000)}
+			next, effects := Step(s, NewWorkerLost(at, lost))
+			if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) || effects[0].Owe.Entry != c.entry {
+				t.Fatalf("emitted %v (%+v), want owe_entry and open for entry %d", got, effects, c.entry)
+			}
+			added := point(1, 3, 0)
+			added.Entry = c.entry
+			if want := append(slices.Clone(s.LostWorkers), added); !reflect.DeepEqual(next.LostWorkers, want) {
+				t.Errorf("kept %+v, want %+v", next.LostWorkers, want)
+			}
+		})
 	}
 }
 
