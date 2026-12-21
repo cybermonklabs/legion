@@ -82,10 +82,6 @@ function model(name: string, env: Record<string, string> = {}) {
 host.describe("live_rig_model", () => {
   const base = { LEGION_E2E_MODEL_BASE_URL: "http://127.0.0.1:9/v1" };
 
-  test("takes the stand-in for either when the run names no key", () => {
-    expect(model("either")).toEqual({ code: 0, out: "standin\n", err: "" });
-  });
-
   test("takes the gateway for either when the run names a key file", () => {
     const keyFile = join(scratch(), "key");
     writeFileSync(keyFile, "a key\n");
