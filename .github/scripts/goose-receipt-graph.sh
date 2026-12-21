@@ -17,6 +17,7 @@ registry=ghcr.io/cybermonklabs/legion/ci
 sha=2f04bfae0f1293f6df5bdc88b56291aa0411c794dd5dd055449ee9378d8b87a0
 bearer=$(curl -fsS 'https://ghcr.io/token?service=ghcr.io&scope=repository:cybermonklabs/legion/ci:pull' | jq -er .token)
 printf 'Authorization: Bearer %s\n' "$bearer" | curl -fsSL -H @- "https://ghcr.io/v2/${registry#ghcr.io/}/blobs/sha256:$sha" -o "$repo/goose.tar.zst"
+: > "$repo/REPO.bazel"
 unset bearer
 printf '%s  %s\n' "$sha" "$repo/goose.tar.zst" | sha256sum --check
 printf 'exports_files(["goose.tar.zst"], visibility = ["//visibility:public"])\n' > "$repo/BUILD.bazel"
