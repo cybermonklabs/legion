@@ -3483,25 +3483,23 @@ func (act TaskAct) words() (does, call string) {
 	return "change", "plan"
 }
 
-// FinishedTask is the 409 TASK_DONE refusal of act on task of issue, whose state is done or left
-// (record.TaskDone, record.TaskLeft), and nil for a task in any other state. A task that is done
-// has nothing of it left, and one that left the workflow with its issue before it was done is
-// never moved again, so each refuses every act with the one code, the code of a stop of a done
-// task. Every refusal of a finished task is made here, so the workflow judges the state once for
-// each act: a version of the plan (versionRefusal) and the owner's stop (taskStopped).
+// FinishedTask refuses a plan change or stop of a task that is done or left.
 func FinishedTask(issue, task string, state record.TaskState, act TaskAct) *Refusal {
-	var stands string
-	switch state {
-	case record.TaskDone:
-		stands = "is done"
-	case record.TaskLeft:
-		stands = "left the workflow with its issue before it was done"
+	does, call := act.words()
+	var message string
+	switch {
+	case state == record.TaskDone && act == StopOfTask:
+		message = fmt.Sprintf("task %s of %s is done now, so no step of it runs to stop. This stop changed nothing.", task, issue)
+	case state == record.TaskDone:
+		message = fmt.Sprintf("task %s of %s is done now, and any rerun of it uses its recorded steps, so a plan cannot change them. This %s changed nothing.",
+			task, issue, call)
+	case state == record.TaskLeft:
+		message = fmt.Sprintf("task %s of %s left the workflow with its issue before it was done, so nothing of it is left to %s. This %s changed nothing.",
+			task, issue, does, call)
 	default:
 		return nil
 	}
-	does, call := act.words()
-	return &Refusal{Status: 409, Code: "TASK_DONE", Message: fmt.Sprintf(
-		"task %s of %s %s, so nothing of it is left to %s. This %s changed nothing.", task, issue, stands, does, call)}
+	return &Refusal{Status: 409, Code: "TASK_DONE", Message: message}
 }
 
 // TaskAwaitsPerson is the 409 TASK_AWAITING_PERSON refusal of stop_task for task of issue, a root

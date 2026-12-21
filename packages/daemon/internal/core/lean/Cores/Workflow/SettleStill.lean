@@ -114,7 +114,11 @@ theorem rule_finish {x : Stepping} {k : Nat} (hk : k < x.s.tasks.length)
     (hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by
   rcases hr with hr | hr
-  · exact finishAttested_keeps x hk hr.2.2.1
+  · rcases hr.2.2.2.1 with - | ⟨hrun, -⟩
+    · rcases hr.2.2.1 with hc | ⟨-, hs⟩
+      · exact finishAttested_keeps x hk hc
+      · exact finishAttested_keeps_stale x hk hs
+    · exact ((whole_finishAttested x).2 k).of_ne (by rw [hrun]; decide)
   · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.1.1]; decide)
 
 theorem moves_finish {x : Stepping} {k : Nat} (hm : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)) :
@@ -400,6 +404,12 @@ theorem joinedCurrent_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t
   unfold joinedCurrent
   rw [joinInputs_back hy t hr]
 
+/-- The stale-evidence read reads alike on the pass's output and on `x`: the finish keeps it, and so does a rejoin. -/
+theorem stale_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task) :
+    ownEvidenceStale y.s t = ownEvidenceStale x.s t := by
+  have hF : Claim x 0 (finishAttested x) := by rw [← settleAt_zero]; exact claim_zero x
+  rw [ownEvidenceStale_rej (keeps_rej hF hy), ownEvidenceStale_finishAttested]
+
 /-- The rows of a task the pass did not rejoin read alike on its output and on `x`. -/
 theorem stepRow_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task)
     (hid : ∀ j, j < x.s.tasks.length → RuleRejoins x j → (x.s.tasks.getD j default).id ≠ t.id) :
@@ -415,7 +425,8 @@ theorem ready_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
 
 theorem idle_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsIdle y.s t) :
     RejoinsIdle x.s t :=
-  ⟨h.1, ready_back hy h.2.1, by rw [← joinedCurrent_back hy t h.2.1]; exact h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+  ⟨h.1, ready_back hy h.2.1, by rw [← joinedCurrent_back hy t h.2.1, ← stale_back hy t]; exact h.2.2.1, h.2.2.2.1,
+    h.2.2.2.2⟩
 
 theorem settled_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
     (hid : ∀ j, j < x.s.tasks.length → RuleRejoins x j → (x.s.tasks.getD j default).id ≠ t.id)
@@ -430,7 +441,7 @@ theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Tas
     (hid : ∀ j, j < x.s.tasks.length → RuleRejoins x j → (x.s.tasks.getD j default).id ≠ t.id)
     (h : RejoinsWaiting y.s t) : RejoinsWaiting x.s t := by
   refine ⟨h.1, settled_back hy hid h.2.1, ?_⟩
-  rcases h.2.2 with hw | hw | hw
+  rcases h.2.2 with hw | hw | hw | hw
   · left
     unfold WorkRejected at hw ⊢
     rw [← stepRow_back hy t hid]
@@ -439,8 +450,11 @@ theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Tas
     unfold WorkUnreported at hw ⊢
     rw [← stepRow_back hy t hid]
     exact hw
-  · right; right
+  · right; right; left
     rw [← joinedCurrent_back hy t h.2.1.2.2.1]
+    exact hw
+  · right; right; right
+    rw [← stale_back hy t]
     exact hw
 
 theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
@@ -449,7 +463,7 @@ theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
   have hr := h.1.2.2.1
   have hrow := stepRow_back hy t hid
   refine ⟨settled_back hy hid h.1, fun ⟨h1, h3⟩ => h.2.1 ⟨h1, ?_⟩, ?_⟩
-  · rcases h3 with h3 | h3 | h3
+  · rcases h3 with h3 | h3 | h3 | h3
     · left
       unfold WorkRejected at h3 ⊢
       rw [hrow]
@@ -458,8 +472,11 @@ theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
       unfold WorkUnreported at h3 ⊢
       rw [hrow]
       exact h3
-    · right; right
+    · right; right; left
       rw [joinedCurrent_back hy t hr]
+      exact h3
+    · right; right; right
+      rw [stale_back hy t]
       exact h3
   · intro h1 h2
     have := h.2.2 h1 h2

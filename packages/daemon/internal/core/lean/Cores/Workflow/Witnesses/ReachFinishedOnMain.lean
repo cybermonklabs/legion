@@ -1,83 +1,69 @@
 import Cores.Workflow.ProgressStalls
 
 /-!
-# Reach `FinishedAttesterUncovered`'s on-main case (INFRA-6532, over #10082's core)
+# The done-attester rerun on `FinishedAttesterUncovered`'s on-main route (INFRA-6532, over #10082's core)
 
-Lines are of this tree: `infra-6532/g1-plants`, the copy of cybermonklabs/legion #10082's workflow core. The stall
-(`ProgressClose.lean:104-114`, `Close.FinishedAttesterUncovered`): an open attesting task `t`'s attestation reaches an
-attester `u` that is finished, does not cover its inputs, and whose every input other than itself passed its steps.
-`taskAttested t` (`Attest.lean:714-715`) stays false, so the finish (`finishPass`, `Attest.lean:857-858`) never makes `t`
-done. #10082's core has no rerun of a done attester (b66fed97's `rerunsDone` does not exist here), so the predicate has
-no `rerunsDone s u = false` term: it is wider than b66's, and holds of a finished attester off main too.
+Lines are of this tree: `infra-6532/g1-plants`, the copy of cybermonklabs/legion #10082's workflow core. The
+configuration (`Close.FinishedAttesterUncovered`, `ProgressClose.lean`): an open attesting task `t`'s attestation reaches
+an attester `u` that is finished, does not cover its inputs, and whose every input other than itself passed its steps.
+`taskAttested t` stays false, so the finish (`finishPass`, `Attest.lean`) never makes `t` done. The copy's settle reruns
+such an attester first in each pass where it is done, implements nothing, its join is ready and its own evidence is
+stale, on main or not (`rerunsDone`, `rerunDone`, `Step.lean`), so the predicate keeps only the residue the rerun and the
+rejoin of a passed attester do not take (`ProgressCloseResidue.lean`).
 
 ## The witness, on this core
 
-`witness_stuck` (`ProgressCloseCx.testerOnMain`, `ProgressCloseCx.lean:147-151`, copied without `a`'s run: `a` passed
-again at `h1`, the read of its own head standing; `b` tests `a`, is done, its last passed head on main, its evidence a
-pass of `a` at `h0`) still stalls: the close changes nothing, `a` has no next move, and it is a control in
-`ProgressStalls.Stalls`'s form. `WaitsFor.attester` needs `b` open and `WaitsFor.throughFinished` an input of `b` that
-has not passed (`Progress.lean:151-162`).
+`witness_stuck` (`ProgressCloseCx.testerOnMain`, copied without `a`'s run: `a` passed again at `h1`, the read of its own
+head standing; `b` tests `a`, is done, its last passed head on main, its evidence a pass of `a` at `h0`): the close
+reruns `b`, which waits for its join (M5), and `a` waits for `b` (M6). The planted fault is the pass without the rerun
+(`settlePass`), which leaves `b` done. `witness_off_main_stalls` restates b66's `witness_off_main`, where b66's
+done-attester rerun rejoined `b` off main: the copy reruns it there too.
 
-`witness_off_main_stalls` restates b66's `witness_off_main`. On b66 the done-attester rerun rejoined `b` off main (M5).
-On #10082 that SHARED fix is absent, so the same state with `b` off main stalls too: it is `ProgressStalls.testerDone`
-(`finishedAttester_stalls`) without `a`'s run.
+## The route: the engine's own facts reach the rerun
 
-## Is it reached by the engine's own facts?
+Five facts the engine can apply reached the configuration on main where nothing reruns a done attester: after the
+third, `b` is done with stale evidence, the fourth answers `a`'s read, and the fifth passes `a` by `c`. On this copy the
+third fact already reruns `b` (`route_stalls`, from `r2` by fact 3), so the route ends there with every open task moving.
 
-**Answer: REACHED, by five facts the engine can apply, from a state that keeps `Inv` and `Kept` where every open task
-has a next move** (`route_stalls`, in `ProgressStalls.Stalls`'s form, from `r4` by fact 5). The end state differs from
-`testerOnMain` in one way: `b` stands on main by its own pull request merged (`onMainByOwnPullRequest`,
-`Attest.lean:53-54`), not by `passedHeadOnMain`.
-
-**Facts re-chosen on this core.** b66's route left `b` passed (not done) and finished by standing on main
-(`standsOnMain`, `Attest.lean:646-647`), because b66's settle passed over an attester on main. #10082's settle rejoins a
-passed attester whose join is stale, on main or not (`Step.lean:477-486`, LEGION 2026-12-18 20:16Z). So when `a` passes
-again at `h1`, `b` waits for its join (M5) and the stall is not reached (`control_passed_on_main_rejoined`). The route
-therefore starts with `b` done: the close moves no done task (the settle's rejoins read a passed or running task,
-`Step.lean:482-498`; `returnLacking` reads a passed task or one at the merge's gate, `Step.lean:961-977`), and no task
-attests `b`, so no failure returns it (`returnInputs`, `Step.lean:343-353`). `a` must be done first for `b` to finish,
-and `a` is done only once every attester of it covers it (`taskAttested`), so `c` has an earlier pass of `a` at `h0` in
-the evidence and runs its test again. `c` needs `b` too: so `c` reads `b`, and `c`'s pass is no attestation head `b`'s
-join must hold (`containsAttestationHeads`, `Attest.lean:733-744`), which is what lets `b` finish.
+**Facts chosen on this core.** b66's route left `b` passed (not done) and finished by standing on main
+(`standsOnMain`, `Attest.lean`), because b66's settle passed over an attester on main. #10082's settle rejoins a passed
+attester whose join is stale, on main or not (`Step.lean`, LEGION 2026-12-18 20:16Z), so when `a` passes again at `h1`,
+`b` waits for its join (M5) (`control_passed_on_main_rejoined`). The route therefore starts with `b` done; no task attests
+`b`, so no failure returns it (`returnInputs`, `Step.lean`). `c` has an earlier pass of `a` at `h0` in the evidence and
+runs its test again; `c` needs `b` too, so `c` reads `b`.
 
 Fixture `r0` (three tasks): `a` implements and is done at `h0`, the read of its own head standing; `b` tests `a` (needs
 `a`), is done at `hb` with a pass of `a` at `h0`, its own pull request open at `hb`; `c` tests `a` (needs `a` and `b`),
 joined at `hc0` at its second join attempt, its earlier pass of `a` at `h0` in the evidence, its tester's run open and the
 report owed (M3). `a` and `b` are finished.
 
-* Fact 1 (`acts1`): `c`'s tester fails `a` at `hc0`. `returnAttested` (`Step.lean:365-382`) makes `c` wait for its
-  attestation and returns `a` (`revocable`: done, not on main, `Attest.lean:77-78`) to its implementation step, its start
-  owed, its passed head `h0` kept (`returnInput`, `Step.lean:323-337`).
-* Fact 2 (`acts2`): a person merges `b`'s own pull request to main (`EngineWrite.gitHub`, `Fact.lean:297-299`). `b`
-  stands on main.
+* Fact 1 (`acts1`): `c`'s tester fails `a` at `hc0`. `returnAttested` (`Step.lean`) makes `c` wait for its attestation
+  and returns `a` (`revocable`: done, not on main, `Attest.lean`) to its implementation step, its start owed, its passed
+  head `h0` kept (`returnInput`, `Step.lean`). `b`'s join is not ready while `a` runs, so nothing reruns it.
+* Fact 2 (`acts2`): a person merges `b`'s own pull request to main (`EngineWrite.gitHub`, `Fact.lean`). `b` stands on
+  main.
 * Fact 3 (`acts3`): `a`'s run starts, its start is delivered, its implementer passes it at `h1` (`passAttested`,
-  `Attest.lean:919-950`). The close's settle rejoins `c` (its row failed, `Step.lean:495-498`) and passes over `b`, which
-  is done. `a`'s read is due (M4).
-* Fact 4 (`acts4`): the read's answer (main's E1, `EngineWrite.readAnswer`, `Fact.lean:262-264`, under `ReadAnswerOK`):
-  `a`'s own head at `h1`, written in place of `a`'s joined inputs with the digest of the inputs the read compared
-  (`answeredTask`, `Fact.lean:213-215`). `a` needs nothing, so its read compares no input and stands (`readStands`,
-  `Attest.lean:781-782`). `a` waits for `c` (M6), which waits for its join (M5).
-* Fact 5 (`acts5`): the join's answer, the start of `c`'s run, and `c`'s tester's pass of `a` at `h1`. `c` covers `a`;
-  `b` does not, and no rule moves it. `taskAttested a` is false, so `a` is never made done; `returnLacking` does not
-  return `a` (its read stands and lacks nothing, `Step.lean:961-964`), and `a` has no next move. `c`, which needs `a`,
-  waits on it. The state is a fixpoint of the close and is `FinishedAttesterUncovered`.
+  `Attest.lean`). `b`'s join is then ready and its own evidence, a pass of `a` at `h0`, stale, so the settle the report
+  runs reruns `b` before it reads any other task (`rerunDone`): `b` runs at its test and waits for its join (M5). `c`
+  needs `b`, so its join is not ready and the settle leaves it waiting for its attestation, on its need `b` (M6). `a`'s
+  read is due (M4). The planted fault: in `r3` with `b` as the fact found it, done (`r3Done`), the rerun's test holds of
+  `b`, and the pass without the rerun (`settlePass`) leaves `b` done, where no case of `NextMove` reads it.
 
 Controls:
-* `route_off_main_stalls` restates b66's `control_not_on_main`. On b66, without fact 2, fact 3's close reran `b` (M5).
-  On #10082, the same facts without fact 2 reach the same stall with `b` off main: the done-attester rerun is absent.
+* `route_off_main_stalls` restates b66's `control_not_on_main`: the same facts without fact 2, where fact 3's settle
+  reruns `b` off main, as b66's did.
 * `control_passed_on_main_rejoined`: the fixture with `b` passed instead of done (b66's case: finished by standing on main
-  after fact 2) does not stall: fact 3's close rejoins `b` (`Step.lean:477-486`).
+  after fact 2): fact 3's close rejoins `b` (`Step.lean`).
 * `control_flag_drops` restates b66's `control_flag_outlives_head` (a copy finding there): where the ancestry write
   marks `a` on main at fact 2, the flag no longer outlives the head it was read for. `passAttested` drops it at a new
-  passed head (`Attest.lean:933-936`, WF-OM1), so `a`, passed at `h1`, is not finished and the stall is not hidden.
+  passed head (WF-OM1), so `a`, passed at `h1`, is not finished.
 
 ## Go's side
 
 At daemon-cutover 1f57adef46e55 Go has no `passedHeadOnMain`; `onMain` is the task's own pull request merged to main,
-which is what this route uses. No Go contract closes the case: Go's settle has no done-attester rerun (the after-cutover
-pull request, stale evidence and its done-attester rerun incl. on main, `infra-6532/reach-rules` 383d1656, adds it), so Go
-leaves `b` as the copy does; and nothing stops a person merging a tester's own pull request while its input is at work
-again.
+which is what this route uses. Go's settle has no done-attester rerun (the after-cutover pull request, stale evidence and
+its done-attester rerun incl. on main, `infra-6532/reach-rules` 383d1656, adds it), so Go leaves `b` done where the copy
+reruns it; and nothing stops a person merging a tester's own pull request while its input is at work again.
 -/
 
 open Workflow Workflow.Progress Workflow.Progress.Close
@@ -99,7 +85,7 @@ def implStep : LineStep :=
     phase := Implementing, role := Implementer, claim := "i", implements := true, type := TypeImplementation }
 def testStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "q", attests := true }
 
-/-! ## The witness (`ProgressCloseCx.lean:147-151`, copied without `a`'s run) -/
+/-! ## The witness (`ProgressCloseCx.testerOnMain`, copied without `a`'s run) -/
 
 /-- `a` implements and passed again at `h1`; the read of its own head stands (it needs nothing, so it compares no
 input). -/
@@ -120,43 +106,46 @@ def testerOnMain : State :=
 
 def testerRank (x : String) : Nat := if x = "b" then 1 else 0
 
-/-- **The witness still stalls on this core.** The close at 300 leaves `testerOnMain` as it is; it keeps `Inv` and
-`Kept`; `b` is done, on main and uncovered, and no rule moves it; `a` has no next move. -/
+/-- **The witness, rerun on this core.** `testerOnMain` keeps `Inv` and `Kept`, and the fact with no acts meets its
+contract. Its close reruns `b`, which is done, on main, its join ready and its own evidence of `a` stale: `b` runs at its
+first attesting place and waits for its join (M5), and every open task has a next move (`a` waits for `b`, M6). The
+planted fault: the rerun's test holds of `b`, and the pass without the rerun (`settlePass`) leaves `b` done. -/
 theorem witness_stuck :
-    Stalls.Stalls testerOnMain [] 300 [] [] inputAgain ∧ factOf step testerOnMain [] 300 [] [] = testerOnMain ∧
-      Progress.Kept testerOnMain ∧ attesterCovered testerOnMain mainTester = false ∧
-      taskAttested testerOnMain "a" = false ∧
-      FinishedAttesterUncovered testerOnMain ∧ onMain mainTester = true := by
-  have hc : factOf step testerOnMain [] 300 [] [] = testerOnMain := by decide +kernel
-  exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel)
-    (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)),
-    hc, by decide +kernel, by decide +kernel, by decide +kernel,
-    ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-      AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
-    by decide +kernel⟩
+    Inv testerOnMain ∧ Progress.Kept testerOnMain ∧ FactActs step 300 [] [] testerOnMain [] [] ∧
+      ((factOf step testerOnMain [] 300 [] []).tasks.getD 1 default).state = TaskRunning ∧
+      ((factOf step testerOnMain [] 300 [] []).tasks.getD 1 default).wait = WaitJoin ∧
+      ((factOf step testerOnMain [] 300 [] []).tasks.getD 1 default).«at» = firstAttesting mainTester ∧
+      (∀ reaches, Progressing reaches (factOf step testerOnMain [] 300 [] [])) ∧ onMain mainTester = true ∧
+      rerunsDone testerOnMain mainTester = true ∧
+      ((settlePass { s := testerOnMain, effects := [], «at» := 300 }).s.tasks.getD 1 default).state = TaskDone :=
+  ⟨by inv_dec testerRank, by decide +kernel, Stalls.factActs_nil (by decide +kernel) (by decide +kernel),
+    by decide +kernel, by decide +kernel, by decide +kernel,
+    fun _ => Stalls.rejoined_progressing (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel),
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- `testerOnMain` with `b` off main. -/
 def offMain : State :=
   { testerOnMain with tasks := [inputAgain, { mainTester with passedHeadOnMain := false }] }
 
-/-- **Restated from b66's `witness_off_main`** (there the done-attester rerun rejoined `b`, M5). #10082 has no
-done-attester rerun (the SHARED fix of the classification's row "Stale-evidence rerun", `infra-6532/reach-rules`
-383d1656), so with `b` off main the close changes nothing and `a` has no next move: `FinishedAttesterUncovered` holds
-off main too. -/
+/-- **Restated from b66's `witness_off_main`** (there the done-attester rerun rejoined `b`, M5). The copy's rerun does
+not read where `b`'s work is, so with `b` off main the close reruns it as well: `b` waits for its join (M5), and every
+open task has a next move. The planted fault: the rerun's test holds of `b`, and the pass without the rerun
+(`settlePass`) leaves `b` done. -/
 theorem witness_off_main_stalls :
-    Stalls.Stalls offMain [] 300 [] [] inputAgain ∧ factOf step offMain [] 300 [] [] = offMain ∧
-      FinishedAttesterUncovered offMain ∧ onMain (offMain.tasks.getD 1 default) = false := by
-  have hc : factOf step offMain [] 300 [] [] = offMain := by decide +kernel
-  exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel)
-    (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)),
-    hc,
-    ⟨inputAgain, offMain.tasks.getD 1 default, "a", by decide +kernel, by decide +kernel, by decide +kernel,
-      by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
-    by decide +kernel⟩
+    Inv offMain ∧ Progress.Kept offMain ∧ FactActs step 300 [] [] offMain [] [] ∧
+      ((factOf step offMain [] 300 [] []).tasks.getD 1 default).state = TaskRunning ∧
+      ((factOf step offMain [] 300 [] []).tasks.getD 1 default).wait = WaitJoin ∧
+      (∀ reaches, Progressing reaches (factOf step offMain [] 300 [] [])) ∧
+      onMain (offMain.tasks.getD 1 default) = false ∧ rerunsDone offMain (offMain.tasks.getD 1 default) = true ∧
+      ((settlePass { s := offMain, effects := [], «at» := 300 }).s.tasks.getD 1 default).state = TaskDone :=
+  ⟨by inv_dec testerRank, by decide +kernel, Stalls.factActs_nil (by decide +kernel) (by decide +kernel),
+    by decide +kernel, by decide +kernel,
+    fun _ => Stalls.rejoined_progressing (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel),
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-! ## The route: the fixture -/
 
@@ -317,144 +306,78 @@ theorem acts3_ok : FactActs step 420 [] [] r2 [] (acts3 r2) := by
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- Fact 3 as the copy takes it: `a` passed at `h1`, its read due; the close rejoined `c` (its row failed) and passed
-over `b`, which is done. -/
+/-- Fact 3 as the copy takes it: `a` passed at `h1`, its read due; the settle the report runs reran `b` (done, its join
+ready, its evidence of `a` at `h0` stale), which waits for its join, on main; `c`, which needs `b`, still waits for its
+attestation, its join not ready. -/
 theorem fact3_route :
     (r3.tasks.getD 0 default).state = TaskPassed ∧ (r3.tasks.getD 0 default).passedHead = "h1" ∧
-      ReadDue r3 (r3.tasks.getD 0 default) ∧ (r3.tasks.getD 2 default).wait = WaitJoin ∧
-      (r3.tasks.getD 1 default).state = TaskDone ∧ onMain (r3.tasks.getD 1 default) = true := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      ReadDue r3 (r3.tasks.getD 0 default) ∧ (r3.tasks.getD 1 default).state = TaskRunning ∧
+      (r3.tasks.getD 1 default).wait = WaitJoin ∧ onMain (r3.tasks.getD 1 default) = true ∧
+      (r3.tasks.getD 2 default).wait = WaitAttestation := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem r3_inv : Inv r3 := by inv_dec rank
 
-/-- `a`'s read is due (M4); `c` waits for its join (M5); `b` is finished. -/
+/-- `a`'s read is due (M4); `b` waits for its join (M5); `c` waits for its need `b` (M6). -/
 theorem r3_progressing (reaches : Notice → Prop) : Progressing reaches r3 := by
   intro _ x ⟨hx, hF⟩
+  have hb : NextMove reaches r3 (r3.tasks.getD 1 default) := .join (by decide +kernel) (by decide +kernel)
   exact three_tasks (P := fun x => Finished x = false → NextMove reaches r3 x) (by decide +kernel)
-    (fun _ => .read (by decide +kernel) (by decide +kernel)) (fun h => absurd h (by decide +kernel))
-    (fun _ => .join (by decide +kernel) (by decide +kernel)) x hx hF
+    (fun _ => .read (by decide +kernel) (by decide +kernel)) (fun _ => hb)
+    (fun _ => .waitsOn (by decide +kernel) (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel)) hb)
+    x hx hF
 
-/-! ## Fact 4: the read of `a`'s head answers (main's E1) -/
+/-- `r3` with `b` as fact 3 found it: done, on main, its evidence a pass of `a` at `h0`. -/
+def r3Done : State := withTask r3 1 (r2.tasks.getD 1 default)
 
-def answer : List Input := [{ key := "head:a", head := "h1" }]
-def readOf (s : State) : State := withTask s 0 (answeredTask s (s.tasks.getD 0 default) answer "d-a" "c-a")
-
-def acts4 (s : State) : List Act := [.write (readOf s)]
-def r4 : State := factOf step r3 (acts4 r3) 500 [] []
-
-theorem acts4_ok : FactActs step 500 [] [] r3 [] (acts4 r3) := by
-  refine ⟨trivial, [], [], .readAnswer r3 0 answer "d-a" "c-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
-
-theorem r4_inv : Inv r4 ∧ Progress.Kept r4 := ⟨by inv_dec rank, by decide +kernel⟩
-
-/-- `c` waits for its join (M5); `a` waits for `c`, an attester that reads it and does not cover it (M6). -/
-theorem r4_progressing (reaches : Notice → Prop) : Progressing reaches r4 := by
-  intro _ x ⟨hx, hF⟩
-  have hc : NextMove reaches r4 (r4.tasks.getD 2 default) := .join (by decide +kernel) (by decide +kernel)
-  have ha : NextMove reaches r4 (r4.tasks.getD 0 default) :=
-    .waitsOn (by decide +kernel)
-      (WaitsFor.attester (u := r4.tasks.getD 2 default) (x := (r4.tasks.getD 0 default).id) (by decide +kernel)
-        (by decide +kernel) (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel)
-        (by decide +kernel)) hc
-  exact three_tasks (P := fun x => Finished x = false → NextMove reaches r4 x) (by decide +kernel)
-    (fun _ => ha) (fun h => absurd h (by decide +kernel)) (fun _ => hc) x hx hF
-
-/-! ## Fact 5: `c`'s join answers, its run starts, its tester passes `a` at `h1` -/
-
-def joinedC (s : State) : State :=
-  withTask s 2 { (s.tasks.getD 2 default) with
-    wait := "", joinedHead := "hc1", joinedInputs := [{ key := "a", head := "h1" }, { key := "b", head := "hb" }] }
-def startedC (s : State) : State := { s with openRuns := s.openRuns ++ [cRun] }
-
-def cPass : Report :=
-  { (default : Report) with
-    key := "test-c4", claim := "qc", role := Tester, task := "c", generation := 3, serving := 3, entry := 3,
-    commit := "hc1", verdict := VerdictPass, summary := "a passes", body := "{\"test\":4}",
-    record := "rec-c4", version := 2, session := "s-c" }
-
-def acts5 (s : State) : List Act :=
-  [.write (joinedC s), .write (startedC (joinedC s)), .event (NewReport 600 cPass)]
-def r5 : State := factOf step r4 (acts5 r4) 610 [] []
-
-theorem acts5_ok : FactActs step 610 [] [] r4 [] (acts5 r4) := by
-  refine ⟨trivial, _, [], .joinAnswer r4 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
-    (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
-    by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
-
-/-- `c`'s pass of `a` at `h1`, at its third join attempt. -/
-def cPassA : Attestation :=
-  { task := "a", attester := "c", position := 1, entry := 3, attempt := 3, sourceHead := "h1", readHead := "hc1",
-    verdict := VerdictPass, report := "rec-c4" }
-
-/-- `a` has no next move in `r5`, whatever notices reach: it passed (not idle, no join or agent wait), its read of `h1`
-stands, and it waits for no task (`WaitsForCases` false of each: `b` is finished, `c` covers `a`, and `b`'s one input
-`a` passed). -/
-theorem a_no_move (reaches : Notice → Prop) : ¬ NextMove reaches r5 (r5.tasks.getD 0 default) :=
-  not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-
-/-- **The route reaches `FinishedAttesterUncovered`'s on-main case** (a reachability witness for the close's case split
-on `Close.FinishedAttesterUncovered`). From `r4`, which keeps `Inv` and `Kept` (and is reached from `r0` by facts 1-4),
-fact 5 meets its contract and leaves `a` open with no next move (`Stalls`). Its result `r5` keeps `Inv` and `Kept` and
-is a fixpoint of the close; `b` is done, on main by its own pull request, and does not cover `a` at `h1`; `c` covers
-`a`; `taskAttested a` is false. -/
+/-- **The route reaches the done-attester rerun on main.** From `r2`, which keeps `Inv` and `Kept` and where every open
+task has a next move (`r2_progressing`; it is reached from `r0`, likewise, by facts 1 and 2), fact 3 meets its contract;
+its result keeps `Inv`, `b` runs again and waits for its join, still on main, and every open task has a next move. The
+planted fault: in `r3Done`, `r3` with `b` done as the fact found it, the rerun's test holds of `b`, and the pass without
+the rerun (`settlePass`) leaves `b` done. -/
 theorem route_stalls :
-    Stalls.Stalls r4 (acts5 r4) 610 [] [] (r5.tasks.getD 0 default) ∧ Inv r5 ∧ Progress.Kept r5 ∧
-      closeFact step r5 700 [] [] = r5 ∧
-      FinishedAttesterUncovered r5 ∧ r5.evidence = [bPassA, cPassA] ∧ (r5.tasks.getD 0 default).state = TaskPassed ∧
-      readStands r5 (r5.tasks.getD 0 default) = true ∧ onMain (r5.tasks.getD 1 default) = true ∧
-      (r5.tasks.getD 1 default).state = TaskDone ∧ attesterCovered r5 (r5.tasks.getD 1 default) = false ∧
-      attesterCovered r5 (r5.tasks.getD 2 default) = true ∧ taskAttested r5 "a" = false :=
-  ⟨⟨r4_inv.1, r4_inv.2, acts5_ok, by decide +kernel, by decide +kernel, by decide +kernel, a_no_move⟩,
-    by inv_dec rank, by decide +kernel, by decide +kernel,
-    ⟨r5.tasks.getD 0 default, r5.tasks.getD 1 default, (r5.tasks.getD 0 default).id, by decide +kernel,
-      by decide +kernel, by decide +kernel, by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel,
-      by decide +kernel, by decide +kernel⟩,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    Inv r2 ∧ Progress.Kept r2 ∧ FactActs step 420 [] [] r2 [] (acts3 r2) ∧ Inv r3 ∧
+      (r3.tasks.getD 1 default).state = TaskRunning ∧ (r3.tasks.getD 1 default).wait = WaitJoin ∧
+      onMain (r3.tasks.getD 1 default) = true ∧ (∀ reaches, Progressing reaches r3) ∧
+      rerunsDone r3Done (r3Done.tasks.getD 1 default) = true ∧
+      ((settlePass { s := r3Done, effects := [], «at» := 420 }).s.tasks.getD 1 default).state = TaskDone :=
+  ⟨r2_inv, by decide +kernel, acts3_ok, r3_inv, by decide +kernel, by decide +kernel, by decide +kernel, r3_progressing,
     by decide +kernel, by decide +kernel⟩
 
 /-! ## Controls -/
 
 /-- The route without fact 2: `b`'s own pull request stays open. -/
 def r3o : State := factOf step r1 (acts3 r1) 420 [] []
-def r4o : State := factOf step r3o (acts4 r3o) 500 [] []
-def r5o : State := factOf step r4o (acts5 r4o) 610 [] []
 
 theorem acts3o_ok : FactActs step 420 [] [] r1 [] (acts3 r1) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r1 aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-theorem acts4o_ok : FactActs step 500 [] [] r3o [] (acts4 r3o) := by
-  refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" "c-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
+/-- `a`'s read is due (M4); `b` waits for its join (M5); `c` waits for its need `b` (M6). -/
+theorem r3o_progressing (reaches : Notice → Prop) : Progressing reaches r3o := by
+  intro _ x ⟨hx, hF⟩
+  have hb : NextMove reaches r3o (r3o.tasks.getD 1 default) := .join (by decide +kernel) (by decide +kernel)
+  exact three_tasks (P := fun x => Finished x = false → NextMove reaches r3o x) (by decide +kernel)
+    (fun _ => .read (by decide +kernel) (by decide +kernel)) (fun _ => hb)
+    (fun _ => .waitsOn (by decide +kernel) (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel)) hb)
+    x hx hF
 
-theorem acts5o_ok : FactActs step 610 [] [] r4o [] (acts5 r4o) := by
-  refine ⟨trivial, _, [], .joinAnswer r4o 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
-    (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
-    by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+/-- `r3o` with `b` as fact 3 found it: done, off main, its evidence a pass of `a` at `h0`. -/
+def r3oDone : State := withTask r3o 1 (r1.tasks.getD 1 default)
 
-/-- **Restated from b66's `control_not_on_main`** (there, without fact 2, fact 3's close reran `b`: M5). #10082 has no
-done-attester rerun (the SHARED fix of the classification's row "Stale-evidence rerun", `infra-6532/reach-rules`
-383d1656): the same facts without fact 2 reach the same stall with `b` off main. From `r4o`, which keeps `Inv` and
-`Kept`, fact 5 meets its contract and leaves `a` open with no next move; the result is `FinishedAttesterUncovered`. -/
+/-- **Restated from b66's `control_not_on_main`** (there, without fact 2, fact 3's close reran `b`: M5). From `r1`, which
+keeps `Inv` and `Kept`, fact 3 without fact 2 meets its contract, and its settle reruns `b` off main as well: `b` waits
+for its join, and every open task has a next move. The planted fault: in `r3oDone` the rerun's test holds of `b`, and
+the pass without the rerun (`settlePass`) leaves `b` done. -/
 theorem route_off_main_stalls :
-    Stalls.Stalls r4o (acts5 r4o) 610 [] [] (r5o.tasks.getD 0 default) ∧ FinishedAttesterUncovered r5o ∧
-      onMain (r5o.tasks.getD 1 default) = false ∧ (r5o.tasks.getD 1 default).state = TaskDone ∧
-      closeFact step r5o 700 [] [] = r5o :=
-  ⟨⟨by inv_dec rank, by decide +kernel, acts5o_ok, by decide +kernel, by decide +kernel, by decide +kernel,
-      fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel)⟩,
-    ⟨r5o.tasks.getD 0 default, r5o.tasks.getD 1 default, (r5o.tasks.getD 0 default).id, by decide +kernel,
-      by decide +kernel, by decide +kernel, by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel,
-      by decide +kernel, by decide +kernel⟩,
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
+    Inv r1 ∧ Progress.Kept r1 ∧ FactActs step 420 [] [] r1 [] (acts3 r1) ∧
+      (r3o.tasks.getD 1 default).state = TaskRunning ∧ (r3o.tasks.getD 1 default).wait = WaitJoin ∧
+      onMain (r3o.tasks.getD 1 default) = false ∧ (∀ reaches, Progressing reaches r3o) ∧
+      rerunsDone r3oDone (r3oDone.tasks.getD 1 default) = true ∧
+      ((settlePass { s := r3oDone, effects := [], «at» := 420 }).s.tasks.getD 1 default).state = TaskDone :=
+  ⟨r1_inv, by decide +kernel, acts3o_ok, by decide +kernel, by decide +kernel, by decide +kernel, r3o_progressing,
+    by decide +kernel, by decide +kernel⟩
 
 /-- The fixture with `b` passed instead of done (b66's case: after fact 2 it is finished by standing on main). -/
 def r0p : State := { r0 with tasks := [aTask, { bTask with state := TaskPassed }, cTask] }
@@ -464,7 +387,7 @@ def r3p : State := factOf step r2p (acts3 r2p) 420 [] []
 
 /-- **Why the route makes `b` done.** With `b` passed, fact 2 finishes it by standing on main, and fact 3's close
 rejoins it all the same: its join of `a` at `h0` is stale once `a` passed at `h1`, and #10082's settle rejoins such an
-attester on main too (`Step.lean:477-486`). `b` waits for its join (M5), so b66's route does not reach the stall here. -/
+attester on main too (`Step.lean`). `b` waits for its join (M5). -/
 theorem control_passed_on_main_rejoined :
     onMain (r2p.tasks.getD 1 default) = true ∧ (r2p.tasks.getD 1 default).state = TaskPassed ∧
       Finished (r2p.tasks.getD 1 default) = true ∧ (r3p.tasks.getD 1 default).wait = WaitJoin ∧
@@ -483,8 +406,7 @@ def r3Flag : State := factOf step (flagA r2) (acts3 (flagA r2)) 420 [] []
 
 /-- **Restated from b66's `control_flag_outlives_head`** (a copy finding there: the flag outlived the head it was read
 for, so the copy finished `a` as standing on main and hid this stall). On this core `passAttested` drops the flag at a
-new passed head (`Attest.lean:933-936`, WF-OM1): with `a` marked on main at `h0`, `a` passes at `h1` off main and is not
-finished, so the route's stall is not hidden. -/
+new passed head (WF-OM1): with `a` marked on main at `h0`, `a` passes at `h1` off main and is not finished. -/
 theorem control_flag_drops :
     (r3Flag.tasks.getD 0 default).passedHead = "h1" ∧ (r3Flag.tasks.getD 0 default).passedHeadOnMain = false ∧
       (r3Flag.tasks.getD 0 default).state = TaskPassed ∧ Finished (r3Flag.tasks.getD 0 default) = false := by
@@ -506,10 +428,6 @@ info: 'Workflow.Witnesses.ReachFinishedOnMain.witness_off_main_stalls' depends o
 #guard_msgs in #print axioms acts2_ok
 /-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts3_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms acts3_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts4_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts4_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts5_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts5_ok
 /--
 info: 'Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls' depends on axioms: [propext,
  Classical.choice,
@@ -518,10 +436,6 @@ info: 'Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls' depends on 
 #guard_msgs in #print axioms route_off_main_stalls
 /-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms acts3o_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts4o_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts5o_ok
 /--
 info: 'Workflow.Witnesses.ReachFinishedOnMain.control_passed_on_main_rejoined' depends on axioms: [propext,
  Classical.choice,

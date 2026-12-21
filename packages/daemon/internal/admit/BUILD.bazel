@@ -169,6 +169,7 @@ go_test(
         "rank_test.go",
         "readmit_agent_wait_test.go",
         "readmit_carried_reasons_test.go",
+        "readmit_done_implementer_test.go",
         "readmit_task_pull_requests_test.go",
         "readmitted_member_open_child_test.go",
         "readmitted_members_test.go",

@@ -6,8 +6,8 @@ import Cores.Workflow.SettlePasses
 `Workflow.settle_moves` states a relation between one pass of the settle (`settlePass`, which `settleAttestations`
 repeats until a pass changes nothing) and its input `st`: `MovesBody st out`
 (`Acceptance.Settle.MovesBody`, beside `settle_moves`; `Acceptance.Settle.settleMovesFor_copy` checks it is the
-statement word for word). `settle_passes` reads each pass of its first pass as `AttestationsSettled st out`, which is
-`SettleKeeps.Kept st out ∧ MovesBody st out`.
+statement word for word). `settle_passes` reads each pass of its attestations settle as `AttestationsSettled st out`,
+which is `SettleKeeps.Kept st out ∧ MovesBody st out`.
 
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
@@ -91,7 +91,7 @@ theorem settle_moves_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup)
   subst h
   exact settle_moves st hN
 
-/-- `AttestationsSettled`, the first pass of `settle_passes`, fixes its output. -/
+/-- `AttestationsSettled`, each pass of `settle_passes`' attestations settle, fixes its output. -/
 theorem settled_determines {st A A' : Stepping} (hA : AttestationsSettled st A) (hA' : AttestationsSettled st A') :
     A = A' :=
   settle_moves_determines (moves_of_settled hA) (moves_of_settled hA')
@@ -164,7 +164,7 @@ def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
   (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
 
-/-- `AttestRule` before the restatement. -/
+/-- `AttestRule` before the restatement, its rejoin read as the copy's rejoin reads it now. -/
 def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
@@ -186,7 +186,7 @@ def OldSettleChain (st A : Stepping) : Prop :=
     X (finishedTasks st.s).length = A ∧
     (∀ k, k < (finishedTasks st.s).length → OldSettleStep st k (X k) (X (k + 1))) ∧ RoundsFrame st (X 0)
 
-/-- `settle_moves`' relation before the restatement. -/
+/-- `settle_moves`' relation before the restatement, its rejoin read as the copy's rejoin reads it now. -/
 def OldMovesBody (st out : Stepping) : Prop :=
     ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
@@ -194,7 +194,7 @@ def OldMovesBody (st out : Stepping) : Prop :=
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
            out.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
-            ((out.s.tasks.getD j default).wait = WaitAttestation ∨
+            ((out.s.tasks.getD j default).wait = WaitAttestation ∨ (out.s.tasks.getD j default).wait = WaitVerifying ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
            (holdable (st.s.tasks.getD j default) = true ∧
@@ -428,7 +428,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     · rw [hl] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
-      exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩))
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr (Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩)⟩))
     · left
       have h1 : A.s.tasks.length ≤ j + 1 := by omega
       have h2 : st.s.tasks.length ≤ j + 1 := by omega

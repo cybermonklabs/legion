@@ -210,7 +210,8 @@ starts one and passes over it while its agent is busy.
 In clauses 18 to 21, where the tasks' ids are distinct, the settle of the attestations (`settle_moves_frame`,
 `ProofsSettle.lean`) is stated too (`SettleFacts`): it only appends effects, and each task is as the
 report left it, made done, or (waiting for its attestation or not implementing) waits for it or has
-the end of its run or its attester's join emitted. With two tasks of one id the settle moves a task by
+the end of its run or its attester's join emitted, or, passed, waits for a verifying that holds its rejoin
+(`waitVerifying`). With two tasks of one id the settle moves a task by
 the other's pass, which neither waits nor emits for it (`settle_moves_false_dup`), so the facts are
 stated for distinct ids. `Faults/AttestingMoves.lean` (steps that take such a report and move its
 task, emitting nothing) refutes clauses 19, 20 and 21 so.
@@ -5673,6 +5674,7 @@ theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : Keep
   · show b.effects ++ [_] = _
     rw [hm, List.append_assoc]
   · simp at h0
+
 theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (rejoinAttester st ti) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
@@ -5731,10 +5733,18 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
       | exact ⟨_, rfl, hx.trans (waits_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (waits_moveOn 0 _ _ _ _ _).grows⟩
 
+/-- The rerun of the done attesters only appends effects. -/
+theorem rerun_grows (st : Stepping) : Grows st (rerunDone st) :=
+  SettleRepeat.rerunDone_rel Grows Grows.refl (fun _ _ _ => Grows.trans)
+    (fun x ti => (keeps_rejoinAttester 0 x ti).grows) st
+
+/-- One pass of the settle, the rerun then `settlePass`, only appends effects. -/
+theorem passDone_grows (st : Stepping) : Grows st (settlePassDone st) := (rerun_grows st).trans (pass_grows _)
+
 /-- The settle of the attestations only appends effects. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
-    (fun x _ => pass_grows x) st trivial
+    (fun x _ => passDone_grows x) st trivial
 
 /-- One pass of the settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle")
 keeps a task waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: every
@@ -5805,7 +5815,6 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
             · exact ⟨_, rfl, hframe _ (SettleFrame.moveOn_frame x n _ _ _ hxl hxN).1
                 (hS.step (keeps_moveOn i x n _ _ _ hnv))⟩
 
-
 /-- `SoFar` from `a` to `b`, then a step from `b` to `c` that grows and, from a kept task, keeps `SoFar`. -/
 theorem SoFar.then {i : Nat} {a b c : Stepping} (h1 : SoFar i a b) (hg : Grows b c)
     (h2 : Kept (b.s.tasks.getD i default) b.s → SoFar i b c) : SoFar i a c := by
@@ -5819,15 +5828,28 @@ theorem SoFar.then {i : Nat} {a b c : Stepping} (h1 : SoFar i a b) (hg : Grows b
     · exact Or.inl (by simp [h2])
     · exact Or.inr h2
 
-/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or for a
-verifying that holds it, or makes it done, unless it emits: a pass that emitted nothing kept it so, and the next pass
-starts from it so, its task ids still distinct. -/
+/-- The rerun of the done attesters keeps a kept task kept, unless it emits: each rejoin emits its join, and the rerun
+runs only where no task verifies. -/
+theorem rerun_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default) st.s) :
+    SoFar i st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (SoFar i st) (fun y ti hy => hy.step (keeps_rejoinAttester i y ti)) st
+    ⟨[], by simp, Or.inr hK⟩
+
+/-- One pass of the settle, the rerun then `settlePass`, keeps a kept task kept, unless it emits. -/
+theorem passDone_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hK : Kept (st.s.tasks.getD i default) st.s) : SoFar i st (settlePassDone st) := by
+  have hN' : ((rerunDone st).s.tasks.map (·.id)).Nodup := by
+    rw [(SettleFrame.settled_rerun st).2.2.1]; exact hN
+  exact (rerun_soFar i st hK).then (pass_grows _) (fun h => pass_soFar i _ hN' h)
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps a kept task kept, unless it emits: a pass that
+emitted nothing kept it so, and the next pass starts from it so. -/
 theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     (hK : Kept (st.s.tasks.getD i default) st.s) :
     SoFar i st (settleAttestations st) :=
   SettleRepeat.settle_from (fun x => (x.s.tasks.map (·.id)).Nodup)
-    (fun x hx => by rw [(SettleFrame.settled_pass x hx).2.2.1]; exact hx) (SoFar i)
-    (fun _ x hx h => h.then (pass_grows x) (fun hk => pass_soFar i x hx hk)) st st hN
+    (fun x hx => by rw [(SettleFrame.settled_passDone x hx).2.2.1]; exact hx) (SoFar i)
+    (fun _ x hx h => h.then (passDone_grows x) (fun hk => passDone_soFar i x hx hk)) st st hN
     ⟨[], by simp, Or.inr hK⟩
 
 /-- `SoFarWait` from `a` to `b`, then a step from `b` to `c` that grows and, from a kept wait, keeps `SoFarWait`. -/
@@ -5843,6 +5865,17 @@ theorem SoFarWait.then {i : Nat} {a b c : Stepping} (h1 : SoFarWait i a b) (hg :
     · exact Or.inl (by simp [h2])
     · exact Or.inr h2
 
+/-- The rerun of the done attesters keeps a kept wait, unless it emits. -/
+theorem rerun_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
+    SoFarWait i st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (SoFarWait i st) (fun y ti hy => hy.step (waits_rejoinAttester i y ti)) st
+    ⟨[], by simp, Or.inr hK⟩
+
+/-- One pass of the settle, the rerun then `settlePass`, keeps a kept wait, unless it emits. -/
+theorem passDone_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
+    SoFarWait i st (settlePassDone st) :=
+  (rerun_soFarWait i st hK).then (pass_grows _) (fun h => pass_soFarWait i _ h)
+
 /-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
 waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: each pass does, and
 the next pass starts from what a pass that emitted nothing kept. The verifying that wait reads is `settle_soFar`,
@@ -5850,7 +5883,8 @@ which the state's distinct task ids feed. -/
 theorem settle_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
     SoFarWait i st (settleAttestations st) :=
   SettleRepeat.settle_inv (SoFarWait i st)
-    (fun x hx => hx.then (pass_grows x) (fun h => pass_soFarWait i x h)) st ⟨[], by simp, Or.inr hK⟩
+    (fun x hx => hx.then (passDone_grows x) (fun h => passDone_soFarWait i x h)) st ⟨[], by simp, Or.inr hK⟩
+
 
 
 theorem passRecorded_line (st : Stepping) (ti : Nat) :
@@ -6649,7 +6683,7 @@ theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
   repeat' al_step
 
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
-  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
+  SettleRepeat.settle_inv2 (Al L) (fun _ _ hx => Al.rejoinAttester hx) (fun _ hx => Al.settlePass hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
 
@@ -7126,8 +7160,7 @@ end
 /-- What the settle of the attestations does to the stepping `pre` it settles into `out` (doc.go rule 17, "Last,
 whatever r moved, the attestations settle"): it only appends effects, and each task is as `pre` left it, made done,
 or, waiting for attestation or not implementing, waits for attestation or for a verifying, or has its run ended or its
-attester rejoined by an emitted effect, or, passed or waiting for its attestation (`holdable`), waits for a
-verifying. -/
+attester rejoined by an emitted effect, or, passed or waiting for its attestation (`holdable`), waits for a verifying. -/
 def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
   out.1.tasks.map (·.id) = pre.s.tasks.map (·.id) ∧
   ∃ m, out.2 = pre.effects ++ m ∧

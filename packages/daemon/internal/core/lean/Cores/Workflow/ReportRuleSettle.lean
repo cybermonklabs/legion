@@ -23,6 +23,10 @@ relation, the settle is the copy's settle wherever its input's tasks' ids are di
 `valid_report_advances_rule_settle` is equal in strength to the copy's statement `valid_report_advances_rule`. The two
 differ only at a settle whose input repeats a task's id, where `SettlesRule` states nothing of `out`, as `settle_moves`
 takes distinct ids as its contract.
+
+The copy's settle is its pass repeated, each pass the rerun of the done attesters (`RerunDone.DoneRerun`) and then
+`SettleMovesTo` from the stepping it leaves (`SettlePassTo`), so `SettlesRule` reads the repeat (`SettleRepeatsTo`),
+and the statement stays equal to the copy's (`settlesRule_iff`).
 -/
 
 namespace Workflow
@@ -37,7 +41,7 @@ def SettleMovesTo (st A : Stepping) : Prop :=
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
          A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
          (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
-          ((A.s.tasks.getD j default).wait = WaitAttestation ∨
+          ((A.s.tasks.getD j default).wait = WaitAttestation ∨ (A.s.tasks.getD j default).wait = WaitVerifying ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
@@ -46,11 +50,15 @@ def SettleMovesTo (st A : Stepping) : Prop :=
       (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleChain st A)
 
-/-- The settle of the attestations from `st`: a chain of passes, each the pass of the one before it (`SettleMovesTo`)
+/-- One pass of the settle: the rerun of the done attesters (`RerunDone.DoneRerun`), then `settle_moves`' conclusion
+from the stepping it leaves. -/
+def SettlePassTo (st A : Stepping) : Prop := ∃ R, RerunDone.DoneRerun st R ∧ SettleMovesTo R A
+
+/-- The settle of the attestations from `st`: a chain of passes, each the pass of the one before it (`SettlePassTo`)
 and each changing something, at most one more than the tasks, ending at `A`, where one more pass changes nothing. -/
 def SettleRepeatsTo (st A : Stepping) : Prop :=
   ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
-    (∀ i, i < k → SettleMovesTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ SettleMovesTo A A
+    (∀ i, i < k → SettlePassTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ SettlePassTo A A
 
 /-- The settle of the attestations as doc.go's "To settle the attestations" states it, the pass repeated until a pass
 changes nothing:
@@ -59,15 +67,18 @@ changes nothing:
 def SettlesRule (st : Stepping) (out : State × List Effect) : Prop :=
   ∃ A : Stepping, out = (A.s, A.effects) ∧ ((st.s.tasks.map (·.id)).Nodup → SettleRepeatsTo st A)
 
+theorem settlePassTo_copy (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : SettlePassTo st (settlePassDone st) :=
+  ⟨rerunDone st, RerunDone.copy_rerun st, settle_moves _ (by rw [RerunDone.rerunDone_ids]; exact hN)⟩
+
 /-- The copy's settle reaches its output so (`settle_moves`, `SettleFixpoint.settle_repeats`). -/
 theorem settle_repeats_to (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     SettleRepeatsTo st (settleAttestations st) := by
   obtain ⟨k, hk, he, hne, hfix⟩ := SettleFixpoint.settle_repeats st hN
   refine ⟨k, fun i => SettleRepeat.passes i st, hk, rfl, he.symm, fun i hi => ⟨?_, hne i hi⟩, ?_⟩
-  · show SettleMovesTo (SettleRepeat.passes i st) (SettleRepeat.passes (i + 1) st)
+  · show SettlePassTo (SettleRepeat.passes i st) (SettleRepeat.passes (i + 1) st)
     rw [SettleRepeat.passes_succ']
-    exact settle_moves _ (SettleFixpoint.passes_ids i st hN).1
-  · have h := settle_moves (SettleRepeat.passes k st) (SettleFixpoint.passes_ids k st hN).1
+    exact settlePassTo_copy _ (SettleFixpoint.passes_ids i st hN).1
+  · have h := settlePassTo_copy (SettleRepeat.passes k st) (SettleFixpoint.passes_ids k st hN).1
     rw [hfix] at h
     rw [he]
     exact h
@@ -94,8 +105,16 @@ theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
     exact chain_is_the_copy hN ha hl (hr ha hl).2
 
+/-- Where the tasks' ids are distinct, `SettlePassTo` holds of the copy's pass and of nothing else. -/
+theorem settlePassTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    SettlePassTo st A ↔ A = settlePassDone st := by
+  refine ⟨fun h => ?_, fun h => by subst h; exact settlePassTo_copy st hN⟩
+  obtain ⟨R, ⟨hR, -⟩, hs⟩ := h
+  subst hR
+  exact (settleMovesTo_iff (by rw [RerunDone.rerunDone_ids]; exact hN)).mp hs
+
 /-- Where the tasks' ids are distinct, `SettleRepeatsTo` holds of the copy's settle and of nothing else: each pass is
-the copy's (`settleMovesTo_iff`), and the first pass that changes nothing is one. -/
+the copy's (`settlePassTo_iff`), and the first pass that changes nothing is one. -/
 theorem settleRepeatsTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
     SettleRepeatsTo st A ↔ A = settleAttestations st := by
   refine ⟨fun ⟨k, X, hk, h0, hA, hstep, hfix⟩ => ?_, fun h => by subst h; exact settle_repeats_to st hN⟩
@@ -106,11 +125,11 @@ theorem settleRepeatsTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nod
     | succ i ih =>
       have h := (hstep i (by omega)).1
       rw [ih (by omega)] at h
-      rw [(settleMovesTo_iff (SettleFixpoint.passes_ids i st hN).1).mp h, SettleRepeat.passes_succ']
+      rw [(settlePassTo_iff (SettleFixpoint.passes_ids i st hN).1).mp h, SettleRepeat.passes_succ']
   have hAk : A = SettleRepeat.passes k st := by rw [← hA, hX k (Nat.le_refl k)]
   have hNA : (A.s.tasks.map (·.id)).Nodup := by rw [hAk]; exact (SettleFixpoint.passes_ids k st hN).1
-  have hfk : settlePass (SettleRepeat.passes k st) = SettleRepeat.passes k st := by
-    rw [← hAk]; exact ((settleMovesTo_iff hNA).mp hfix).symm
+  have hfk : settlePassDone (SettleRepeat.passes k st) = SettleRepeat.passes k st := by
+    rw [← hAk]; exact ((settlePassTo_iff hNA).mp hfix).symm
   obtain ⟨k', -, he', hne', hfix'⟩ := SettleFixpoint.settle_repeats st hN
   rw [hAk, he']
   rcases Nat.lt_trichotomy k k' with hlt | heq | hgt

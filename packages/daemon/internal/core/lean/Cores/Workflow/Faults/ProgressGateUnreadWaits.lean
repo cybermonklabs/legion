@@ -158,8 +158,8 @@ def rank (id : String) : Nat := if id == "m" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` has no evidence, so it keeps `Kept`. -/
-theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+/-- `before` has no evidence and no task verifies, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before := Progress.kept_empty rfl (by decide +kernel)
 
 /-- Before the fact `m` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
@@ -186,7 +186,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 /-- Row 5's second rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that
 keeps the invariant and `Kept` leaves `m` with no next move. -/

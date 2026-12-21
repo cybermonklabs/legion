@@ -562,7 +562,7 @@ theorem Rf.settlePass {st : Stepping} (h : Rf X G st) : Rf X G (settlePass st) :
 
 /-- The settle of the attestations, its pass repeated until a pass changes nothing, opens no run, as each pass. -/
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
-  SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settlePass hx) st h
+  SettleRepeat.settle_inv2 (Rf X G) (fun _ _ hx => Rf.rejoinAttester hx) (fun _ hx => Rf.settlePass hx) st h
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by

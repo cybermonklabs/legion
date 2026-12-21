@@ -154,7 +154,8 @@ theorem apart_stalls :
     refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
     all_goals intro hk
     all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
-  refine ⟨invL_of apart0_inv, Progress.kept_empty rfl, ?_, by kdecide, by kdecide, apart_not, apart_no_progress⟩
+  refine ⟨invL_of apart0_inv, Progress.kept_empty rfl (by decide +kernel), ?_, by kdecide, by kdecide, apart_not,
+    apart_no_progress⟩
   simp only [apartActs, FactActsL, ActsL, CloseOKL, true_and]
   exact ⟨[], [], EngineWrite.readmit _ _ apart_readmitted,
     ⟨by kdecide, rfl, by kdecide, ⟨fun _ => 0, by kdecide⟩, by kdecide, by kdecide, by kdecide, by kdecide, by kdecide⟩,

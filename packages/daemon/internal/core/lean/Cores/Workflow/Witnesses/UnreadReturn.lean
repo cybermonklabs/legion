@@ -34,8 +34,10 @@ the plan copies `c` with its place and joined head into a new generation, which 
   with no read of `head-t` and no run of `t`: the settle rejoins `t`: running at its attesting place, waiting for its
   join, its Pass and JoinAttempt raised, and its join asked. Before the decision it waited forever
   (`Faults/AttesterUnreadWaits.lean`).
-- `attester_run_is_read`: the same with `t`'s run in the current generation: the read of `head-t` is asked and `t`
-  stays passed, as before the decision.
+- `attester_run_is_read`: the same with `t`'s run in the current generation: the read of `head-t` is asked, as before
+  the decision. `t`'s own evidence for `a` is missing until that read answers, which the settle's stale clause reads as
+  stale (`ownEvidenceStale`, `SettleAttest.RejoinsIdle`; b66fed97's stale-evidence rerun, LEGION 2026-12-18 07:39Z),
+  so the same settle rejoins `t` as `attester_no_run_rejoins` has it: before that clause `t` stayed passed.
 -/
 
 namespace Workflow.Witnesses.UnreadReturn
@@ -137,8 +139,12 @@ theorem attester_no_run_rejoins :
 def attesterRunOut : State × List Effect := step { attesterNoRun with runs := [tRun] } (NewSettle 100)
 
 theorem attester_run_is_read :
-    attesterRunOut.1.tasks.getD 1 default = tTask ∧ attesterRunOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (attesterRunOut.2.getD 0 default).inputs = { task := "t", attempt := 0, position := 1, entry := 1 } := by
+    attesterRunOut.1.tasks.getD 1 default =
+      { tTask with state := TaskRunning, wait := WaitJoin, pass := 1, joinAttempt := 1 } ∧
+    attesterRunOut.2.map (·.kind) = [EffectReadInputs, EffectJoin] ∧
+    (attesterRunOut.2.getD 0 default).inputs = { task := "t", attempt := 0, position := 1, entry := 1 } ∧
+    (attesterRunOut.2.getD 1 default).join.task = "t" ∧ (attesterRunOut.2.getD 1 default).join.attempt = 1 ∧
+    (attesterRunOut.2.getD 1 default).join.place = 1 := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.UnreadReturn.no_run_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/

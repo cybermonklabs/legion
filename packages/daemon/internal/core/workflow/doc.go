@@ -621,8 +621,8 @@
 // starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
 // entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its work on main, whoever put it there: such a task holds no task, and
-// its needs read it as done too), and T's work is on main (T stands as merged at its
+// passed and its work on main). A done non-implementing attester with stale evidence holds the gate
+// until its rerun starts. T's work must also be on main (T stands as merged at its
 // gate, also where the read of its own head lacks an input or no read of it stands, so the move into
 // its merge takes the merge already made) or T's attestation is complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
@@ -731,18 +731,20 @@
 //     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner
 //     in place of the move's phase-finished.
 //
-// To settle the attestations, where Attests and the tree does not linger: each task whose
-// attestation is complete is made done; then each task whose join is ready (each input it joins
-// passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
-// reviewer's own approval. One that implements nothing goes back to its first attesting place,
-// running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
-// asked (join), whether or not its own work is on main (it implements nothing, so the rejoin
-// sends none of its merged work back), where its
-// join is no longer current and it is passed or runs, started (At above 0), with no wait and an
-// unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
-// (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
-// decided, or its join is no longer current. The rejoin enters that place, so its role's row there
+// To settle the attestations, where Attests and the tree does not linger, each pass first rejoins
+// every done non-implementing attester whose join is ready and whose own evidence is stale, while
+// the issue is in the workflow and no task verifies. A task on main is included. Then each task
+// whose attestation is complete is made done, and each task whose join is ready is settled. A step's
+// work stands once its row completed, or on a reviewer's own approval. A non-implementing attester
+// goes back to its first attesting place, running, its Pass and JoinAttempt raised, its owed tasks
+// mooted as entry superseded, and its join
+// asked, whether or not its own work is on main (it implements nothing, so the rejoin sends none of
+// its merged work back). It rejoins a passed task whose join or evidence is stale; a started task
+// running without a wait and with an unblocked join whose join is stale; or a task waiting for
+// attestation at a step whose work stands and whose work failed, requested changes, whose row holds
+// only the completion a rejoin kept (Completed, no Commit and no Record) without a reviewer's own
+// approval, or whose join or evidence is stale. Evidence is stale where it is missing, names an
+// older input head, or is not a pass. The rejoin enters that place, so its role's row there
 // loses its round as an entry's does (Commit, Summary, Record, Version, Report, Session,
 // FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and Reviews, and of its
 // completion only Completed and Verdict, which this rule reads; a rejoin at a reviewer's step drops
@@ -756,11 +758,11 @@
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, and on a person's approval only where the row
 // holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
-// is on main is not held for its review. The whole of this, from the first made done, is one pass,
-// and the attestations settle by repeating the pass until a pass emits no effect, makes no task
-// done and sets no task waiting for a verifying, at most one pass more than the tasks: a task one
-// pass's moves made finishable, rejoinable or releasable is settled in the same settle, so one more
-// settle with nothing between moves nothing.
+// is on main is not held for its review. The whole of this is one pass, and the attestations settle
+// by repeating the pass until a pass emits no effect, makes no task done and sets no task waiting
+// for a verifying, at most one pass more than the tasks: a task one pass's moves made finishable,
+// rejoinable or releasable is settled in the same settle, so one more settle with nothing between
+// moves nothing.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in

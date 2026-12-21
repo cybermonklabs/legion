@@ -15,8 +15,9 @@ a pass changes nothing), `RunsEnded`, `HeldReleased` and `JoinedAgain`. A releas
 enters the task's place as a move enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as
 a move tells it.
 
-The settle repeats its pass, so the attestations settle is `AttestationsRepeated`, the chain of `AttestationsSettled`
-passes, from the stepping the release of the waits for a verifying leaves (`VerifyingReleased`).
+The settle repeats its pass, the rerun of the done attesters and then `AttestationsSettled` (`PassSettled`), so the
+attestations settle is `AttestationsRepeated`, the chain of those passes, from the stepping the release of the waits for
+a verifying leaves (`VerifyingReleased`).
 -/
 
 namespace Workflow
@@ -102,7 +103,7 @@ def AttestationsSettled (st A : Stepping) : Prop :=
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
          A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
          (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
-          ((A.s.tasks.getD j default).wait = WaitAttestation ∨
+          ((A.s.tasks.getD j default).wait = WaitAttestation ∨ (A.s.tasks.getD j default).wait = WaitVerifying ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
@@ -116,21 +117,32 @@ theorem pass_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsSettled st (settlePass st) :=
   ⟨SettleKeeps.Kept.settlePass (SettleKeeps.Kept.refl st), settle_moves st hN⟩
 
-/-- The attestations settle from `st`: a chain of passes, each `AttestationsSettled` and each changing something,
-at most one more than the tasks, ending at `A`, where one more pass changes nothing. -/
+/-- One pass of doc.go's pass after the release from `x` to `y`: the rerun of the done attesters
+(`RerunDone.DoneRerun`), then the settle's pass of the attestations (`AttestationsSettled`) from the stepping the rerun
+leaves. -/
+def PassSettled (x y : Stepping) : Prop := ∃ R, RerunDone.DoneRerun x R ∧ AttestationsSettled R y
+
+/-- One pass of the copy's settle meets `PassSettled`. -/
+theorem passDone_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    PassSettled st (settlePassDone st) :=
+  ⟨rerunDone st, RerunDone.copy_rerun st, pass_settled _ (by rw [RerunDone.rerunDone_ids]; exact hN)⟩
+
+/-- The attestations settle from `st`: a chain of passes, each `PassSettled` (the rerun of the done attesters, then the
+pass) and each changing something, at most one more than the tasks, ending at `A`, where one more pass changes
+nothing. -/
 def AttestationsRepeated (st A : Stepping) : Prop :=
   ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
-    (∀ i, i < k → AttestationsSettled (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ AttestationsSettled A A
+    (∀ i, i < k → PassSettled (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ PassSettled A A
 
 /-- The copy's settle of the attestations meets `AttestationsRepeated` (`SettleFixpoint.settle_repeats`). -/
 theorem copy_repeated (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsRepeated st (settleAttestations st) := by
   obtain ⟨k, hk, he, hne, hfix⟩ := SettleFixpoint.settle_repeats st hN
   refine ⟨k, fun i => SettleRepeat.passes i st, hk, rfl, he.symm, fun i hi => ⟨?_, hne i hi⟩, ?_⟩
-  · show AttestationsSettled (SettleRepeat.passes i st) (SettleRepeat.passes (i + 1) st)
+  · show PassSettled (SettleRepeat.passes i st) (SettleRepeat.passes (i + 1) st)
     rw [SettleRepeat.passes_succ']
-    exact pass_settled _ (SettleFixpoint.passes_ids i st hN).1
-  · have h := pass_settled (SettleRepeat.passes k st) (SettleFixpoint.passes_ids k st hN).1
+    exact passDone_settled _ (SettleFixpoint.passes_ids i st hN).1
+  · have h := passDone_settled (SettleRepeat.passes k st) (SettleFixpoint.passes_ids k st hN).1
     rw [hfix] at h
     rw [he]
     exact h
@@ -139,7 +151,7 @@ theorem copy_repeated (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
 input to its output. -/
 theorem AttestationsRepeated.rel {st A : Stepping} (h : AttestationsRepeated st A) (P : Stepping → Stepping → Prop)
     (hrefl : ∀ x, P x x) (htrans : ∀ a b c, P a b → P b c → P a c)
-    (hstep : ∀ x y, AttestationsSettled x y → P x y) : P st A := by
+    (hstep : ∀ x y, PassSettled x y → P x y) : P st A := by
   obtain ⟨k, X, -, h0, hk, hs, -⟩ := h
   have : ∀ i, i ≤ k → P st (X i) := by
     intro i hi
@@ -149,15 +161,35 @@ theorem AttestationsRepeated.rel {st A : Stepping} (h : AttestationsRepeated st 
   rw [← hk]
   exact this k (Nat.le_refl k)
 
+/-- A pass keeps what the rerun and each pass of the attestations keep (`SettleKeeps.Kept`). -/
+theorem PassSettled.kept {x y : Stepping} (h : PassSettled x y) : SettleKeeps.Kept x y := by
+  obtain ⟨R, ⟨hR, -⟩, hs⟩ := h
+  subst hR
+  exact (SettleKeeps.Kept.rerunDone (SettleKeeps.Kept.refl x)).trans hs.1
+
+/-- A pass keeps the tasks' ids. -/
+theorem PassSettled.ids {x y : Stepping} (h : PassSettled x y) : y.s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+  obtain ⟨R, ⟨hR, -⟩, hs⟩ := h
+  subst hR
+  exact hs.2.2.2.2.1.trans (RerunDone.rerunDone_ids x)
+
 /-- `AttestationsRepeated` keeps what each pass keeps (`SettleKeeps.Kept`). -/
 theorem AttestationsRepeated.kept {st A : Stepping} (h : AttestationsRepeated st A) : SettleKeeps.Kept st A :=
-  h.rel SettleKeeps.Kept SettleKeeps.Kept.refl (fun _ _ _ => SettleKeeps.Kept.trans) fun _ _ hs => hs.1
+  h.rel SettleKeeps.Kept SettleKeeps.Kept.refl (fun _ _ _ => SettleKeeps.Kept.trans) fun _ _ hs => hs.kept
 
 /-- `AttestationsRepeated` keeps the tasks' ids, as each pass does. -/
 theorem AttestationsRepeated.ids {st A : Stepping} (h : AttestationsRepeated st A) :
     A.s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
   h.rel (fun a b => b.s.tasks.map (·.id) = a.s.tasks.map (·.id)) (fun _ => rfl)
-    (fun _ _ _ h1 h2 => h2.trans h1) fun _ _ hs => hs.2.2.2.2.1
+    (fun _ _ _ h1 h2 => h2.trans h1) fun _ _ hs => hs.ids
+
+/-- On a plan that does not attest, or a tree that lingers, a pass leaves its input. -/
+theorem PassSettled.idle {x y : Stepping} (h : PassSettled x y) (hi : x.s.attests = false ∨ x.s.lingers = true) :
+    y = x := by
+  obtain ⟨R, ⟨-, hR, -⟩, hs⟩ := h
+  have hRx := hR hi
+  subst hRx
+  exact hs.2.1 hi
 
 /-- On a plan that does not attest, or a tree that lingers, `AttestationsRepeated` names its input: a pass changes
 nothing there, so the chain has no pass. -/
@@ -170,11 +202,11 @@ theorem AttestationsRepeated.idle {st A : Stepping} (h : AttestationsRepeated st
     exfalso
     obtain ⟨h1, hne⟩ := hs 0 (Nat.zero_lt_succ k)
     rw [h0] at h1 hne
-    exact hne (h1.2.1 hi)
+    exact hne (h1.idle hi)
 
 /-- Where every pass from `st` leaves `st`, `AttestationsRepeated` names `st`: the chain has no pass. -/
 theorem AttestationsRepeated.still {st A : Stepping} (h : AttestationsRepeated st A)
-    (hs : ∀ y, AttestationsSettled st y → y = st) : A = st := by
+    (hs : ∀ y, PassSettled st y → y = st) : A = st := by
   obtain ⟨k, X, -, h0, hk, hst, -⟩ := h
   cases k with
   | zero => rw [← hk, h0]
@@ -185,7 +217,7 @@ theorem AttestationsRepeated.still {st A : Stepping} (h : AttestationsRepeated s
     exact hne (hs _ h1)
 
 /-- `AttestationsRepeated` ends at a stepping its pass leaves. -/
-theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st A) : AttestationsSettled A A := by
+theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st A) : PassSettled A A := by
   obtain ⟨-, -, -, -, -, -, h⟩ := h
   exact h
 
@@ -206,8 +238,16 @@ theorem settled_eq_pass {x y : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (h
     obtain ⟨-, -, -, -, -, _m, -, -, hr⟩ := h
     exact SettleAttest.chain_is_the_copy hN ha hl (hr ha hl).2
 
+/-- Where the tasks' ids are distinct, `PassSettled` names the copy's pass: the rerun is the copy's, and so is the
+pass from it (`settled_eq_pass`). -/
+theorem passSettled_eq {x y : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (h : PassSettled x y) :
+    y = settlePassDone x := by
+  obtain ⟨R, ⟨hR, -⟩, hs⟩ := h
+  subst hR
+  exact settled_eq_pass (by rw [RerunDone.rerunDone_ids]; exact hN) hs
+
 /-- Where the tasks' ids are distinct, `AttestationsRepeated` names the copy's settle of the attestations: each pass is
-the copy's (`settled_eq_pass`), and the chain ends at the first pass that changes nothing. -/
+the copy's (`passSettled_eq`), and the chain ends at the first pass that changes nothing. -/
 theorem AttestationsRepeated.is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup)
     (h : AttestationsRepeated st A) : A = settleAttestations st := by
   obtain ⟨k, X, hk, h0, hA, hstep, hfix⟩ := h
@@ -218,11 +258,11 @@ theorem AttestationsRepeated.is_the_copy {st A : Stepping} (hN : (st.s.tasks.map
     | succ i ih =>
       have h1 := (hstep i (by omega)).1
       rw [ih (by omega)] at h1
-      rw [settled_eq_pass (SettleFixpoint.passes_ids i st hN).1 h1, SettleRepeat.passes_succ']
+      rw [passSettled_eq (SettleFixpoint.passes_ids i st hN).1 h1, SettleRepeat.passes_succ']
   have hAk : A = SettleRepeat.passes k st := by rw [← hA, hX k (Nat.le_refl k)]
   have hNA : (A.s.tasks.map (·.id)).Nodup := by rw [hAk]; exact (SettleFixpoint.passes_ids k st hN).1
-  have hfk : settlePass (SettleRepeat.passes k st) = SettleRepeat.passes k st := by
-    rw [← hAk]; exact (settled_eq_pass hNA hfix).symm
+  have hfk : settlePassDone (SettleRepeat.passes k st) = SettleRepeat.passes k st := by
+    rw [← hAk]; exact (passSettled_eq hNA hfix).symm
   obtain ⟨k', -, he', hne', hfix'⟩ := SettleFixpoint.settle_repeats st hN
   rw [hAk, he']
   rcases Nat.lt_trichotomy k k' with hlt | heq | hgt

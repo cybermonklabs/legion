@@ -320,7 +320,8 @@ theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
-  SettleRepeat.settle_inv (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx) st h
+  SettleRepeat.settle_inv2 (fun x => AgentInv x.s) (fun x ti hx => calm_keeps (rejoin_calm x ti) hx)
+    (fun x hx => settlePass_keeps_of hmove x hx) st h
 
 /-! ## The return pass -/
 

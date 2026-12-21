@@ -20,20 +20,19 @@ import (
 //
 //   - t, a passed tester of a: the guard holds its rejoin, and t records why: its step waits for the
 //     verifying (record.StepWaitVerifying), saved by the apply and loaded back as the core's wait.
-//   - k, a done tester of a: finished, it records no wait.
+//   - k, a done tester of a: the guard skips its rerun; k is finished and records no wait.
 //
 // When the verifying ends (the issue's own state no longer verifying, so the loader reads m done),
-// the next settle rejoins the held attester, which then waits for its join; the done tester stays
-// done, since this release reruns no done attester.
+// the next settle rejoins the held attester, and reruns the done one, whose own evidence of a is
+// stale (rerunsDone); each then waits for its join.
 func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		state    record.TaskState
 		wantWait record.StepWait
-		rejoins  bool
 	}{
-		{name: "a passed attester records the verifying", state: record.TaskPassed, wantWait: record.StepWait("verifying"), rejoins: true},
+		{name: "a passed attester records the verifying", state: record.TaskPassed, wantWait: record.StepWait("verifying")},
 		{name: "a done attester records no wait", state: record.TaskDone, wantWait: record.StepWaitNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,15 +76,9 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 			})
 			settleFact(t, rig)
 			stored = tasksOf(t, rig.pool, rig.engine, waitRoot)["t"]
-			switch {
-			case tc.rejoins && (stored.State != record.TaskRunning || stored.StepWait != record.StepWaitJoin ||
-				len(joinRowAttempts(t, rig.pool, waitRoot, "t")) != 1):
+			if stored.State != record.TaskRunning || stored.StepWait != record.StepWaitJoin || len(joinRowAttempts(t, rig.pool, waitRoot, "t")) != 1 {
 				t.Errorf("after the verifying ended t is %s waiting for %q, joins %v; want t rejoined, waiting for its join",
 					stored.State, stored.StepWait, joinRowAttempts(t, rig.pool, waitRoot, "t"))
-			case !tc.rejoins && (stored.State != tc.state || stored.StepWait != record.StepWaitNone ||
-				len(joinRowAttempts(t, rig.pool, waitRoot, "t")) != 0):
-				t.Errorf("after the verifying ended t is %s waiting for %q, joins %v; want it %s with no wait, not rejoined",
-					stored.State, stored.StepWait, joinRowAttempts(t, rig.pool, waitRoot, "t"), tc.state)
 			}
 		})
 	}

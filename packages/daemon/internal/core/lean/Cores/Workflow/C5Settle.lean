@@ -479,6 +479,7 @@ theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} 
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+/-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone. -/
 theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (waitVerifying x ti) := by
   ok_unfold [Workflow.waitVerifying]
   repeat' adds_step
@@ -511,7 +512,8 @@ theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (se
 
 /-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
+  SettleRepeat.settle_inv2 (AddsOwes a) (fun _ _ hx => AddsOwes.rejoinAttester hx) (fun _ hx => AddsOwes.settlePass hx)
+    x h
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by

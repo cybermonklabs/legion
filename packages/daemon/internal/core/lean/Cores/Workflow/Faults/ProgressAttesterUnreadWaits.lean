@@ -22,9 +22,9 @@ leaves no start to the fact; then its close.
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (its one pass records a read
   head), the fact leaves `t` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
   `Attest.lean:816-817`), nothing it waits for. `t` carries its test's pass of `a` (`tPass`), so its own attestation
-  covers its input: without it `t`'s own evidence for `a` is missing, and the planted result is also a configuration of
-  the SHARED stall `StaleOwnEvidence` (`ProgressClose.lean`; #10082 has no stale-evidence rerun), which `tPass` keeps
-  this plant's stall apart from.
+  covers its input: without it `t`'s own evidence for `a` is missing, which the settle's stale clause reads as stale
+  (`ownEvidenceStale`, `SettleAttest.RejoinsIdle`), and the settle the plant shares with the copy would rejoin `t`
+  before its last pass, so the plant's stall would not show.
 - `control`: the copy's `step` on the same fact rejoins `t` (`rejoinsUnread`, `Step.lean:974-977`): running at its
   attesting place, waiting for its join (M5).
 -/
@@ -136,9 +136,9 @@ def tRun : Run :=
   { (default : Run) with task := "t", place := 1, role := Tester, claim := "tester-t", entry := 1, given := true }
 
 /-- What `t`'s test kept when it passed: a pass of `a` at `head-a`, read at `head-t` (`attestationsKept`), so `t`'s
-own attestation covers its input. Without it `t`'s own evidence for `a` is missing (`EvidenceStale`), and #10082's
-settle, which has no stale-evidence rerun, leaves `t` in the configuration of the SHARED stall `StaleOwnEvidence`
-(`ProgressClose.lean`) as well as in the plant's. -/
+own attestation covers its input. Without it `t`'s own evidence for `a` is missing, which the settle's stale clause
+reads as stale (`ownEvidenceStale`): the settle the plant shares with the copy would rejoin `t` before its last pass
+reads it. -/
 def tPass : Attestation :=
   { task := "a", attester := "t", position := 1, entry := 1, attempt := 0, sourceHead := "head-a",
     readHead := "head-t", verdict := VerdictPass, report := "rec-t" }
@@ -165,8 +165,9 @@ def rank (id : String) : Nat := if id == "t" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` keeps `Kept`: its one pass, `tPass`, records the read head `head-t` (`PassReadHead`). -/
-theorem before_kept : Progress.Kept before := ⟨by unfold Progress.PassReadHead; decide +kernel⟩
+/-- `before` keeps `Kept`: its one pass, `tPass`, records the read head `head-t` (`PassReadHead`), and no task verifies
+(`VerifyingGuardIdle`). -/
+theorem before_kept : Progress.Kept before := ⟨by unfold Progress.PassReadHead; decide +kernel, by decide +kernel⟩
 
 /-- Before the fact `t` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
@@ -192,7 +193,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 /-- Row 5's third rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that
 keeps the invariant and `Kept` leaves `t` with no next move. -/

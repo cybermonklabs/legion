@@ -227,3 +227,390 @@ func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *
 		})
 	}
 }
+
+func TestStaleEvidenceRejoinsAttester(t *testing.T) {
+	t.Parallel()
+	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}
+	merge := LineStep{Phase: Merging, Role: Merger, Claim: "merger"}
+	for _, tc := range []struct {
+		name         string
+		source       string
+		verdict      string
+		missing      bool
+		inputMain    bool
+		attesterMain bool
+		staleJoin    bool
+		rejected     bool
+		passed       bool
+		wantRejoin   bool
+	}{
+		{name: "failed at current head", source: "a1", verdict: VerdictFail, wantRejoin: true},
+		{name: "failed input on main", source: "a1", verdict: VerdictFail, inputMain: true, wantRejoin: true},
+		{name: "missing evidence", missing: true, wantRejoin: true},
+		{name: "old source head", source: "a0", verdict: VerdictPass, wantRejoin: true},
+		{name: "passed attester", source: "a1", verdict: VerdictFail, passed: true, wantRejoin: true},
+		{name: "waiting attester on main", source: "a1", verdict: VerdictFail, attesterMain: true, wantRejoin: true},
+		{name: "passed attester on main", source: "a1", verdict: VerdictFail, passed: true, attesterMain: true, wantRejoin: true},
+		{name: "stale join is not a return", source: "a1", verdict: VerdictPass, passed: true, staleJoin: true, wantRejoin: true},
+		{name: "rejected row is not a return", source: "a1", verdict: VerdictPass, rejected: true, wantRejoin: true},
+		{name: "current pass at gate", source: "a1", verdict: VerdictPass},
+		{name: "current pass on main", source: "a1", verdict: VerdictPass, inputMain: true},
+		{name: "current pass of passed attester", source: "a1", verdict: VerdictPass, passed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := beforeRejoin(false)
+			s.RunningAgentsKnown = true
+			s.Tasks[1].Line = []LineStep{review, merge}
+			s.Tasks[1].JoinedInputs = []Input{{Key: "a", Head: "a1"}, {Key: "head:c", Head: "c1"}}
+			s.Rows[0].Decision = ReviewDecision{State: DecisionApproved, Head: "c1"}
+			if tc.inputMain {
+				s.Tasks[0].PullState = PullRequestMerged
+			}
+			if tc.attesterMain {
+				s.Tasks[1].PullState = PullRequestMerged
+			}
+			if tc.staleJoin {
+				s.Tasks[1].JoinedInputs[0].Head = "a0"
+			}
+			if tc.rejected {
+				s.Rows[0].Decision.State = DecisionChangesRequested
+			}
+			if tc.passed {
+				s.Tasks[1].Line = []LineStep{review}
+				s.Tasks[1].State, s.Tasks[1].Wait = TaskPassed, ""
+			}
+			s.Evidence = nil
+			if !tc.missing {
+				s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: tc.source, ReadHead: "c1", Verdict: tc.verdict, Report: "c-review"}}
+			}
+			got, effects := Step(s, NewSettle(300))
+			c := got.Tasks[1]
+			joins := 0
+			for _, effect := range effects {
+				if effect.Kind == EffectJoin && effect.Join.Task == "c" && effect.Join.Attempt == 2 {
+					joins++
+				}
+				if effect.Kind == EffectEndStep && effect.Step.Task == "c" &&
+					effect.Step.Result == ResultFailed && effect.Step.ReturnedTo != 0 {
+					t.Errorf("settle returned c rather than rejoining it: %+v", effect.Step)
+				}
+			}
+			if tc.wantRejoin {
+				if c.State != TaskRunning || c.Wait != WaitJoin || c.At != 1 || c.JoinAttempt != 2 ||
+					c.Pass != s.Tasks[1].Pass+1 || joins != 1 {
+					t.Errorf("c = %+v, joins at attempt 2 = %d; want rejoin at place 1, pass raised once", c, joins)
+				}
+			} else if c.Wait == WaitJoin || c.JoinAttempt != 1 || joins != 0 {
+				t.Errorf("current evidence rejoined c: %+v; effects %+v", c, effects)
+			}
+		})
+	}
+}
+
+func TestDoneAttesterStaleEvidenceRerun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		source     string
+		onMain     bool
+		outOfFlow  bool
+		verifying  bool
+		wantRejoin bool
+	}{
+		{name: "stale", source: "h0", wantRejoin: true},
+		{name: "current evidence", source: "h1"},
+		{name: "own pull request merged", source: "h0", onMain: true, wantRejoin: true},
+		{name: "out of workflow", source: "h0", outOfFlow: true},
+		{name: "another task verifying", source: "h0", verifying: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := State{Attests: true, RunningAgentsKnown: true, OutOfWorkflow: tc.outOfFlow,
+				Tasks: []Task{
+					{ID: "a", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}},
+						At: 1, State: TaskPassed, PassedHead: "h1", JoinedHead: "h1",
+						JoinedInputs: []Input{{Key: "head:a", Head: "h1"}}, ReadComparedKnown: true},
+					{ID: "b", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "t", Attests: true}},
+						At: 1, State: TaskDone, Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb",
+						JoinedInputs: []Input{{Key: "a", Head: "h0"}}},
+				},
+				Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
+				Evidence: []Attestation{{Task: "a", Attester: "b", Position: 1, SourceHead: tc.source,
+					ReadHead: "r0", Verdict: VerdictPass}}}
+			if tc.onMain {
+				s.Tasks[1].PullState, s.Tasks[1].PullHead = PullRequestMerged, "hb"
+			}
+			if tc.verifying {
+				s.Tasks = append(s.Tasks, Task{ID: "v", State: TaskVerifying})
+			}
+			got, effects := Step(s, NewSettle(300))
+			b, joins := got.Tasks[1], 0
+			for _, effect := range effects {
+				if effect.Kind == EffectJoin && effect.Join.Task == "b" {
+					joins++
+				}
+			}
+			if tc.wantRejoin {
+				if b.State != TaskRunning || b.Wait != WaitJoin || b.At != 1 || b.Pass != 1 ||
+					b.JoinAttempt != 1 || joins != 1 {
+					t.Errorf("b = %+v, joins = %d; want rerun at place 1, attempt 1", b, joins)
+				}
+				if tc.onMain && (b.PullState != PullRequestMerged || b.PassedHead != "hb") {
+					t.Errorf("rerun lost merged work: %+v", b)
+				}
+				if got.Tasks[0].State != TaskPassed {
+					t.Errorf("a = %+v; want passed until the rerun covers it", got.Tasks[0])
+				}
+			} else if b.State != TaskDone || b.Pass != 0 || b.JoinAttempt != 0 || joins != 0 {
+				t.Errorf("b = %+v, joins = %d; want done without rerun", b, joins)
+			}
+		})
+	}
+}
+
+func TestMergeGateHoldsForStaleDoneAttesterBeforeItsJoinIsReady(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		kSource    string
+		wantClosed bool
+	}{
+		{name: "stale done attester", kSource: "a0", wantClosed: true},
+		{name: "current evidence control", kSource: "a1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			implA := LineStep{Phase: Implementing, Role: Implementer, Claim: "ia", Implements: true}
+			implB := LineStep{Phase: Implementing, Role: Implementer, Claim: "ib", Implements: true}
+			cStep := LineStep{Phase: Testing, Role: Tester, Claim: "c", Attests: true}
+			kStep := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
+			mStep := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
+			merge := LineStep{Phase: Merging, Role: Merger, Claim: "merger"}
+			mInputs := []Input{{Key: "a", Head: "a1"}, {Key: "attestation:a:c:1", Head: "hc"}}
+			if tc.kSource == "a1" {
+				mInputs = append(mInputs, Input{Key: "attestation:a:k:1", Head: "hk"})
+			}
+			mInputs = append(mInputs, Input{Key: "attestation:b:k:1", Head: "hk"},
+				Input{Key: "b", Head: "b1"}, Input{Key: "k", Head: "hk"})
+			mJoined := append([]Input(nil), mInputs[:len(mInputs)-1]...)
+			mJoined = append(mJoined, Input{Key: "head:m", Head: "hm"}, mInputs[len(mInputs)-1])
+			ev := func(task, attester, source, read string) Attestation {
+				return Attestation{Task: task, Attester: attester, Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: source, ReadHead: read, Verdict: VerdictPass, Report: "rec-" + attester}
+			}
+			s := State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
+				Attests: true, MovedAt: 100, RunningAgentsKnown: true, LastEffect: 4,
+				PullRequest: PullRequest{State: PullRequestOpen, Head: "hm", Repo: "o/r", Number: 12, Task: "m"},
+				Tasks: []Task{
+					{ID: "a", Line: []LineStep{implA}, At: 1, State: TaskPassed, PassedHead: "a1",
+						JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}},
+						ReadComparedKnown: true, PullState: PullRequestMerged, PullHead: "a1"},
+					{ID: "b", Line: []LineStep{implB}, At: 1, State: TaskDone, PassedHead: "b1",
+						JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true},
+					{ID: "c", Line: []LineStep{cStep}, At: 1, State: TaskRunning, Wait: WaitAttestation,
+						Needs: []string{"a"}, PassedHead: "hc", JoinedHead: "hc",
+						JoinedInputs: []Input{{Key: "a", Head: "a1"}, {Key: "head:c", Head: "hc"}},
+						ReadCompared: []Input{{Key: "a", Head: "a1"}}, ReadComparedKnown: true,
+						PullState: PullRequestMerged, PullHead: "hc"},
+					{ID: "k", Line: []LineStep{kStep}, At: 1, State: TaskDone, Needs: []string{"b", "c"},
+						PassedHead: "hk", JoinedHead: "hk", JoinAttempt: 1,
+						JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b1"}, {Key: "c", Head: ""}}},
+					{ID: "m", Line: []LineStep{mStep, merge}, At: 1, State: TaskRunning, Wait: WaitAttestation,
+						Needs: []string{"k"}, JoinedHead: "hm", JoinedInputs: mJoined, ReadCompared: mInputs,
+						ReadComparedKnown: true, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "hm"},
+				},
+				Runs: []Run{
+					{Task: "a", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true},
+					{Task: "b", Place: 1, Role: Implementer, Claim: "ib", Entry: 1, Given: true},
+					{Task: "c", Place: 1, Role: Tester, Claim: "c", Entry: 1, Given: true},
+					{Task: "k", Place: 1, Role: Tester, Claim: "q", Entry: 1, Given: true},
+					{Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true},
+				},
+				Rows: []Row{
+					{Task: "c", Place: 1, Role: Tester, Claim: "c", Commit: "hc", Completed: 200, Verdict: VerdictPass, Record: "rec-c", Version: 1},
+					{Task: "k", Place: 1, Role: Tester, Claim: "q", Commit: "hk", Completed: 150, Verdict: VerdictPass, Record: "rec-k", Version: 1},
+					{Task: "m", Place: 1, Role: Tester, Claim: "t", Commit: "hm", Completed: 210, Verdict: VerdictPass, Record: "rec-m", Version: 1},
+				},
+				Entries: []RoleEntry{{Role: Implementer, Entry: 1}, {Role: Tester, Entry: 1}},
+				Evidence: []Attestation{ev("a", "c", "a1", "hc"), ev("a", "k", tc.kSource, "hk"),
+					ev("a", "m", "a1", "hm"), ev("b", "k", "b1", "hk"), ev("b", "m", "b1", "hm")},
+			}
+			if _, ready := joinInputs(s.Tasks, s.Tasks[3]); ready {
+				t.Fatal("fixture: k's join must not be ready while c is running")
+			}
+			got, effects := Step(s, NewSettle(300))
+			m, k := got.Tasks[4], got.Tasks[3]
+			if tc.wantClosed {
+				if m.At != 1 || m.Wait != WaitAttestation {
+					t.Errorf("m = %+v; its merge gate opened before k's stale rerun completed; effects %+v", m, effects)
+				}
+				if k.State != TaskRunning || k.Wait != WaitJoin || k.JoinAttempt != 2 {
+					t.Errorf("k = %+v; want the later pass to rerun k after c passes", k)
+				}
+			} else if m.At != 2 || m.Wait != "" || k.State != TaskDone || k.JoinAttempt != 1 {
+				t.Errorf("current-evidence control: m = %+v, k = %+v; want merge and no rerun; effects %+v", m, k, effects)
+			}
+		})
+	}
+}
+
+func TestMergeGateRerunsReadyDoneAttesterFirst(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		source     string
+		wantRejoin bool
+	}{
+		{name: "stale", source: "h0", wantRejoin: true},
+		{name: "current", source: "h1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := []Input{{Key: "a", Head: "h1"}, {Key: "attestation:a:b:1", Head: "r0"}, {Key: "b", Head: "hb"}}
+			s := State{Attests: true, RunningAgentsKnown: true, MovedAt: 100,
+				Tasks: []Task{
+					{ID: "m", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "t"}, {Phase: Merging, Role: Merger, Claim: "merger"}},
+						At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"b"}, JoinedHead: "hm",
+						JoinedInputs: []Input{{Key: "a", Head: "h1"}, {Key: "attestation:a:b:1", Head: "r0"},
+							{Key: "b", Head: "hb"}, {Key: "head:m", Head: "hm"}},
+						ReadCompared: inputs, ReadComparedKnown: true},
+					{ID: "a", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}},
+						At: 1, State: TaskPassed, PassedHead: "h1", JoinedHead: "h1",
+						JoinedInputs: []Input{{Key: "head:a", Head: "h1"}}, PullState: PullRequestMerged, PullHead: "h1"},
+					{ID: "b", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "t", Attests: true}},
+						At: 1, State: TaskDone, Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb",
+						JoinedInputs: []Input{{Key: "a", Head: "h0"}}},
+				},
+				Rows: []Row{{Task: "m", Place: 1, Role: Tester, Claim: "t", Commit: "hm", Completed: 200,
+					Verdict: VerdictPass, Record: "rec-m", Version: 1}},
+				Evidence: []Attestation{{Task: "a", Attester: "b", Position: 1, SourceHead: tc.source,
+					ReadHead: "r0", Verdict: VerdictPass}},
+			}
+			got, effects := Step(s, NewSettle(300))
+			m, b := got.Tasks[0], got.Tasks[2]
+			joins := 0
+			for _, effect := range effects {
+				if effect.Kind == EffectJoin && effect.Join.Task == "b" {
+					joins++
+				}
+			}
+			if tc.wantRejoin {
+				if b.State != TaskRunning || b.Wait != WaitJoin || b.JoinAttempt != 1 || joins != 1 ||
+					m.At != 1 || m.Wait != WaitAttestation {
+					t.Errorf("m = %+v, b = %+v, joins = %d; want rerun before gate opens", m, b, joins)
+				}
+			} else if m.At != 2 || b.State != TaskDone || joins != 0 {
+				t.Errorf("m = %+v, b = %+v, joins = %d; want current-evidence gate to open", m, b, joins)
+			}
+		})
+	}
+}
+
+// While m verifies, c's stale join is not rejoined, and c records why it waits: its wait is the
+// verifying (WaitVerifying), so a read of c names its next move. Once the verifying ends (m done,
+// the issue closed), the next settle rejoins c, which ends that wait. The copy's
+// Witnesses/VerifyingWait.lean holds the same reading of the guard.
+func TestStaleJoinRejoinWaitsWhileAnotherTaskVerifies(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		verifying  bool
+		wantRejoin bool
+	}{
+		{name: "another task verifies", verifying: true},
+		{name: "no task verifies", wantRejoin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := beforeRejoin(false)
+			s.RunningAgentsKnown = true
+			s.Tasks[1].State, s.Tasks[1].Wait = TaskPassed, ""
+			s.Tasks[1].PullState = PullRequestMerged
+			s.Tasks[1].JoinedInputs = []Input{{Key: "a", Head: "a0"}, {Key: "head:c", Head: "c1"}}
+			s.Rows[0].Decision = ReviewDecision{State: DecisionApproved, Head: "c1"}
+			s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+				SourceHead: "a1", ReadHead: "c1", Verdict: VerdictPass}}
+			if tc.verifying {
+				s.Tasks = append(s.Tasks, Task{ID: "m", Line: []LineStep{{Phase: Merging, Role: Merger}},
+					At: 1, State: TaskVerifying})
+			}
+			got, effects := Step(s, NewSettle(300))
+			c, joins := got.Tasks[1], 0
+			for _, effect := range effects {
+				if effect.Kind == EffectJoin && effect.Join.Task == "c" {
+					joins++
+				}
+			}
+			if tc.wantRejoin {
+				if c.State != TaskRunning || c.Wait != WaitJoin || c.JoinAttempt != 2 || joins != 1 {
+					t.Errorf("c = %+v, joins = %d; want the stale join rerun when nothing verifies", c, joins)
+				}
+			} else if c.State != TaskPassed || c.Wait != "verifying" || c.JoinAttempt != 1 || joins != 0 {
+				t.Errorf("c = %+v, joins = %d; want no stale-join rejoin while m verifies, c waiting for that verifying", c, joins)
+			}
+			if !tc.verifying {
+				return
+			}
+			got.Tasks[2].State = TaskDone
+			after, effects := Step(got, NewSettle(400))
+			c, joins = after.Tasks[1], 0
+			for _, effect := range effects {
+				if effect.Kind == EffectJoin && effect.Join.Task == "c" {
+					joins++
+				}
+			}
+			if c.State != TaskRunning || c.Wait != WaitJoin || c.JoinAttempt != 2 || joins != 1 {
+				t.Errorf("after m's verifying ended c = %+v, joins = %d; want the stale join rerun, its verifying wait ended", c, joins)
+			}
+		})
+	}
+}
+
+func TestWaitingAttesterDoesNotRejoinWhileAnotherTaskVerifies(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"rejected", "unreported", "stale evidence"} {
+		for _, verifying := range []bool{true, false} {
+			name := reason + "/nothing verifies"
+			if verifying {
+				name = reason + "/another task verifies"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				s := beforeRejoin(false)
+				s.RunningAgentsKnown = true
+				s.Tasks[1].JoinedInputs = []Input{{Key: "a", Head: "a1"}, {Key: "head:c", Head: "c1"}}
+				s.Rows[0].Decision = ReviewDecision{State: DecisionApproved, Head: "c1"}
+				s.Evidence[0].Verdict = VerdictPass
+				switch reason {
+				case "rejected":
+					s.Rows[0].Decision.State = DecisionChangesRequested
+				case "unreported":
+					s.Rows[0].Commit, s.Rows[0].Record = "", ""
+					s.Rows[0].Decision.Person = true
+				case "stale evidence":
+					s.Evidence[0].SourceHead = "a0"
+				}
+				if verifying {
+					s.Tasks = append(s.Tasks, Task{ID: "m", Line: []LineStep{{Phase: Merging, Role: Merger}},
+						At: 1, State: TaskVerifying})
+				}
+				got, effects := Step(s, NewSettle(300))
+				c, joins := got.Tasks[1], 0
+				for _, effect := range effects {
+					if effect.Kind == EffectJoin && effect.Join.Task == "c" {
+						joins++
+					}
+				}
+				if verifying {
+					if c.State != TaskRunning || c.Wait != WaitVerifying || c.JoinAttempt != 1 || joins != 0 {
+						t.Errorf("c = %+v, joins = %d; want waiting for m's verifying without rejoin while m verifies", c, joins)
+					}
+				} else if c.State != TaskRunning || c.Wait != WaitJoin || c.JoinAttempt != 2 || joins != 1 {
+					t.Errorf("c = %+v, joins = %d; want rejoin when nothing verifies", c, joins)
+				}
+			})
+		}
+	}
+}

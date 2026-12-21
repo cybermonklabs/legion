@@ -896,6 +896,7 @@ theorem Ph.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   rw [Workflow.clearRejoinedRound_eq]
   exact h
 
+/-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone, which the rule does not read. -/
 theorem Ph.waitVerifying {st : Stepping} {ti : Nat} (h : Ph st) : Ph (waitVerifying st ti) := by
   ok_unfold [Workflow.waitVerifying]
   repeat' ph_step
@@ -1130,7 +1131,7 @@ theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
-  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
+  SettleRepeat.settle_inv2 Ph (fun _ _ hx => Ph.rejoinAttester hx) (fun _ hx => Ph.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by

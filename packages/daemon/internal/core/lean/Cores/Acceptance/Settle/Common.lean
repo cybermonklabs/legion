@@ -182,7 +182,12 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
     · rw [ha] at h; exact absurd h (by decide)
     · rw [hl] at h; exact absurd h (by decide)
   · by_cases hj : j < st.s.tasks.length
-    · exact hF j hj
+    · rcases hF j hj with h | h | ⟨h1, h2 | h2⟩ | h
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr (Or.inl ⟨h1, Or.inl h2⟩))
+      · exact Or.inr (Or.inr (Or.inl ⟨h1, Or.inr (Or.inr h2)⟩))
+      · exact Or.inr (Or.inr (Or.inr h))
     · left
       have h1 : st.s.tasks.length ≤ j := by omega
       have h2 : A.s.tasks.length ≤ j := by omega

@@ -22,11 +22,13 @@ This file reads:
   then the acts `mid`, then `agentAvailable` at the settled state's generation, then the acts `post`;
 * `settleInput_contract`: the state `returnLacking` reads keeps the rows' contract (`Rows.Contract`: distinct ids, steps
   of the type implementation at step places, bounded lines), the plan's attests and the tree's lingers of the input;
-* `returnLacking_tasks`: what `returnLacking` leaves of each task: one it returns (`returnsLacking`) stands at its last
-  implementation step, running, waiting for nothing or its agent, its count of returns raised, every other field kept
-  (`Rows.returnInput_exact`); one it rejoins (`rejoinsUnread`) stands rejoined where its first attesting place is a
-  step (`RejoinedBy`); every other task is as it was. It is `LackingRules.returnLacking_spec` with the exact form of
-  the return.
+* `returnLacking_tasks`: what `returnLacking` leaves of each task where no task verifies: one it returns
+  (`returnsLacking`) stands at its last implementation step, running, waiting for nothing or its agent, its count of
+  returns raised, every other field kept (`Rows.returnInput_exact`); one it rejoins (`rejoinsUnread`) stands rejoined
+  where its first attesting place is a step (`RejoinedBy`); every other task is as it was. It is
+  `LackingRules.returnLacking_spec` with the exact form of the return. While a task verifies the pass returns and
+  rejoins nothing: each task it would return, or rejoin into a step, waits for that verifying (`verifyingHeld`,
+  `returnLacking_tasks_verifying`).
 -/
 
 namespace Workflow
@@ -134,9 +136,10 @@ theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) =
     exact hids2.trans hb
 
 /-- The stepping the settle of the attestations leaves (`settleAttestations`), from the input with its waits for a
-verifying ended where no task verifies (`releaseVerifying`): its pass (`settlePass`: the finish, then each task read
-once against the tasks the finish left) repeated until a pass changes nothing, so one more pass changes nothing
-(`settleFix_fixpoint`), which `fix_rule` reads. -/
+verifying ended where no task verifies (`releaseVerifying`): its pass (`settlePassDone`: the rerun of the done
+attesters, then `settlePass`: the finish, then each task read once against the tasks the finish left) repeated until a
+pass changes nothing, so neither the rerun nor one more pass changes anything (`settleFix_fixpoint`), which `fix_rule`
+reads. -/
 def settleFix (s : State) («at» : Core.Time) : Stepping :=
   settleAttestations (releaseVerifying { s, effects := [], «at» := «at» })
 
@@ -617,11 +620,12 @@ theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.
   ⟨(SettleFrame.settled_settle _ (by rw [releaseVerifying_ids]; exact hN)).2.2.1.trans (releaseVerifying_ids _),
     (ok_settleFix s «at»).settings⟩
 
-/-- **One more pass of the settle changes nothing of the settle's stepping**: the settle repeats its pass until a pass
-changes nothing (`SettleFixpoint.settle_fixpoint`). -/
+/-- **Neither the rerun of the done attesters nor one more pass of the settle changes anything of the settle's
+stepping**: the settle repeats its pass (`settlePassDone`: the rerun, then `settlePass`) until a pass changes nothing
+(`SettleFixpoint.settle_fixpoint_parts`). -/
 theorem settleFix_fixpoint (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    settlePass (settleFix s «at») = settleFix s «at» :=
-  SettleFixpoint.settle_fixpoint (releaseVerifying { s, effects := [], «at» := «at» })
+    rerunDone (settleFix s «at») = settleFix s «at» ∧ settlePass (settleFix s «at») = settleFix s «at» :=
+  SettleFixpoint.settle_fixpoint_parts (releaseVerifying { s, effects := [], «at» := «at» })
     (by rw [releaseVerifying_ids]; exact hN)
 
 theorem int64_succ_ne (x : Int64) : x + 1 ≠ x := by

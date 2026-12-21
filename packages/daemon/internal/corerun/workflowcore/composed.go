@@ -158,8 +158,11 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 }
 
 // SaveAt persists the project table, the issue state, the live projection of each obligation and
-// the cancellation of ended points in the same transaction as the effects.
-func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState) error {
+// the cancellation of ended points in the same transaction as the effects. The issue state is saved
+// with the step's workflow effects, which tell a return from the settle's rejoin (Core.SaveStep).
+func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState,
+	effects []composed.WorkflowEffect,
+) error {
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
 		return err
@@ -171,7 +174,13 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 	if before.Issue != subject || after.Issue != subject {
 		return fmt.Errorf("the composed step changed the loaded issue")
 	}
-	if err := c.Core.Save(ctx, tx, subject, before, after); err != nil {
+	var stepped []workflow.Effect
+	for _, effect := range effects {
+		if effect.Part == composed.PartWorkflow {
+			stepped = append(stepped, effect.Workflow)
+		}
+	}
+	if err := c.Core.SaveStep(ctx, tx, subject, at, before, after, stepped); err != nil {
 		return err
 	}
 	for _, owed := range before.Owed {
@@ -397,7 +406,7 @@ func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string
 }
 
 // decodeProjectState reads body, a project's saved composed state: its obligation table and no
-// issue state, as SaveAt writes it. A field that state does not hold is refused, not dropped, so a
+// issue state, as SaveStep writes it. A field that state does not hold is refused, not dropped, so a
 // state saved in another shape (the delivery route's Workflow, Delivery, Notices and Publishes)
 // never reads as an empty table.
 func decodeProjectState(body []byte) (composed.WorkflowState, error) {

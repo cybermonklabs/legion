@@ -572,7 +572,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
+        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -591,7 +591,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
     -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
@@ -609,21 +609,38 @@ def settlePass (st : Stepping) : Stepping := Id.run do
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
+/-- A done attester is eligible for a rerun only in the workflow and before verification. -/
+def rerunsDone (s : State) (t : Task) : Bool :=
+  t.state == TaskDone && !implements t && (joinInputs s.tasks t).2 &&
+    (stepAt t (firstAttesting t)).2 && ownEvidenceStale s t &&
+    !s.outOfWorkflow && !aTaskVerifies s.tasks
+
+def rerunStep (s0 : State) (st : Stepping) (t : Task) : Stepping :=
+  if rerunsDone s0 t then rejoinAttester st (taskIndex st.s.tasks t.id).1 else st
+
+/-- Rerun done attesters before the pass reads any merge gate. -/
+def rerunDone (st : Stepping) : Stepping :=
+  if (!st.s.attests || st.s.lingers) = true then st
+  else st.s.tasks.foldl (rerunStep st.s) st
+
+def settlePassDone (st : Stepping) : Stepping := settlePass (rerunDone st)
+
 /-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
 nothing. A pass changes nothing where it emits no effect, makes no task done and sets no task waiting for a verifying
 (`verifyingWaits`): every other write of a pass comes with an effect it emits (`SettleFixpoint.settle_pass_quiet`). -/
 def settleRounds : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
-    let next := settlePass st
+    let next := settlePassDone st
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
         verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRounds fuel next
 
-/-- Go's `settleAttestations`: the whole pass (`settlePass`) repeated, reaching a fixpoint in at most one pass more than
-the task count (`SettleFixpoint.settle_bound`) and returning early when a pass changes nothing. A task the pass's own
-moves made finishable, rejoinable or releasable is settled in the same settle, and the settle's result is a fixpoint of
-the pass (`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a pass that changed something. -/
+/-- Go's `settleAttestations`: the whole pass (`settlePassDone`) repeated, reaching a fixpoint in at most one pass more
+than the task count (`SettleFixpoint.settle_bound`) and returning early when a pass changes nothing. A task the pass's
+own moves made finishable, rejoinable or releasable is settled in the same settle, and the settle's result is a fixpoint
+of the pass (`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a pass that changed
+something. -/
 def settleAttestations (st : Stepping) : Stepping :=
   settleRounds (st.s.tasks.length + 1) st
 

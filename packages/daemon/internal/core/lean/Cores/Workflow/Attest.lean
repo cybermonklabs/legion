@@ -700,6 +700,21 @@ def attesterCovered (s : State) (t : Task) : Bool := Id.run do
     p := p + 1
   return true
 
+/-- Evidence is stale if it is missing, names another input head, or is not a pass. -/
+def ownEvidenceStaleAt (s : State) (t : Task) (p : Int64) (id : String) : Bool :=
+  !(evidenceOf s.evidence id t.id p).2 ||
+    (evidenceOf s.evidence id t.id p).1.sourceHead != (taskOf s.tasks id).1.passedHead ||
+    (evidenceOf s.evidence id t.id p).1.verdict != VerdictPass
+
+def ownEvidenceStale (s : State) (t : Task) : Bool :=
+  (List.range t.line.length).any fun k =>
+    isStepPlace t (Int64.ofNat (k + 1)) &&
+      (attestedInputs s t (Int64.ofNat (k + 1))).any (ownEvidenceStaleAt s t (Int64.ofNat (k + 1)))
+
+/-- A stale done attester holds the gate until its rerun has started. -/
+def gateInputBlocked (s : State) (t : Task) : Bool :=
+  !inputDone t || t.state == TaskDone && !implements t && ownEvidenceStale s t
+
 /-- One pass of Go's `for grew` loop in `taskAttested`: `none` where an attester it reaches is not
 covered, else the ids required gains and whether it grew. -/
 def attestedPass (s : State) (required : List String) : Option (List String × Bool) := Id.run do
@@ -909,8 +924,9 @@ def doneState (s : State) (t : Task) : TaskState :=
 complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
 so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
 the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
-`mergeAttested`) follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own
-coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the read of its
+`mergeAttested`) follows this copy. A done attester with stale evidence holds the gate until it reruns; otherwise each
+other task must be done or stand as on main. The gate then opens on the task's own coverage, or where its work is on
+main (`onMain`): such a task stands as merged at its gate, also where the read of its
 own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
 (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
 asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
@@ -920,7 +936,7 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   st := if onMain t then st else queueAttestationRead st st.s t
   for u in st.s.tasks do
-    if u.id != t.id && !inputDone u then
+    if u.id != t.id && gateInputBlocked st.s u then
       return (false, st)
   return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)

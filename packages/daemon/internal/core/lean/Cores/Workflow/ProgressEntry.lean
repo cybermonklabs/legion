@@ -1493,7 +1493,8 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttest
       (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _))
 
 /-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step, its owed
-starts withdrawn. -/
+starts withdrawn; while a task verifies, the task it holds records that the verifying holds it
+(`waitVerifying_keeps`). -/
 theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
     Keeps P (rejoinAttester st ti) := by
   rcases h with hb | hI

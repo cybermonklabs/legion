@@ -58,7 +58,7 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
 /-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
 merge's gate, and that it cannot read (2026-12-18 08:34Z). -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm).1
+  ((((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.1.calm).1
     hu.2.2.2.2.2
 
 /-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5). -/

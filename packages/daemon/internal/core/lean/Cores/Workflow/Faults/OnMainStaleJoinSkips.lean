@@ -159,8 +159,8 @@ theorem skip_leaves : ((skipSettle classB).s.tasks.getD 1 default).state = TaskP
 theorem fields_id : ((fieldsSettle classB).s.tasks.getD 1 default).id ≠ bTask.id := by
   decide +kernel
 
-/-- `rejoins_on_main` refuses today's settle: `b` is on main, the stale-join rejoin takes it, and today's settle leaves
-it passed. -/
+/-- `rejoins_on_main` refuses today's settle: `b` is on main, the stale-join rejoin takes it, no task verifies, and
+today's settle leaves it passed. -/
 theorem refutes_skip : ¬ RejoinsOnMain skipSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -, -⟩ := facts

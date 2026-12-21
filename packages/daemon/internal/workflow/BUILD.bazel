@@ -561,6 +561,8 @@ go_test(
         "unknown_hold_origin_test.go",
         "verifying_hold_end_test.go",
         "verifying_hold_standing_test.go",
+        "verifying_move_doors_test.go",
+        "verifying_other_doors_test.go",
         "verifying_returns_lacking_test.go",
         "verifying_set_test.go",
         "verifying_split_record_test.go",

@@ -82,6 +82,7 @@ go_test(
         "source_time_kinds_test.go",
         "source_time_test.go",
         "standing_test.go",
+        "step_place_contract_test.go",
         "stop_test.go",
         "sweep_error_test.go",
         "take_keeps_move_test.go",

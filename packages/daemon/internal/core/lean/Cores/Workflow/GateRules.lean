@@ -73,14 +73,10 @@ def GateRead (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
-/-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
-(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
-main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
-and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
-each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
+/-- The merge's gate waits for each other task, including a stale done attester awaiting a rerun. -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
+  (∀ u ∈ s.tasks, u.id ≠ t.id → gateInputBlocked s u = false) ∧
+    (onMain t = true ∨ AttestationComplete s t)
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -189,7 +185,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t && t.«at» != 0 then
+      (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -198,7 +194,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
@@ -269,7 +265,8 @@ its merged work back (LEGION 2026-12-18 20:16Z, which replaced the skip of 2026-
 `MergedNeverBack.lean`). A task before its first step waits for its needs: its first start is the engine's
 (`workflow.startReady`), not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z). -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
+  implements t = false ∧ JoinReady s t ∧
+    (joinedCurrent s.tasks t = false ∨ t.state = TaskPassed ∧ ownEvidenceStale s t = true) ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false) ∧ t.«at» ≠ 0
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
@@ -285,13 +282,14 @@ back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, w
 22:52Z here too; `MergedNeverBack.lean`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
-    (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
+    (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
+    ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false ∨
+      ownEvidenceStale s t = true)) ∧
     ReviewLets s t
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
@@ -395,16 +393,16 @@ theorem queue_state (st : Stepping) (s : State) (T : Task) :
 
 theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
     (forIn L ((none : Option (Bool × Stepping)), ()) fun u (_ : Option (Bool × Stepping) × Unit) =>
-      if (u.id != tid && !inputDone u) = true then pure (ForInStep.done (some (false, F), ()))
+      if (u.id != tid && gateInputBlocked F.s u) = true then pure (ForInStep.done (some (false, F), ()))
       else pure (ForInStep.yield (none, ())) : Id (Option (Bool × Stepping) × Unit)).run.fst =
-    if L.any (fun u => u.id != tid && !inputDone u) then some (false, F) else none
+    if L.any (fun u => u.id != tid && gateInputBlocked F.s u) then some (false, F) else none
   | [] => rfl
   | u :: L => by
     rw [List.forIn_cons]
-    by_cases h : (u.id != tid && !inputDone u) = true
+    by_cases h : (u.id != tid && gateInputBlocked F.s u) = true
     · simp only [h, ↓reduceIte, List.any_cons, Bool.true_or]
       rfl
-    · have h' : (u.id != tid && !inputDone u) = false := by simpa using h
+    · have h' : (u.id != tid && gateInputBlocked F.s u) = false := by simpa using h
       simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
       exact others_loop tid F L
 
@@ -435,9 +433,9 @@ theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
   generalize hG : (if onMain t = true then F else queueAttestationRead F F.s t) = G
-  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
+  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && gateInputBlocked G.s u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
-  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
+  · have ha' : G.s.tasks.any (fun u => u.id != t.id && gateInputBlocked G.s u) = false := by
       simpa using ha
     simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
 
@@ -452,24 +450,29 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
   generalize (if onMain t = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
   have hQt : G.s.tasks = F.s.tasks := by
     rcases hGs with h | h <;> rw [h]
-  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
+  have hBlocked : ∀ u, gateInputBlocked G.s u = gateInputBlocked F.s u := by
+    intro u
+    rcases hGs with h | h <;> rw [h] <;> rfl
+  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && gateInputBlocked G.s u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
     obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
     rw [hQt] at hu
-    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+    rw [hBlocked u] at hc
     constructor
     · intro h; simp at h
     · rintro ⟨hall, -⟩
       rw [hall u hu hc.1] at hc
       exact absurd hc.2 (by decide)
-  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
+  · have ha' : G.s.tasks.any (fun u => u.id != t.id && gateInputBlocked G.s u) = false := by
       simpa using ha
     simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → inputDone u = true := by
+    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → gateInputBlocked F.s u = false := by
       intro u hu hne
-      have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
-      exact this hne
+      have h := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
+      have hid : (u.id != t.id) = true := by simp [hne]
+      simp only [hid, Bool.true_and, hBlocked u] at h
+      simpa using h
     have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
         joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
         (onMain t = true ∨ AttestationComplete q t)) := by
@@ -498,7 +501,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
 #guard_msgs in #print axioms complete_lastEffect
 /-- info: 'Workflow.SettleAttest.queue_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms queue_state
-/-- info: 'Workflow.SettleAttest.others_loop' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.SettleAttest.others_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms others_loop
 /-- info: 'Workflow.SettleAttest.gate_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_iff

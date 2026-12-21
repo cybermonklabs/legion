@@ -51,17 +51,12 @@ func TestLean_Faults_ProgressLackingWaits_control(t *testing.T) {
 }
 
 var progressModFaultsProgressLinkedRejection = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressLinkedRejection",
-	"Workflow.Faults.ProgressLinkedRejection.refutes",
-	"Workflow.Faults.ProgressLinkedRejection.run_refutes",
+	"Workflow.Faults.ProgressLinkedRejection.planted1_rejoins",
 	"Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence",
 	"Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen")
 
-func TestLean_Faults_ProgressLinkedRejection_refutes(t *testing.T) {
-	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.refutes")
-}
-
-func TestLean_Faults_ProgressLinkedRejection_run_refutes(t *testing.T) {
-	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.run_refutes")
+func TestLean_Faults_ProgressLinkedRejection_planted1_rejoins(t *testing.T) {
+	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted1_rejoins")
 }
 
 func TestLean_Faults_ProgressLinkedRejection_planted2_staleOwnEvidence(t *testing.T) {
@@ -384,6 +379,63 @@ func TestLean_Progress_Close_containsAttestationHeads_agree(t *testing.T) {
 
 func TestLean_Progress_Close_joinInputs_ready(t *testing.T) {
 	progressModProgressCloseRead.Check(t, "Workflow.Progress.Close.joinInputs_ready")
+}
+
+var progressModProgressCloseResidue = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseResidue",
+	"Workflow.Progress.Close.Residue.cx_implements",
+	"Workflow.Progress.Close.Residue.cx_noHead",
+	"Workflow.Progress.Close.Residue.cx_gateHeld",
+	"Workflow.Progress.Close.Residue.cx_joinOpen",
+	"Workflow.Progress.Close.Residue.verifying_moves",
+	"Workflow.Progress.Close.Residue.verifying_edge_only",
+	"Workflow.Progress.Close.Residue.w1_staleJoin",
+	"Workflow.Progress.Close.Residue.w1_unrecorded",
+	"Workflow.Progress.Close.Residue.w2_unread",
+	"Workflow.Progress.Close.Residue.w2_unrecorded",
+	"Workflow.Progress.Close.Residue.w_control")
+
+func TestLean_Progress_Close_Residue_cx_implements(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_implements")
+}
+
+func TestLean_Progress_Close_Residue_cx_noHead(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_noHead")
+}
+
+func TestLean_Progress_Close_Residue_cx_gateHeld(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_gateHeld")
+}
+
+func TestLean_Progress_Close_Residue_cx_joinOpen(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_joinOpen")
+}
+
+func TestLean_Progress_Close_Residue_verifying_moves(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.verifying_moves")
+}
+
+func TestLean_Progress_Close_Residue_verifying_edge_only(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.verifying_edge_only")
+}
+
+func TestLean_Progress_Close_Residue_w1_staleJoin(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w1_staleJoin")
+}
+
+func TestLean_Progress_Close_Residue_w1_unrecorded(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w1_unrecorded")
+}
+
+func TestLean_Progress_Close_Residue_w2_unread(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w2_unread")
+}
+
+func TestLean_Progress_Close_Residue_w2_unrecorded(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w2_unrecorded")
+}
+
+func TestLean_Progress_Close_Residue_w_control(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w_control")
 }
 
 var progressModProgressCloseRoute = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseRoute",
@@ -1618,12 +1670,8 @@ var progressModWitnessesReachFinishedOnMain = leanlink.NewTheorems("../../lean",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts1_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts2_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts3_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts4_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts5_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.control_passed_on_main_rejoined",
 	"Workflow.Witnesses.ReachFinishedOnMain.control_flag_drops")
 
@@ -1651,28 +1699,12 @@ func TestLean_Witnesses_ReachFinishedOnMain_acts3_ok(t *testing.T) {
 	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts3_ok")
 }
 
-func TestLean_Witnesses_ReachFinishedOnMain_acts4_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts4_ok")
-}
-
-func TestLean_Witnesses_ReachFinishedOnMain_acts5_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts5_ok")
-}
-
 func TestLean_Witnesses_ReachFinishedOnMain_route_off_main_stalls(t *testing.T) {
 	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls")
 }
 
 func TestLean_Witnesses_ReachFinishedOnMain_acts3o_ok(t *testing.T) {
 	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok")
-}
-
-func TestLean_Witnesses_ReachFinishedOnMain_acts4o_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok")
-}
-
-func TestLean_Witnesses_ReachFinishedOnMain_acts5o_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok")
 }
 
 func TestLean_Witnesses_ReachFinishedOnMain_control_passed_on_main_rejoined(t *testing.T) {

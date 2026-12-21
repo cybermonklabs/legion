@@ -388,10 +388,10 @@ theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
+/-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone. -/
 theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitVerifying st ti) := by
   kept_unfold [Workflow.waitVerifying]
   repeat' kept_step
-
 
 theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (Workflow.releaseVerifying st) := by
   kept_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
@@ -426,8 +426,14 @@ theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st)
   kept_unfold [Workflow.settlePass]
   repeat' kept_step
 
+theorem Kept.rerunDone {st : Stepping} (h : Kept a st) : Kept a (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (Kept a) (fun _ _ hx => Kept.rejoinAttester hx) st h
+
+theorem Kept.settlePassDone {st : Stepping} (h : Kept a st) : Kept a (settlePassDone st) :=
+  Kept.settlePass (Kept.rerunDone h)
+
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
-  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
+  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePassDone hx) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]

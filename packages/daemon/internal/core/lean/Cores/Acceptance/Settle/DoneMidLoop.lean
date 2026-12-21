@@ -57,7 +57,7 @@ theorem no_origin : ¬ DoneOrigin midCase 0 := by
     subst h1
     exact absurd hg (by decide +kernel)
 
-/-- `AttestRule`'s last clause refuses `midOut`'s `x`. -/
+/-- `AttestRule`'s clause on a task made done (`DoneOrigin`) refuses `midOut`'s `x`. -/
 theorem rule_refuses (m : List Effect) (h : AttestRule midCase 0 (midOut.s.tasks.getD 0 default) m) : False := by
   unfold AttestRule at h
   obtain ⟨-, -, -, -, -, -, h7⟩ := h

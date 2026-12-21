@@ -37,6 +37,7 @@ branch a `sorry` with that comment, and `Excluded` is the conjunction of their n
   task (M6) that is not attesting, or that is lower in the plan: a need or an implementation input, or any task the
   merge's gate waits for (the one merge, `OneMerge`, is needed by no task); or for an attester that waits for a task
   that does not attest, or for one that waits for its attestation and does not merge (`byRank_next`).
+  A verifying that holds the task, or a task it waits for, gives M10 (`HeldByVerifying`, LEGION's (B')).
   `AttestSettled` is what the close leaves of each attesting task; `ProgressCloseSettle.lean` reads it from the copy.
 -/
 
@@ -97,17 +98,49 @@ def InputsHeaded (s : State) (t : Task) : Prop :=
   ∀ id ∈ attesterInputs s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
     (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)
 
-/-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20", the done-attester rerun).** An open
-attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or standing as on
+/-- **The residue of the done-attester rerun** (row "Stale-evidence rerun, its two guards, rules 16 and 20"). An open
+attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or passed and on
 main), does not cover its inputs at their passed heads, and whose every input other than itself passed its steps:
-`taskAttested` stays false, so the task is never made done. #10082's settle rejoins a passed or waiting attester only,
-and no step moves a finished one: the copy has no rerun of the done attesters. Where an input of the attester has not
-passed its steps, the task waits for that input (`WaitsFor.throughFinished`), so this names only the rest.
-After-cutover PR: stale evidence, its done-attester rerun incl. on main (`infra-6532/reach-rules` 383d1656). -/
+`taskAttested` stays false, so the task is never made done. The copy's rerun of a done attester (`rerunsDone`) and its
+rejoin of a passed one (`RejoinsIdle`) take such an attester where it implements nothing, its own evidence is stale and
+its join is ready; the close's result holds none of those where no task verifies, and while one does it holds no
+attester the rerun would take (`VerifyingGuardIdle`) and the rejoin holds the attester waiting for the verifying
+(`verifyingHeld`). An attester that verifies, or that the verifying holds, while a task verifies, is read by
+`WaitsFor.verifyingAttester`: the task waits for the verifying's end (M10, LEGION's (B') of 2026-12-20 00:57:40Z), so
+this predicate leaves it out.
+An attester that implements nothing, whose join is ready and that does not cover, has stale own evidence
+(`stale_of_uncovered`): an input that passed at no head, or that has not passed, leaves its join not ready. What the
+rerun, the rejoin and the verifying's wait do not take is this predicate, each case a static counterexample under `Inv`
+and `Kept` (`ProgressCloseResidue.lean`):
+(i) it implements: no rerun takes an attester that implements, and its own coverage failing is the GAP `SelfCovered`
+(the row of `OwnAttestationStale` and `FailedAtHead`), which t-g1-tb removes (`cx_implements`); an attester that
+implements reads only its own id, so where its own evidence is current it fails only on its own passed head being
+empty, which t-g1-rhc's heads invariant removes;
+(ii) an input passed at no head (`cx_noHead`, and at the merge's gate `cx_gateHeld`): an attester that implements
+nothing reads it in its join too, so its join is not ready; t-g1-rhc's heads invariant (a done implementing task's
+passed head is recorded) removes it;
+(iii) its join is not ready otherwise: the attester waits for a need of its own, and `WaitsFor` has no edge from the
+task through a finished attester to that need, a change of `NextMove`'s statement, which t-g1-stmt makes
+(`cx_joinOpen`). -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
-    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true)
+    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true) ∧
+    ¬ ((u.wait = WaitVerifying ∨ u.state = TaskVerifying) ∧ ∃ v ∈ s.tasks, v.state = TaskVerifying) ∧
+    (implements u = true ∨ (joinInputs s.tasks u).2 = false)
+
+/-- **The merge's gate held by a done attester no rerun takes** (LEGION's gate, Envoy 2026-12-19 21:59:43Z: a done
+attester whose own evidence is stale holds the gate until its rerun runs, `gateInputBlocked`). The merge task waits at
+its gate, every other task is done or stands on main, and a done attester that implements nothing, whose own evidence
+is stale, holds the gate; its join is not ready, so the rerun does not take it. No input of a task merges
+(`input_not_merges`) and every task but the merge task passed, so only an input that passed at no head leaves that join
+not ready: case (ii) of `FinishedAttesterUncovered`'s residue, which t-g1-rhc's heads invariant removes. -/
+def GateHeldStale (s : State) : Prop :=
+  ∃ t ∈ s.tasks, ∃ u ∈ s.tasks, merges t = true ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+    (∀ w ∈ s.tasks, w.id ≠ t.id → inputDone w = true) ∧ u.id ≠ t.id ∧ u.state = TaskDone ∧ implements u = false ∧
+    ownEvidenceStale s u = true ∧ (joinInputs s.tasks u).2 = false
+
+instance (s : State) : Decidable (GateHeldStale s) := by unfold GateHeldStale; infer_instance
 
 /-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean`): true
 where it fails. -/
@@ -136,17 +169,6 @@ there reads (`attestedInputs`): the pairs `attesterCovered` checks. -/
 def AtAttestedInput (s : State) (t : Task) (R : Int64 → String → Prop) : Prop :=
   ∃ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true ∧
     ∃ id ∈ attestedInputs s t (Int64.ofNat (k + 1)), R (Int64.ofNat (k + 1)) id
-
-/-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20").** An open attesting task that
-implements nothing and is not on main, each input its attestation reads passed at a recorded head (`InputsHeaded`),
-whose own evidence for one of them is stale (`EvidenceStale`) or a verdict other than a pass at the input's current
-head (`FailAtHead`). Its coverage needs a current pass, which only its attesting step run again writes. #10082's settle
-rejoins such an attester only where its join is stale, its work failed or its row requested changes, never for its own
-stale evidence, so the finish and the gate wait for its coverage. After-cutover PR: stale evidence
-(`infra-6532/stale-evidence`). -/
-def StaleOwnEvidence (s : State) : Prop :=
-  ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = false ∧ onMain t = false ∧
-    AtAttestedInput s t (fun p id => EvidenceStale s t p id ∨ FailAtHead s t p id)
 
 /-- **GAP: `SelfCovered` (an attestation that went stale in a task that implements).** An open attesting task that
 implements, each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of
@@ -246,28 +268,19 @@ def HeadsRecorded (s : State) : Prop :=
     (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
       (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
 
-/-- **SHARED stall (row "mainGate stall and the close over an unmerged head").** An open task whose own work is on main
-waits for its attestation at its merge's gate, its own attestation not covering its inputs, while another task is not
-done: #10082's gate (`mergeAttested`, `GateOpen`) waits for every other task to be done even for a task on main, and
-the attesters reading it wait for it to pass. After-cutover PR: mainGate's workflow half (`infra-6532/main-gate`). -/
-def MainGateWaits (s : State) : Prop :=
-  ∃ t ∈ s.tasks, Finished t = false ∧ onMain t = true ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
-    merges t = true ∧ attesterCovered s t = false ∧ ∃ u ∈ s.tasks, u.id ≠ t.id ∧ inputDone u = false
-
 /-- None of the stalls the reading of the close's result needs absent holds of it: the conjunction of their negations.
 `ProgressCloseWhole.closeProgress_step` splits on each. -/
 structure Excluded (s : State) : Prop where
   mergeAtClosedPull : NoMergeAtClosedPull s
   reviewRoundOpen : NoReviewRoundOpen s
-  staleOwnEvidence : ¬ StaleOwnEvidence s
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
+  gateHeldStale : ¬ GateHeldStale s
   pullMovedAfterPass : ¬ PullMovedAfterPass s
   approvalNotAtHead : ¬ ApprovalNotAtHead s
   testerMissingAttestationHead : ¬ TesterMissingAttestationHead s
   mergeMissingAttestationHead : ¬ MergeMissingAttestationHead s
   workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
-  mainGateWaits : ¬ MainGateWaits s
   ownAttestationStale : ¬ OwnAttestationStale s
   failedAtHead : ¬ FailedAtHead s
 
@@ -278,10 +291,12 @@ where `t` merges, any other task. -/
 def DownEdge (s : State) (t u : Task) : Prop :=
   u.id ∈ t.needs ++ implementationInputs s.tasks t ∨ (merges t = true ∧ u.id ≠ t.id)
 
-/-- The verifying holds the task: it waits for the verifying (`WaitVerifying`) and a task verifies, its move
-(`NextMove.heldByVerifying`). -/
+/-- A verifying holds the task (M10, `NextMove.heldByVerifying`): it waits for the verifying (`WaitVerifying`) or
+verifies itself, while a task verifies. -/
 def HeldByVerifying (s : State) (t : Task) : Prop :=
-  t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying
+  (t.wait = WaitVerifying ∨ t.state = TaskVerifying) ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying
+
+instance (s : State) (t : Task) : Decidable (HeldByVerifying s t) := by unfold HeldByVerifying; infer_instance
 
 /-- Every task that waits for a verifying has one: a task of the state verifies. The close leaves it (`close_verifying`,
 `ProgressCloseWhole.lean`): its settle's first pass ends every wait for a verifying where no task verifies
@@ -290,19 +305,20 @@ verifying. -/
 def VerifyingStands (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.wait = WaitVerifying → ∃ u ∈ s.tasks, u.state = TaskVerifying
 
-/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), the
-verifying holds it, or it waits (`WaitsFor`) for a task that neither attests nor has yet to start, or for a need or
-implementation input that has not passed, or, where it passed or merges, for a task that does not attest, for one lower
-than it (`DownEdge`), or for an attesting task whose own read is due or that waits for a task that does not attest or
-that waits for its attestation and does not merge. -/
+/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), a
+verifying holds it (M10), or it waits (`WaitsFor`) for a task a verifying holds, or for an open task that neither
+attests nor has yet to start, or for a need or implementation input that has not passed, or, where it passed or
+merges, for an open task that does not attest, for one lower than it (`DownEdge`), or for an attesting task whose own
+read is due or that waits for an open task that does not attest or that waits for its attestation and does not
+merge. -/
 def AttestSettled (s : State) : Prop :=
   ∀ t ∈ s.tasks, Finished t = false → Attesting t →
-    ReadDue s t ∨ HeldByVerifying s t ∨ ∃ u, WaitsFor s t u ∧
+    ReadDue s t ∨ HeldByVerifying s t ∨ ∃ u, WaitsFor s t u ∧ (HeldByVerifying s u ∨ Finished u = false ∧
       ((¬ Attesting u ∧ ¬ Unstarted u) ∨
         (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ u.state ≠ TaskPassed) ∨
         ((t.state = TaskPassed ∨ merges t = true) ∧
-          (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ ∃ w, WaitsFor s u w ∧
-            (¬ Attesting w ∨ (w.state = TaskRunning ∧ w.wait = WaitAttestation ∧ merges w = false)))))
+          (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ ∃ w, WaitsFor s u w ∧ Finished w = false ∧
+            (¬ Attesting w ∨ (w.state = TaskRunning ∧ w.wait = WaitAttestation ∧ merges w = false))))))
 
 /-! ## Reading the invariant -/
 
@@ -311,8 +327,10 @@ theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) :
 
 theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := h.1.1.1
 
-theorem waitsFor_open {s : State} {t u : Task} (h : WaitsFor s t u) : Finished u = false := by
-  cases h <;> assumption
+/-- A task another waits for is open, or finished and held by a verifying (`WaitsFor.verifyingAttester`). -/
+theorem waitsFor_open_or {s : State} {t u : Task} (h : WaitsFor s t u) :
+    Finished u = false ∨ (u.wait = WaitVerifying ∨ u.state = TaskVerifying) := by
+  cases h <;> first | exact Or.inl ‹_› | exact Or.inr ‹_›
 
 /-- A wait for an agent that `invalidAgentWait` keeps is of the issue's generation and names a task of the state that
 waits for its agent at the wait's place. -/
@@ -448,7 +466,7 @@ theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
     exact held_next hI hC hR hB i t ht hrun h hi
   · exact NextMove.join hrun h
   · exact absurd (Or.inr ⟨hrun, h⟩) hA
-  · exact NextMove.heldByVerifying h (hV t ht h)
+  · exact NextMove.heldByVerifying (Or.inl h) (hV t ht h)
 
 /-- A task that is not done as a need (`NeedDone`) is open and has not passed: a passed task is done as a need on the
 attesting plan `Carried` puts it on. -/
@@ -645,12 +663,12 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           · exact absurd hm (hM.2 t ht u hu h)
         exact NextMove.needsWait hun hu hm hnd (lower u hu (hn ▸ hrank t ht _ hm) huF hnp hmu)
     · have ha : Attesting t := Or.inr ⟨hrun, hwt⟩
-      rcases hA t ht hF ha with hrd | ⟨hv, -⟩ | ⟨u, hw, hu⟩
+      rcases hA t ht hF ha with hrd | hvw | ⟨u, hw, hvu | ⟨huF, hu⟩⟩
       · exact NextMove.read ha hrd
-      · rw [hwt] at hv; exact absurd hv (by decide)
+      · exact NextMove.heldByVerifying hvw.1 hvw.2
+      · exact NextMove.waitsOn ha hw (NextMove.heldByVerifying hvu.1 hvu.2)
       · refine NextMove.waitsOn ha hw ?_
         have hum := hw.mem
-        have huF := waitsFor_open hw
         rcases hu with ⟨hau, huu⟩ | ⟨hin, hnp⟩ | ⟨hpm, -⟩
         · exact free_next hI hC hR hB hV hum huF hau huu
         · obtain ⟨hmu, hr⟩ := downEdge_lower hI hrank ht hum (Or.inl hin)
@@ -680,11 +698,11 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     intro t ht hF ha ih
     by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
     · exact byRank_next hI hC hA hR hB hV t ht hF (Or.inr hwn)
-    rcases hA t ht hF ha with hr | ⟨hv, hu⟩ | ⟨u, hwu, hu⟩
+    rcases hA t ht hF ha with hr | hvw | ⟨u, hwu, hvu | ⟨huF, hu⟩⟩
     · exact NextMove.read ha hr
-    · exact NextMove.heldByVerifying hv hu
+    · exact NextMove.heldByVerifying hvw.1 hvw.2
+    · exact NextMove.waitsOn ha hwu (NextMove.heldByVerifying hvu.1 hvu.2)
     · have hum := hwu.mem
-      have huF := waitsFor_open hwu
       refine NextMove.waitsOn ha hwu ?_
       rcases hu with ⟨hau, huu⟩ | ⟨hin, -⟩ | ⟨-, hu⟩
       · exact free_next hI hC hR hB hV hum huF hau huu
@@ -693,15 +711,15 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         · exact ih u hum huF hau hmu hr
         · exact nonAtt u hum huF hau
       · by_cases hau : Attesting u
-        · rcases hu with hu | hd | hr | ⟨w, hw', hnw⟩
+        · rcases hu with hu | hd | hr | ⟨w, hw', hwF, hnw⟩
           · exact absurd hau hu
           · obtain ⟨h1, h2⟩ := downEdge_lower hI hrank ht hum hd
             exact ih u hum huF hau h1 h2
           · exact NextMove.read hau hr
           · refine NextMove.waitsOn hau hw' ?_
             rcases hnw with hnw | hbr
-            · exact nonAtt w hw'.mem (waitsFor_open hw') hnw
-            · exact byRank_next hI hC hA hR hB hV w hw'.mem (waitsFor_open hw') (Or.inr hbr)
+            · exact nonAtt w hw'.mem hwF hnw
+            · exact byRank_next hI hC hA hR hB hV w hw'.mem hwF (Or.inr hbr)
         · exact nonAtt u hum huF hau
   -- the tasks that do not merge
   have nomerge : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → merges t = false → Finished t = false → Attesting t →

@@ -47,12 +47,14 @@ theorem control :
   decide +kernel
 
 /-- `mergeAttested_stands` refuses the plant: on `stallCase`, `m`'s own pull request merged to main and `a`, the other
-task, is done, and the plant keeps the gate shut. -/
+task, does not block the gate (it is done, and no done attester's own evidence is stale), and the plant keeps the gate
+shut. -/
 theorem refutes : ¬ StandsMergedAtGate todayGate := by
   intro h
   have hm : onMainByOwnPullRequest ((finishAttested stallCase).s.tasks.getD 1 default) = true := by decide +kernel
   have ho : ∀ u ∈ (finishAttested stallCase).s.tasks,
-      u.id ≠ ((finishAttested stallCase).s.tasks.getD 1 default).id → inputDone u = true := by decide +kernel
+      u.id ≠ ((finishAttested stallCase).s.tasks.getD 1 default).id →
+        gateInputBlocked (finishAttested stallCase).s u = false := by decide +kernel
   have hg := h stallCase 1 hm ho
   rw [control.1] at hg
   exact absurd hg (by decide)

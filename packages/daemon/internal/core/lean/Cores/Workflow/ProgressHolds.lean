@@ -96,11 +96,12 @@ macro "inv_dec" : tactic =>
 /-! ## Reading no next move -/
 
 /-- A task neither running nor passed has no next move where no verifying holds it: every other case needs it running
-or passed. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a verifying while a task of `s`
-verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
+or passed. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a verifying, or verifies, while
+a task of `s` verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
     (hp : t.state ≠ TaskPassed)
-    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    (hV : ¬ ((t.wait = WaitVerifying ∨ t.state = TaskVerifying) ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) :=
+      by decide +kernel) :
     ¬ NextMove reaches s t := by
   intro h
   cases h with
@@ -157,7 +158,10 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2
-  | heldByVerifying hv _ => rw [hw] at hv; exact absurd hv (by decide)
+  | heldByVerifying hw' _ =>
+    rcases hw' with hw' | hw'
+    · rw [hw] at hw'; exact absurd hw' (by decide)
+    · rw [hs] at hw'; exact absurd hw' (by decide)
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
@@ -181,7 +185,10 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady _ hu' _ => exact hu hu'
-  | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
+  | heldByVerifying hv _ =>
+    rcases hv with hv | hv
+    · exact absurd (hw.symm.trans hv) (by decide)
+    · exact absurd (hs.symm.trans hv) (by decide)
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default
@@ -306,7 +313,7 @@ theorem beneath_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- (2), a root resting on the issue's approval: as `beneath_cx`, the hold `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`. -/
 theorem resting_cx :
@@ -318,7 +325,7 @@ theorem resting_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- (2), an open Dispatch child: as `beneath_cx`, the hold `SIGNOFF_CHILD_OPEN`. -/
 theorem child_retro_cx :
@@ -330,7 +337,7 @@ theorem child_retro_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## (3) `awaiting_children` (R29) -/
 
@@ -346,7 +353,7 @@ theorem awaiting_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## (4) `held` (R42) -/
 
@@ -556,7 +563,7 @@ theorem held_cx :
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## (5) An agent held by children (R29) -/
 
@@ -685,7 +692,7 @@ theorem holds_stalls :
     InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
     ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
   obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
-  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl (by decide +kernel), factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by

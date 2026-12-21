@@ -304,6 +304,23 @@ theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64
   unfold attestedInputs
   rw [h.attests, implementationInputs_rej h.tasks t]
 
+/-- The stale-evidence read (`ownEvidenceStale`) reads alike on `sa` and `sb`: a rejoin keeps every task's id and
+passed head, the plan's attests and the evidence. -/
+theorem ownEvidenceStale_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
+    ownEvidenceStale sb t = ownEvidenceStale sa t := by
+  have hat : ∀ p, ownEvidenceStaleAt sb t p = ownEvidenceStaleAt sa t p := by
+    intro p
+    funext id
+    unfold ownEvidenceStaleAt
+    rw [h.evidence]
+    obtain ⟨-, hv⟩ := h.tasks.taskOf id
+    rcases hv with hv | hv | hv
+    · simp only [hv]
+    · simp only [hv, Rejoined]
+    · simp only [hv, Waited]
+  unfold ownEvidenceStale
+  simp only [attestedInputs_rej h, hat]
+
 theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rejoined u) = attesterCovered s u := rfl
 
 theorem implementationInputs_rejoined (tasks : List Task) (u : Task) :
@@ -740,14 +757,20 @@ theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hg : GateOpen s
   rcases h.tasks.2 i with he | he | he
   · rw [hga] at he
     rw [he] at hmem
-    exact h1 u hmem hne
+    have hb := h1 u hmem hne
+    unfold gateInputBlocked at hb ⊢
+    rw [← ownEvidenceStale_rej h u]
+    exact hb
   · rw [hga] at he
     have hd := h1 _ hmem (by rw [he]; exact hne)
+    unfold gateInputBlocked at hd
     rw [he, rejoined_inputDone] at hd
-    exact absurd hd (by decide)
+    simp at hd
   · rw [hga] at he
     have hd := h1 _ hmem (by rw [he]; exact hne)
     rw [he] at hd
+    unfold gateInputBlocked at hd ⊢
+    rw [← ownEvidenceStale_rej h u]
     exact hd
 
 end RejoinMono

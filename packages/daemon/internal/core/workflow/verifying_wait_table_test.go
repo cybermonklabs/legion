@@ -14,7 +14,8 @@ import (
 //   - unread: t passed with no run in the generation, so no read of its head can be asked; the
 //     settle finishes x, and its last pass would rejoin t (rejoinsUnread).
 //   - stale: x's own pull request merged at a new head x9, so t's join of x1 is stale; the
-//     attestation settle would rejoin t.
+//     attestation settle's pass would rejoin t, inside the loop whose quiet test counts the wait
+//     (verifyingWaits).
 func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

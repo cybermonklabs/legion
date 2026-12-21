@@ -109,6 +109,7 @@
       "Cores.Workflow.ProgressCloseCx3",
       "Cores.Workflow.ProgressCloseLacking",
       "Cores.Workflow.ProgressCloseRead",
+      "Cores.Workflow.ProgressCloseResidue",
       "Cores.Workflow.ProgressCloseRoute",
       "Cores.Workflow.ProgressCloseSettle",
       "Cores.Workflow.ProgressCloseVerifying",
@@ -141,8 +142,23 @@
       "Cores.Workflow.ProgressStated",
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
+      "Cores.Workflow.RejoinVerifyingFrame",
+      "Cores.Workflow.VerifyingDoneInputs",
+      "Cores.Workflow.VerifyingStill",
+      "Cores.Workflow.VerifyingStillReach",
+      "Cores.Workflow.VerifyingStillStep",
+      "Cores.Workflow.Witnesses.DoneRerunWindow",
+      "Cores.Workflow.Witnesses.DoneRerunWindowRed",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing"
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.Witnesses.VerifyingRejoin",
+      "Cores.Workflow.Witnesses.VerifyingRerunStall",
+      "Cores.Workflow.Witnesses.VerifyingWait",
+      "Cores.Workflow.Witnesses.VerifyingWaitFacts",
+      "Cores.Workflow.Witnesses.WindowFull",
+      "Cores.Workflow.Witnesses.WindowFullGuard",
+      "Cores.Workflow.Witnesses.WindowFullPlant",
+      "Cores.Workflow.Faults.WindowFull"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -6490,14 +6506,9 @@
       "test": "TestLean_Faults_ProgressLackingWaits_control"
     },
     {
-      "name": "Workflow.Faults.ProgressLinkedRejection.refutes",
+      "name": "Workflow.Faults.ProgressLinkedRejection.planted1_rejoins",
       "module": "Cores.Workflow.Faults.ProgressLinkedRejection",
-      "test": "TestLean_Faults_ProgressLinkedRejection_refutes"
-    },
-    {
-      "name": "Workflow.Faults.ProgressLinkedRejection.run_refutes",
-      "module": "Cores.Workflow.Faults.ProgressLinkedRejection",
-      "test": "TestLean_Faults_ProgressLinkedRejection_run_refutes"
+      "test": "TestLean_Faults_ProgressLinkedRejection_planted1_rejoins"
     },
     {
       "name": "Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence",
@@ -6798,6 +6809,61 @@
       "name": "Workflow.Progress.Close.joinInputs_ready",
       "module": "Cores.Workflow.ProgressCloseRead",
       "test": "TestLean_Progress_Close_joinInputs_ready"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_implements",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_implements"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_noHead",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_noHead"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_gateHeld",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_gateHeld"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_joinOpen",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_joinOpen"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.verifying_moves",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_verifying_moves"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.verifying_edge_only",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_verifying_edge_only"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w1_staleJoin",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w1_staleJoin"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w1_unrecorded",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w1_unrecorded"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w2_unread",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w2_unread"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w2_unrecorded",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w2_unrecorded"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w_control",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w_control"
     },
     {
       "name": "Workflow.Progress.Close.Route.r0_progressing",
@@ -7960,16 +8026,6 @@
       "test": "TestLean_Witnesses_ReachFinishedOnMain_acts3_ok"
     },
     {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts4_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts4_ok"
-    },
-    {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts5_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts5_ok"
-    },
-    {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls",
       "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "test": "TestLean_Witnesses_ReachFinishedOnMain_route_off_main_stalls"
@@ -7978,16 +8034,6 @@
       "name": "Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok",
       "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "test": "TestLean_Witnesses_ReachFinishedOnMain_acts3o_ok"
-    },
-    {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts4o_ok"
-    },
-    {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts5o_ok"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.control_passed_on_main_rejoined",

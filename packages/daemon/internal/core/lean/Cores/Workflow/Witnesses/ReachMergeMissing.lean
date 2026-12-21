@@ -229,6 +229,7 @@ wait), its read of `h` stands, and it waits for no task (`WaitsForCases` false o
 pass of `w` covers it). -/
 theorem t_no_move (reaches : Notice → Prop) : ¬ NextMove reaches r2 (r2.tasks.getD 2 default) :=
   not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
 
 /-- **The route reaches `MergeMissingAttestationHead`** (a reachability witness for the close's case split on
 `Close.MergeMissingAttestationHead`). From `r1`, which keeps `Inv` and `Kept` (and is reached from `r0` by fact 1), fact

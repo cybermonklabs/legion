@@ -198,7 +198,8 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 
 // verifyingBesideAAndR walks m into its merge beside a, passed, and r, a tester of a, passed with
 // its join of a at head-a and its pass of a at head-a (walkedMergeBesideTasks), merges m's own pull
-// request and reports its retro, so m verifies and the issue stands in verifying.
+// request and reports its retro, so m verifies and the issue stands in verifying. r's evidence is
+// current, so nothing would rejoin r (ownEvidenceStale), and r waits for nothing.
 func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{

@@ -149,7 +149,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     let (_, ready) := joinInputs settled.tasks t
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
+        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -159,7 +159,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
@@ -175,11 +175,12 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
                                   body := row.report } ended worked
   return st
 
-/-- `settleRounds` (`Step.lean`) over the gate `gate`. -/
+/-- `settleRounds` (`Step.lean`) over the gate `gate`: each pass reruns the done attesters first (`rerunDone`, which
+reads no gate). -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
-    let next := settlePassGate gate st
+    let next := settlePassGate gate (rerunDone st)
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
         verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRoundsGate gate fuel next
@@ -448,7 +449,7 @@ theorem settleRoundsGate_copy : settleRoundsGate mergeAttested = settleRounds :=
   | zero => funext st; rfl
   | succ n ih =>
     funext st
-    unfold settleRoundsGate settleRounds
+    unfold settleRoundsGate settleRounds settlePassDone
     rw [settlePassGate_copy, ih]
 
 theorem settleAttestationsGate_copy : settleAttestationsGate mergeAttested = settleAttestations := by
@@ -574,8 +575,8 @@ def rank (id : String) : Nat := if id == "m" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` has no evidence, so it keeps `Kept`. -/
-theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+/-- `before` has no evidence and no task verifies, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before := Progress.kept_empty rfl (by decide +kernel)
 
 /-- Before the fact `m` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
@@ -605,7 +606,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 /-- Row 4's gate refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that keeps the
 invariant and `Kept` leaves `m` with no next move. -/

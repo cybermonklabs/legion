@@ -136,7 +136,8 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
 theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx) x h
+  SettleRepeat.settle_inv2 (KeepsMain a) (fun _ _ hx => KeepsMain.rejoinAttester hx)
+    (fun _ hx => KeepsMain.settlePass hx) x h
 
 namespace DoneKept
 

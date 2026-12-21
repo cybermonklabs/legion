@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  The workflow core checks an attester's own evidence, the pass it recorded for each input at that
+  input's passed head. Where the pass is missing, failed or of an older head, a passed attester and
+  one that waits for its attestation read their inputs again, and a done attester runs its attesting
+  step again where the issue is in the workflow and no task of it verifies. The merging task's gate
+  stays shut while a done attester with stale evidence has not run again, so a merge no longer goes
+  to verifying over an input that the attester's next read can send back. While a task of the issue
+  verifies, nothing re-attests: the attester waits for that verifying, and the next change
+  re-attests. A rejoin made by the attestation settle counts no move back and runs no move-back
+  hook. The refusal of a stop or a plan change of a done task says why: a done task runs no step to
+  stop, and a rerun of it uses its recorded steps.
+time: 2026-12-20T23:10:44Z
+custom:
+    Issue: INFRA-6532

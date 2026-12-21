@@ -21,15 +21,17 @@ stalls are `Close.Cx.CloseCx` (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean`, 
 after, `CloseOK`, `Kept` of the result, the stall, and no `Progressing`), and `Close.Cx.factKeepsProgress_false`
 refutes `FactKeepsProgress step`.
 
-The reading: the close is the settle of the attestations (its pass repeated until a pass changes nothing, `settleFix`,
-so one more pass changes nothing of it: `settleFix_fixpoint`), the run end, the
+The reading: the close is the settle of the attestations (its pass, the rerun of the done attesters then `settlePass`,
+repeated until a pass changes nothing, `settleFix`, so neither the rerun nor one more pass changes anything of it:
+`settleFix_fixpoint`), the run end, the
 release of tasks held for their children, the carried joins, the settle's last pass (`returnLacking`), then the
 engine's acts before the `AgentAvailable` (`mid`: the end of the settle's apply and the hand-offs it queued), the
 release of the agents, then the engine's acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`).
 From an input that keeps the invariant the run end and the release keep every task (`release_none`), and the carried
-joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task, and
-writes the rows of the tasks it returns alone (`returnLacking_tasks`); each act of the engine inside the close keeps
-each task or moves a running one to a state
+joins write only a task's `joinUnqueued` (`settleInput_fix`). Where no task verifies, the last pass returns, rejoins
+or keeps each task, and writes the rows of the tasks it returns alone (`returnLacking_tasks`); while one does, it keeps
+each task or holds it waiting for that verifying (`returnLacking_tasks_verifying`). Each act of the engine inside the
+close keeps each task or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
 (`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
 task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes the rows
@@ -610,21 +612,22 @@ theorem closeMoved_joined (x : Task) : CloseMoved x (SettleKeeps.joinedTask x) :
     rw [hw]; exact waitJoin_ne_attestation
 
 /-- **The close's result stands to the settle's stepping** (`settleFix`, the copy's settle of the attestations, its pass
-repeated until a pass changes nothing) as `FixRel` says: one more pass changes nothing of it (`settleFix_fixpoint`),
-the run end and the release keep every task and the carried joins write only `joinUnqueued` (`settleInput_fix`), then
-the close reads as `closeRel` says. -/
+repeated until a pass changes nothing) as `FixRel` says: neither the rerun of the done attesters nor one more pass
+changes anything of it (`settleFix_fixpoint`), the run end and the release keep every task and the carried joins write
+only `joinUnqueued` (`settleInput_fix`), then the close reads as `closeRel` says. -/
 theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     FixRel (settleFix s «at») (closeFact step s «at» mid post) := by
   obtain ⟨hR, hrows, -⟩ := closeRel s «at» mid post hs hS hM
   obtain ⟨ht, hrw, hev, hat, hli, hoo⟩ := settleInput_fix s «at» hs hM.1
+  obtain ⟨hrerun, hfix⟩ := settleFix_fixpoint s «at» (nodup_of_inv hs)
   have hmZA : ∀ j, CloseMoved ((settleFix s «at»).s.tasks.getD j default)
       ((settleInput s «at»).s.tasks.getD j default) := fun j => by
     rw [ht, getD_map_joined]
     exact closeMoved_joined _
   exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans_leaves (hR.moved j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
-    fun j ha hw p r => (hrows j ha hw p r).trans (by rw [hrw]), settleFix_fixpoint s «at» (nodup_of_inv hs),
+    fun j ha hw p r => (hrows j ha hw p r).trans (by rw [hrw]), hrerun, hfix,
     fun hv j => by
       have hv5 : aTaskVerifies (settleInput s «at»).s.tasks = false := by
         rw [settleInput_verifies s «at» hs hM.1]; exact hv
@@ -726,21 +729,24 @@ theorem close_verifying (s : State) («at» : Core.Time) (mid post : List Act) (
     exact h6
 
 /-- **The reading of the close**: where the close's result holds none of the stalls the copy leaves (`Excluded`),
-every open task of the result has a next move. One more pass of the settle changes nothing of its stepping
-(`settleFix_fixpoint`), so it leaves no finish, no rejoin and no move but at a shut gate or a hold already recorded
-(`fix_rule`, read through `fixRel`); every pass of the result records a read head (`Kept.passReadHead`); no held
-start's agent is free (`close_heldBlocked`); every wait for a verifying has a task that verifies (`close_verifying`). -/
+every open task of the result has a next move. Neither the rerun of the done attesters nor one more pass of the settle
+changes anything of its stepping (`settleFix_fixpoint`), so it leaves no finish, no rejoin, no rerun and no move but at
+a shut gate or a hold already recorded (`fix_rule`, read through `fixRel`); every pass of the result records a read
+head (`Kept.passReadHead`); while a task verifies, no other task runs and no done attester is one the rerun would take
+(`Kept.verifyingGuardIdle`); a task a verifying holds has M10 (`HeldByVerifying`), and every wait for a verifying has a
+task that verifies (`close_verifying`); no held start's agent is free (`close_heldBlocked`). -/
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hX : Inv (runActs step (step s (NewSettle «at»)).1 mid))
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
     (hK : Kept (closeFact step s «at» mid post))
     (hX' : Excluded (closeFact step s «at» mid post))
     (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid post) t n → reaches n) :
-    Progressing reaches (closeFact step s «at» mid post) :=
-  progressing_of_settled reaches _ hS hX'
-    (attestSettled_of_rel hS hK.passReadHead hX' (closeRel s «at» mid post hs hS hM).1
+    Progressing reaches (closeFact step s «at» mid post) := by
+  intro hW
+  exact progressing_of_settled reaches _ hS hX'
+    (attestSettled_of_rel hS hK.passReadHead hX' hK.verifyingGuardIdle hW (closeRel s «at» mid post hs hS hM).1
       (fixRel s «at» mid post hs hS hM) (close_verifying s «at» mid post hs hS hM)) hR
-    (close_heldBlocked s «at» mid post hX hM) (close_verifying s «at» mid post hs hS hM)
+    (close_heldBlocked s «at» mid post hX hM) (close_verifying s «at» mid post hs hS hM) hW
 
 /-- `CloseProgress stepFn` (`ProgressWhole.lean`) where the close's result keeps `Kept`: the close's part of guarantee 1,
 in full, with no exclusion. -/
@@ -765,15 +771,16 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- SHARED stall: Review round. After-cutover PR: the round's runner effect (`infra-6532/s3-round`). Reached by:
     -- `Workflow.Progress.Stalls.reviewRound_stalls`
     sorry
-  by_cases h3 : StaleOwnEvidence (closeFact step s «at» mid post)
-  · -- SHARED stall: Stale-evidence rerun, its two guards, rules 16 and 20. After-cutover PR: stale evidence
-    -- (`infra-6532/stale-evidence`). Reached by: `Workflow.Progress.Stalls.staleEvidence_stalls`
-    sorry
-  by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid post)
-  · -- SHARED stall: Stale-evidence rerun, its done-attester rerun. After-cutover PR: stale evidence, its done-attester
-    -- rerun incl. on main (`infra-6532/reach-rules` 383d1656). Reached by:
-    -- `Workflow.Progress.Stalls.finishedAttester_stalls`, `Workflow.Witnesses.ReachFinishedOnMain.route_stalls` (on
-    -- main) and `route_off_main_stalls` (off main)
+  by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid post) ∨
+      GateHeldStale (closeFact step s «at» mid post)
+  · -- The residue of the done-attester rerun (row "Stale-evidence rerun"): the rerun and the passed rejoin close every
+    -- other case (`rerun_back`, `rejoinsIdle_none`), an attester a verifying holds is the edge
+    -- `WaitsFor.verifyingAttester` with M10 (LEGION's (B')), and an uncovered attester that implements nothing, whose
+    -- join is ready, has stale own evidence (`stale_of_uncovered`). Each case left is a static counterexample under
+    -- `Inv` and `Kept` (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP
+    -- `SelfCovered`, owner t-g1-tb; (ii) an input passed at no head (`cx_noHead`; at the merge's gate `cx_gateHeld`):
+    -- the heads invariant, owner t-g1-rhc; (iii) its join is not ready otherwise (`cx_joinOpen`): `WaitsFor` has no
+    -- edge through a finished attester to its open need, owner t-g1-stmt
     sorry
   by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
@@ -803,10 +810,6 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as
     -- an engine write (`infra-6532/review-handler`). Reached by: `Workflow.Progress.Stalls.headsUnrecorded_stalls`
     sorry
-  by_cases h11 : MainGateWaits (closeFact step s «at» mid post)
-  · -- SHARED stall: mainGate stall and the close over an unmerged head. After-cutover PR: mainGate's workflow half
-    -- (`infra-6532/main-gate`). Reached by: `Workflow.Progress.Stalls.mainGate_stalls`
-    sorry
   by_cases h12 : OwnAttestationStale (closeFact step s «at» mid post)
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
@@ -814,8 +817,8 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK
-    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
-      Classical.not_not.mp h10, h11, h12, h13⟩ hR
+    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, fun h => h4 (Or.inl h), fun h => h4 (Or.inr h), h5, h6,
+      h7, h8, h9, Classical.not_not.mp h10, h12, h13⟩ hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_progress

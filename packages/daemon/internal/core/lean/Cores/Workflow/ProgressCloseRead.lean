@@ -298,6 +298,59 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
       simp only [List.all_cons, hx.1, hx.done_eq, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
+/-- Two tasks alike but for the wait of a passed one, which the verifying's hold writes (`verifyingHeld`, LEGION's (B')
+of 2026-12-20 00:57:40Z): no reader of a join or of a need's being done reads that wait. -/
+def WaitAgree (x y : Task) : Prop := y = x ∨ (x.state = TaskPassed ∧ y = { x with wait := WaitVerifying })
+
+theorem WaitAgree.refl (x : Task) : WaitAgree x x := Or.inl rfl
+
+theorem WaitAgree.view {x y : Task} (h : WaitAgree x y) : SameView x y := by
+  rcases h with rfl | ⟨-, rfl⟩
+  · exact SameView.refl _
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem WaitAgree.state {x y : Task} (h : WaitAgree x y) : y.state = x.state := by
+  rcases h with rfl | ⟨-, rfl⟩ <;> rfl
+
+theorem stepsPassed_waitAgree {x y : Task} (h : WaitAgree x y) : stepsPassed y = stepsPassed x := by
+  rcases h with rfl | ⟨-, rfl⟩ <;> rfl
+
+theorem inputDone_waitAgree {x y : Task} (h : WaitAgree x y) : inputDone y = inputDone x := by
+  rcases h with rfl | ⟨-, rfl⟩ <;> rfl
+
+/-- `joinInputs` reads of the task of each id it joins its presence, its state and its view. -/
+theorem joinInputs_waitAgree {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
+    (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, (Workflow.taskOf a id).2 = (Workflow.taskOf b id).2 ∧
+      WaitAgree (Workflow.taskOf a id).1 (Workflow.taskOf b id).1) :
+    joinInputs a t = joinInputs b t := by
+  unfold joinInputs
+  rw [h1]
+  simp only [Id.run]
+  congr 1
+  apply forIn_congr_mem
+  intro id hid r
+  obtain ⟨hf, hw⟩ := h2 id hid
+  have hv := hw.view
+  rw [hf, ← stepsPassed_waitAgree hw, ← hv.2.2.2.1, ← hv.2.2.2.2.1]
+
+/-- `inputsDone` reads of the task of each need its presence and whether it is done. -/
+theorem inputsDone_waitAgree {a b : List Task} {t : Task}
+    (h : ∀ id ∈ t.needs, (Workflow.taskOf a id).2 = (Workflow.taskOf b id).2 ∧
+      WaitAgree (Workflow.taskOf a id).1 (Workflow.taskOf b id).1) : inputsDone a t = inputsDone b t := by
+  unfold inputsDone
+  have key : ∀ l : List String, (∀ id ∈ l, (Workflow.taskOf a id).2 = (Workflow.taskOf b id).2 ∧
+      WaitAgree (Workflow.taskOf a id).1 (Workflow.taskOf b id).1) →
+      l.all (fun id => (Workflow.taskOf a id).2 && inputDone (Workflow.taskOf a id).1) =
+        l.all (fun id => (Workflow.taskOf b id).2 && inputDone (Workflow.taskOf b id).1) := by
+    intro l
+    induction l with
+    | nil => intro _; rfl
+    | cons x xs ih =>
+      intro hl
+      obtain ⟨hf, hw⟩ := hl x List.mem_cons_self
+      simp only [List.all_cons, hf, inputDone_waitAgree hw, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
+  exact key _ h
+
 /-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/
 theorem joinInputs_ready {tasks : List Task} {t : Task}
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧

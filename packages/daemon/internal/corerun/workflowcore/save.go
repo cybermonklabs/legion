@@ -10,29 +10,32 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Save writes, in tx, what the step changed of issue subject's State: each row it wrote onto the
-// role's phases row of that place; each task it moved, stopped, finished or held onto the task's
-// plan row, with its counts of returns, its passed and joined heads, what its step waits for and
-// the marks of the retro holds told; each attestation it kept, each mark of what the attestation
-// told, each receipt of a merger's completion, and each decision of a linked pull request it
-// changed; the issue's owed merger's completion and its movement; and, where a task moved or its
-// wait went into or out of a verifying, the issue where its tasks put it with the status of the
-// phase it entered (Engine.PutTaskStanding), else, where the merger's completion was taken, the
-// issue through the engine's one writer of an issue (WriteIssue).
+// SaveStep writes, in tx, what the step changed of issue subject's State: each row it wrote onto
+// the role's phases row of that place; each task it moved, stopped, finished or held onto the
+// task's plan row, with its counts of returns, its passed and joined heads, what its step waits for
+// and the marks of the retro holds told; each attestation it kept, each mark of what the
+// attestation told, each receipt of a merger's completion, and each decision of a linked pull
+// request it changed; the issue's owed merger's completion and its movement; and, where a task
+// moved or its wait went into or out of a verifying, the issue where its tasks put it with the
+// status of the phase it entered (Engine.PutTaskStanding), else, where the merger's completion was
+// taken, the issue through the engine's one writer of an issue (WriteIssue). It reads the step's
+// effects for one thing: which raised Pass is the settle's rejoin, which counts no return
+// (rejoinedBy).
 //
-// A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
-// owe_task carrier), and the end of the run a task left is written by the start that follows it
-// (the engine's start ends its issue's over runs first), else by the core's settle of the fact
-// (end_step with Result stopped, endOverRun), each with the end the end_step carrier names. Nor is a
-// start: the tasks a move past a task's last step made ready start at the apply's settle
+// A run is no write of SaveStep's, nor is its end: the start that raises an entry writes its run
+// (the owe_task carrier), and the end of the run a task left is written by the start that follows
+// it (the engine's start ends its issue's over runs first), else by the core's settle of the fact
+// (end_step with Result stopped, endOverRun), each with the end the end_step carrier names. Nor is
+// a start: the tasks a move past a task's last step made ready start at the apply's settle
 // (queueReady, runReady). The wait on open children is the await_children carrier's to write, with
 // the task the held start would have given. Applied, Owed and LastEffect are what the runner keeps:
 // the spent key, the kept owed effects and the last minted id.
-func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next workflow.State) error {
+func (c Core) SaveStep(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, was, next workflow.State, effects []workflow.Effect) error {
 	issue, err := c.store.Issue(ctx, tx, subject)
 	if err != nil {
 		return err
@@ -48,7 +51,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
-	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
+	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next, effects)
 	if err != nil {
 		return err
 	}
@@ -153,12 +156,35 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 	return nil
 }
 
+// rejoinedBy says whether the raise of task's Pass in a step that emitted effects is the settle's
+// rejoin (internal/core/workflow's rejoinAttester): the step joined task at its new attempt and
+// emitted no end_step of task's with Result failed that returned it (returnWork). A rejoin keeps
+// its Pass, since a new run needs its id, but is no return: nothing of it failed, and the failure
+// that sent work back is counted on the input's return, whose owed start carries it and which
+// emits no join of the input (LEGION 2026-12-18 16:54Z, rule 20, #10082). A task its own failed
+// step returned and the same step's settle rejoined is that return, counted once.
+func rejoinedBy(task workflow.Task, effects []workflow.Effect) bool {
+	joined := false
+	for _, f := range effects {
+		switch {
+		case f.Kind == workflow.EffectJoin && f.Join.Task == task.ID && f.Join.Attempt == task.JoinAttempt:
+			joined = true
+		case f.Kind == workflow.EffectEndStep && f.Step.Task == task.ID && f.Step.Result == workflow.ResultFailed &&
+			f.Step.ReturnedTo != 0:
+			return false
+		}
+	}
+	return joined
+}
+
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
 // whose move, or whose wait into or out of a verifying, puts the issue where it stands, "" for
 // none: its place and state, a hold for its
 // children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
+// for, a join at the attempt the core raised. A raised Pass at another place is a return, counted
+// with its move back and its work-back hooks (Engine.RecordPass), unless it is the settle's rejoin
+// (rejoinedBy), which keeps its Pass alone. A move, a stop and a hold for the task's children
 // written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
 // that waits for nothing after one of them has no wait left to write, and the record refuses that
 // write on a task the move left held or stopped. A move into a running step at another place whose
@@ -172,7 +198,9 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
 // row, and the step moves it nowhere.
-func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
+func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State,
+	effects []workflow.Effect,
+) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
@@ -180,7 +208,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
-		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
+		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At && !rejoinedBy(task, effects) {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
 				return "", err

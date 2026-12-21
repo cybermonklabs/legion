@@ -1,6 +1,7 @@
 import Cores.Workflow.C5Answers
 import Cores.Workflow.C5Settle
 import Cores.Workflow.C5Queue
+import Cores.Workflow.CoverSpec
 
 /-!
 # C5 for a held start: it leaves `AgentWaiters` only where the step ends it
@@ -311,35 +312,6 @@ theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   · dsimp only
     simp only [List.mem_append]
     exact Or.inl (Or.inl hf)
-
-/-- A loop that may leave early, read at its place in the list: it leaves early with a value `Q` holds of, or runs
-to its end with one `P` holds of at the list's length. -/
-theorem forIn_pos_early {α β : Type} [Inhabited α] (l : List α) (init : β) (f : α → β → Id (ForInStep β))
-    (P : Nat → β → Prop) (Q : β → Prop) (h0 : P 0 init)
-    (hs : ∀ n, n < l.length → ∀ b, P n b →
-      (∃ b', f (l.getD n default) b = pure (ForInStep.yield b') ∧ P (n + 1) b') ∨
-      (∃ b', f (l.getD n default) b = pure (ForInStep.done b') ∧ Q b')) :
-    Q (forIn l init f).run ∨ P l.length (forIn l init f).run := by
-  suffices key : ∀ (rest pre : List α) (b : β), pre ++ rest = l → P pre.length b →
-      Q (forIn rest b f).run ∨ P l.length (forIn rest b f).run from key l [] init rfl h0
-  intro rest
-  induction rest with
-  | nil =>
-    intro pre b hl hb
-    simp only [List.append_nil] at hl
-    subst hl
-    exact Or.inr hb
-  | cons y rest ih =>
-    intro pre b hl hb
-    have hn : pre.length < l.length := by rw [← hl]; simp
-    have hy : l.getD pre.length default = y := by rw [← hl]; simp
-    rcases hs pre.length hn b hb with ⟨b', hf, hb'⟩ | ⟨b', hf, hq⟩
-    · rw [hy] at hf
-      rw [List.forIn_cons, hf]
-      exact ih (pre ++ [y]) b' (by rw [← hl]; simp) (by simpa using hb')
-    · rw [hy] at hf
-      rw [List.forIn_cons, hf]
-      exact Or.inl hq
 
 /-- `setAgentWaitFailure` writes, in place, the first held start of the episode it names. -/
 theorem setAgentWaitFailure_spec (st : Stepping) (episode : Core.EffectID) (failed : FailedInput) :
@@ -780,6 +752,7 @@ theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int6
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+/-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone. -/
 theorem KeepsStarts.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (waitVerifying x ti) := by
   ok_unfold [Workflow.waitVerifying]
@@ -803,7 +776,8 @@ theorem KeepsStarts.settlePass {a x : Stepping} (h : KeepsStarts a x) : KeepsSta
 pass does. -/
 theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsStarts a) (fun _ hx => KeepsStarts.settlePass hx) x h
+  SettleRepeat.settle_inv2 (KeepsStarts a) (fun _ _ hx => KeepsStarts.rejoinAttester hx)
+    (fun _ hx => KeepsStarts.settlePass hx) x h
 
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]

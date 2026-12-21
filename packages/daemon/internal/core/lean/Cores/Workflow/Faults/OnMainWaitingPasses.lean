@@ -198,8 +198,8 @@ theorem plant_stalls :
       ((guardStep (guardStep (waitState PullRequestMerged) 300).1 400).1.tasks.getD 1 default).pass = 0 := by
   decide +kernel
 
-/-- `rejoins_waiting_on_main` refuses the plant: `m` is on main, the waiting rejoin takes it, and the plant leaves it
-passed. -/
+/-- `rejoins_waiting_on_main` refuses the plant: `m` is on main, the waiting rejoin takes it, no task verifies, and the
+plant leaves it passed. -/
 theorem refutes_guard : ¬ RejoinsWaitingOnMain guardSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -⟩ := facts
