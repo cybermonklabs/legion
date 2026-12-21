@@ -215,6 +215,25 @@ go_binary(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+# The listener e2e-refill.sh's interrupt(stop) phase starts (//packages/envoy/scripts:e2e_refill):
+# its session registry ends a read that delivers nothing for 2 s as timed out, not 10 s, and reads
+# the bucket again 500 ms later, not 5 s, so the phase does not wait out the production waits for
+# the read it stops.
+# keep
+go_binary(
+    name = "listener_test_quick_reread",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
+    x_defs = {
+        "main.sessionRereadDelayBuild": "500ms",
+        "main.sessionScanIdleBuild": "2s",
+    },
+)
+
 # keep
 go_binary(
     name = "listener_test_prompt",
