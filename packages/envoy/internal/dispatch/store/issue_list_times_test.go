@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 )
@@ -142,5 +143,97 @@ func TestTheIssueListTimesMigrationFillsEveryIssueStoredBeforeIt(t *testing.T) {
 	}
 	if n := issueListTimesMismatches(t, ctx, s); n != 0 {
 		t.Fatalf("after the migration %d issues or rows of issue_list_times disagree", n)
+	}
+}
+
+// TestRefillIssueListTimesWritesBackWhatNoTriggerWrote holds RefillIssueListTimes to its contract
+// over writes of issues that fired no trigger of issue_list_times (both disabled): an update of
+// updated_at, a close, a reopen and an insert, beside a row whose key no issue holds (written with
+// the foreign key dropped, as a delete under session_replication_role = replica leaves one). While
+// another transaction holds an uncommitted write of issues, the refill waits for its lock; once
+// that write commits, the refill deletes the orphan row and writes the three rows the triggers
+// missed, and leaves the row the committed write's trigger already wrote, so every issue then has
+// exactly its own row. A second refill of a table that kept up writes nothing.
+//
+// Base verdict: fails at the base commit, which has no RefillIssueListTimes, so the test does not
+// compile.
+func TestRefillIssueListTimesWritesBackWhatNoTriggerWrote(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openMigratedTestStore(t, latestVersion)
+	seedIssueListTimesProjects(t, ctx, s, "PA-1", "PA-2", "PA-3")
+	for _, statement := range []string{
+		`alter table issues disable trigger issues_issue_list_times_insert, disable trigger issues_issue_list_times_update`,
+		`update issues set updated_at = updated_at + interval '1 hour' where key = 'PA-2'`,
+		`update issues set status = 'done', closed_at = now(), updated_at = now() where key = 'PA-3'`,
+		`update issues set status = 'todo', closed_at = null, updated_at = now() where key = 'PA-1'`,
+		`insert into issues (key, project_key, number, title, created_by, rank, updated_at, status)
+		 values ('PA-4', 'PA', 4, 'PA-4', '{"kind":"user","id":"alice"}', 'rPA-4', now(), 'todo')`,
+		`alter table issues enable trigger issues_issue_list_times_insert, enable trigger issues_issue_list_times_update`,
+		`alter table issue_list_times drop constraint issue_list_times_key_fkey`,
+		`insert into issue_list_times (key, updated_at) values ('PA-9', now())`,
+	} {
+		if _, err := s.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if n := issueListTimesMismatches(t, ctx, s); n != 5 {
+		t.Fatalf("before the refill %d issues or rows of issue_list_times disagree, want 5: PA-1, PA-2, PA-3, PA-4 and the orphan PA-9", n)
+	}
+
+	writer, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the concurrent write: %v", err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	if _, err := writer.Exec(ctx, `update issues set updated_at = now() + interval '1 day' where key = 'PA-2'`); err != nil {
+		t.Fatalf("the concurrent write of PA-2: %v", err)
+	}
+	type outcome struct {
+		refill IssueListTimesRefill
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		refill, err := s.RefillIssueListTimes(ctx)
+		done <- outcome{refill, err}
+	}()
+	waiting := false
+	for range 100 {
+		if err := s.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query = $1)`, issueListTimesLockStatement).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the refill waits: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("the refill ended (%+v, %v) while another transaction held an uncommitted write of issues", got.refill, got.err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if !waiting {
+		t.Fatal("the refill did not wait for the lock on issues while another transaction held an uncommitted write")
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the concurrent write: %v", err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("refill: %v", got.err)
+	}
+	if want := (IssueListTimesRefill{Deleted: 1, Written: 3}); got.refill != want {
+		t.Errorf("the refill wrote %+v, want %+v: the orphan deleted, and PA-1, PA-3 and PA-4 written while the committed write's trigger kept PA-2", got.refill, want)
+	}
+	if n := issueListTimesMismatches(t, ctx, s); n != 0 {
+		t.Fatalf("after the refill %d issues or rows of issue_list_times disagree", n)
+	}
+	again, err := s.RefillIssueListTimes(ctx)
+	if err != nil {
+		t.Fatalf("second refill: %v", err)
+	}
+	if again != (IssueListTimesRefill{}) {
+		t.Errorf("a refill of a table that kept up wrote %+v, want nothing", again)
 	}
 }

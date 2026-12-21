@@ -35,6 +35,7 @@ go_library(
         "github_snippets.go",
         "github_token_seal.go",
         "issue_last_event_fill.go",
+        "issue_list_times.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "kept_delivery_expiries.go",
