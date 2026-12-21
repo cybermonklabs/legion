@@ -232,6 +232,27 @@ func actRowBrokerSessionFor(needsApprove bool) string {
 	return idRefBrokerSession
 }
 
+// actRowOwnSessionLoneCRReason is why a broker-own-session row's leading and trailing forms carry
+// no side token (identifierBuiltRequest.UnprotectedLoneCR).
+const actRowOwnSessionLoneCRReason = "the value is the caller's own session id with a lone CR beside it, which every build logs as the request's caller, " +
+	"so no side token of it can be protected; identifier_refusals_act_e2e_test.go:250 (actRowOwnSessionLoneCR) checks that the value with its CR removed is the session the request's broker credential proves"
+
+// actRowOwnSessionLoneCR is actRowOwnSessionLoneCRReason for value, a broker-own-session form's,
+// once it holds that value with its lone CR removed is the session the broker answers for the
+// request's credential: the rig's broker token's (identifierSharedRig.brokerAnswer), or the
+// approve-only token's (actRowEnsureApproveBrokerToken).
+func actRowOwnSessionLoneCR(t testing.TB, stack *identifierRoleStack, needsApprove bool, value string) string {
+	t.Helper()
+	proved := stack.Rig.brokerAnswer.Session
+	if needsApprove {
+		proved = actRowApproveBrokerSession
+	}
+	if strings.ReplaceAll(value, "\r", "") != proved {
+		t.Fatalf("a broker-own-session lone-CR form spells no session its broker credential proves (value sha256=%s)", sha256HexString(value))
+	}
+	return actRowOwnSessionLoneCRReason
+}
+
 func actRowApplyCredential(t *testing.T, stack *identifierRoleStack, req *identifierBuiltRequest, kind actRowCredKind, needsApprove bool) {
 	t.Helper()
 	actRowEnsureBrokerRelays(t, stack)
@@ -1771,6 +1792,9 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 					req.IdempotencyKey = fmt.Sprintf("actrow-%s-%s-%d", entry.ID, form, env.Seq)
 				}
 				actRowApplyCredential(t, env.Stack, &req, credKind, def.NeedsApprove)
+				if credKind == actRowCredBrokerOwn && len(sideToks) == 0 && r4StringHoldsLoneCR(val) {
+					req.UnprotectedLoneCR = actRowOwnSessionLoneCR(t, env.Stack, def.NeedsApprove, val)
+				}
 				hasAccessLogNote := slices.Contains(entry.Effects, "accesslog-note")
 				if hasAccessLogNote && req.UserAgent == "" {
 					req.UserAgent = fmt.Sprintf("actrow-%s-%s-%s-%d", env.Stack.Role, entry.ID, form, env.Seq)
