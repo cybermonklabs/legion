@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
 import type { Ask } from "../../api/types";
-import { askBlockFooterChoice, askBlockHeaderChoice, askRowAsNew } from "./ask-block-footer";
+import { askRowAsNew } from "../inbox/PaneDocument";
+import { askBlockFooterChoice, askBlockHeaderChoice } from "./ask-block-footer";
 import type { AskBlockFacts } from "./typed-block-drawing";
 
 const openAsk: Ask = {
