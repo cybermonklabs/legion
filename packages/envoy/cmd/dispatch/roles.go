@@ -209,7 +209,7 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 		return bootLeases{}, err
 	}
 	for id, job := range jobs {
-		if len(job.callers) == 0 {
+		if set&job.roles == 0 || len(job.callers) == 0 {
 			continue
 		}
 		switch jobID(id) {
