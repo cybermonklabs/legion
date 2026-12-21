@@ -152,7 +152,8 @@ func readNativeFollow(ctx context.Context, r io.Reader, requested []string, comm
 	if cancelled := ctx.Err(); cancelled != nil {
 		return cancelled
 	}
-	report := nativeVerdicts(s, err, requested, command)
+	// Until the next Bazel command of the run's output base, it holds each failed action's stderr.
+	report := nativeVerdictsLogged(s, err, requested, command, failureLogReader(""))
 	if cancelled := ctx.Err(); cancelled != nil {
 		return cancelled
 	}
