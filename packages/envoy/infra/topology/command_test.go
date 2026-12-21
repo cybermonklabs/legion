@@ -75,8 +75,9 @@ func writeFile(t *testing.T, dir, name, value string) string {
 
 // startHub starts calloutd, after preparing check's clean topology when requested, refusing every
 // service for refusal after its first service request (-refuse-services-for): the command's first
-// connect.
-func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) *commandHub {
+// connect. A grants directory, where not empty, holds the grants calloutd answers in place of each
+// kind's own (-service-grants).
+func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool, grants string) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
@@ -112,9 +113,12 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 		require.NoError(t, err)
 		h.settle(t, reconcile.FixedNames)
 	}
-	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
-		"-keys", keysDir, "-nats", url, "-services", "topology/-/*="+listedAccount,
-		"-service-tokens", tokensDir, "-refuse-services-for", refusal.String()))
+	args := []string{"-keys", keysDir, "-nats", url, "-services", "topology/-/*=" + listedAccount,
+		"-service-tokens", tokensDir, "-refuse-services-for", refusal.String()}
+	if grants != "" {
+		args = append(args, "-service-grants", grants)
+	}
+	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, args...))
 	process.WaitForOutput(t, "calloutd: ready")
 	return h
 }
@@ -218,7 +222,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 // Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), 0, false, "")
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
@@ -247,7 +251,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 // Apply prints every change, does nothing on a second run, and reports each limit it refuses.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), 0, false, "")
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(), lines(stdout.String()))
@@ -380,7 +384,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 			// successful rows, so it can serve every refusal without another cluster beside it.
 			for _, row := range []string{"A1", "A3", "A2", "A2b", "A4", "A6", "A5"} {
 				if row == "A2" {
-					refusalHub = startHub(t, binary, 0, false)
+					refusalHub = startHub(t, binary, 0, false, "")
 				}
 				t.Run(row, func(t *testing.T) {
 					refuseFor := time.Duration(0)
@@ -396,7 +400,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						h = refusalHub
 						watch = h.watchWrites(t)
 					default:
-						h = startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"))
+						h = startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"), "")
 						watch = h.watchWrites(t)
 					}
 					args := h.args(word)
@@ -507,7 +511,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 // The static topology user's seed works beside the callout, with only Topology's inbox grant.
 func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), 0, false, "")
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
@@ -632,7 +636,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 // Dispatch. The write watch catches a command that accidentally uses FixedNames for either word.
 func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), 0, false, "")
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())

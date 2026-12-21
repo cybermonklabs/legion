@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,10 +27,12 @@ import (
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // The accounts the test's token files name, and their tokens: jsreadAccount is listed in
-// -services as a jsread entry, and unlistedAccount in no entry.
+// -services as a jsread entry, topologyAccount as a topology entry, and unlistedAccount in no entry.
 const (
 	jsreadAccount   = "system:serviceaccount:envoy:jsread"
 	jsreadToken     = "token-of-the-jsread-account"
+	topologyAccount = "system:serviceaccount:envoy:topology"
+	topologyToken   = "token-of-the-topology-account"
 	unlistedAccount = "system:serviceaccount:envoy:unlisted"
 	unlistedToken   = "token-of-the-unlisted-account"
 )
@@ -75,6 +78,39 @@ func writeTokens(t *testing.T, tokens map[string]string) string {
 	return dir
 }
 
+// writeGrant writes grant as the -service-grants file of kind in dir, through a file of its own
+// renamed over it, so no decision reads a file half written.
+func writeGrant(t *testing.T, dir, kind string, grant natsgrant.Permissions) {
+	t.Helper()
+	raw, err := json.Marshal(grant)
+	require.NoError(t, err)
+	written := filepath.Join(dir, kind+".json.written")
+	require.NoError(t, os.WriteFile(written, raw, 0o600))
+	require.NoError(t, os.Rename(written, filepath.Join(dir, kind+".json")))
+}
+
+// requireReadsExample requires conn's grant to serve the example stream's info.
+func requireReadsExample(t *testing.T, conn *nats.Conn, msgAndArgs ...any) {
+	t.Helper()
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	stream, err := js.Stream(testwait.Context(t), exampleStream)
+	require.NoError(t, err, msgAndArgs...)
+	require.Equal(t, []string{"example.>"}, stream.CachedInfo().Config.Subjects)
+}
+
+// requireRefused requires the server to refuse conn's publish to subject, which it reports in errs.
+func requireRefused(t *testing.T, conn *nats.Conn, errs *serverErrors, subject string) {
+	t.Helper()
+	require.NoError(t, conn.Publish(subject, nil))
+	require.NoError(t, conn.Flush())
+	want := `Permissions Violation for Publish to "` + subject + `"`
+	testwait.Until(t, want, func() (string, bool) {
+		seen := errs.String()
+		return seen, strings.Contains(seen, want)
+	})
+}
+
 // serverErrors keeps every asynchronous error the server sends a connection.
 type serverErrors struct {
 	mu    sync.Mutex
@@ -117,9 +153,11 @@ func stopped(t *testing.T, calloutd *cmdtest.Process) string {
 // info and refuses a stream create by name; an unlisted account's token, a token no file holds and,
 // with no -introspect, a session are each refused with an authorization violation, and calloutd's
 // report names each refusal's reason. With -refuse-services-for 5s, the listed account's token is
-// refused on its first request and admitted once the 5 seconds have passed since it. The callers'
-// own flags, -keys, -nats and -introspect alone, still start it, and it admits no service then;
-// with neither -introspect nor -services it refuses to start.
+// refused on its first request and admitted once the 5 seconds have passed since it. With
+// -service-grants, a kind whose file the directory holds is answered with that file's grant, read
+// again at the next decision once the file changes, and a kind with no file keeps its own grant. The
+// callers' own flags, -keys, -nats and -introspect alone, still start it, and it admits no service
+// then; with neither -introspect nor -services it refuses to start.
 func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "calloutd")
@@ -221,6 +259,49 @@ func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 		require.NoError(t, err, "the listed account's token was refused once -refuse-services-for had passed since its first service request")
 		conn.Close()
 		require.Contains(t, stopped(t, calloutd), "calloutd refuses every service for -refuse-services-for 5s after its first service request")
+	})
+
+	t.Run("with -service-grants", func(t *testing.T) {
+		adminSeed, adminKey := testnats.User(t)
+		h := startHub(t, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+		admin, err := testnats.ConnectSeed(t, h.url, adminSeed)
+		require.NoError(t, err)
+		t.Cleanup(admin.Close)
+		testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: exampleStream, Subjects: []string{"example.>"}, Storage: nats.MemoryStorage})
+		both := services + " topology/-/*=" + topologyAccount
+		entries, err := config.ParseNATSServices(both, boot.Settings{})
+		require.NoError(t, err)
+		topologyService := entries[1]
+		info := "$JS.API.STREAM.INFO." + exampleStream
+		inbox := []string{natsgrant.TopologyInbox + ".>"}
+		grants := t.TempDir()
+		// The topology kind's own grant (natsgrant.Topology) reads no stream outside the table, so
+		// the example stream's info served to it is the file's grant.
+		writeGrant(t, grants, "topology", natsgrant.Permissions{Publish: []string{info}, Subscribe: inbox})
+		h.startCalloutd(t, binary, "-services", both, "-service-grants", grants,
+			"-service-tokens", writeTokens(t, map[string]string{jsreadAccount: jsreadToken, topologyAccount: topologyToken}))
+
+		first, err := connectService(h.url, topologyService, topologyToken, natsgrant.TopologyInbox, &serverErrors{})
+		require.NoError(t, err, "the topology account's token was refused")
+		t.Cleanup(first.Close)
+		requireReadsExample(t, first, "the topology kind was not answered with its file's grant")
+
+		writeGrant(t, grants, "topology", natsgrant.Permissions{Publish: []string{"$JS.API.INFO"}, Subscribe: inbox})
+		errs := &serverErrors{}
+		changed, err := connectService(h.url, topologyService, topologyToken, natsgrant.TopologyInbox, errs)
+		require.NoError(t, err, "the topology account's token was refused once its file changed")
+		t.Cleanup(changed.Close)
+		js, err := jetstream.New(changed)
+		require.NoError(t, err)
+		_, err = js.AccountInfo(testwait.Context(t))
+		require.NoError(t, err, "the changed file's grant was not read at the next decision")
+		requireRefused(t, changed, errs, info)
+
+		// jsread has no file, so it keeps natsgrant.JSRead, which reads every stream's info.
+		reader, err := connectService(h.url, jsread, jsreadToken, natsgrant.JSReadInbox, &serverErrors{})
+		require.NoError(t, err, "the jsread account's token was refused")
+		t.Cleanup(reader.Close)
+		requireReadsExample(t, reader, "the jsread kind, which has no file, was not answered with its own grant")
 	})
 
 	t.Run("the callers' flags: -keys, -nats and -introspect alone", func(t *testing.T) {

@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "command_test.go",
         "export_test.go",
+        "grant_wait_test.go",
         "list_test.go",
     ],
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
