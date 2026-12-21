@@ -1032,33 +1032,33 @@ tools:
   # row below for the repositories jq_linux_amd64 and jq_linux_arm64. Its own pin. The release
   # ships bare binaries; the digest is the one the release's own sha256sum.txt gives.
   - name: jq
-    version: 1.7.1
-    digest: 5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+    version: 1.8.0
+    digest: 8926c33326111bcd67a47a970b5a5db933ef9194ad925994934c639c76a0605c
     digest_of: the release binary jq-linux-amd64, whole
     primary_source: github-release
-    primary: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64
+    primary: https://github.com/jqlang/jq/releases/download/jq-1.8.0/jq-linux-amd64
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64
+    mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.8.0/jq-linux-amd64
     mirror_member: ""
 
   # jq for an arm64 machine: the release of the row above, the static build for arm64. The digest
   # is the one the release's own sha256sum.txt gives.
   - name: jq-aarch64
-    version: 1.7.1
-    digest: 4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
+    version: 1.8.0
+    digest: 1084e6bf5060a463daf77193888d326c83e56bcfbc18a52e6eaa99dbe82a8b54
     digest_of: the release binary jq-linux-arm64, whole
     primary_source: github-release
-    primary: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-arm64
+    primary: https://github.com/jqlang/jq/releases/download/jq-1.8.0/jq-linux-arm64
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-arm64
+    mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.8.0/jq-linux-arm64
     mirror_member: ""
 
   # Docker Compose 2.12.2, the oldest release packages/envoy/deploy/scripts/autodeploy.sh supports
