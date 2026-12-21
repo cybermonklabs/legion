@@ -2778,6 +2778,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
+	if parameters.clock == nil {
+		parameters.clock = s.clock()
+	}
 	trace := searchTraceOf(ctx)
 	if trace == nil {
 		trace = newSearchTrace()

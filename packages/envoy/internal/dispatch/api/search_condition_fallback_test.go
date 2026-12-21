@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,17 +82,27 @@ func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *s
 	}
 }
 
-// firstReadDelay is a statement recorder that waits delay before the first bm25 read it sees is
-// sent, so the search that makes the read spends a known part of its bound before its second read.
+// firstReadDelay is a statement recorder that moves its clock delay ahead as the first bm25 read it
+// sees is sent, so the search that makes the read has spent a known part of its bound, by the clock
+// it measures the bound with (searchParameters.clock, the server's), before its second read. The
+// clock keeps the real clock's waits, so nothing in the search waits on it, and no wall-clock time
+// passes for the delay.
 type firstReadDelay struct {
 	*storetest.StatementRecorder
 	delay   time.Duration
 	delayed atomic.Bool
+	ahead   atomic.Int64
+}
+
+// clock is the server's clock for the delay: the real clock, read delay ahead once the first read
+// has been sent.
+func (d *firstReadDelay) clock() clock.Clock {
+	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) })
 }
 
 func (d *firstReadDelay) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, searchBM25ReadMark) && d.delayed.CompareAndSwap(false, true) {
-		time.Sleep(d.delay)
+		d.ahead.Add(int64(d.delay))
 	}
 	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
@@ -313,14 +325,14 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 
 // The second read takes half of what the first read left of the search's one bound, not half of the
 // bound: a first read that is slow leaves the second read less, and the count and the page keep the
-// other half of what is left. The first read here waits a quarter of the bound before it is sent
-// (firstReadDelay), so the second read's timeout is at most half of the three quarters left, and
-// at least that less a few seconds of other work.
+// other half of what is left. The server's clock here moves a quarter of the bound ahead as the
+// first read is sent (firstReadDelay), so the second read's timeout is at most half of the three
+// quarters left, and at least that less a few seconds of other work.
 func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementRecorder{}
 	delay := &firstReadDelay{StatementRecorder: recorder}
-	w := newFallbackWorldTraced(t, testServerOptions{tracer: delay}, recorder)
+	w := newFallbackWorldTraced(t, testServerOptions{tracer: delay, clock: delay.clock()}, recorder)
 	bound := w.served.statementBound()
 	delay.delay = bound / 4
 	search := w.search(t, keywords(fallbackParagraph(fallbackAbsentPhrase)))
@@ -346,9 +358,8 @@ func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 // on in it. Only the read its bound ended writes a warning, naming the search's record and the
 // timeout the read had, and none of the query's words, so a person can count how often the half
 // the second read is given is too little.
-//
-// Not parallel: it swaps the process-wide logger (captureLog).
 func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
+	// Not parallel: it swaps the process-wide logger (captureLog).
 	w := newFallbackWorld(t, testServerOptions{})
 	logged := captureLog(t)
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"

@@ -1154,7 +1154,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return searchBM25Read{}, err
 	}
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 		return searchBM25Read{}, err
 	}
 	read.matched = &matched
@@ -1451,7 +1451,8 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 // second read takes half of what the first left of the bound, so the statements after it keep the
 // other half however it ends.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
-	started := time.Now()
+	boundClock := parameters.boundClock()
+	started := boundClock.Now()
 	var engine searchEngine
 	if parameters.engine != nil {
 		engine = *parameters.engine
@@ -1467,11 +1468,11 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, (bound-time.Since(started))/2); err != nil {
+		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, (bound-boundClock.Now().Sub(started))/2); err != nil {
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-boundClock.Now().Sub(started))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = started.Add(bound)
