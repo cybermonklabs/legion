@@ -217,7 +217,11 @@ interface Pulled {
   readonly number: number;
   readonly body: string;
   readonly commits?: number;
-  readonly base: { readonly sha?: string };
+  readonly base: {
+    readonly sha?: string;
+    readonly ref?: string;
+    readonly repo?: { readonly archived: boolean };
+  };
 }
 
 /** The counts of one key of one route, as GET /__fixture/requests answers them. */
