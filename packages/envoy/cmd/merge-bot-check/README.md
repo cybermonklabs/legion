@@ -38,11 +38,14 @@ Both help forms accept `-h` and exit successfully without reading an API.
   endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks that ruleset 12331919 is active and requires exactly
-  `ci-ok`, `pr-title` and `private-names` from App 15368 and `merge-bot` from
-  App 5341240, with `Legion verification` from App 5341240 once it is
-  required. Another ruleset, any enforcement but `active`, any other required
-  check, a check pinned to another App and a check that names no App fail; a
+  `ci-ok` and `pr-title` from App 15368 and `merge-bot` from App 5341240, with
+  `Legion verification` from App 5341240 once it is required. Another ruleset,
+  any enforcement but `active`, any other required check, a check pinned to
+  another App and a check that names no App fail; a
   record with no enforcement, no rules or no required checks gives UNKNOWN.
+  `private-names` is one such other check: `private-names.yaml` posts it on
+  pull requests into `main` as an advisory check, which the ruleset must not
+  require.
   The ruleset must hold no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
