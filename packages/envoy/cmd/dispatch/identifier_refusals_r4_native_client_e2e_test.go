@@ -857,12 +857,10 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		long503Err        string
 		prcloseWarnLine   string
 		prcloseWindow     identifierTimeWindow
-		// prcloseIssueCreated and prcloseIssueArtifact are the created_at and primary_artifact_id of
-		// the prclose issue as its row holds them, which the advance step's answer and the rows its
-		// window wrote copy from that older row.
-		prcloseIssueCreated  time.Time
-		prcloseIssueArtifact string
-		native               r4NativeLogs
+		// prcloseIssue is the prclose issue as each side's API read it before the advance step,
+		// whose answer and window copy its created_at and primary_artifact_id.
+		prcloseIssue r4NativeIssueRead
+		native       r4NativeLogs
 		// windows holds the R4 window of each request whose outcome the case compares by its
 		// stored text, each through the state the case waits for.
 		windows r4Observation
@@ -1303,6 +1301,18 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			Method: http.MethodPost, Path: "/api/v1/priorities", Body: string(prioBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-prio-" + role),
 		})
+		issueRead, _, _ := prCloseEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/issues/" + prIssue,
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-issue-read-" + role),
+		})
+		if issueRead.status != http.StatusOK {
+			t.Fatalf("%s read the prclose issue status=%d", role, issueRead.status)
+		}
+		prcloseRead, err := r4NativeDecodeIssueRead(issueRead.body)
+		if err != nil {
+			t.Fatalf("%s read the prclose issue: %v", role, err)
+		}
+		out.prcloseIssue = prcloseRead
 		advBody, _ := json.Marshal(map[string]any{"advances": []string{"d27-prclose-prio"}, "status": "in_progress"})
 		_, advObs := r4NativeSetupSend(t, prCloseEph.Stack, "advance priority on prclose issue", http.StatusOK, identifierBuiltRequest{
 			Method: http.MethodPatch, Path: "/api/v1/issues/" + prIssue, Body: string(advBody),
@@ -1312,9 +1322,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			out.windows.Answers = map[string]identifierObservedAnswer{}
 		}
 		out.windows.Answers["setup:priority"], out.windows.Answers["setup:advance"] = prioObs, advObs
-		if err := prCloseEph.Stack.Pool.QueryRow(context.Background(), `SELECT created_at, primary_artifact_id::text FROM issues WHERE key = $1`, prIssue).Scan(&out.prcloseIssueCreated, &out.prcloseIssueArtifact); err != nil {
-			t.Fatalf("%s read the prclose issue's row: %v", role, err)
-		}
 		if _, err := prCloseEph.Stack.Pool.Exec(context.Background(), `
 			UPDATE issues SET claimed_by = '{"kind":"session","id":"r4-d27-prclose-sess"}'::jsonb, claimed_at = now()
 			WHERE key = $1
@@ -1653,20 +1660,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	// merged search's window and its runs listings' created windows, bind through the pass each side
 	// ran in that window (identifierDerivedConfig). The advance step's answer, and the rows and
 	// notifications its window wrote, copy the prclose issue's created_at and primary_artifact_id,
-	// which bind to each side's own issue row.
+	// which bind to each side's own read of the issue before the step (r4NativeBindIssueRead).
 	windowsConfig := func(l, r d27RoleObs, toHead bool) r4ComparisonConfig {
 		var cfg r4ComparisonConfig
 		r4BindWindows(&cfg, l.windows, r.windows)
-		if err := cfg.IDBinder.BindPair(l.prcloseIssueArtifact, r.prcloseIssueArtifact, "artifacts.id"); err != nil {
-			t.Fatalf("bind the prclose issues' primary artifacts: %v", err)
+		if err := r4NativeBindIssueRead(&cfg, "setup:advance", l.prcloseIssue, r.prcloseIssue); err != nil {
+			t.Fatal(err)
 		}
-		advance := cfg.AnswerConfigs["setup:advance"]
-		advance.TimestampPaths = maps.Clone(advance.TimestampPaths)
-		if advance.TimestampPaths == nil {
-			advance.TimestampPaths = map[string]identifierTimestampBinding{}
-		}
-		advance.TimestampPaths["$.created_at"] = identifierTimestampBinding{SourceColumn: "issues.created_at", LeftExpected: l.prcloseIssueCreated, RightExpected: r.prcloseIssueCreated, Preexisting: true}
-		cfg.AnswerConfigs["setup:advance"] = advance
 		r4NativeBindAnswerValues(&cfg, l.windows, r.windows)
 		identifierDerivedConfig(t, &cfg, &l.windows, &r.windows)
 		pref, bare := agedBinds(l, r)
@@ -3007,5 +3007,100 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 				}
 			}
 		})
+	}
+}
+
+// r4NativeIssueRead is an issue's created_at and primary_artifact_id as GET /api/v1/issues/{key}
+// answered them, which a later step's answer and window copy from the issue's row. It reads them
+// through the API, which every build serves, since W's issues row holds no primary_artifact_id.
+type r4NativeIssueRead struct {
+	CreatedAt  time.Time `json:"created_at"`
+	ArtifactID string    `json:"primary_artifact_id"`
+}
+
+// r4NativeDecodeIssueRead is the issue read body holds, failing where it names no created_at or
+// primary_artifact_id.
+func r4NativeDecodeIssueRead(body []byte) (r4NativeIssueRead, error) {
+	var read r4NativeIssueRead
+	if err := json.Unmarshal(body, &read); err != nil {
+		return read, fmt.Errorf("decode the issue read: %w", err)
+	}
+	if read.CreatedAt.IsZero() || read.ArtifactID == "" {
+		return read, fmt.Errorf("the issue read names no created_at or primary_artifact_id")
+	}
+	return read, nil
+}
+
+// r4NativeBindIssueRead binds, in cfg, the copies that answer, and the rows and notifications its
+// window wrote, hold of an older issue's created_at and primary_artifact_id to each side's own read
+// of that issue (l, r): the artifact id pairs as artifacts.id, and the time as issues.created_at as
+// that side's read found it. A side with no read fails, naming answer.
+func r4NativeBindIssueRead(cfg *r4ComparisonConfig, answer string, l, r r4NativeIssueRead) error {
+	if l.CreatedAt.IsZero() || l.ArtifactID == "" || r.CreatedAt.IsZero() || r.ArtifactID == "" {
+		return fmt.Errorf("%s copies its issue's created_at and primary_artifact_id, and a side read no issue before it: left=%+v right=%+v", answer, l, r)
+	}
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	if err := cfg.IDBinder.BindPair(l.ArtifactID, r.ArtifactID, "artifacts.id"); err != nil {
+		return fmt.Errorf("%s: bind the issues' primary artifacts: %w", answer, err)
+	}
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	config := cfg.AnswerConfigs[answer]
+	config.TimestampPaths = maps.Clone(config.TimestampPaths)
+	if config.TimestampPaths == nil {
+		config.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	config.TimestampPaths["$.created_at"] = identifierTimestampBinding{SourceColumn: "issues.created_at", LeftExpected: l.CreatedAt, RightExpected: r.CreatedAt, Preexisting: true}
+	cfg.AnswerConfigs[answer] = config
+	return nil
+}
+
+// TestIdentifierR4NativeIssueReadBindsAnOlderIssuesCopies holds a step's answer that copies an
+// older issue's created_at and primary_artifact_id to each side's own read of that issue
+// (r4NativeBindIssueRead): the copies bind, a copy of another time stays a difference, and a side
+// whose read was skipped fails by the answer's name.
+func TestIdentifierR4NativeIssueReadBindsAnOlderIssuesCopies(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	lRead := r4NativeIssueRead{CreatedAt: at, ArtifactID: "0195d1a0-3242-7000-8000-0000000000a1"}
+	rRead := r4NativeIssueRead{CreatedAt: at.Add(7*time.Minute + 123456*time.Microsecond), ArtifactID: "0195d1a0-3242-7000-8000-0000000000b2"}
+	window := func(read r4NativeIssueRead) identifierTimeWindow {
+		return identifierTimeWindow{Start: read.CreatedAt.Add(10 * time.Second), End: read.CreatedAt.Add(11 * time.Second)}
+	}
+	side := func(role string, copied r4NativeIssueRead, win identifierTimeWindow) r4Observation {
+		body := fmt.Sprintf(`{"key":"IDRF-1","status":"in_progress","created_at":%q,"primary_artifact_id":%q}`, copied.CreatedAt.Format(time.RFC3339Nano), copied.ArtifactID)
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"setup:advance": {
+			Method: http.MethodPatch, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(body), Window: win,
+		}}}
+	}
+	compare := func(l, r r4Observation) identifierComparisonResult {
+		cfg := r4ComparisonConfig{Mode: compareBToH}
+		if err := r4NativeBindIssueRead(&cfg, "setup:advance", lRead, rRead); err != nil {
+			t.Fatal(err)
+		}
+		r4NativeBindAnswerValues(&cfg, l, r)
+		return compareR4Observations(l, r, cfg)
+	}
+	left := side("B", lRead, window(lRead))
+	if res := compare(left, side("H", rRead, window(rRead))); !res.Equal {
+		t.Fatalf("copies of each side's own issue read must bind: %v", res.Differences)
+	}
+	later := rRead
+	later.CreatedAt = later.CreatedAt.Add(time.Second)
+	if compare(left, side("H", later, window(rRead))).Equal {
+		t.Error("a copy of another time than the side's issue read must stay a difference")
+	}
+	another := rRead
+	another.ArtifactID = "0195d1a0-3242-7000-8000-0000000000c3"
+	if compare(left, side("H", another, window(rRead))).Equal {
+		t.Error("a copy of another artifact than the side's issue read must stay a difference")
+	}
+	err := r4NativeBindIssueRead(&r4ComparisonConfig{}, "setup:advance", lRead, r4NativeIssueRead{})
+	if err == nil || !strings.Contains(err.Error(), "setup:advance") {
+		t.Errorf("a side whose issue read was skipped must fail by the answer's name: %v", err)
 	}
 }
