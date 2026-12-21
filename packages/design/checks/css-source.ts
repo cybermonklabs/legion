@@ -1,5 +1,5 @@
 /**
- * The one scanner the look tests read a style sheet or a source file through. It knows the strings
+ * A shared scanner for stylesheets and TypeScript source. It knows the strings
  * (`"…"` and `'…'`, with escapes) of both, the escapes (`\;`), parentheses and unquoted `url(…)` of
  * a style sheet, and the template literals (`` `…${…}…` ``) and `//` line comments of a TypeScript
  * source, so what it reports (a comment, a rule's brace, a declaration's `;`, a template

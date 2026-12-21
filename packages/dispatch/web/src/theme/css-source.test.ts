@@ -8,7 +8,7 @@ import {
   templateExpressions,
   topLevelBlocks,
   withoutComments,
-} from "./css-source";
+} from "@legion/design/checks";
 
 describe("css-source", () => {
   test("keeps a /* inside a string intact without cutting the rule after it", () => {

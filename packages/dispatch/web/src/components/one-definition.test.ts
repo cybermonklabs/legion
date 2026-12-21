@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  collectTypeScriptSources,
+  type DefinitionMark as Mark,
+  duplicateControlFiles,
+  markScan,
+  type SourceFile,
+} from "@legion/design/checks";
 import { flexRender as libraryFlexRender } from "@tanstack/react-table";
 
 import { stripComments } from "../__tests__/strip-comments";
@@ -44,24 +51,6 @@ import { flexRender } from "./DataTable";
  */
 
 const FEATURES_ROOT = join(import.meta.dir, "..", "features");
-
-/** One element a mark leaves alone: its file, the exact text that singles it out, and why. */
-interface MarkException {
-  readonly file: string;
-  readonly text: string;
-  readonly reason: string;
-}
-
-/** One mark: what it matches, and what the failure says. */
-interface Mark {
-  /** What was found, and what to draw instead. */
-  readonly what: string;
-  /** Matched against the whole stripped file, so a `\s` in it spans the formatter's line breaks;
-   *  each match is reported at the line it starts on. */
-  readonly pattern: RegExp;
-  /** The elements the mark leaves alone (`markScan`). */
-  readonly exceptions?: readonly MarkException[];
-}
 
 // Stop at the end of the element's opening tag, but not at an arrow in a callback or a `>` in
 // a quoted prop. The mark must not read an attribute on the next element as the element's.
@@ -160,39 +149,6 @@ const HAND_JOINED_QUERY: Mark = {
     /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
   exceptions: API_QUERY_EXCEPTIONS,
 };
-
-/** The line, counted from 1, where each match starts in the stripped source. */
-function matchingLines(code: string, pattern: RegExp): number[] {
-  return Array.from(
-    code.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
-    ({ index }) => code.slice(0, index).split("\n").length
-  );
-}
-
-/** The lines `mark` matches in `code` of `relativePath`, each of the mark's exceptions in that
- *  file blanked out first, every character but a line break a space, so the matches that remain
- *  keep their lines; and a refusal of each exception whose text is gone, or whose element the
- *  mark no longer finds, with its reason. */
-function markScan(
-  relativePath: string,
-  code: string,
-  mark: Mark
-): { readonly lines: readonly number[]; readonly stale: readonly string[] } {
-  const stale: string[] = [];
-  let lines = matchingLines(code, mark.pattern);
-  for (const { file, text, reason } of mark.exceptions ?? []) {
-    if (file !== relativePath) continue;
-    const blanked = code.replace(text, text.replace(/[^\n]/g, " "));
-    const remaining = matchingLines(blanked, mark.pattern);
-    if (remaining.length === lines.length) {
-      stale.push(`${file} no longer needs the exception for ${text}. ${reason}`);
-      continue;
-    }
-    code = blanked;
-    lines = remaining;
-  }
-  return { lines, stale };
-}
 
 function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
   const { lines, stale } = markScan(relativePath, code, HAND_JOINED_QUERY);
@@ -362,26 +318,8 @@ function addsColumnMetaAlone(afterSpecifier: string): boolean {
   return rest.slice(braced(rest, 0).length).trim() === "";
 }
 
-function collectFeatureFiles(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const entryPath = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...collectFeatureFiles(entryPath));
-      continue;
-    }
-    const isSource = entry.name.endsWith(".ts") || entry.name.endsWith(".tsx");
-    const isUnitTest = entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx");
-    if (isSource && !isUnitTest) {
-      files.push(entryPath);
-    }
-  }
-  return files;
-}
-
-const FEATURE_FILES = collectFeatureFiles(FEATURES_ROOT).map(
-  (file) => [join("features", file.slice(FEATURES_ROOT.length + 1)), file] as const
-);
+const FEATURE_FILES = collectTypeScriptSources(FEATURES_ROOT, "features");
+let featureSources: SourceFile[] | undefined;
 
 /** Each feature file's text with its comments stripped, by its path under `web/src`: read from
  *  disk and stripped once, for every scan below that reads it. */
@@ -1049,10 +987,10 @@ describe("the shared controls are defined once, under components/", () => {
       );
       expect(source).toMatch(new RegExp(`\\bexport\\s+function\\s+${name}\\b`));
       expect(source).toMatch(new RegExp(`\\bCONTROL\\.${key}\\b`));
-      const defines = new RegExp(`\\b(?:function|const|let|class)\\s+${name}\\b`);
-      const definedIn = FEATURE_FILES.filter(([relativePath, file]) =>
-        defines.test(codeOf(relativePath, file))
-      ).map(([relativePath]) => relativePath);
+      const definedIn = duplicateControlFiles(
+        name,
+        (featureSources ??= FEATURE_FILES.map(([path, file]) => ({ path, text: codeOf(path, file) })))
+      );
       expect(definedIn).toEqual([]);
     }
   );

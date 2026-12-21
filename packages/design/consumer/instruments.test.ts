@@ -17,7 +17,7 @@ import { build } from "vite";
 import {
   builtColorValues,
   type BuiltColorValues,
-  collectRawColorSources,
+  collectTypeScriptSources,
   contrastRatioSrgb,
   duplicateControlFiles,
   fontSha256,
@@ -26,6 +26,7 @@ import {
   rawColorOffenders,
   readBuiltStyles,
   type Rgb8,
+  sourceTokenNames,
 } from "../checks";
 
 const PACKAGE = join(import.meta.dir, "..");
@@ -68,6 +69,7 @@ interface ConsumerCopy {
 let scratch: string;
 let cleanCss: string;
 let cleanFont: string;
+let cleanDist: string;
 
 function copyConsumer(name: string): ConsumerCopy {
   const pkg = join(scratch, name);
@@ -99,6 +101,7 @@ beforeAll(async () => {
   writeFileSync(join(consumer.root, "public/probe.bdf"), PROBE_FONT);
   cleanCss = await buildConsumer(consumer);
   cleanFont = join(consumer.out, "probe.bdf");
+  cleanDist = consumer.out;
 }, 60_000);
 
 afterAll(() => {
@@ -107,7 +110,7 @@ afterAll(() => {
 
 test("source selection: reports a raw colour in the consumer but never reads a sibling root", () => {
   const { root } = copyConsumer("raw-colour");
-  const sources = () => collectRawColorSources(root, "consumer");
+  const sources = () => collectTypeScriptSources(root, "consumer");
   const findings = () =>
     sources().flatMap(([file, path]) =>
       rawColorOffenders(readFileSync(path, "utf8")).map((hit) => ({ file, ...hit }))
@@ -118,6 +121,7 @@ test("source selection: reports a raw colour in the consumer but never reads a s
   const probe = 'export const Probe = () => <p className="bg-red-500" />;\n';
   writeFileSync(join(root, "../outside.tsx"), probe);
   expect(findings()).toEqual([]);
+  rmSync(join(root, "../outside.tsx"));
 
   writeFileSync(join(root, "pages/raw-colour.tsx"), probe);
   expect(findings()).toEqual([
@@ -131,7 +135,7 @@ test("built-style checking: refuses a source class without a rule and a missing 
   const source = readFileSync(sourcePath, "utf8");
   expect(source).toContain('"bg-bg"');
   expect(missingBuiltClasses(cleanCss, ["bg-bg"])).toEqual([]);
-  const theme = readFileSync(consumer.theme, "utf8");
+  const theme = sourceTokenNames(readFileSync(consumer.theme, "utf8"));
   expect(missingBuiltColorTokens(cleanCss, theme)).toEqual([]);
 
   const missing = "instrument-proof-unbuilt";
@@ -142,11 +146,18 @@ test("built-style checking: refuses a source class without a rule and a missing 
   expect(missingBuiltClasses(cleanCss, [use])).toEqual([missing]);
   writeFileSync(sourcePath, source);
 
-  const fault = cleanCss.replace(/--color-bg:\s*var\(--color-slate-50\)\s*;/, "");
-  expect(fault).not.toBe(cleanCss);
-  expect(missingBuiltColorTokens(fault, theme)).toEqual([
+  cpSync(cleanDist, consumer.out, { recursive: true });
+  const declaration = /--color-bg:\s*var\(--color-slate-50\)\s*;/;
+  const linked = readBuiltStyles(consumer.out).hrefs
+    .map((href) => join(consumer.out, href))
+    .find((path) => declaration.test(readFileSync(path, "utf8")));
+  if (linked === undefined) throw new Error("the built consumer did not declare the light bg role");
+  const sheet = readFileSync(linked, "utf8");
+  writeFileSync(linked, sheet.replace(declaration, ""));
+  expect(missingBuiltColorTokens(readBuiltStyles(consumer.out).css, theme)).toEqual([
     "--color-bg, of a @theme block, is not in the built @layer theme",
   ]);
+  writeFileSync(linked, sheet);
 });
 
 function tokenRgb(css: BuiltColorValues, scheme: "light" | "dark", name: string): Rgb8 {
@@ -198,7 +209,7 @@ test("duplicate control: names a second definition in a consumer source file", (
   const controlFile = join(root, "..", path);
   writeFileSync(controlFile, definition);
   const sources = () =>
-    collectRawColorSources(root, "consumer").map(([path, file]) => ({
+    collectTypeScriptSources(root, "consumer").map(([path, file]) => ({
       path,
       text: readFileSync(file, "utf8"),
     }));

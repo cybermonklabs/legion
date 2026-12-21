@@ -2,9 +2,15 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import {
+  type CssBlock,
+  oklchToSrgb8,
+  ruleDeclarations,
+  topLevelBlocks,
+  withoutComments,
+} from "@legion/design/checks";
+
 import { type ColorPair, PAGE_COLORS } from "./classes";
-import { oklchToSrgb8 } from "./contrast";
-import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import type { Swatch } from "./palette";
 
 /**
