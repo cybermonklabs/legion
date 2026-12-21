@@ -161,7 +161,11 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
     unknown-off) assertion='ASSERT yes-refuses-before-serving: startup did not terminate within 15s' ;;
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
     backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
-    other-project) assertion='ASSERT on-controller-other-project-v1-root FAIL' ;;
+    # Require the controller's create in the other project to have succeeded, not failed otherwise.
+    other-project)
+      assertion='ASSERT on-controller-other-project-v1-root FAIL'
+      cause='ASSERT on-controller-other-project-v1-root ok=false {"status":201'
+      ;;
     # Require the broker to have granted the issue pod issue-create, besides the failed create.
     pod-name)
       assertion='ASSERT on-issue-pod-v1-root FAIL'
