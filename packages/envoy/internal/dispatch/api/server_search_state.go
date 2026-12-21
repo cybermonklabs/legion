@@ -49,6 +49,10 @@ type serverSearchState struct {
 	// indexes newest first, once a search has read them valid (asOfCappedIndexesReady): nothing
 	// drops one at run time, so no later search reads the catalog again.
 	asOfCappedIndexesBuilt atomic.Bool
+	// relatedPostsRead holds that the related-item check reads its comment, ask and message arms
+	// from search_items, once a check has read the table filled and its post index valid
+	// (relatedPostsIndexed): neither changes back at run time, so no later check reads them again.
+	relatedPostsRead atomic.Bool
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

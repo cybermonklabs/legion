@@ -591,7 +591,7 @@ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) s
 		seen, excluded = 15, relatedExcludedOwners(14)
 	}
 	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0, searchMeaningWalkOfTheCheck) +
-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
+		searchMeaningRankedPage(searchKeywordLegs(relatedCoordinationRank), relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
 }
 
 // meaningDocumentArmStatement pairs the full shared arm generator with the frozen reference.

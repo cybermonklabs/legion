@@ -1,17 +1,34 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
 
-// This file holds the related-item check's own SQL: the eight statements it runs
-// (relatedKeywordQuery and relatedKeywordExcludingQuery, relatedMeaningQuery and
-// relatedMeaningExcludingQuery and the two project-scoped counterparts of each, paired into
-// relatedKeywordStatement, relatedMeaningStatement, relatedMeaningScopedStatement and
-// relatedMeaningJoinedStatement) and the fragments below that they are built from. Two
-// fragments they also read live elsewhere: relatedQOpener, which every one of them opens with
-// (related_terms.go), and relatedExcludedOwners, which the four excluding statements take
-// (related_excluded_owners.go). They sit here together, apart from the Go of the check that
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// This file holds the related-item check's own SQL: the statements it runs (relatedKeywordQuery
+// and relatedKeywordExcludingQuery, relatedMeaningQuery and relatedMeaningExcludingQuery and the
+// two project-scoped counterparts of each, paired into relatedStatements' four statements, each in
+// the two forms relatedOverPostIndex and relatedOverLiveTables) and the fragments below that they
+// are built from. Two fragments they also read live elsewhere: relatedQOpener, which every one of
+// them opens with (related_terms.go), and relatedExcludedOwners, which the excluding statements
+// take (related_excluded_owners.go). They sit here together, apart from the Go of the check that
 // runs them (suggestions.go), so that each can be read, measured and compared with search's own
 // statements (search.go) on its own.
+//
+// Each statement ranks every kind's matches by idf-weighted coordination (relatedCoordinationRank),
+// and reads no item's vector to do it but where the vector can change a page. Each kind's rows
+// come from one probe of a GIN index for each chosen lexeme (relatedCoordination): an item holds a
+// lexeme exactly when that lexeme's probe finds it, so the probes give every match and the
+// coordination sum C of each, summed in term_weights' order as the head's per-item sum is, to the
+// last bit. The head's rank is C + 0.001 * T, T = ts_rank_cd(vector, q.tsq, 32) in [0, 1); a page
+// reads a kind's first K places (relatedKeywordDepth, relatedMeaningDepth), which come from the
+// band of rows whose C is within relatedTieGap of the K-th largest C; band rows whose C differ by
+// relatedTieGap or more keep their order whatever T is, so only a row with another band row that
+// close (tied) needs T, and reads its vector (relatedTieStep). Rows outside the band keep r = C:
+// their places past K can move, and total and reachable count rows alone.
 
 const (
 	relatedKeywordSeen          = 11
@@ -20,52 +37,33 @@ const (
 	relatedMeaningExcludingSeen = 15
 )
 
-var (
-	// relatedKeywordLegs is search's keyword legs (searchKeywordLegs) ranked by the chosen
-	// lexemes' weights (relatedCoordinationRank).
-	relatedKeywordLegs = searchKeywordLegs(relatedCoordinationRank)
-	// relatedKeywordQuery is the check's stage 1: search's keyword query (searchQueryBody) over the
-	// chosen lexemes, with relatedKeywordLegs and relatedFusedSQL. Parameters: searchQueryBody's
-	// $1-$8, then $9 the lexemes, $10 their idf, $11 the acting credential (refs.VisibilityArg),
-	// $12 the caller's viewer (q.viewer, access.VisibilityArgument), and searchOriginLateral's two
-	// at $13 and $14.
-	relatedKeywordQuery = relatedQOpener(relatedKeywordSeen) + relatedTermWeights(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
-	// relatedKeywordExcludingQuery is relatedKeywordQuery with the exclusion filter over one more
-	// parameter, $11 the owners the check leaves out (relatedExcludedOwners), which moves the
-	// acting credential to $12, the viewer to $13 and searchOriginLateral's two to $14 and $15.
-	relatedKeywordExcludingQuery = relatedQOpener(relatedKeywordExcludingSeen) + relatedTermWeights(9) +
-		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), relatedKeywordExcludingSeen)
-	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
-	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
-	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf, $14
-	// the acting credential, $15 the caller's viewer, and searchOriginLateral's two at $16 and
-	// $17. It is composed three times, as search's own is: scoped on the candidate row's own
-	// `e.project_key = $2`, scoped on the owner each meaning arm joins, and unscoped, with no
-	// project predicate in any arm (meaningProjectScope).
-	relatedMeaningQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject)
-	relatedMeaningJoinedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined)
-	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
-	// which moves the acting credential to $15, the viewer to $16 and searchOriginLateral's two to
-	// $17 and $18, and its two scoped counterparts.
-	relatedMeaningExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject)
-	relatedMeaningJoinedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProjectJoined)
-	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
-	// that names a project runs relatedMeaningScopedStatement in place of the second once the
-	// embeddings project_key fill has finished, and relatedMeaningJoinedStatement until it has
-	// (relatedMeaningStatementFor).
-	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
-	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
-	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
-	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
+// relatedKeywordDepth and relatedMeaningDepth are K, the deepest place of each kind's keyword list
+// that changes a statement's page: the keyword statement's page is $3 rows from $6, and a row at a
+// kind's place p has p - 1 rows of its kind above it; the meaning statement fuses each list's first
+// $7 places (contracts.SearchKindDepth), so a tied item's keyword place to $7 can move its score.
+const (
+	relatedKeywordDepth = `($3::bigint + $6::bigint)`
+	relatedMeaningDepth = `$7::bigint`
 )
+
+// relatedTieGap is how far apart two coordination sums may be and still have T decide their order:
+// 0.001 is T's weight, and the rest covers float8 rounding of C and float4 rounding of T.
+const relatedTieGap = `0.0011`
+
+// relatedTieBound bounds one kind's tie step (relatedTieStep): the tied rows read their vectors in
+// band order while they number at most rows and their stored sizes (pg_column_size, read from the
+// TOAST pointer without a detoast) sum to at most bytes. A tied row past it keeps r = C, so within
+// its C it goes after the tied rows that read theirs, by recency then id, and the statement marks
+// its answer capped (relatedCappedSQL).
+type relatedTieBound struct {
+	rows, bytes int
+}
+
+// relatedTieLimit is the check's tie bound. On the copy of production, cold, on a node of 1.55 ms a
+// random read, the step read at most 418 blocks in 0.35 s at it, against 2,886 blocks in 2.0 s at
+// 200 rows and 8 MB, the step that held the related keyword statement past 5 s on the single-word
+// ties; tied documents' vectors are 130-225 KB compressed, so 1 MiB reads 1 to 23 of them.
+var relatedTieLimit = relatedTieBound{rows: 32, bytes: 1 << 20}
 
 // relatedStatement is one of the check's two searches in both its shapes: the statement itself,
 // and the same statement with the exclusion filter over one further parameter. A check that
@@ -76,6 +74,98 @@ type relatedStatement struct {
 	excluding string
 }
 
+// relatedStatements is the check's four statements in one form: the keyword statement
+// (relatedKeywordStatementFor) and the three meaning statements, scoped on the candidate row's own
+// `e.project_key = $2`, scoped on the owner each meaning arm joins, and unscoped, with no project
+// predicate in any arm (relatedMeaningStatementFor, meaningProjectScope).
+type relatedStatements struct {
+	keyword, meaning, meaningScoped, meaningJoined relatedStatement
+}
+
+// newRelatedStatements is the four statements, whose comment, ask and message arms read
+// search_items through its post index where posts holds (relatedPostArms) and the live tables as
+// search's arms read them otherwise, with the tie bound bound.
+//
+// The keyword statement is the check's stage 1. Parameters: searchQueryBody's $1-$8, then $9 the
+// lexemes, $10 their idf, $11 the acting credential (refs.VisibilityArg), $12 the caller's viewer
+// (q.viewer, access.VisibilityArgument), and searchOriginLateral's two at $13 and $14; its
+// excluding shape takes $11 the owners the check leaves out (relatedExcludedOwners), which moves
+// the credential to $12, the viewer to $13 and searchOriginLateral's two to $14 and $15.
+//
+// A meaning statement is stage 2: search's meaning arms fused with the same keyword legs, over the
+// same lexemes and the text's embedding. Parameters: searchQueryMeaningBody's $1-$11, then $12 the
+// lexemes, $13 their idf, $14 the acting credential, $15 the caller's viewer, and
+// searchOriginLateral's two at $16 and $17; its excluding shape takes $14 the owners, which moves
+// the credential to $15, the viewer to $16 and searchOriginLateral's two to $17 and $18.
+func newRelatedStatements(posts bool, bound relatedTieBound) relatedStatements {
+	keyword := relatedStatement{plain: relatedKeywordText(posts, bound, false), excluding: relatedKeywordText(posts, bound, true)}
+	meaning := func(scope meaningProjectScope) relatedStatement {
+		return relatedStatement{plain: relatedMeaningText(posts, bound, scope, false), excluding: relatedMeaningText(posts, bound, scope, true)}
+	}
+	return relatedStatements{keyword: keyword, meaning: meaning(meaningEveryProject), meaningScoped: meaning(meaningOneProject),
+		meaningJoined: meaning(meaningOneProjectJoined)}
+}
+
+var (
+	// relatedOverPostIndex is the form a check runs once search_items is filled and its post index
+	// is valid (relatedPostsIndexed), and relatedOverLiveTables the form it runs until then.
+	relatedOverPostIndex  = newRelatedStatements(true, relatedTieLimit)
+	relatedOverLiveTables = newRelatedStatements(false, relatedTieLimit)
+
+	// The texts of relatedOverPostIndex by the names the plan, access and timing tests give them.
+	relatedKeywordQuery                = relatedOverPostIndex.keyword.plain
+	relatedKeywordExcludingQuery       = relatedOverPostIndex.keyword.excluding
+	relatedMeaningQuery                = relatedOverPostIndex.meaning.plain
+	relatedMeaningExcludingQuery       = relatedOverPostIndex.meaning.excluding
+	relatedMeaningScopedQuery          = relatedOverPostIndex.meaningScoped.plain
+	relatedMeaningScopedExcludingQuery = relatedOverPostIndex.meaningScoped.excluding
+	relatedMeaningJoinedQuery          = relatedOverPostIndex.meaningJoined.plain
+	relatedMeaningJoinedExcludingQuery = relatedOverPostIndex.meaningJoined.excluding
+)
+
+// relatedStatementsFor is the form a check runs, posts being what relatedPostsIndexed answered.
+func relatedStatementsFor(posts bool) relatedStatements {
+	if posts {
+		return relatedOverPostIndex
+	}
+	return relatedOverLiveTables
+}
+
+// relatedKeywordText is the keyword statement of newRelatedStatements' form, in its excluding
+// shape where excluding holds.
+func relatedKeywordText(posts bool, bound relatedTieBound, excluding bool) string {
+	seen, exclude := relatedKeywordSeen, ""
+	if excluding {
+		seen, exclude = relatedKeywordExcludingSeen, relatedExcludedOwners(11)
+	}
+	return relatedQOpener(seen) + relatedTermWeights(9) + relatedCoordination(relatedKeywordDepth, exclude, posts, bound) +
+		searchRankedBody(relatedKindsCTE(relatedKeywordLegs(posts), exclude, seen), relatedFusedSQL, searchPresentTexts, "", seen,
+			relatedCappedSQL(posts))
+}
+
+// relatedMeaningText is the meaning statement of newRelatedStatements' form over scope: search's
+// meaning arms and own-window legs (buildSearchMeaningBody's) over the same CTEs the keyword
+// statement reads, with each kind's band cut at relatedMeaningDepth.
+func relatedMeaningText(posts bool, bound relatedTieBound, scope meaningProjectScope, excluding bool) string {
+	seen, exclude := relatedMeaningSeen, ""
+	if excluding {
+		seen, exclude = relatedMeaningExcludingSeen, relatedExcludedOwners(14)
+	}
+	arms := searchMeaningUnindexedKinds
+	return relatedQOpener(seen) + relatedTermWeights(12) + relatedCoordination(relatedMeaningDepth, exclude, posts, bound) +
+		searchMeaningArms(seen, scope, searchSince, arms, searchMeaningWalkOfTheCheck) +
+		searchMeaningRankedPageOf(relatedKindsCTE(searchMeaningKindArms(relatedKeywordLegs(posts), arms), exclude, seen), relatedFusedSQL,
+			searchPresentTexts, "", seen, searchOwnWindowLegs(0, seen), relatedCappedSQL(posts))
+}
+
+// relatedKindsCTE is the check's kinds CTE: search's (searchKindsCTEOver), with the visibility
+// predicate behind refs' gate (refs.GatedVisibleEnd). Every row is an issue, a document, a comment,
+// an ask or a message, none of a kind the store admits `author` for, so the gate reads no
+// graph_nodes row and answers what the ungated predicate answers.
+func relatedKindsCTE(arms, exclude string, seen int) string {
+	return searchKindsCTEOver(arms, exclude, refs.GatedVisibleEnd(searchRowKinds, searchRowKindSQL, `arms.id::text`, false, searchParam(seen)))
+}
+
 // relatedCoordinationRank ranks a keyword arm's item, searchColumn its search vector, by
 // idf-weighted coordination in place of search's ts_rank_cd: the sum of the idf of every chosen
 // lexeme the item holds, so an item holding three of the text's rare words outranks one
@@ -84,23 +174,358 @@ type relatedStatement struct {
 // 40-word OR query (TestRelatedRecallOnDuplicates). ts_rank_cd, normalised into [0, 1) and scaled
 // by a thousandth, only orders items holding the same lexemes. Each lexeme is tested with @@
 // against a tsquery of its own (relatedTermWeights), a binary search of the item's sorted vector,
-// not by unnesting the vector, which costs a document's whole length.
+// not by unnesting the vector, which costs a document's whole length. The comment, ask and message
+// arms of relatedOverLiveTables rank by it; every other arm takes the same sum from its probes
+// (relatedCoordination).
 func relatedCoordinationRank(searchColumn string) string {
 	return "((select sum(w.idf) from term_weights w where " + searchColumn + " @@ w.tq) + 0.001 * ts_rank_cd(" + searchColumn + ", q.tsq, 32))"
 }
 
-// relatedTermWeights is the term_weights CTE relatedCoordinationRank reads: each chosen lexeme
-// as a tsquery of its own and its idf, from $lexemes the chosen lexemes and $lexemes+1 their idf,
-// in one order.
+// relatedTermWeights is the term_weights CTE the coordination sums read: each chosen lexeme as a
+// tsquery of its own, its idf and its place, from $lexemes the chosen lexemes and $lexemes+1 their
+// idf, in one order.
 func relatedTermWeights(lexemes int) string {
 	return fmt.Sprintf(`term_weights as (
-  select quote_literal(w.lexeme)::tsquery as tq, w.idf from unnest($%d::text[], $%d::float8[]) w(lexeme, idf)
+  select quote_literal(w.lexeme)::tsquery as tq, w.idf, w.ord from unnest($%d::text[], $%d::float8[]) with ordinality w(lexeme, idf, ord)
 ),
 `, lexemes, lexemes+1)
 }
 
-// relatedFusedSQL is the "fused" CTE the check's four statements pass the two shared bodies
-// (searchQueryBody, searchQueryMeaningBody) in place of search's own searchFusedSQL: reciprocal
+// relatedCommentsByID, relatedAsksByID, relatedMessagesByID and relatedIssuesByKey are the
+// functions the check reads an array of keys of one table through (migration
+// 20261221131500_related_rows_by_key). The check builds each array in its own statement, and the
+// planner, which reckons an array it cannot see at ten keys, reads one by an index scan: one heap
+// page after another in key order, each read waiting on the last. Each function turns plain index
+// scans off for its own statement, which PostgreSQL plans apart from the check's, since it never
+// inlines a function that sets a setting; so the array is read by one bitmap heap scan, the same
+// pages in page order with reads in flight ahead of it, and every other read of the check keeps
+// its plan (TestTheRelatedReadsByKeyTurnIndexScansOffForTheirOwnStatementAlone).
+const (
+	relatedCommentsByID = "related_comments_by_id"
+	relatedAsksByID     = "related_asks_by_id"
+	relatedMessagesByID = "related_messages_by_id"
+	relatedIssuesByKey  = "related_issues_by_key"
+)
+
+// relatedCoordination is the CTEs the keyword legs (relatedKeywordLegs) read: each kind's rows,
+// each carrying its coordination sum, with the excluded owners left out of them (exclude), its band
+// at depth and its tie step under bound. The comment, ask and message rows are here where posts
+// holds; otherwise those arms are search's own.
+//
+// Documents. doc_chunk_hits is one probe of the chunk GIN for each lexeme, which reads no vector:
+// a complete state names one chunk for each of its buckets and a lexeme lies in one bucket, so a
+// chunk the state names by digest holds the lexeme exactly when the version's vector does
+// (documentSearchHolding's argument). The project's documents (one scan of its artifacts) and the
+// hits' states are joined by hash, a chunk a build in flight wrote matches no digest, and the
+// legacy rows come from document_search's GIN where the reading rule can still read one
+// (documentSearchLegacyRead); otherwise both its arm and its probe of each state are skipped. The
+// issues of the documents that reach the band are read by one array (doc_issues, relatedIssuesByKey).
+//
+// Issues. issue_own probes the project's issues for each lexeme and issue_spec the spec rows for
+// each lexeme the issue's own row lacks, kept only where that row is narrowed: their union is the
+// effective vector issue_search_effective reads. An issue whose own vector is null ranks null, as
+// the head's does.
+//
+// Comments, asks and messages (where posts holds). Each lexeme is one probe of the post index
+// (store.SearchItemsPostSearchIndex) inside the project, shared by the three kinds. The matches'
+// live rows are read by one array of ids a kind (<kind>_live, relatedCommentsByID and its
+// siblings), and each match is joined to its live row and its owners, which decide its columns,
+// its project and the caller's access as search's arm does, before anything counts or bands it: a
+// match whose live row is gone, or a comment or message deleted (searchBM25OwnerFilter), is left
+// out though search_items still holds it. The owners are read once for all the posts: their issues
+// by one array (post_issues), their artifacts from doc_project where it holds them, since its scan
+// has read them already, and the rest by one array (post_artifacts). search_items holds what the
+// search items worker last wrote: a post written, edited or moved since its last drain is read as
+// it stood then until the worker drains it. The tied rows' vectors are read by one array of ids a
+// kind (<kind>_tied_rows).
+//
+// q's status, author and date filters are no filter here: relatedQOpener binds all three empty.
+func relatedCoordination(depth, exclude string, posts bool, bound relatedTieBound) string {
+	var sql strings.Builder
+	sql.WriteString(`doc_legacy as materialized (
+  select ` + documentSearchLegacyRead + ` as read
+),
+doc_chunk_hits as materialized (
+  select c.artifact_id, c.buckets, c.bucket, c.digest, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
+    from term_weights w join document_search_chunks c on c.lexemes @@ w.tq
+),
+doc_legacy_hits as materialized (
+  select d.artifact_id, d.number, d.created_at, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
+    from term_weights w join document_search d on d.search @@ w.tq
+   where (select l.read from doc_legacy l)
+     and not exists (select 1 from document_search_state s where s.artifact_id = d.artifact_id and s.number >= d.number)
+),
+doc_project as materialized (
+  select a.id, a.issue_key, a.slug, a.name, a.project_key, a.session_id
+    from artifacts a
+   where ` + searchOneProject.of("a.project_key") + ` and a.kind = 'doc'
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+),
+doc_hits_proj as materialized (
+  select h.artifact_id, h.buckets, h.bucket, h.digest, h.ord, h.idf, h.in_q
+    from doc_chunk_hits h join doc_project p on p.id = h.artifact_id
+),
+doc_state as materialized (
+  select s.artifact_id, s.number, s.created_at, s.buckets, s.digests
+    from document_search_state s
+   where s.artifact_id in (select h.artifact_id from doc_hits_proj h)
+),
+doc_coord as materialized (
+  select h.artifact_id, 'state'::text as src, s.number, s.created_at, sum(h.idf order by h.ord) as coord, bool_or(h.in_q) as in_q
+    from doc_hits_proj h
+    join doc_state s on s.artifact_id = h.artifact_id and s.buckets = h.buckets and s.digests[h.bucket + 1] = h.digest
+   where not (select l.read from doc_legacy l)
+      or not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
+   group by h.artifact_id, s.number, s.created_at
+  union all
+  select l.artifact_id, 'legacy', l.number, l.created_at, sum(l.idf order by l.ord), bool_or(l.in_q)
+    from doc_legacy_hits l join doc_project p on p.id = l.artifact_id
+   group by l.artifact_id, l.number, l.created_at
+),
+`)
+	sql.WriteString(relatedRowsCTE("doc", `select 'document'::text as kind, a.id::text as id, a.id as artifact, a.issue_key,
+           case when a.issue_key is null then a.id end as owner_artifact_id,
+           a.slug, a.name, p.key as project, x.created_at, x.src, x.number, x.coord
+      from doc_coord x
+      join doc_project a on a.id = x.artifact_id
+      join projects p on p.key = a.project_key
+     where x.in_q and `+searchOneProject.ofReadable("p.key"), exclude))
+	sql.WriteString(`doc_issues as materialized (
+  select i.key, i.title, i.status, i.updated_at
+    from public.` + relatedIssuesByKey + `(array(select x.issue_key from doc_rows x where x.coord >= ` + relatedBandFloor("doc", depth) + `)) i
+),
+`)
+	sql.WriteString(relatedBand("doc", depth, ` x.artifact, x.src, x.number, i.title, i.status, coalesce(i.updated_at, x.created_at) as updated_at,`,
+		"doc_rows x left join doc_issues i on i.key = x.issue_key", "coalesce(i.updated_at, x.created_at)"))
+	documentVector := `coalesce(sv.search, case when b.src = 'legacy' then (select d.search from document_search d where d.artifact_id = b.artifact) end)`
+	sql.WriteString(relatedTieStep("doc", `
+    left join artifact_versions sv on b.src = 'state' and sv.artifact_id = b.artifact and sv.number = b.number`,
+		documentVector, "pg_column_size("+documentVector+")", bound))
+
+	sql.WriteString(`issue_own as materialized (
+  select h.key, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q, h.title, h.status, h.updated_at, h.project_key
+    from term_weights w join issues h on h.search @@ w.tq and ` + searchOneProject.of("h.project_key") + `
+),
+issue_spec as materialized (
+  select hs.issue_key as key, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
+    from term_weights w join issue_spec_search hs on hs.search @@ w.tq
+   where not exists (select 1 from issue_own o where o.key = hs.issue_key and o.ord = w.ord)
+),
+issue_coord as materialized (
+  select x.key, sum(x.idf order by x.ord) as coord, any_value(x.title) as title, any_value(x.status) as status,
+         any_value(x.updated_at) as updated_at, any_value(x.project_key) as project_key, bool_or(x.no_search) as no_search
+    from (select o.key, o.ord, o.idf, o.in_q, o.title, o.status, o.updated_at, o.project_key, false as no_search from issue_own o
+          union all
+          select s.key, s.ord, s.idf, s.in_q, h.title, h.status, h.updated_at, h.project_key, h.search is null
+            from issue_spec s join issues h on h.key = s.key
+           where ` + searchOneProject.of("h.project_key") + ` and not issue_search_whole(h.search)) x
+   group by x.key
+  having bool_or(x.in_q)
+),
+`)
+	sql.WriteString(relatedRowsCTE("issue", `select 'issue'::text as kind, x.key as id, x.key as issue_key, null::uuid as owner_artifact_id,
+           x.title, x.status, x.updated_at, case when x.no_search then null else x.coord end as coord
+      from issue_coord x
+     where `+searchOneProject.ofReadable("x.project_key"), exclude))
+	sql.WriteString(relatedBand("issue", depth, "", "issue_rows x", "x.updated_at"))
+	sql.WriteString(relatedTieStep("issue", `
+    join issues i on i.key = b.id left join issue_spec_search s on s.issue_key = b.id`,
+		"issue_search_effective(i.search, s.search)", "pg_column_size(i.search) + coalesce(pg_column_size(s.search), 0)", bound))
+
+	if !posts {
+		return sql.String()
+	}
+	sql.WriteString(`post_hits as materialized (
+  select s.kind, s.id, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
+    from term_weights w
+    join search_items s on s.search @@ w.tq and s.kind in ('comment', 'ask', 'message') and ` + searchOneProject.of("s.project_key") + `
+),
+post_coord as materialized (
+  select h.kind, h.id, sum(h.idf order by h.ord) as coord
+    from post_hits h
+   group by h.kind, h.id
+  having bool_or(h.in_q)
+),
+`)
+	for _, live := range []struct{ kind, function, columns string }{
+		{"comment", relatedCommentsByID, "l.id, l.issue_key, l.artifact_id, l.anchor, l.created_at, l.deleted_at"},
+		{"ask", relatedAsksByID, "l.id, l.issue_key, l.artifact_id, l.block_artifact_id, l.block_id, l.anchor, l.created_at"},
+		{"message", relatedMessagesByID, "l.id, l.issue_key, l.deleted_at"},
+	} {
+		sql.WriteString(live.kind + `_live as materialized (
+  select ` + live.columns + `
+    from public.` + live.function + `(array(select ` + store.CastableUUID("x.id") + ` from post_coord x where x.kind = '` + live.kind + `')) l
+),
+`)
+	}
+	postArtifacts := `select c.artifact_id from comment_live c union select coalesce(k.artifact_id, k.block_artifact_id) from ask_live k`
+	sql.WriteString(`post_issues as materialized (
+  select i.key, i.title, i.status, i.updated_at, i.project_key
+    from public.` + relatedIssuesByKey + `(array(select c.issue_key from comment_live c union select k.issue_key from ask_live k union select m.issue_key from message_live m)) i
+),
+post_artifacts as materialized (
+  select d.id, d.slug, d.name, d.project_key, d.session_id from doc_project d
+   where d.id in (` + postArtifacts + `)
+  union all
+  select a.id, a.slug, a.name, a.project_key, a.session_id from artifacts a
+   where a.id = any(array(` + postArtifacts + ` except select d.id from doc_project d))
+),
+`)
+	owned := searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id")
+	sql.WriteString(relatedRowsCTE("comment", `select 'comment'::text as kind, c.id::text as id, c.issue_key, c.artifact_id as owner_artifact_id,
+           coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) as artifact_id,
+           i.title, i.status, p.key as project, a.slug, a.name, coalesce(i.updated_at, c.created_at) as updated_at, x.coord
+      from post_coord x
+      join comment_live c on c.id::text = x.id
+      left join post_issues i on i.key = c.issue_key
+      left join post_artifacts a on a.id = c.artifact_id
+      left join projects p on p.key = a.project_key
+     where x.kind = 'comment' and c.deleted_at is null and `+owned, exclude))
+	sql.WriteString(relatedRowsCTE("ask", `select 'ask'::text as kind, k.id::text as id, k.issue_key,
+           case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
+           coalesce(k.artifact_id, k.block_artifact_id, `+store.CastableUUID(`k.anchor->>'artifact_id'`)+`) as artifact_id,
+           `+askBlockNodeSQL+` as block_id,
+           i.title, i.status, p.key as project, a.slug, a.name, coalesce(i.updated_at, k.created_at) as updated_at, x.coord
+      from post_coord x
+      join ask_live k on k.id::text = x.id
+      left join post_issues i on i.key = k.issue_key
+      left join post_artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+      left join projects p on p.key = a.project_key
+     where x.kind = 'ask' and `+owned, exclude))
+	sql.WriteString(relatedRowsCTE("message", `select 'message'::text as kind, m.id::text as id, m.issue_key, null::uuid as owner_artifact_id,
+           i.title, i.status, i.updated_at, x.coord
+      from post_coord x
+      join message_live m on m.id::text = x.id
+      join post_issues i on i.key = m.issue_key
+     where x.kind = 'message' and m.deleted_at is null and `+searchOneProject.ofReadable("i.project_key"), exclude))
+	for _, kind := range relatedPostKinds {
+		sql.WriteString(relatedBand(kind, depth, "", kind+"_rows x", "x.updated_at"))
+		sql.WriteString(fmt.Sprintf(`%[1]s_tied_rows as materialized (
+  select s.id, s.search from search_items s
+   where s.kind = '%[1]s' and s.id = any(array(select b.id from %[1]s_band b where b.tied order by b.band_pos limit %[2]d))
+),
+`, kind, bound.rows))
+		sql.WriteString(relatedTieStep(kind, `
+    join `+kind+`_tied_rows s on s.id = b.id`, "s.search", "pg_column_size(s.search)", bound))
+	}
+	return sql.String()
+}
+
+// relatedPostKinds are the kinds whose rows relatedCoordination reads from search_items.
+var relatedPostKinds = []string{"comment", "ask", "message"}
+
+// relatedRowsCTE is the CTE <name>_rows over the select rows, less the rows exclude, a predicate
+// over the arms' owner columns, names: the check leaves them out before the band, so that they
+// take no place among a kind's first K.
+func relatedRowsCTE(name, rows, exclude string) string {
+	if exclude != "" {
+		rows = `select * from (
+    ` + rows + `
+    ) r where not (` + exclude + `)`
+	}
+	return name + `_rows as materialized (
+    ` + rows + `
+),
+`
+}
+
+// relatedBand is the CTE <name>_band: the rows of <name>_rows whose C reaches relatedBandFloor,
+// numbered in the kind's order (C, then updatedAt newest first, then id, as ranked orders r), each
+// tied where a neighbour's C is within relatedTieGap, with columns and from naming what else it
+// reads.
+func relatedBand(name, depth, columns, from, updatedAt string) string {
+	return fmt.Sprintf(`%[1]s_band as materialized (
+  select x.id, x.coord,%[2]s row_number() over w as band_pos,
+         coalesce(lag(x.coord) over w - x.coord < %[5]s, false) or coalesce(x.coord - lead(x.coord) over w < %[5]s, false) as tied
+    from %[3]s
+   where x.coord >= %[6]s
+  window w as (order by x.coord desc, %[4]s desc, x.id)
+),
+`, name, columns, from, updatedAt, relatedTieGap, relatedBandFloor(name, depth))
+}
+
+// relatedBandFloor is the C a row of <name>_rows reaches to be in <name>_band: the depth-th largest
+// C of <name>_rows less relatedTieGap, or -infinity where fewer rows hold one.
+func relatedBandFloor(name, depth string) string {
+	return fmt.Sprintf(`coalesce((select y.coord from %[1]s_rows y where y.coord is not null order by y.coord desc offset greatest(%[2]s - 1, 0) limit 1),
+                             '-infinity'::float8) - %[3]s`, name, depth, relatedTieGap)
+}
+
+// relatedTieStep is the CTEs <name>_tied, the band's tied rows within bound's rows in band order
+// with the running sum of bytes, the stored size of each one's vector, and <name>_tie, the rank
+// C + 0.001 * T of those within bound's bytes, T read from vector, which join reads for band row b.
+func relatedTieStep(name, join, vector, bytes string, bound relatedTieBound) string {
+	return fmt.Sprintf(`%[1]s_tied as materialized (
+  select b.*, sum(%[4]s) over (order by b.band_pos) as running_bytes
+    from (select * from %[1]s_band where tied order by band_pos limit %[5]d) b%[2]s
+),
+%[1]s_tie as materialized (
+  select b.id, b.coord + 0.001 * ts_rank_cd(%[3]s, q.tsq, 32) as r
+    from %[1]s_tied b%[2]s, q
+   where b.running_bytes <= %[6]d
+),
+`, name, join, vector, bytes, bound.rows, bound.bytes)
+}
+
+// relatedCappedSQL is the totals row's capped column: true where a kind's tied band rows outran
+// its tie bound, so some of them kept r = C.
+func relatedCappedSQL(posts bool) string {
+	kinds := []string{"doc", "issue"}
+	if posts {
+		kinds = append(kinds, relatedPostKinds...)
+	}
+	tests := make([]string, len(kinds))
+	for i, kind := range kinds {
+		tests[i] = fmt.Sprintf(`(select count(*) from %[1]s_band where tied) > (select count(*) from %[1]s_tie)`, kind)
+	}
+	return strings.Join(tests, "\n         or ")
+}
+
+// relatedKeywordLegs is the check's keyword legs, in buildSearchKeywordLegs' column shape: each
+// kind's rows of relatedCoordination ranked C, or C + 0.001 * T where its tie step read T; and,
+// where posts does not hold, search's own comment, ask and message arms under
+// relatedCoordinationRank.
+func relatedKeywordLegs(posts bool) string {
+	legs := `
+  select 'issue' as kind, 'keyword' as list, x.issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, x.id, null::text as block_id,
+         null::text as window_id, null::text[] as covers,
+         x.title as issue_title, x.status as issue_status,
+         null::text as owner_project, null::text as owner_slug, null::text as owner_name, x.updated_at,
+         false as own, coalesce(t.r, x.coord) as r
+    from issue_rows x left join issue_tie t on t.id = x.id
+  union all
+  select 'document', 'keyword', x.issue_key, x.owner_artifact_id, x.artifact, x.id, null::text,
+         null::text, null::text[],
+         b.title, b.status, x.project, x.slug, x.name, coalesce(b.updated_at, x.created_at),
+         false, coalesce(t.r, x.coord)
+    from doc_rows x left join doc_band b on b.id = x.id left join doc_tie t on t.id = x.id
+  union all`
+	if !posts {
+		return legs + `
+  ` + buildSearchKeywordLegs(relatedCoordinationRank, searchOneProject, searchSince, searchKinds(1<<searchIssueKind|1<<searchDocumentKind))
+	}
+	return legs + `
+  select 'comment', 'keyword', x.issue_key, x.owner_artifact_id, x.artifact_id, x.id, null::text,
+         null::text, null::text[],
+         x.title, x.status, x.project, x.slug, x.name, x.updated_at,
+         false, coalesce(t.r, x.coord)
+    from comment_rows x left join comment_tie t on t.id = x.id
+  union all
+  select 'ask', 'keyword', x.issue_key, x.owner_artifact_id, x.artifact_id, x.id, x.block_id,
+         null::text, null::text[],
+         x.title, x.status, x.project, x.slug, x.name, x.updated_at,
+         false, coalesce(t.r, x.coord)
+    from ask_rows x left join ask_tie t on t.id = x.id
+  union all
+  select 'message', 'keyword', x.issue_key, null::uuid, null::uuid, x.id, null::text,
+         null::text, null::text[],
+         x.title, x.status, null::text, null::text, null::text, x.updated_at,
+         false, coalesce(t.r, x.coord)
+    from message_rows x left join message_tie t on t.id = x.id`
+}
+
+// relatedFusedSQL is the "fused" CTE the check's statements pass the two shared bodies
+// (searchRankedBody, searchMeaningRankedPageOf) in place of search's own searchFusedSQL: reciprocal
 // rank fusion over pos, the position ranked already numbered each leg's rows by, so a row is
 // worth 1 / (searchFusionK + pos) on the leg that found it and a row both legs found is worth
 // the sum of its two places.
