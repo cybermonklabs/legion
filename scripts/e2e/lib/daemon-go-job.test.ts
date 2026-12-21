@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { requireHostTools } from "@legion/test-fixtures/host-tools";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { scriptFunctions } from "./script-functions";
@@ -12,6 +12,8 @@ const root = join(import.meta.dir, "../../..");
 const runner = join(import.meta.dir, "daemon-go-job-run.sh");
 const jobScript = join(root, "scripts/e2e/daemon-go-job.sh");
 const jobFunctions = scriptFunctions(jobScript);
+const hostUname = hostTool("uname");
+type ClientMachine = "x86_64" | "aarch64";
 
 /** The runner as the Job runs it: tools.tar, written by daemon-go-job.sh's daemon_go_tools_tar,
  *  unpacked into `dir`/tools, so the runner fetches nats-server with the fetch files beside it
@@ -87,8 +89,10 @@ esac
 `;
 
 // A small checkout with its own origin/main makes the client's history checks independent of CI checkout depth.
-function checkout(dir: string): string {
+function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
   const repo = join(dir, "repo");
+  // The fixture bucket serves x86-64 NATS, independent of the host running Bun.
+  fakeUname(join(dir, "client-bin"), machine);
   const e2e = join(repo, "scripts/e2e");
   mkdirSync(join(e2e, "lib"), { recursive: true });
   mkdirSync(join(repo, "packages/daemon"), { recursive: true });
@@ -179,10 +183,28 @@ function clientArgs(repo: string, args: string[]): string[] {
   return ["bash", join(repo, "scripts/e2e/daemon-go-job.sh"), ...args];
 }
 
+function fakeUname(bin: string, machine: ClientMachine): void {
+  if (!hostUname) throw new Error("uname is required");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "uname"),
+    `#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = -m ]; then printf '%s\\n' ${machine}; else exec ${JSON.stringify(hostUname)} "$@"; fi\n`,
+    { mode: 0o755 }
+  );
+}
+
+function clientEnvironment(repo: string, env: Record<string, string | undefined>) {
+  return {
+    ...process.env,
+    ...env,
+    PATH: `${join(dirname(repo), "client-bin")}:${env.PATH ?? process.env.PATH}`,
+  };
+}
+
 function client(repo: string, args: string[], env: Record<string, string | undefined> = {}) {
   return Bun.spawnSync(clientArgs(repo, args), {
     cwd: repo,
-    env: { ...process.env, ...env },
+    env: clientEnvironment(repo, env),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -1011,6 +1033,58 @@ test("the client refuses with exit 2 where the manifest has no nats-server row",
   expect(result.exitCode).toBe(2);
   expect(result.stderr.toString()).toContain(".github/ci-tools.yaml names no nats-server digest");
   expect(readFileSync(calls, "utf8")).not.toContain("/nats-server/");
+});
+
+test("the client refuses an aarch64 NATS cache miss before fetching or staging NATS", () => {
+  const dir = scratch();
+  const repo = checkout(dir, "aarch64");
+  const bin = join(dir, "bin");
+  const calls = join(dir, "calls");
+  const out = join(dir, "out");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in *"/nats-server/"*) exit 1;; esac
+${straceAnswers}
+exit 1
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(repo, ".github/scripts/fetch-ci-tool.sh"),
+    '#!/bin/sh\nprintf "%s\\n" "unexpected fetch: $*" >> "$CALLS"\nexit 1\n',
+    { mode: 0o755 }
+  );
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      out,
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      CALLS: calls,
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain(
+    "the build nodes are x86_64, and this aarch64 machine would fetch another nats-server"
+  );
+  const made = readFileSync(calls, "utf8").trim().split("\n");
+  expect(made).toHaveLength(4);
+  expect(made.every((call) => call.includes("/prepush-strace"))).toBe(true);
+  expect(existsSync(join(out, "config.json"))).toBe(false);
 });
 
 test("the client refuses a NATS run before any bucket call where python3 has no PyYAML", () => {
@@ -1844,13 +1918,12 @@ esac
     ]),
     {
       cwd: repo,
-      env: {
-        ...process.env,
+      env: clientEnvironment(repo, {
         LEGION_BUILD_JOB_SETTINGS: settings,
         RELEASE: release,
         DELETED: deleted,
         PATH: `${bin}:${process.env.PATH}`,
-      },
+      }),
       stdout: "ignore",
       stderr: "pipe",
     }
@@ -1925,13 +1998,12 @@ esac
     ]),
     {
       cwd: repo,
-      env: {
-        ...process.env,
+      env: clientEnvironment(repo, {
         LEGION_BUILD_JOB_SETTINGS: settings,
         RELEASE: release,
         DELETED: deleted,
         PATH: `${bin}:${process.env.PATH}`,
-      },
+      }),
       stdout: "ignore",
       stderr: "pipe",
     }
@@ -2028,14 +2100,16 @@ esac
 }
 
 test("the client downloads the step's artifacts to its output directory", () => {
-  const { dir, fixture, step } = artifactJob();
+  const { dir, bin, fixture, step } = artifactJob();
+  const armHost = join(dir, "arm-host");
+  fakeUname(armHost, "aarch64");
   const out = join(dir, "out");
   writeFileSync(
     join(fixture, "run.json"),
     '{"step_exit_codes":[0],"go_module_cache_miss_count":1,"go_module_cache_misses":["example.test/Tools@v1.0.0"]}\n'
   );
-  const result = step(out);
-  expect(result.exitCode).toBe(0);
+  const result = step(out, { PATH: `${bin}:${armHost}:${process.env.PATH}` });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(result.stdout.toString()).toContain("VERDICT pass");
   expect(result.stdout.toString()).toContain("Job failed pods: 2");
   expect(result.stdout.toString()).toContain(
