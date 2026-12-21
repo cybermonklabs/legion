@@ -46,7 +46,7 @@ No new route or label override admits it there.
 
 ## The listener image
 
-The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the six Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
+The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
 Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
 Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
 A leg whose part is empty skips its setup, as on the arm64 legs.
