@@ -157,6 +157,9 @@ Enable the variable only after the stage witnesses are recorded and every servin
 Disable it before you roll Dispatch back to a reader that cannot store them.
 The relay does not decide `ci-ok` or the staging test verdict.
 The selection and target reports let the merge bot read the results for each member separately.
+Set `DISPATCH_STAGING_MEMBERS=true` before the bot enters land mode.
+If the variable is off, the bot cannot land a staging that contains a member with a Bazel target check.
+Take the bot out of land mode before disabling the variable.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
 A target the pull request did not select must be proved by the merge group's run, not by a result at the base.

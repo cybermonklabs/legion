@@ -137,6 +137,42 @@ func TestLandReadsTheCommitsTreeParentsAndCommitterDate(t *testing.T) {
 	}
 }
 
+func TestLandReadsTheReviewDecisionAtTheExactHead(t *testing.T) {
+	for _, tc := range []struct{ name, head, decision, extra, want, errorText string }{
+		{name: "matching head", head: head, decision: `,"reviewDecision":"REVIEW_REQUIRED"`, want: "REVIEW_REQUIRED"},
+		{name: "wrong head", head: other, decision: `,"reviewDecision":"REVIEW_REQUIRED"`, errorText: "does not match the refused head"},
+		{name: "partial GraphQL result", head: head, decision: `,"reviewDecision":"REVIEW_REQUIRED"`,
+			extra: `,"errors":[{"message":"a field could not be read"}]`, errorText: "GitHub returned errors"},
+		{name: "missing decision", head: head, errorText: "omitted the review decision"},
+		{name: "no review rule", head: head, decision: `,"reviewDecision":null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Query     string
+					Variables struct {
+						Owner, Name string
+						Number      int
+					}
+				}
+				err := json.NewDecoder(r.Body).Decode(&request)
+				if r.Method != http.MethodPost || r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer read-token" ||
+					err != nil || !strings.Contains(request.Query, "headRefOid reviewDecision") ||
+					request.Variables.Owner != "acme" || request.Variables.Name != "widgets" || request.Variables.Number != 7 {
+					t.Errorf("unexpected review request: %s %s %+v (%v)", r.Method, r.URL.Path, request, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"headRefOid":%q%s}}}%s}`, tc.head, tc.decision, tc.extra)
+			})
+			got, err := mergebotgithub.New(client).ReviewDecision(t.Context(), repo, 7, head)
+			if got != tc.want || tc.errorText == "" && err != nil || tc.errorText != "" && (err == nil || !strings.Contains(err.Error(), tc.errorText)) {
+				t.Fatalf("review decision = %q (%v), want %q (error text %q)", got, err, tc.want, tc.errorText)
+			}
+		})
+	}
+}
+
 // The bot's merges squash and pin the tested head, under the land profile's placeholder, and the
 // stack merge sends no merge_action: GitHub refuses a GitHub App the merge_queue action. A 4xx answer
 // merged nothing; a 5xx leaves the merge's outcome unknown.
