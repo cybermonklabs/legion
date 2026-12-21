@@ -58,12 +58,10 @@ function BlockPicture({
   caption,
   onError,
   src,
-  tag,
 }: {
   caption: string;
   onError: () => void;
   src: string;
-  tag: string | undefined;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
@@ -90,7 +88,6 @@ function BlockPicture({
       onError={onError}
       ref={picture}
       src={src}
-      {...{ elementtiming: tag }}
     />
   );
 }
@@ -182,17 +179,10 @@ export function DispatchPicture({
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
-        {...{ elementtiming: tag }}
       />{" "}
       {caption}
     </>
   ) : (
-    <BlockPicture
-      caption={caption}
-      key={key}
-      onError={() => setFailedSrc(src)}
-      src={src}
-      tag={tag}
-    />
+    <BlockPicture caption={caption} key={key} onError={() => setFailedSrc(src)} src={src} />
   );
 }
