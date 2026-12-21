@@ -1574,6 +1574,42 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   }
 });
 
+test("changing an ask does not redraw a comment whose Resolve failure is unchanged", async () => {
+  const user = userEvent.setup();
+  const ask = askRow({ question: "Original question?" });
+  const stub = stubLists({
+    asks: [ask],
+    comments: [comment("root-comment", { body: "Root comment" })],
+  });
+  const resolve = spyOn(api, "resolveComment").mockRejectedValue(
+    new ApiError(409, { error: "Could not resolve the comment." })
+  );
+  const held = spyOn(nearCards, "HeldUntilNear");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    await screen.findByText("Original question?");
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await user.click(await screen.findByRole("button", { name: "Resolve" }));
+    await screen.findByText("Could not resolve the comment.");
+    held.mockClear();
+
+    stub.lists.asks = [{ ...ask, question: "Revised question?" }];
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["asks", "CORE-1", "thread"], exact: true })
+    );
+
+    await screen.findByText("Revised question?");
+    expect(screen.getByText("Could not resolve the comment.")).toBeInTheDocument();
+    expect(held.mock.calls.map(([props]) => props.id)).not.toContain("comment:root-comment");
+  } finally {
+    view.unmount();
+    held.mockRestore();
+    resolve.mockRestore();
+    stub.restore();
+  }
+});
+
 /** A tab whose one comment the reader resolves: `land` lets the server take the Resolve, after
  *  which the comments read lists the comment resolved, and `refuse` refuses the reply sent. */
 function ownResolveOverAReply() {
