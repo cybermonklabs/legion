@@ -198,19 +198,16 @@ for (const { name, preserve, sliced } of PATHS) {
   });
 }
 
-for (const { name, preserve, sliced } of PATHS) {
+// A body that keeps its painted nodes is the agent live view's, which no Inbox scope draws, so only
+// a replacing paint is ever selected again.
+for (const { name, sliced } of PATHS.filter(({ preserve }) => !preserve)) {
   test(`a result selected again in ${name} builds every text holder again tagged anew, keeps a wide table's sideways offset and draws its code block whole`, async () => {
     const markdown = sliced ? `${HOLDERS}\n\n${LONG_LIST}` : HOLDERS;
     const tree = displayTree(markdown);
     const want = await plainPaint(markdown, tree);
     const draw = (generation: string) => (
       <Selected generation={generation}>
-        <MarkdownBody
-          markdown={markdown}
-          preservePaintedNodes={preserve}
-          taskComments={WHOLE_TEXT}
-          tree={tree}
-        />
+        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
       </Selected>
     );
     let watch: PaintWatch | undefined;

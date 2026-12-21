@@ -159,6 +159,25 @@ export function opensForAttach(node: Node): boolean {
   return true;
 }
 
+/**
+ * Whether an attach in batches puts `node` in with a text holder of more than `limit` nodes at
+ * its front: `node` itself, or the first child of each container before it that opens (`opens`,
+ * `opensForAttach` unless the attach keeps more whole). That holder goes in whole, in a task of
+ * its own, and the containers before it go in with it, so no task ends on a container with
+ * nothing in it.
+ */
+export function leadsWithWholeHolder(
+  node: Node,
+  limit: number,
+  opens: (node: Node) => boolean = opensForAttach
+): boolean {
+  for (let lead: Node | null = node; lead !== null; lead = lead.firstChild) {
+    if (nodeCount(lead, limit + 1) <= limit) return false;
+    if (!opens(lead)) return true;
+  }
+  return false;
+}
+
 function kind(node: Node, outlets: PaintOutlets | undefined): string {
   const source = drawnSources.get(node) ?? node;
   const outlet = outletOf(source, outlets);
@@ -532,14 +551,20 @@ export function* reconcileMarkdown(
     }
   }
 
-  function* attach(parent: Node, node: ChildNode, before: Node | null): Generator<SliceYield> {
+  function* attach(
+    parent: Node,
+    node: ChildNode,
+    before: Node | null,
+    intoEmptyShell = false
+  ): Generator<SliceYield> {
+    // A holder of more nodes than a batch goes in whole, in a task of its own, with the shells it
+    // leads; the first child of a shell just put in goes in with that shell.
+    if (!intoEmptyShell && left < batchLimit && leadsWithWholeHolder(node, batchLimit)) {
+      left = batchLimit;
+      yield "page";
+    }
     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
     if (size <= batchLimit || !opensForAttach(node)) {
-      // A holder of more nodes than a batch goes in whole, in a task of its own.
-      if (size > batchLimit && left < batchLimit) {
-        left = batchLimit;
-        yield "page";
-      }
       if (previous === undefined) rememberSubtree(node);
       parent.insertBefore(node, before);
       yield* spent(size);
@@ -551,7 +576,11 @@ export function* reconcileMarkdown(
     if (previous === undefined && node instanceof Element) rememberAttributes(node);
     parent.insertBefore(node, before);
     yield* spent(1);
-    while (waiting.firstChild !== null) yield* attach(node, waiting.firstChild, null);
+    let first = true;
+    while (waiting.firstChild !== null) {
+      yield* attach(node, waiting.firstChild, null, first);
+      first = false;
+    }
   }
 
   function* remove(node: ChildNode): Generator<SliceYield> {

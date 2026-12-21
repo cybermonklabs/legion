@@ -775,6 +775,89 @@ test("a reselection whose new picture's decode never settles swaps its body in o
   }
 });
 
+/** Each block container of `body` with nothing in it: a shell put on the page before its first
+ *  block, which a reader would see as a frame of nothing. */
+function emptyShells(body: Element): string[] {
+  return [...body.querySelectorAll("blockquote, ul, ol, li, table, thead, tbody, tr")]
+    .filter((shell) => shell.firstChild === null)
+    .map((shell) => shell.localName);
+}
+
+/** A quote of more than a batch's nodes whose first paragraph holds more than a batch alone. */
+const QUOTED = `Intro words.\n\n> ${"*a* ".repeat(300).trim()}\n>\n> A second paragraph.`;
+
+for (const preservePaintedNodes of [false, true]) {
+  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} paint in slices puts a container whose first block holds more than a batch in with that block, so no task ends on an empty shell`, () => {
+    const faults: string[] = [];
+    let ended = 0;
+    let body: Element | null = null;
+    const check = (): void => {
+      ended += 1;
+      if (body === null) return;
+      for (const shell of emptyShells(body)) faults.push(`task ${ended}: an empty ${shell}`);
+    };
+    const tasks = pageTasks(check);
+    const view = renderWithQueries(
+      <MarkdownBody
+        markdown={QUOTED}
+        preservePaintedNodes={preservePaintedNodes}
+        taskComments={WHOLE_TEXT}
+        tree={displayTree(QUOTED)}
+      />
+    );
+    try {
+      body = view.container.querySelector(".dispatch-markdown");
+      check();
+      expect(
+        body?.getAttribute("data-markdown-pending"),
+        "cannot decide: the paint took one task"
+      ).toBe("true");
+      tasks.until(() => body?.hasAttribute("data-markdown-pending") === false);
+      expect(faults).toEqual([]);
+      expect(body?.querySelector("blockquote p")?.textContent).toStartWith("a a a");
+    } finally {
+      tasks.restore();
+      view.unmount();
+    }
+  });
+}
+
+test("a reselection's swap puts a table whose first cell holds more than a batch in with that cell, never as an empty shell beside the old one", async () => {
+  const markdown = `Intro words.\n\n| ${"*a* ".repeat(300).trim()} |\n|---|\n| x |`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = body.querySelector("table");
+    view.rerender(draw("2", false));
+    const faults: string[] = [];
+    let ended = 0;
+    const check = (): void => {
+      ended += 1;
+      for (const shell of emptyShells(body)) faults.push(`task ${ended}: an empty ${shell}`);
+    };
+    tasks = pageTasks(check);
+    view.rerender(draw("3", true));
+    check();
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    expect(faults).toEqual([]);
+    const tables = [...body.querySelectorAll("table")];
+    expect([tables.length, tables[0] === table]).toEqual([1, false]);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+  }
+});
+
 test("a reselection puts a decision card's footer of more than a batch's nodes in whole, so the card shows each option once at every task end", async () => {
   const options = Array.from({ length: 120 }, (_, at) => `- O${at}: Option ${at}`).join("\n");
   const markdown = `:::ask{urgency="high"}\nWhich one?\n\n${options}\n:::\n`;
