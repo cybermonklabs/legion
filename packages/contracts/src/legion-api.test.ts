@@ -88,6 +88,8 @@ import {
   LegionSignOffRequest,
   LegionStallStoppedRequest,
   LegionStateResponse,
+  LegionTakeInRequest,
+  LegionTakeInResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
@@ -379,6 +381,7 @@ const schemas: Record<string, z.ZodType> = {
   "handoff-complete.json": LegionHandoffCompleteResponse,
   // The review-submission entry's answer: GitHub's id of the review and the head it was posted at.
   "review-submit.json": LegionReviewSubmitResponse,
+  "take-in.json": LegionTakeInResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
@@ -851,6 +854,7 @@ const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
   // contract): the claim's `state`, and who holds a suspension over it.
   "agent-action": LegionAgentActionResponse,
+  "take-in": LegionTakeInResponse,
 };
 
 /** The schemas this module parses each answer of the daemon's table that writes a body with, by
@@ -1607,6 +1611,8 @@ test("a move back may go to step and name the place it returns to", () => {
 // waits in verifying, after `task_stopped`.
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "taking_in",
+    "awaiting_plan",
     "tree_closed",
     "tree_parked",
     "label_off",
@@ -2792,6 +2798,11 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
+    [
+      "take in",
+      LegionTakeInRequest,
+      { grantId: "grant-208", issue: "LEGION-210", parent: "LEGION-208", includeChildren: false },
+    ],
     [
       "phase backward",
       LegionPhaseBackwardRequest,

@@ -2708,8 +2708,7 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 // rootRoute is a route an architect takes only on its tree's root: its refusal code, and its two
 // refusals, each a whole message whose one verb is the tree root: forChild when the grant names a
 // child of the tree, notOwner when its architect does not own the root. rule follows forChild as
-// plain text and is never read as a format. close_root's rule says how a child leaves instead, by
-// its owning architect's status write (record.EndChildRule).
+// plain text and is never read as a format.
 type rootRoute struct{ code, forChild, rule, notOwner string }
 
 var (
@@ -2834,18 +2833,9 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 }
 
 // removedChildRoute answers an older plugin's call of a child route that this daemon no longer
-// serves. The owning architect now takes a child out of the workflow by its own status write in
-// Dispatch, and the daemon takes that write from its event (workflow's sessionStatusWrite). So the
-// route reads no body, applies no fact and writes nothing to Dispatch. It answers 410
-// ROUTE_REMOVED with a reason that says which status to write, followed by the rules of that
-// write (record.EndChildRule). An older plugin's tool gives its agent the code and the reason of
-// any 4xx as the result of the call. A 502 or a 503 would be retried, and STALE_PLUGIN_CONTRACT
-// would end the plugin. The reason names the child by a placeholder, because the route reads no
-// body.
+// serves. The route cannot identify a child because it does not decode the body.
 func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write backlog, icebox or done on the child in Dispatch "+
-		"(dispatch issue-update --issue <KEY> --status <status>). Add --reason when the status is done. "+
-		"The daemon takes the move from the Dispatch event of that write. "+record.EndChildRule)
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. "+record.EndChildRule)
 }
 
 // rerunChild runs a child the architect owns (childOfTree: for a sub-architect, an issue under its
@@ -2938,38 +2928,23 @@ func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 		child.Key, reading.Status, child.DispatchStatus)
 }
 
-// childRunning is why rerun_child refuses child, which the record holds in the workflow
-// (CHILD_RUNNING), told as what the architect does next. The restart of a running child is the
-// owning architect's backlog, then rerun_child, and the daemon takes that backlog from its
-// Dispatch event (workflow's sessionStatusWrite), which the event consumer can deliver late
-// (dispatch://INFRA-3178/spec R1). So the refusal reads the child from Dispatch once. Where
-// Dispatch already shows a status that takes the child out of the workflow (record.OutOfWorkflow),
-// the architect wrote its move and the daemon has not taken it yet, so the architect calls again
-// once read_record shows the child at phase done. That move can also be one the daemon sets back,
-// and then Dispatch stops showing it, so the reason also says which writes the daemon sets back
-// and that the architect then writes backlog first. Anywhere else the architect writes backlog
-// first. A read that fails gives that second reason: the refusal stands without the read, so it
-// never fails 502. A rerun the record takes reads the child too, once its judgements pass, for the
-// reading it writes at (rerunChild).
+// Dispatch can show the authorized backlog move before the daemon applies its event.
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 	if s.dispatch != nil {
 		shown, err := s.dispatch.IssueRow(ctx, child.Key)
 		if err == nil && record.OutOfWorkflow(shown.Status) {
-			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
-				"Call rerun_child again when read_record shows %s at phase done. "+
-				"If dispatch read --issue %s no longer shows %s, the daemon set the move back. "+
-				"In that case, write backlog on %s first (dispatch issue-update --issue %s --status backlog). "+
-				"The daemon sets back a phase worker's write and a write by an architect that does not own %s. "+
-				"It also sets back a write of the status that Dispatch already showed.",
-				shown.Status, child.Key, child.Key, child.Phase, child.Key, child.Key, shown.Status, child.Key, child.Key, child.Key)
+			return fmt.Sprintf("Dispatch shows %[1]s for %[2]s, but the daemon has not taken that move yet. The record still shows %[2]s in phase %[3]s. "+
+				"Call rerun_child again when read_record shows %[2]s at phase done. "+
+				"If dispatch read --issue %[2]s no longer shows %[1]s, ask a person or the project controller in Dispatch to move %[2]s to backlog. Give the reason for the restart.",
+				shown.Status, child.Key, child.Phase)
 		}
 		if err != nil {
-			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write backlog first", "issue", child.Key, "error", err)
+			s.log.Warn("api: rerun_child could not read the running child from Dispatch", "issue", child.Key, "error", err)
 		}
 	}
-	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. "+
-		"Write backlog on %s first (dispatch issue-update --issue %s --status backlog). Then call rerun_child again when read_record shows %s at phase done.",
-		child.Key, child.Phase, child.Key, child.Key, child.Key)
+	return fmt.Sprintf("%[1]s is in phase %[2]s, so rerun_child cannot run it again now. "+
+		"Ask a person or the project controller in Dispatch to move %[1]s to backlog. Give the reason for the restart. "+
+		"Then call rerun_child again when read_record shows %[1]s at phase done.", child.Key, child.Phase)
 }
 
 // treeChild is rerun_child's child as childOfTree authorized it: its record, every record of its

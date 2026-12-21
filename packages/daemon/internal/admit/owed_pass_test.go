@@ -546,6 +546,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.DispatchClaim{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchCheckState{}, intake.ChildAdoption{},
+		intake.TakeIn{}, intake.TakeInSettled{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMerged{},
 		intake.PullRequestClosed{}, intake.PullRequestDequeued{}, intake.MergeQueueReadDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{},

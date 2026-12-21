@@ -237,10 +237,16 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, nil, err
 		}
 		if takesNoPlan(group) {
-			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
-				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
+			taken, err := e.store.TakenIn(ctx, tx, *issue)
+			if err != nil {
+				return givenVersion{}, nil, err
 			}
-			given.source = record.PlanSourceDefault
+			if !taken {
+				if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
+					return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
+				}
+				given.source = record.PlanSourceDefault
+			}
 		}
 	}
 	if refusal != nil {

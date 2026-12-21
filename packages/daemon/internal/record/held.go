@@ -19,6 +19,8 @@ type HeldReason string
 // The words of C1. The order they are read in is the order of the ladder's own body and
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
+	HeldTakingIn     HeldReason = "taking_in"
+	HeldAwaitingPlan HeldReason = "awaiting_plan"
 	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
 	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
 	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
@@ -120,6 +122,8 @@ const (
 // words that test requires of the table; a word added there is added here and to
 // `LEGION_HELD_REASONS` in `packages/contracts/src/legion-api.ts`.
 var HeldReasons = []HeldReason{
+	HeldTakingIn,
+	HeldAwaitingPlan,
 	HeldTreeClosed,
 	HeldTreeParked,
 	HeldLabelOff,
@@ -342,6 +346,12 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // clears it (admit's readmit and continueChange), so the broader reading would give every parked
 // tree's member tree_closed and leave tree_parked unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
+	if tree := facts.Facts.TakingIn[issue.Key]; tree != "" {
+		return HeldTakingIn, []string{tree}
+	}
+	if !facts.Facts.takenInMayStart(issue.Key) {
+		return HeldAwaitingPlan, nil
+	}
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan, the
 	// chain walk and the two map reads cost nothing for an issue an earlier word answers for,

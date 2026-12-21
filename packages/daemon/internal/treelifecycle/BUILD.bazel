@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "treelifecycle",
-    srcs = ["lifecycle.go"],
+    srcs = [
+        "lifecycle.go",
+        "take_in.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/treelifecycle",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [

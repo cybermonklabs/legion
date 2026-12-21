@@ -173,7 +173,25 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	}
 
 	byRoot := []string{"LEGION-100"}
+	taking := closedTree
+	taking.takingIn = map[string]string{"LEGION-101": "LEGION-100"}
+	taken := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "in_progress", phase.Implementing),
+		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
+		lifecycles: []string{"LEGION-100"}, gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
+		takenIn: map[string]uint64{"LEGION-101": 1}}
 	fixtures := map[heldEntry]heldFixture{
+		{record.HeldTakingIn, api.WhyBlocked}: {linked(taking),
+			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldTakingIn, HeldBy: byRoot},
+			"Its take-in by the tree of LEGION-100 is waiting for Dispatch."},
+		{record.HeldTakingIn, api.WhyUnlisted}: {taking,
+			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldTakingIn, HeldBy: byRoot},
+			"Its take-in by the tree of LEGION-100 is waiting for Dispatch."},
+		{record.HeldAwaitingPlan, api.WhyBlocked}: {linked(taken),
+			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldAwaitingPlan},
+			"It waits for an architect of its new tree to register its first plan."},
+		{record.HeldAwaitingPlan, api.WhyUnlisted}: {taken,
+			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldAwaitingPlan},
+			"It waits for an architect of its new tree to register its first plan."},
 		{record.HeldTreeClosed, api.WhyBlocked}: {linked(closedTree),
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldTreeClosed, HeldBy: byRoot},
 			"Its tree is closed: LEGION-100 has finished, or lingers after leaving the workflow, or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; in the last case that root's promotion ends this hold."},

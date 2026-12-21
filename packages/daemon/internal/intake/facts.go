@@ -505,6 +505,7 @@ type AdoptedChild struct {
 	Status    string
 	BlockedBy []string
 	Seq       int64
+	TakenIn   bool
 }
 
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }

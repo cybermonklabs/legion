@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
@@ -16,6 +17,10 @@ import (
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
 	if fact.Status != "todo" || fact.Parent == "" {
 		return intake.Result{}, nil
+	}
+	taking, err := treelifecycle.TakingIn(ctx, tx, []string{fact.Key})
+	if err != nil || taking != "" {
+		return intake.Result{}, err
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
 	if err != nil || parent == nil {

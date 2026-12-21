@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -86,4 +87,18 @@ go_test(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
     ],
+)
+
+go_control_test(
+    name = "control_composed_workflows_live_manager",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/live-manager.patch",
+)
+
+go_control_test(
+    name = "control_composed_workflows_silent_holder",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/silent-holder.patch",
 )

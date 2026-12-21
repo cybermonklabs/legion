@@ -1,0 +1,388 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record.TakeIn, *intake.Refusal, error) {
+	refuse := func(code, reason string) (record.TakeIn, *intake.Refusal, error) {
+		return record.TakeIn{}, intake.TakeInRefused(f.Issue.Key, f.Tree, code, reason), nil
+	}
+	parent, err := e.store.Issue(ctx, tx, f.Parent)
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	if parent == nil || parent.Tree != f.Tree || f.Parent == f.Issue.Key {
+		return refuse("ISSUE_OUTSIDE_TREE", f.Parent+" is not an eligible parent in that tree")
+	}
+	owned, err := record.ArchitectAbove(ctx, e.store, tx, f.Architect, *parent)
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	if !owned {
+		return record.TakeIn{}, &intake.Refusal{Status: 403, Code: "ISSUE_OUTSIDE_TREE", Message: "the architect does not own " + f.Parent}, nil
+	}
+	architects, err := e.store.RoleClaims(ctx, tx, []claim.Token{f.Architect})
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	architect := architects[f.Architect]
+	if architect == nil || architect.Session != f.Session || architect.Tree != f.Tree || architect.State == supervise.StateRetired {
+		return record.TakeIn{}, &intake.Refusal{Status: 403, Code: "ARCHITECT_REQUIRED", Message: "the session no longer holds the architect claim"}, nil
+	}
+	root, err := e.store.Issue(ctx, tx, f.Tree)
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	if root == nil {
+		return refuse("TAKE_IN_HELD", "the taking tree is not recorded")
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	if !live || root.Lingers() {
+		return refuse("TAKE_IN_HELD", "the taking tree is not live")
+	}
+	issuer, err := e.store.Issue(ctx, tx, f.Issue.Key)
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	r := core.AcquireRequest{Issue: f.Issue.Key, Tree: f.Tree, Done: f.Issue.Status == record.DoneStatus, IncludeChildren: f.IncludeChildren}
+	if issuer != nil {
+		r.Within = issuer.Tree
+		r.Done = r.Done || issuer.Status == record.DoneStatus
+	}
+	t := record.TakeIn{Operation: f.Operation, Issue: f.Issue.Key, Tree: f.Tree, Parent: f.Parent,
+		ExpectedParent: f.Issue.Parent, Session: f.Session, Task: f.Task, IncludeChildren: f.IncludeChildren}
+	seen := map[string]bool{}
+	keys := make([]string, 0, 1+len(f.Descendants))
+	note := func(key string) {
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	note(f.Issue.Key)
+	byKey := map[string]dispatch.Issue{f.Issue.Key: f.Issue}
+	for _, child := range f.Descendants {
+		r.Children = append(r.Children, child.Key)
+		if claim.ProjectOfKey(child.Key) == parent.Project {
+			note(child.Key)
+			byKey[child.Key] = child
+		}
+	}
+	slices.Sort(r.Children)
+	if !r.Done && r.Within != r.Tree {
+		project, err := claim.ProjectToken(parent.Project)
+		if err != nil {
+			return record.TakeIn{}, nil, err
+		}
+		if r.Pending, err = treelifecycle.TakingIn(ctx, tx, keys); err != nil {
+			return record.TakeIn{}, nil, err
+		}
+		if r.Pending == "" {
+			// Members discovered from the record join the census even if not in the Dispatch read.
+			for i := 0; i < len(keys); i++ {
+				key := keys[i]
+				stored, err := e.store.Issue(ctx, tx, key)
+				if err != nil {
+					return record.TakeIn{}, nil, err
+				}
+				issue := record.Issue{Key: key, Project: parent.Project, Parent: byKey[key].Parent}
+				if stored != nil {
+					issue = *stored
+					if issue.Tree == root.Tree {
+						return refuse("TAKE_IN_HELD", key+" is already managed in the taking tree")
+					}
+					members, err := e.takeInMembers(ctx, tx, issue)
+					if err != nil {
+						return record.TakeIn{}, nil, err
+					}
+					for _, member := range members {
+						note(member.Key)
+					}
+				}
+				if err := e.takeInHolders(ctx, tx, project, issue, byKey[key], &r); err != nil {
+					return record.TakeIn{}, nil, err
+				}
+			}
+			if r.Pending, err = treelifecycle.TakingIn(ctx, tx, keys); err != nil {
+				return record.TakeIn{}, nil, err
+			}
+			for _, key := range f.Chain {
+				ancestor, err := e.store.Issue(ctx, tx, key)
+				if err != nil {
+					return record.TakeIn{}, nil, err
+				}
+				if ancestor != nil && ancestor.Tree != r.Tree && !seen[ancestor.Key] {
+					if err := e.takeInManager(ctx, tx, project, *ancestor, &r); err != nil {
+						return record.TakeIn{}, nil, err
+					}
+				}
+			}
+		}
+	}
+	d := core.Acquire(r)
+	switch d.Outcome {
+	case core.AcquireTaken:
+		t.State = record.TakeInTaken
+		return t, nil, nil
+	case core.AcquireClosed:
+		return refuse("ISSUE_DONE", d.Holder)
+	case core.AcquirePending:
+		return refuse("TAKE_IN_PENDING", d.Holder+" is pending")
+	case core.AcquireHeld:
+		return refuse("TAKE_IN_HELD", d.Holder+" holds the work")
+	case core.AcquirePlanned:
+		return refuse("TAKE_IN_PLANNED", d.Holder+" is still in force")
+	case core.AcquireChildren:
+		return refuse("TAKE_IN_CHILDREN", "open descendants require includeChildren: "+d.Holder)
+	case core.AcquireTake:
+		block, err := e.takeInBlock(ctx, tx, *parent, f.Task)
+		if err != nil {
+			return record.TakeIn{}, nil, err
+		}
+		t.State, t.Issues, t.BlockID = record.TakeInPending, keys, block
+		return t, nil, nil
+	default:
+		return record.TakeIn{}, nil, fmt.Errorf("unexpected take-in decision %q", d.Outcome)
+	}
+}
+
+func (e *Engine) takeInMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Issue, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return e.store.TreeIssues(ctx, tx, issue.Key)
+	}
+	members, _, err := e.Moving(ctx, tx, issue)
+	return members, err
+}
+
+func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, shown dispatch.Issue, r *core.AcquireRequest) error {
+	if shown.Claim != nil {
+		r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "Dispatch holder", Token: shown.Claim.Holder(), State: "claimed"})
+	}
+	starts, err := e.store.TakeInStarts(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, start := range starts {
+		if issue.Tree == "" || start.Generation == issue.GenerationOf("start", start.Role) {
+			r.Starts = append(r.Starts, core.AcquireStart{Row: start.ID, Issue: issue.Key, Role: string(start.Role), Acting: start.Acting})
+		}
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range claims {
+		run, err := e.store.RoleRun(ctx, tx, candidate.Token, issue, candidate.Role)
+		if err != nil {
+			return err
+		}
+		if run.Claim != nil && run.Claim.State != supervise.StateRetired {
+			r.Claims = append(r.Claims, acquireClaim(issue.Key, candidate.Role, candidate.Token, run.Claim))
+		}
+	}
+	if issue.Tree != "" && issue.Tree != issue.Key {
+		if err := e.takeInManager(ctx, tx, project, issue, r); err != nil {
+			return err
+		}
+	}
+	if issue.Tree != "" {
+		lifecycle, _, err := e.store.TreeLifecycle(ctx, tx, project, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if lifecycle.CleanupStarted && lifecycle.CleanupConfirmedAt.IsZero() {
+			r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "cleanup", Token: issue.Tree, State: "running"})
+		}
+	}
+	plans, err := e.store.PlansInForce(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, version := range plans {
+		for _, giver := range version.Givers() {
+			key, ok := giver.IssueKey()
+			if !ok {
+				return fmt.Errorf("plan giver %s of %s has no issue", giver, issue.Key)
+			}
+			owner, err := e.store.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if owner != nil {
+				key = owner.Tree
+			}
+			if !slices.Contains(r.PlannedBy, key) {
+				r.PlannedBy = append(r.PlannedBy, key)
+			}
+		}
+	}
+	return nil
+}
+
+func acquireClaim(issue string, role claim.Role, token claim.Token, c *record.RoleClaim) core.AcquireClaim {
+	held := supervise.Claim{State: c.State, Generation: c.Launch, LastStartRow: c.LastStartRow}
+	return core.AcquireClaim{Token: string(token), Issue: issue, Role: string(role), Session: c.Session, State: string(c.State), Unstarted: held.Unstarted()}
+}
+
+func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, r *core.AcquireRequest) error {
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil || root == nil {
+		return err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil || !live {
+		return err
+	}
+	key, err := e.owningArchitect(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	token, err := claim.NewToken(project, key, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil {
+		return err
+	}
+	if c := claims[token]; c != nil && c.State != supervise.StateRetired {
+		r.Claims = append(r.Claims, acquireClaim(key, claim.RoleArchitect, token, c))
+	} else {
+		r.Claims = append(r.Claims, core.AcquireClaim{Token: string(token), Issue: key, Role: string(claim.RoleArchitect), State: "managing live tree"})
+	}
+	return nil
+}
+
+func (e *Engine) takeInBlock(ctx context.Context, tx pgx.Tx, parent record.Issue, name string) (string, error) {
+	plan, err := e.store.Plan(ctx, tx, parent.Key, parent.Generation)
+	if err != nil || plan == nil {
+		return "", err
+	}
+	var fallback string
+	for _, task := range plan.Tasks {
+		if task.Task == name {
+			return task.BlockID, nil
+		}
+		if task.Task == "default" {
+			fallback = task.BlockID
+		}
+	}
+	return fallback, nil
+}
+
+func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue, take record.TakeIn, readings map[string]intake.DispatchIssue) (map[string]uint64, []string, error) {
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return nil, nil, err
+	}
+	slots, err := e.store.Slots(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	slotted := make(map[string]bool, len(slots))
+	for _, slot := range slots {
+		slotted[slot.Issue] = true
+	}
+	var released []string
+	moved := make(map[string]uint64, len(take.Issues))
+	for _, key := range take.Issues {
+		moved[key] = 0
+	}
+	notified := false
+	for _, key := range take.Issues {
+		if moved[key] != 0 {
+			continue
+		}
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return nil, nil, err
+		}
+		reading, read := readings[key]
+		if issue == nil {
+			if !read {
+				return nil, nil, fmt.Errorf("take-in %s has no Dispatch reading of %s", take.Operation, key)
+			}
+			resolution, err := e.ResolveIssueRepository(reading)
+			if err != nil {
+				return nil, nil, err
+			}
+			if resolution.Refusal != "" {
+				return nil, nil, fmt.Errorf("take-in %s cannot record %s: %s", take.Operation, key, resolution.Refusal)
+			}
+			if err := e.enterChild(ctx, tx, root, reading, root.TreeRun(), false, resolution); err != nil {
+				return nil, nil, err
+			}
+			e.HearRepository(ctx, resolution.GitHubRepo)
+			if err := e.drawExperiments(ctx, tx, key); err != nil {
+				return nil, nil, err
+			}
+			moved[key] = root.TreeRun()
+			continue
+		}
+		if issue.Tree == root.Tree {
+			moved[key] = issue.Generation
+			continue
+		}
+		members, err := e.takeInMembers(ctx, tx, *issue)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, member := range members {
+			if _, held := moved[member.Key]; !held {
+				return nil, nil, fmt.Errorf("take-in %s did not reserve %s", take.Operation, member.Key)
+			}
+			if slotted[member.Key] {
+				if err := e.store.ReleaseSlot(ctx, tx, member.Key); err != nil {
+					return nil, nil, err
+				}
+				released = append(released, member.Key)
+			}
+			if err := e.store.DropStatusWrites(ctx, tx, member.Key); err != nil {
+				return nil, nil, err
+			}
+			moved[member.Key] = member.Generation + 1
+		}
+		child := intake.AdoptedChild{Issue: key, Parent: intake.ParentKey(issue.Parent), TakenIn: true}
+		if read && reading.Seq >= issue.LastDispatchSeq {
+			child.Parent, child.Status, child.BlockedBy, child.Seq = reading.Parent, reading.Status, reading.Blockers, reading.Seq
+		}
+		if key == take.Issue {
+			child.Parent = take.Parent
+		}
+		join := e.AdoptMember
+		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+			if err := treelifecycle.SupersedeUnstarted(ctx, tx, project, issue.Tree); err != nil {
+				return nil, nil, err
+			}
+			join = e.Adopt
+		}
+		if err := join(ctx, tx, *issue, root, child); err != nil {
+			return nil, nil, err
+		}
+		notified = notified || key == take.Issue
+	}
+	if !notified {
+		if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
+			return nil, nil, err
+		}
+		if err := e.notice(ctx, tx, take.Issue, joinedTheTree(take.Issue, root.Key, "take_in")); err != nil {
+			return nil, nil, err
+		}
+	}
+	return moved, released, nil
+}

@@ -202,8 +202,11 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 
 // BindWork binds a claim before its first durable write. Authority was established by the opener;
 // this shared path rejects absent, reserved and confirmed lifecycles before a runnable row commits.
-func BindWork(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, error) {
+func BindWork(ctx context.Context, tx pgx.Tx, project, tree, issue string) (uint64, error) {
 	if err := Serialize(ctx, tx); err != nil {
+		return 0, err
+	}
+	if err := CheckTakeIn(ctx, tx, issue, tree); err != nil {
 		return 0, err
 	}
 	lifecycle, err := read(ctx, tx, project, tree)
@@ -225,11 +228,11 @@ func BindWork(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, err
 // CheckWork confirms a bound claim may start or resume. It is deliberately a short transaction
 // separate from runtime work: a cleanup reservation makes the outbox retry the start without
 // consuming a launch-failure budget.
-func CheckWork(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
+func CheckWork(ctx context.Context, tx pgx.Tx, project, tree, issue string, epoch uint64) error {
 	if epoch == 0 {
 		return fmt.Errorf("check work of tree %s: unbound lifecycle epoch", tree)
 	}
-	bound, err := BindWork(ctx, tx, project, tree)
+	bound, err := BindWork(ctx, tx, project, tree, issue)
 	if err != nil {
 		return err
 	}

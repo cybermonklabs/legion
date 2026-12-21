@@ -631,6 +631,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly intakeDiscard: (body: object) => Promise<unknown>;
     readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
+    readonly takeIn: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
@@ -810,6 +811,12 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/waves/release",
       { grantId: "grant-208", issues: ["LEGION-209"] },
       "wave-release.json",
+    ],
+    [
+      "takeIn",
+      "/legion/v1/children/take-in",
+      { grantId: "grant-208", issue: "LEGION-210", parent: "LEGION-208", includeChildren: false },
+      "take-in.json",
     ],
     [
       "phaseBackward",

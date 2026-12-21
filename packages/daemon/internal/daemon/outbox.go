@@ -203,6 +203,7 @@ type outbox struct {
 	// per-issue read does. Set by attach after newOutbox; a test that builds the outbox by hand
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	openPullRequestsOn func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
+	prepareTakeIn      func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	heardSpelling      func(repo string) string
 	// streamAt is the notification stream's position read just before the branch read lists
 	// GitHub (workflowRuntime.streamAt), the point at which the read records each pull request it
@@ -1286,6 +1287,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
+	case record.OutboxKindTakeIn:
+		// Dropping a refused write before its settlement would leave admission reserved indefinitely.
+		return false
 	case record.OutboxKindIssueBranch:
 		// Permanent where GitHub, or the deployment's rules, refused the write in a way a retry
 		// meets again (ghbranch.PermanentRefusal).
@@ -1435,6 +1439,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	switch value := payload.(type) {
 	case record.StatusWrite:
 		return r.status(ctx, row, value)
+	case record.TakeInWrite:
+		return r.takeIn(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
 	case record.ClaimRelease:

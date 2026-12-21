@@ -447,7 +447,8 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		return intake.Result{}, err
 	}
 	op.endFact(ctx)
-	return intake.Result{Refusal: refusal}, nil
+	_, takeIn := fact.(intake.TakeIn)
+	return intake.Result{Refusal: refusal, Unspent: takeIn && refusal != nil}, nil
 }
 
 // endPass ends each applied fact, boot reconciliation or repository recovery with its readers of
@@ -674,6 +675,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	if adoption, ok := fact.(intake.ChildAdoption); ok {
 		return a.adoptChildren(ctx, tx, adoption)
+	}
+	if take, ok := fact.(intake.TakeIn); ok {
+		return a.reserveTakeIn(ctx, tx, take)
+	}
+	if settled, ok := fact.(intake.TakeInSettled); ok {
+		return a.settleTakeIn(ctx, tx, settled)
 	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
 		released, err := a.release(ctx, tx, position)

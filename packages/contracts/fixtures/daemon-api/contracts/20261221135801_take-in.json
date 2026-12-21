@@ -1,0 +1,73 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addValues": {
+        "admission.held.*.reason": [
+          "awaiting_plan",
+          "taking_in"
+        ]
+      }
+    },
+    {
+      "answer": "take-in",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "code",
+        "message",
+        "operation",
+        "state"
+      ],
+      "addValues": {
+        "state": [
+          "pending",
+          "refused",
+          "taken"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/children/take-in",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "includeChildren",
+        "issue",
+        "operation",
+        "parent",
+        "task"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "take-in",
+      "routes": [
+        "POST /legion/v1/children/take-in"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "admission.held.*.reason",
+      "values": [
+        "awaiting_plan",
+        "taking_in"
+      ]
+    },
+    {
+      "answer": "take-in",
+      "keyPath": "state",
+      "values": [
+        "pending",
+        "refused",
+        "taken"
+      ]
+    }
+  ]
+}

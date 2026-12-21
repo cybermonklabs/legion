@@ -143,6 +143,20 @@ func takesNoPlan(group record.Assignment) bool {
 // steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
 // what it passed over names the group (tellNotTaken).
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	taken, err := e.store.TakenIn(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if taken {
+		selected, err := record.OwnersNewestPlan(ctx, e.store, tx, issue)
+		if err != nil {
+			return err
+		}
+		if selected == nil {
+			return fmt.Errorf("%s cannot start without a plan selected by its new tree", issue.Key)
+		}
+		return e.takeFirstPlan(ctx, tx, issue, selected, nil)
+	}
 	group, err := e.groupOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err

@@ -136,6 +136,10 @@ type writtenHandoff struct {
 	record                           dispatch.Handoff
 }
 
+func (*statusRecorder) TakeIn(context.Context, string, dispatch.TakeInRequest) (dispatch.TakeInAnswer, error) {
+	return dispatch.TakeInAnswer{}, errors.New("unexpected take-in")
+}
+
 type statusRecorder struct {
 	// err, when set, is every status write's answer instead, Dispatch's trouble.
 	err    error

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // AdoptionRefusal says why issue cannot join tree for what its own record says, nil when it can. A
@@ -38,6 +39,13 @@ import (
 func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (*intake.Refusal, error) {
 	if issue.Tree == tree {
 		return nil, nil
+	}
+	taking, err := treelifecycle.TakingIn(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	if taking != "" {
+		return intake.TakeInRefused(issue.Key, tree, "TAKE_IN_PENDING", "a take-in by the tree of "+taking+" is pending"), nil
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		closed, err := e.closedTreesMember(ctx, tx, issue)
@@ -415,10 +423,15 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	if member.Generation == ^uint64(0) {
 		return fmt.Errorf("adopt %s into %s: generation overflows", member.Key, root.Tree)
 	}
-	fact := RecordedFact(member)
 	if child.Issue == member.Key {
 		member.Parent = record.ParentOf(child.Parent)
-		fact.Parent, fact.Blockers = child.Parent, child.BlockedBy
+		if child.TakenIn && child.Status != "" && child.Seq >= member.LastDispatchSeq {
+			member.LastDispatchSeq, member.Status, member.DispatchStatus = child.Seq, child.Status, child.Status
+		}
+	}
+	fact := RecordedFact(member)
+	if child.Issue == member.Key {
+		fact.Blockers = child.BlockedBy
 	}
 	next := member.Generation + 1
 	if member.Tree != root.Tree {
@@ -437,7 +450,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
 		return err
 	}
-	if member.Status == "todo" {
+	if member.Status == "todo" || child.TakenIn && !record.OutOfWorkflow(member.Status) {
 		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
 	}
 	// The member is parked at done at its next run, and no task moves (moveTask): the write takes it

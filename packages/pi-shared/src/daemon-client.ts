@@ -64,6 +64,8 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
+  LegionTakeInRequest,
+  LegionTakeInResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
@@ -390,6 +392,9 @@ export interface LegionDaemonClient {
   readonly waveRelease: (
     input: z.input<typeof LegionWaveReleaseRequest>
   ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
+  readonly takeIn: (
+    input: z.input<typeof LegionTakeInRequest>
+  ) => Promise<z.output<typeof LegionTakeInResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -1226,6 +1231,8 @@ export function createLegionDaemonClient(
       post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
     waveRelease: (input) =>
       post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
+    takeIn: (input) =>
+      post("/legion/v1/children/take-in", LegionTakeInRequest, LegionTakeInResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>

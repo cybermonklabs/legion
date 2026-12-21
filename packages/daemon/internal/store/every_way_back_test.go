@@ -54,8 +54,8 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 		 values ('LEGION-1', 1, 'a', 1, 'Work', 'waiting'), ('LEGION-1', 1, 'c', 1, 'Check', 'waiting')`,
 		`insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
 		 values ('LEGION-1', 1, 'a', 'c', 1, 2, 3, 'source', 'read', 'pass', '')`)
-	if n, err := st.Migrate(t.Context()); err != nil || n != 1 {
-		t.Fatalf("upgrade applied %d migrations (%v), want the attestation identity migration", n, err)
+	if n := migrateThrough(t, st, version); n != 1 {
+		t.Fatalf("upgrade applied %d migrations, want the attestation identity migration", n)
 	}
 	execAll(t, st,
 		`update plan_tasks set block_id = 'LEGION-1/plan-md#' || task || '@2'`,
@@ -67,8 +67,8 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 	if got := rowsAsText(t, st, `select verdict from task_attestations`); len(got) != 1 || got[0] != "fail" {
 		t.Fatalf("rollback read %v, want only the verdict of the current task incarnations", got)
 	}
-	if n, err := st.Migrate(t.Context()); err != nil || n != 1 {
-		t.Fatalf("roll-forward applied %d migrations (%v), want the attestation identity migration", n, err)
+	if n := migrateThrough(t, st, version); n != 1 {
+		t.Fatalf("roll-forward applied %d migrations, want the attestation identity migration", n)
 	}
 	if got := rowsAsText(t, st, `select verdict from task_attestations where task_block_id = '' and attester_block_id = '' and step_id = ''`); len(got) != 1 || got[0] != "fail" {
 		t.Fatalf("roll-forward read %v, want the preserved verdict with no invented identity", got)

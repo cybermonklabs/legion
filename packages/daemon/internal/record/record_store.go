@@ -16,6 +16,12 @@ import (
 // atomically deduplicate an event, update the record, and enqueue all of its effects.
 type Store interface {
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
+	TakeIn(ctx context.Context, tx pgx.Tx, operation string) (*TakeIn, error)
+	PutTakeIn(ctx context.Context, tx pgx.Tx, take TakeIn) error
+	SettleTakeIn(ctx context.Context, tx pgx.Tx, take TakeIn, moved map[string]uint64) error
+	TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]uint64, err error)
+	TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error)
+	TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([]TakeInStart, error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.

@@ -1652,6 +1652,8 @@ const legionBlockedIssue = z.object({
  * `record.HeldAtWork` says which issues read it.
  */
 export const LEGION_HELD_REASONS = [
+  "taking_in",
+  "awaiting_plan",
   "tree_closed",
   "tree_parked",
   "label_off",
@@ -3211,6 +3213,14 @@ export const LegionWaveReleaseResponse = z.object({
   held: z.array(legionBlockedIssue).optional(),
 });
 
+/** `api.TakeInResponse`. Repeat the same request with `operation` to read its settled result. */
+export const LegionTakeInResponse = z.object({
+  operation: z.uuid(),
+  state: z.enum(["pending", "taken", "refused"]),
+  code: nonEmptyString.optional(),
+  message: nonEmptyString.optional(),
+});
+
 /** `api.PauseView` as the pause and resume answers carry it (contract 178): the pause a pause
  * began, or the pause a resume ended, with `endedAt` and `endedBy`, when and by whom. The
  * controller's `pause` and `resume` hand the daemon's answer to its agent whole
@@ -3789,6 +3799,15 @@ export const LegionWaveReleaseRequest = z.strictObject({
   issues: z.array(nonEmptyString),
 });
 
+export const LegionTakeInRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: issueKey,
+  parent: issueKey,
+  includeChildren: z.boolean(),
+  task: nonEmptyString.optional(),
+  operation: z.uuid().optional(),
+});
+
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
@@ -4171,6 +4190,7 @@ const ISSUE_RECORD_READS = [
  * as any read is.
  */
 export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = {
+  LegionTakeInResponse: ["operation", "state"],
   LegionStateResponse: [
     "issues",
     ...ISSUE_RECORD_READS.map((field) => `issues{}.${field}`),

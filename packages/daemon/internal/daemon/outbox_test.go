@@ -363,6 +363,10 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // check states or an outage write embeds it.
 type noArtifacts struct{}
 
+func (noArtifacts) TakeIn(context.Context, string, dispatch.TakeInRequest) (dispatch.TakeInAnswer, error) {
+	return dispatch.TakeInAnswer{}, errors.New("unexpected take-in")
+}
+
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
@@ -2366,6 +2370,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindRetroBound: false,
 		// These write a status or a message on the Dispatch issue, not to a role.
 		record.OutboxKindDispatchStatus:  false,
+		record.OutboxKindTakeIn:          false,
 		record.OutboxKindDispatchMessage: false,
 		// These publish metadata or a document to Dispatch, not to a role.
 		record.OutboxKindGatedStepsPublish:        false,
