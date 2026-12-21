@@ -8808,11 +8808,12 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --mix-change "$change" --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed \
   --merges-per-day 1450 --merge-views 20 --merge-window-sample "$mw_sample"
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
-# The heads seed ran in the runner on the copy's DSN, writing the list the fake's -repos is read from.
+# The heads seed ran in the runner on the copy's DSN, writing the list the fake's -repos is read from,
+# and naming production's merge window repositories for a seed's clone heads.
 # shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
 { grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
-  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json' "$fake/runner-starts"; } ||
-  fail "tenfold ran no loadgen pr-heads on the copy: $(grep -- /work/loadgen "$fake/runner-starts")"
+  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json -seed-repos cybermonklabs/legion,theorem-labs/agent-infra' "$fake/runner-starts"; } ||
+  fail "tenfold ran no loadgen pr-heads on the copy naming the merge window repositories: $(grep -- /work/loadgen "$fake/runner-starts")"
 # The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
 # repositories and reading the copy's open and merged heads from the copy's database (-pg-file),
 # whose DSN its pod composes from the run's address and login; no ConfigMap carries the heads.

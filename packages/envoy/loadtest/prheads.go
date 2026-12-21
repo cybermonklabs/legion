@@ -13,10 +13,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -58,6 +61,77 @@ const insertCopyHeads = `insert into pull_request_heads select * from jsonb_popu
 // prHeadsBatch is how many rows one insert writes.
 const prHeadsBatch = 1000
 
+// seedCloneHeadsQuery lists the clone issues of a seed's copy, the issues a project's span covers,
+// in project and number order.
+const seedCloneHeadsQuery = `
+	select key from issues where project_key = $1 and number <= $2 order by number`
+
+// seedHeadsColumnQuery says whether this build's pull_request_heads has attribution_complete, which
+// intake's writer sets true and only some builds hold.
+const seedHeadsColumnQuery = `
+	select exists (select 1 from information_schema.columns
+		where table_name = 'pull_request_heads' and column_name = 'attribution_complete')`
+
+// writeSeedCloneHeads writes, on the copy of a seed, the clone heads a copy of production holds and
+// a seed does not, since no GitHub intake ran on it: one head for each clone issue, in repos in
+// turn, numbered from 1 in each repository, attributed to the issue by its title as intake's writer
+// stores a head, and open, merged or closed as the issue's place in its project's span ends in 1
+// to 6, 7 to 9 or 0. Each sha is no githubfake.HeadSHA, which marks a head the replica seed wrote.
+// A copy that holds any head keeps it and gets none: it returns 0.
+func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan, repos []string) (int, error) {
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_request_heads)`).Scan(&held); err != nil {
+		return 0, fmt.Errorf("read pull_request_heads: %w", err)
+	}
+	if held {
+		return 0, nil
+	}
+	if len(repos) == 0 {
+		return 0, errors.New("a seed's copy holds no pull request head: -seed-repos names the repositories its clone heads are in")
+	}
+	var complete bool
+	if err := tx.QueryRow(ctx, seedHeadsColumnQuery).Scan(&complete); err != nil {
+		return 0, fmt.Errorf("read pull_request_heads' columns: %w", err)
+	}
+	insert := `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at)
+		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now())`
+	if complete {
+		insert = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_complete)
+		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), true)`
+	}
+	numbers := make(map[string]int, len(repos))
+	written := 0
+	for _, span := range spans {
+		rows, err := tx.Query(ctx, seedCloneHeadsQuery, span.Project, span.Issues)
+		if err != nil {
+			return 0, fmt.Errorf("read the clone issues of %s: %w", span.Project, err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return 0, fmt.Errorf("read the clone issues of %s: %w", span.Project, err)
+		}
+		for place, key := range keys {
+			repo := repos[written%len(repos)]
+			numbers[repo]++
+			number := numbers[repo]
+			state := "open"
+			switch (place + 1) % 10 {
+			case 7, 8, 9:
+				state = "merged"
+			case 0:
+				state = "closed"
+			}
+			sum := sha1.Sum([]byte("seed head " + repo + "#" + strconv.Itoa(number)))
+			if _, err := tx.Exec(ctx, insert, repo, number, hex.EncodeToString(sum[:]), "seed-"+strings.ToLower(key), state, key,
+				key+": change", "https://github.com/"+repo+"/pull/"+strconv.Itoa(number)); err != nil {
+				return 0, fmt.Errorf("write the clone head of %s: %w", key, err)
+			}
+			written++
+		}
+	}
+	return written, nil
+}
+
 type copyHeadRow struct {
 	head          prHead
 	project       string
@@ -97,7 +171,8 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	if err := rows.Err(); err != nil {
 		return seededHeads{}, fmt.Errorf("read pull_request_heads: %w", err)
 	}
-	out := seededHeads{Multiple: multiple}
+	// A copy with no head lists [], not null: cluster.sh's jq iterates .heads.
+	out := seededHeads{Multiple: multiple, Heads: []prHead{}}
 	list := func(h prHead, written bool) {
 		h.CheckRuns = sample.CheckRunCount(h.SHA)
 		h.Seeded = written
@@ -182,11 +257,14 @@ func runPRHeads(args []string) error {
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	copyPath := fs.String("copy", "", "the copy's copy.json, whose multiple and project spans name each replica (required)")
 	out := fs.String("out", "", "where seeded-heads.json is written (required)")
+	seedRepos := fs.String("seed-repos", "", "for a copy of a seed, which holds no head: the comma-separated owner/name repositories its clone heads are in, in turn")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pr-heads (-pg <postgres url> | -pg-file <path>) -copy copy.json -out seeded-heads.json")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pr-heads (-pg <postgres url> | -pg-file <path>) -copy copy.json -out seeded-heads.json [-seed-repos owner/name,...]")
 		_, _ = fmt.Fprintln(fs.Output(), "Writes, in one transaction, the pull request heads of each replica of the copy as its clone issue")
 		_, _ = fmt.Fprintln(fs.Output(), "holds them, at the shas the GitHub fake answers, and lists every head with its check runs. A copy")
-		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again.")
+		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again. On the copy of a seed (copy.json's source), which")
+		_, _ = fmt.Fprintln(fs.Output(), "holds no head since no GitHub intake ran on it, it first writes one head for each clone issue in the")
+		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -213,6 +291,16 @@ func runPRHeads(args []string) error {
 	if err != nil {
 		return err
 	}
+	var repos []string
+	if *seedRepos != "" {
+		for _, r := range strings.Split(*seedRepos, ",") {
+			owner, name, ok := strings.Cut(r, "/")
+			if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+				return fmt.Errorf("-seed-repos: %q is not owner/name", r)
+			}
+			repos = append(repos, r)
+		}
+	}
 	spans := make(map[string]int, len(rec.ProjectSpans))
 	for _, s := range rec.ProjectSpans {
 		spans[s.Project] = s.Issues
@@ -232,6 +320,14 @@ func runPRHeads(args []string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	lg := newLogger("pr-heads")
+	if rec.Source.Kind == copySourceSeed {
+		clone, err := writeSeedCloneHeads(ctx, tx, rec.ProjectSpans, repos)
+		if err != nil {
+			return err
+		}
+		lg.Printf("the copy of a seed: wrote %d clone heads in %s", clone, strings.Join(repos, ", "))
+	}
 	seeded, err := seedPullRequestHeads(ctx, tx, spans, rec.Multiple, sample)
 	if err != nil {
 		return err
@@ -242,6 +338,6 @@ func runPRHeads(args []string) error {
 	if err := writeIndentedJSON(*out, seeded); err != nil {
 		return err
 	}
-	newLogger("pr-heads").Printf("wrote %d heads at multiple %d; %s lists %d heads", seeded.Written, seeded.Multiple, *out, len(seeded.Heads))
+	lg.Printf("wrote %d heads at multiple %d; %s lists %d heads", seeded.Written, seeded.Multiple, *out, len(seeded.Heads))
 	return nil
 }
