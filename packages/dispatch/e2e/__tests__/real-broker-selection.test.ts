@@ -274,7 +274,7 @@ function tableIn(argv: readonly string[], env: Record<string, string>) {
     `const handed = process.env[${JSON.stringify(realBrokerVariable)}] ?? null;` +
     "console.log(JSON.stringify({ ids, handed }));";
   return runBounded({
-    argv: ["bun", "-e", script],
+    argv: [process.execPath, "-e", script],
     bound: "short",
     // TMPDIR: the child writes under its temporary directory, which on a machine whose TMPDIR
     // names the only writable volume is not /tmp.
