@@ -147,10 +147,10 @@ mode.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot requires acceptance
 only when the newest plan contains `acceptance:owner` steps. The newest matching run of each such
-step in that plan's generation must have passed and recorded its full accepted commit. On a pull
-request that no step run of the issue's Legion daemon names, the assignee's acceptance of that
-pull request can satisfy the requirement instead. In either case the accepted commit must be the
-current head or satisfy the Git proof below.
+step in that plan's generation must have passed and recorded its full accepted commit. A run from
+another project's Legion daemon counts if Dispatch admitted its write. If no daemon step names
+the pull request, the issue's assignee can satisfy the requirement by accepting that pull request
+instead. In either case the accepted commit must be the current head or satisfy the Git proof below.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is

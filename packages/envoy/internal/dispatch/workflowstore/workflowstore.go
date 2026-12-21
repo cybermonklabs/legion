@@ -218,13 +218,6 @@ type Step struct {
 	MadeBy                                                                                               model.Actor
 }
 
-// MadeBySession says whether the session named made the run: its write made the node, which the
-// row's made_by names. The caller names the session, so this package needs no spelling of the
-// Legion daemon's own (api's legionDaemonSessionOf).
-func (step Step) MadeBySession(session string) bool {
-	return session != "" && step.MadeBy.Kind == "session" && step.MadeBy.ID == session
-}
-
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
 // JSON names are the ones the node row holds. It has the fields of model.StepAnswer and of the
 // step write's body, which the routes convert between. So a field added to one alone fails the

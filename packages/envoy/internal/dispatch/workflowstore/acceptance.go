@@ -32,11 +32,9 @@ func AcceptanceStepID(issue, repo string, pullRequest int, head string) string {
 // steps route does. A step that has not run has its planned identity and no result or commit.
 // No plan, or a plan without that step, answers none. Default and owner plans are read alike.
 // EndCommit is the accepted head only when Result is passed; an absent commit proves no head.
-// Only a run daemon made is a run of the plan's step: daemon is the session of the issue's
-// project's Legion daemon, which the caller names (api's legionDaemonSessionOf), and a run a
-// person made, an assignee's acceptance (PutOwnAcceptance), whatever its start, place or result,
-// is never answered here, so it can never satisfy the merge bot's gate on a Legion issue.
-func AcceptanceSteps(ctx context.Context, q store.Queryer, issue, daemon string) ([]StepRead, error) {
+// Only a record written by a Legion daemon admitted by the step route can satisfy a planned
+// acceptance step. A record written by a person never stands in for the daemon's run.
+func AcceptanceSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
 	plan, err := NewestPlan(ctx, q, issue)
 	if err != nil || plan == nil {
 		return nil, err
@@ -65,7 +63,7 @@ func AcceptanceSteps(ctx context.Context, q store.Queryer, issue, daemon string)
 	}
 	for i := range steps {
 		step := &steps[i]
-		if step.Generation != plan.Generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !step.MadeBySession(daemon) {
+		if step.Generation != plan.Generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !step.MadeByDaemon() {
 			continue
 		}
 		if index, held := positions[place{step.Task, step.Place}]; held {
