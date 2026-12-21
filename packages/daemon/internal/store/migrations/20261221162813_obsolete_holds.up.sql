@@ -2,7 +2,8 @@
 -- ordinary entry repair renders work without saved text and judges a saved review round before
 -- restarting its reviewer. Other entries with saved work get their ordinary start here. A step
 -- entered before runs were recorded, with no start saved, keeps the entry on its phases row: the
--- boot opens its run and the ordinary entry repair sends that entry's work.
+-- boot opens its run and the ordinary entry repair sends that entry's work. A step no entry
+-- reached, held with no start saved, waits for its agent with no input to carry, and starts fresh.
 -- The project table and point rows use the shapes in
 -- 20261218200127_legacy_agent_waits, with DeliverBound for an entered step and StartBound only for
 -- an unentered agent wait. The ordinary child-input wait holds a terminal place that never entered.
@@ -320,8 +321,13 @@ begin
               and p.entry > 0) then
             continue;
           end if;
-          raise exception 'obsolete hold before a worker entry has no saved wait inputs: issue %, generation %, task %, kind %, place %',
-            w.issue,w.generation,w.task,w.running_kind,m.position;
+          -- A step no entry of its role reached, held with no start saved, has nothing of the release
+          -- before to keep: it waits for its agent below as a step held before its start does, and
+          -- its start carries no move back, reason or report, as that release's retry started it.
+          if w.running_kind <> 'step' then
+            raise exception 'obsolete hold before a worker entry has no saved wait inputs: issue %, generation %, task %, kind %, place %',
+              w.issue,w.generation,w.task,w.running_kind,m.position;
+          end if;
         end if;
         v_kind := 'start';
         v_subject := format('%s/%s/%s/%s/agent-wait',w.issue,w.task,m.place,m.role);
