@@ -14,11 +14,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,6 +276,72 @@ func TestALiveGrantThatAppearsAfterARefusalServesTheNextRun(t *testing.T) {
 	}
 	if released := rig.releasedGrants(); len(released) == 0 || released[len(released)-1] != grant {
 		t.Errorf("the sign-in's commands released grants %q; want the last to be the live grant %s of B's ask", released, grant)
+	}
+}
+
+// TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest: session A holds a live grant of its
+// lifetime, session B's request for another lifetime waits for its person, and the machine's state
+// holds the record an earlier agent-secrets kept after a REQUEST_PENDING refusal of A's exact ask
+// over B's request, its wait an hour off (the fixture writes it, in that client's format). A's next
+// use command with --wait 0s still asks the broker once and runs its child on A's live grant: no
+// state on the machine holds back an ask, even while the request it names is pending. A client
+// that waited out such a record would exit 75 without asking.
+func TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest(t *testing.T) {
+	t.Parallel()
+	rig := newPendingRig(t)
+	rig.broker.Decide(t, *rig.first.RecordID, true)
+	grant, _, live := rig.grantOf(rig.first.RequestID)
+	if !live {
+		t.Fatalf("session A's approved grant %q is not live", grant)
+	}
+	code, stdout, stderr := rig.as("session-b", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
+	var blocker RequestResult
+	if code != exitPending || json.Unmarshal([]byte(stdout), &blocker) != nil || blocker.RecordID == nil {
+		t.Fatalf("session B's request for another lifetime: exit %d, stdout %q, stderr %q; want %d, pending with its record", code, stdout, stderr, exitPending)
+	}
+	writeRefusalRecord(t, rig, "session-a", firstTTL, blocker.RequestID)
+	before := rig.asks.Load()
+	code, stdout, stderr = rig.as("session-a", useTestSecret(firstTTL, "0s")...)
+	if code != 0 || !ranWithTheValue(stdout) {
+		t.Fatalf("session A's use command beside its live grant %s and a refusal record naming B's pending request %s: exit %d, stdout %q, stderr %q; want its child run on its grant", grant, blocker.RequestID, code, stdout, stderr)
+	}
+	if asked := rig.asks.Load() - before; asked != 1 {
+		t.Errorf("session A's use command asked the broker %d times; want once", asked)
+	}
+	if released := rig.releasedGrants(); len(released) == 0 || released[len(released)-1] != grant {
+		t.Errorf("the sign-in's commands released grants %q; want the last to be A's grant %s", released, grant)
+	}
+	if got := rig.requests(); len(got) != 2 || got[1].ID != blocker.RequestID || got[1].State != "pending" {
+		t.Errorf("the sign-in's requests are %+v; want B's request %s still pending", got, blocker.RequestID)
+	}
+}
+
+// writeRefusalRecord writes, in the rig's state directory, the record the agent-secrets of
+// cybermonklabs/legion 3f95cc2d kept after a REQUEST_PENDING refusal of session's ask for
+// TEST_SECRET under ttl over request: ${XDG_STATE_HOME}/agent-secrets/backoff/<key>, where key is
+// the SHA-256 of the broker's address, the session, the sorted names, the sorted locations (none)
+// and the --ttl seconds, and the record's wait ends an hour from now.
+func writeRefusalRecord(t *testing.T, rig *pendingRig, session, ttl, request string) {
+	t.Helper()
+	lifetime, err := time.ParseDuration(ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask, err := json.Marshal([]any{rig.broker.URL, session, []string{"TEST_SECRET"}, []string(nil), strconv.Itoa(int(lifetime / time.Second))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(ask)
+	record, err := json.Marshal(map[string]any{"request": request, "delay": int64(8 * time.Second), "next": time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(rig.machine.env["XDG_STATE_HOME"], "agent-secrets", "backoff")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, hex.EncodeToString(sum[:])), record, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
