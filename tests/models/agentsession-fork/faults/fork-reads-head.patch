@@ -4,7 +4,7 @@
      all {
        MAX_FORKS > 0, forkSeq == 0,
        keepLine, keepTurnEvidence, keepChild, keepInputs, keepTurn, keepCall, keepLease, keepRecovery,
--      forkSeq' = s, forkPrefix' = treeAt.get(s),
-+      forkSeq' = s, forkPrefix' = treeAt.get(pHead),
+-      forkSeq' = s, forkPrefix' = treeAt(s),
++      forkSeq' = s, forkPrefix' = treeAt(pHead),
        fLog' = fLog.set(s + 1, event("fork")), forkedMidTurn' = (running != 0),
      }

@@ -10,7 +10,7 @@ module forkBounds {
 
 module agentsessionFork {
   import forkBounds.*
-  import protocol(DRIVERS = DRIVERS, MAX_INPUTS = MAX_INPUTS, MAX_CALLS = MAX_CALLS, MAX_CHILDREN = MAX_CHILDREN, MAX_FORKS = MAX_FORKS, MAX_REWINDS = MAX_REWINDS, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+  import protocol(DRIVERS = DRIVERS, MAX_INPUTS = MAX_INPUTS, MAX_CALLS = MAX_CALLS, MAX_CHILDREN = MAX_CHILDREN, MAX_FORKS = MAX_FORKS, MAX_REWINDS = MAX_REWINDS, MAX_CRASHES = MAX_CRASHES, TRACE_PARENT = true) as P from "./protocol"
 
   action init = P::init
   action step = P::stepWeighted
@@ -27,6 +27,7 @@ module agentsessionFork {
   val rewoundToAbandoned = P::rewoundToAbandoned
   val inputRefusedDuringRewind = P::inputRefusedDuringRewind
   val childClosedByRewind = P::childClosedByRewind
+  val LogAgrees = P::LogAgrees
 
   run queuedRewindsKeepCopyTest =
     init
@@ -39,8 +40,8 @@ module agentsessionFork {
       .then(P::refuseInput)
       .expect(P::pHead == 6 and P::pendingInputs == Set(6))
       .then(P::writeOldest(4))
-      .expect(InputsSurviveRewind and P::pendingInputs == Set(8) and
-        P::previousSeq.get(8) == 6 and P::originalSeq.get(8) == 2 and P::listed.get(6) == 1)
+      .expect(LogAgrees and InputsSurviveRewind and P::pendingInputs == Set(8) and
+        P::previousSeq.get(3) == 6 and P::originalSeq.get(3) == 2 and P::listed.get(2) == 1)
 
   run reappendsBothInputsTest =
     init
@@ -49,9 +50,9 @@ module agentsessionFork {
       .then(P::gwInputFrom("dispatch"))
       .then(P::gwRewindTo(1))
       .then(P::writeOldest(4))
-      .expect(InputsSurviveRewind and P::pendingInputs == Set(6, 7) and
-        P::sources.get(6) == "envoy" and P::sources.get(7) == "dispatch" and
-        P::originalSeq.get(6) == 2 and P::originalSeq.get(7) == 3)
+      .expect(LogAgrees and InputsSurviveRewind and P::pendingInputs == Set(6, 7) and
+        P::sources.get(3) == "envoy" and P::sources.get(4) == "dispatch" and
+        P::originalSeq.get(3) == 2 and P::originalSeq.get(4) == 3)
 
   action childEndAcrossCut(target: int): bool =
     init
@@ -65,9 +66,9 @@ module agentsessionFork {
       .then(P::applyCancel)
       .then(P::endTurn)
       .then(P::writeOldest(6))
-      .expect(InputsSurviveRewind and P::pendingInputs == Set(10) and
-        P::sources.get(10) == "child_end" and P::originalSeq.get(10) == 5 and
-        P::lineAt.get(P::pHead).contains(P::childParentSeq) == (target == 4))
+      .expect(LogAgrees and InputsSurviveRewind and P::pendingInputs == Set(10) and
+        P::sources.get(3) == "child_end" and P::originalSeq.get(3) == 5 and
+        P::lineAt(P::pHead).contains(P::childParentSeq) == (target == 4))
 
   run reappendsKeptChildEndTest = childEndAcrossCut(4)
   run reappendsAbandonedChildEndTest = childEndAcrossCut(1)
@@ -75,7 +76,7 @@ module agentsessionFork {
 
 module agentsessionForkTlc {
   import forkBounds.*
-  import protocol(DRIVERS = DRIVERS, MAX_INPUTS = MAX_INPUTS, MAX_CALLS = MAX_CALLS, MAX_CHILDREN = MAX_CHILDREN, MAX_FORKS = MAX_FORKS, MAX_REWINDS = MAX_REWINDS, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+  import protocol(DRIVERS = DRIVERS, MAX_INPUTS = MAX_INPUTS, MAX_CALLS = MAX_CALLS, MAX_CHILDREN = MAX_CHILDREN, MAX_FORKS = MAX_FORKS, MAX_REWINDS = MAX_REWINDS, MAX_CRASHES = MAX_CRASHES, TRACE_PARENT = true) as P from "./protocol"
 
   action init = P::init
   action step = P::stepOnce
@@ -96,7 +97,7 @@ module agentsessionForkTlc {
 
 module agentsessionForkInd {
   import forkBounds.*
-  import protocol(DRIVERS = DRIVERS, MAX_INPUTS = MAX_INPUTS, MAX_CALLS = MAX_CALLS, MAX_CHILDREN = MAX_CHILDREN, MAX_FORKS = MAX_FORKS, MAX_REWINDS = MAX_REWINDS, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+  import protocol(DRIVERS = DRIVERS, MAX_INPUTS = MAX_INPUTS, MAX_CALLS = MAX_CALLS, MAX_CHILDREN = MAX_CHILDREN, MAX_FORKS = MAX_FORKS, MAX_REWINDS = MAX_REWINDS, MAX_CRASHES = MAX_CRASHES, TRACE_PARENT = false) as P from "./protocol"
 
   action init = P::init
   action step = P::stepOnce

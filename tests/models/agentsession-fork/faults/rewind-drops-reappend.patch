@@ -1,8 +1,8 @@
 --- a/tests/models/agentsession-fork/protocol.qnt
 +++ b/tests/models/agentsession-fork/protocol.qnt
 @@ -394,7 +394,7 @@
-     val covers = if (kind(pHead) == "workspace_set") pHead - 1 else pHead
-     val cleared = pendingInputs
+     val covers = if (workspaces.contains(pHead)) pHead - 1 else pHead
+     val cleared = pendingSlots
      val replacements = cleared.filter(i => sources.get(i) != "prompt")
 -    val copied = replacements
 +    val copied = replacements.filter(i => sources.get(i) != "submit")

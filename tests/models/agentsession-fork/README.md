@@ -6,13 +6,13 @@
 
 | Model | Harness |
 | --- | --- |
-| `pLog`, `fLog`, `kLog` | Per-session sequence maps. Empty entries are unused slots. P's log is append-only. F's first checkpoint and its row appear together; K starts with its task input. |
-| `lineAt`, `treeAt` | The historical lines as constructed by the tree, and the lines a checkpoint reader reconstructs using the target and coverage boundary. Both retain lines for old events. Neither scans a log list. |
+| `pLog`, `fLog`, `kLog` | Per-session sequence maps. P's append-only map is for trace readers; the inductive instance leaves this observer empty. F's first checkpoint and its row appear together; K starts with its task input. |
+| `firstCut`, `newestCut`, `lineAt`, `treeAt` | Immutable rewind edges define the ghost line at every sequence. The checkpoint reader also adds the range left uncovered by the stored coverage boundary. Ordinary appends extend the last interval without changing any old line. |
 | `forkSeq`, `forkPrefix` | The committed source point and the fork checkpoint's copied window, represented by the source sequence numbers. |
-| `pendingRewinds`, `targets`, `written` | The queue of committed requests and each one's target and completion record. A new request observes the current head. The model counts duplicate checkpoint writes, not repeated client messages that write nothing. |
-| `pendingInputs`, `activeInputs`, `listed` | An acknowledged wake input waits, belongs to the open turn, or has been listed by one turn end or one rewind. |
+| `rewindQueue`, `requestSeq`, `targets`, `completed` | Two request slots, their committed sequence numbers and targets, and which have a checkpoint. A new request observes the current head. |
+| `inputSeq`, `pendingSlots`, `activeSlots`, `listed` | Up to six delivery slots: the two originals and at most two generations of copies. A slot records its log sequence; the input waits, belongs to the open turn, or has been listed by one turn end or one rewind. |
 | `sources`, `previousSeq`, `originalSeq` | The input source, the delivery copied by this checkpoint, and its first delivery. A `child_end` names K, the only child; it retains this identity when copied. |
-| `callStatus`, `turnStatus`, `turnAt` | The executor record, each turn's lifetime, and the turn to which each committed event belongs. A rewind remembers which turn was open at its request. |
+| `callStatus`, `turnStatus`, `turnEventSeqs` | The executor record, each turn's lifetime, and its committed sequence numbers. A rewind remembers which turn was open at its request. |
 | `childParentSeq`, `outbox`, `closeOwed` | The task's start in P and the close work the driver must finish even when a different driver takes over. A child that already ended needs no close. |
 | `runEpoch`, `holder`, `leaseEpoch`, `leaseLive` | The executor's outstanding command and the session's lease. A paused holder cannot write after expiry, and an old command cannot start a process in a new epoch. |
 
@@ -52,13 +52,15 @@ The log serializes the head check, the pending-rewind guard, the checkpoint and 
 
 `agentsessionFork` samples `stepWeighted`; `agentsessionForkInd` and `agentsessionForkTlc` use `stepOnce`. [`steps-agree.sh`](steps-agree.sh) checks that repeated branches change weight only. `IndInv` combines bounded state with historical line agreement, the stopped-turn cut, child outbox state, input accounting and completed rewind requests. The continuous-integration leg checks the baseline by induction and samples the witnesses and faults. The deep leg also checks the patched invariants by induction; TLC searches for witnesses and fault traces, but does not decide the holds.
 
+Only the sampled and TLC instances record P's full log; no transition guard or registered hold reads that observer. The inductive instance uses the same sub-actions over the committed workspace-request sequences, the two checkpoint edges, and the input and rewind slots. `LogAgrees` checks whether those summaries agree with the recorded events in the scripted traces.
+
 ```sh
 bash tests/models/agentsession-fork/steps-agree.sh tests/models/agentsession-fork/protocol.qnt
 go -C tools run ./models/cmd/models validate
 MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-fork --depth ci --enforce-limit
 ```
 
-On the shared four-CPU worker, Apalache reached the preservation phase but did not finish before the configured deadline. The inductive stage took 240.3 seconds wall and 199.3 seconds of checker CPU, including the server. The measured peak resident set for the whole command was 1,095,224 KiB; it is not a separate server reading. This run did not prove the seven holds.
+The continuous-integration profile proved all seven holds in 254.8 seconds of checker wall time, then reported all six witnesses and nine sampled fault refutations. The inductive stage took 219.6 seconds wall and 160.4 seconds of combined client and server CPU. The whole runner peaked at 1,168,644 KiB resident memory; that figure is not server-only.
 
 ## What the model leaves out
 
