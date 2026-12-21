@@ -96,6 +96,7 @@
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",
+      "!packages/daemon/internal/modelfake/testdata/captured/**",
       "!packages/envoy/internal/githubtest/testdata/access-tokens-216.json",
       "!packages/envoy/internal/githubtest/testdata/app-closed-event.json",
       "!packages/envoy/internal/githubtest/testdata/check-suites-recorded.json",
@@ -552,6 +553,46 @@
                     ],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/dispatch/web/src/lib/first-load.ts",
+        "packages/dispatch/web/src/lib/read-observation.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../api", "../api/**", "../features/**"],
+                    "message": "The first-load record and the read observation import no transport and no feature: the transports (api/client.ts, api/live-socket.ts) write the observation, and the browser timings api/client.ts imports start the record, so an import of either would make a cycle through the transports."
+                  },
+                  {
+                    "group": [
+                      "prosemirror-*",
+                      "prosemirror-*/**",
+                      "yjs",
+                      "yjs/**",
+                      "y-prosemirror",
+                      "y-prosemirror/**",
+                      "y-protocols",
+                      "y-protocols/**",
+                      "@milkdown/*",
+                      "@milkdown/**",
+                      "@hocuspocus/*",
+                      "@hocuspocus/**"
+                    ],
+                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
                   }
                 ]
               }
