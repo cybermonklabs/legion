@@ -1766,10 +1766,11 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 	}
 }
 
-// consumerInfo reads the named consumer's info. A failed read fails the row, so the read waits
-// for the server until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), which would let a NATS server the machine holds decide it.
+// consumerInfo reads the named consumer's info. A failed read fails the row, so in a run with a
+// deadline the read waits for the server until the row's hang guards end, the test binary's
+// deadline less 30 s (testwait.Context), in place of the five seconds nats.go gives a request
+// whose context has no deadline (its defaultAPITimeout), which would let a NATS server the
+// machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1932,10 +1933,11 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 	return js, testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 }
 
-// publish publishes data on subject and returns its acknowledgement. The publish waits for the
-// server's answer until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), so a NATS server the machine holds is waited out.
+// publish publishes data on subject and returns its acknowledgement. In a run with a deadline the
+// publish waits for the server's answer until the row's hang guards end, the test binary's
+// deadline less 30 s (testwait.Context), in place of the five seconds nats.go gives a request
+// whose context has no deadline (its defaultAPITimeout), so a NATS server the machine holds is
+// waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
 	ack, err := js.Publish(testwait.Context(t), subject, data)
@@ -1949,8 +1951,9 @@ func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) 
 // to the one last names, with none left to deliver. It reads the stream position, not a count of
 // deliveries, because one message can be delivered more than once (the delivery mechanism:
 // ConsumerSpec.HandlerLimit's comment in consume.go). That is at-least-once delivery the consumer
-// deduplicates and which a delivery count would read as more. Its reads wait for the server until
-// the row's hang guards end (testwait.Remaining), as assertNoAckPending's do.
+// deduplicates and which a delivery count would read as more. In a run with a deadline its reads
+// wait for the server until the row's hang guards end (testwait.Context), as assertNoAckPending's
+// do.
 func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer string, last *jetstream.PubAck) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1964,11 +1967,11 @@ func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer s
 	})
 }
 
-// assertNoAckPending waits for consumer to owe no acknowledgement. Its reads wait for the server
-// until the row's hang guards end (testwait.Remaining), in place of the five seconds nats.go gives
-// a request whose context has no deadline: a read that fails only makes the next poll read again,
-// but each held read spends five seconds of the wait's own bound and the last one it makes decides
-// the row.
+// assertNoAckPending waits for consumer to owe no acknowledgement. In a run with a deadline its
+// reads wait for the server until the row's hang guards end (testwait.Context), in place of the
+// five seconds nats.go gives a request whose context has no deadline: a read that fails only makes
+// the next poll read again, but each held read spends five seconds of the wait's own bound and the
+// last one it makes decides the row.
 func assertNoAckPending(t *testing.T, stream jetstream.Stream, consumer string) {
 	t.Helper()
 	ctx := testwait.Context(t)

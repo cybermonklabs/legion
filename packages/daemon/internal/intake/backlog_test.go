@@ -78,8 +78,9 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 		t.Fatal("the backlog's first fact never reached the handler")
 	}
 
-	// The read waits for the server until the row's hang guards end (testwait.Remaining), in place
-	// of the five seconds nats.go gives a request whose context has no deadline.
+	// In a run with a deadline the read waits for the server until the row's hang guards end
+	// (testwait.Context), in place of the five seconds nats.go gives a request whose context has no
+	// deadline.
 	read := testwait.Context(t)
 	item, err := stream.Consumer(read, dispatchConsumerName(spec.Project))
 	if err != nil {

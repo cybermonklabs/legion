@@ -237,8 +237,8 @@ type ConsumerSpec struct {
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
 	// Clock is the consumers' clock: the time they record and judge lag and expiry by, and the
-	// clock their lag and position reads are bounded on, so a test can move both by hand. Nil is
-	// clock.Real.
+	// clock their lag reads and the Dispatch position's store read are bounded on, so a test can
+	// move both by hand. Nil is clock.Real.
 	Clock Clock
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
@@ -877,8 +877,7 @@ func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchCons
 	return position, nil, nil
 }
 
-// Clock is the time Consumers reads, and the clock Lag's reads and the Dispatch position's store
-// read are bounded on (ConsumerSpec.Clock): a narrowing of clock.Clock.
+// Clock is the type of ConsumerSpec.Clock: a narrowing of clock.Clock.
 type Clock interface {
 	Now() time.Time
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)

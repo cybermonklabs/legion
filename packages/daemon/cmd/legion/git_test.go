@@ -120,9 +120,10 @@ func trailerRunLimit(t *testing.T) time.Duration {
 
 // fifoWriterScript is the script of the shell each FIFO writer is, run as
 // `sh -c fifoWriterScript <marker> <fifo> <text> <hold>`, so that its marker is $0, one whole
-// argument of its command line. It waits on hold until its shell kills it: a writer that ended
-// once git had read the FIFO would be reaped by its shell at once, and its pid could pass to
-// another process before that shell's kill, while a live, unreaped writer keeps its pid.
+// argument of its command line. It waits until its shell kills it, at the FIFO's open where git
+// never opens the FIFO, as with `-m msg -t <a FIFO>`, and on hold once git has read it: a writer
+// that ended once git had read the FIFO would be reaped by its shell at once, and its pid could
+// pass to another process before that shell's kill, while a live, unreaped writer keeps its pid.
 const fifoWriterScript = `cat "/proc/$$/cmdline" > "$0.$$"; : > "$3"; printf "$2" > "$1"; : < "$3"`
 
 // fifoWriterMarker is the argument that names a FIFO writer as one whose pid the record at record
@@ -130,8 +131,7 @@ const fifoWriterScript = `cat "/proc/$$/cmdline" > "$0.$$"; : > "$3"; printf "$2
 func fifoWriterMarker(record string) string { return record + ":fifo-writer" }
 
 // holdsArgument is whether cmdline, a command line as /proc shows it, holds arg as one whole
-// argument. A longer argument that holds arg is another process's, such as the mv of the stand-in
-// shim's pid file, whose arguments begin with the shim's path (standInRuns).
+// argument.
 func holdsArgument(cmdline []byte, arg string) bool {
 	return slices.Contains(strings.Split(string(cmdline), "\x00"), arg)
 }

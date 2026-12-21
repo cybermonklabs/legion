@@ -204,8 +204,9 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	}
 }
 
-// publishAt publishes data on subject and returns its stream sequence. The publish waits as
-// publish's does, until the row's hang guards end (testwait.Remaining).
+// publishAt publishes data on subject and returns its stream sequence. Its publish waits for the
+// server until the row's hang guards end (testwait.Remaining), so a NATS server the machine holds
+// is waited out rather than cut at the five seconds nats.go gives a request with no deadline.
 func publishAt(t *testing.T, js jetstream.JetStream, subject string, data []byte) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))

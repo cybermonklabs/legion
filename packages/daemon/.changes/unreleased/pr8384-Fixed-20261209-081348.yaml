@@ -1,10 +1,11 @@
 kind: Fixed
 body: >-
   The intake's consumer-lag and Dispatch-position tests no longer fail on a loaded machine.
-  `TestConsumerLagNamesWhatNATSDidNotAnswer` and
-  `TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead` timed the lag read on
-  the wall clock against its one-second bound on reading a consumer's oldest waiting message and
-  its two-second bound on reading the consumer, so a machine that slowed the read failed them.
+  `TestConsumerLagNamesWhatNATSDidNotAnswer` timed the lag read on the wall clock against its
+  one-second bound on reading a consumer's oldest waiting message and its two-second bound on
+  reading the consumer, and
+  `TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead` against the
+  two-second bound plus one second, so a machine that slowed the read failed them.
   `TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor60Seconds`,
   `TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted` and
   `TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn` held their readings only
@@ -15,9 +16,13 @@ body: >-
   tests. The intake records its times on that clock, as before, and its lag watch, the warning
   that a consumer is behind, now reads it too, in place of the wall clock. A running daemon is
   unchanged: it gives the intake its own clock for the time and the wall clock for the bounds.
-  The five tests, and every intake test that starts its consumers through the package's shared
-  start, open the consumers with a context that ends 30 s before the test binary's deadline,
-  rather than with none, under which nats.go ends each request of the open at five seconds.
+  In a run with a deadline, the five tests, every intake test that starts its consumers through
+  the package's shared start or the NUL rows' start, and the fifteen intake tests of
+  `ackprogress_test.go`, `backlog_test.go`, `drain_test.go`, `intake_test.go`,
+  `position_test.go`, `redelivered_test.go` and `version_refusal_test.go` that open their
+  consumers themselves open the consumers with a context that ends 30 s before the test binary's
+  deadline, in place of the five seconds nats.go gives each request of the open whose context has
+  no deadline.
 time: 2026-12-09T08:13:48Z
 custom:
   Issue: pr8384

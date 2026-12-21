@@ -141,6 +141,7 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 		t.Helper()
 		bounded, cancel := rowRead(t)()
 		defer cancel()
+		// Exported fields, so that answerOnceArmed's early-answer failure (%+v) prints Err's text.
 		type answer struct {
 			Position DispatchConsumerPosition
 			Err      error
