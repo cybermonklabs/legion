@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The GitHub listener sends `forced` on a push envelope again: GitHub's own flag, `"true"` or
+  `"false"` on every push, `"false"` for a body that carries none. The Legion daemon reads a forced
+  push of a branch it read to hold a task's passed head as a rewrite of that branch, and takes that
+  answer back at once rather than after its next read. A push payload is now `kind`, `repo`, `ref`,
+  `after`, `before`, `pusher`, `sender`, `head_subject`, `commit_count`, `compare_url` and `forced`.
+time: 2026-12-21T09:29:17Z
+custom:
+  Issue: INFRA-6532

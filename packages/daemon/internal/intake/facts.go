@@ -1976,6 +1976,11 @@ type Push struct {
 	// Sender is the login of the account that pushed (the webhook's sender), which a synchronize's
 	// sender names; empty from a listener that predates the field.
 	Sender string
+	// Forced is GitHub's flag that it forced the push (the listener's `forced`), so the push is no
+	// fast-forward of the branch, which can be the base of another task's pull request (workflow's
+	// push, as a base push). False from a listener that sends no flag, whose push reads as one
+	// GitHub did not force.
+	Forced bool
 }
 
 func (Push) namedIssue() (string, bool) { return "", false }
@@ -2006,6 +2011,11 @@ type BasePush struct {
 	// After the commit it left the branch at.
 	Before string
 	After  string
+	// Forced is GitHub's flag that it forced the push (the listener's `forced`): no fast-forward, so a
+	// commit the branch held may be gone, and the workflow takes back at once what a read found the
+	// branch holds (workflow's baseAncestryOnPush). False from a listener that sends no flag, whose
+	// push the workflow treats as one that may be a fast-forward and reads the branch again.
+	Forced bool
 }
 
 func (BasePush) namedIssue() (string, bool) { return "", false }

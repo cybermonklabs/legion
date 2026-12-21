@@ -324,9 +324,9 @@ type BaseAncestry struct {
 // to its repository, branch and commit; an answer that the base does not hold the head clears the
 // answer the task holds. Neither is recorded where the task passed at another head meanwhile, or
 // where an event since the read began moved the task's epoch on (SupersedeBaseAncestry,
-// ClearTaskBaseAncestry, ClearIssueBaseAncestry): the answer may be of a commit its branch no longer
-// stands at. It answers whether it wrote. A cleared answer names the issue among the writes
-// (IssuesWritten), as a clear does.
+// ClearTaskBaseAncestry, ClearIssueBaseAncestry, and the issue's return to the workflow,
+// readBasesAgain): the answer may be of a commit its branch no longer stands at. It answers whether
+// it wrote. A cleared answer names the issue among the writes (IssuesWritten), as a clear does.
 func (s *Postgres) RecordBaseAncestry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, answer BaseAncestry) (bool, error) {
 	describe := fmt.Sprintf("record base ancestry of task %s of %s", task, issue)
 	if answer.Head == "" {

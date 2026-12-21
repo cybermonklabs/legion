@@ -49,11 +49,16 @@ func (e *Engine) passedHeadOnBase(ctx context.Context, tx pgx.Tx, fact intake.Pa
 // baseAncestryOnPush takes back what a push of fact.Branch can change of the base ancestry answers
 // it may bear on. For each task of an issue in the workflow with a passed head whose base is that
 // branch (record.ReadTaskBase), or whose answer is of it, the push moves the task's epoch on, so a
-// read begun before it records nothing (record.Store.SupersedeBaseAncestry); a deletion of the
-// branch clears an answer of it as well, since GitHub has no such branch to hold the head
-// (record.Store.ClearTaskBaseAncestry); and a read of the issue's bases is queued. A push that moves
-// the branch on keeps the answer: a fast-forward keeps every commit the branch held, and the read
-// finds the head gone after a rewrite, which no push names (the listener sends no forced flag).
+// read begun before it records nothing (record.Store.SupersedeBaseAncestry), and a read of the
+// issue's bases is queued. A push that can have taken the head off the branch clears an answer of
+// the branch at once (record.Store.ClearTaskBaseAncestry): a deletion, since GitHub has no such
+// branch to hold the head, and a push GitHub says it forced (intake.BasePush.Forced), a rewrite.
+// Any other push keeps the answer: a fast-forward keeps every commit the branch held, and the read
+// it queues finds the head gone where it was a rewrite after all. Every push of a listener that
+// sends no forced flag is such a push, so its rewrite stands as on main until that read answers. An
+// issue out of the workflow is passed over, since nothing reads its answers while it is out (and a
+// push of a base of every issue that ever passed a head would read each such issue's plan): its
+// return to the workflow moves its epochs on and reads its bases again (record's readBasesAgain).
 func (e *Engine) baseAncestryOnPush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) error {
 	repos := []string{strings.ToLower(fact.Repo)}
 	if partner, ok := e.cfg.RepositoryRenames.Partner(fact.Repo); ok {
@@ -93,7 +98,7 @@ func (e *Engine) baseAncestryOnPush(ctx context.Context, tx pgx.Tx, fact intake.
 					continue
 				}
 			}
-			if bound && fact.After == record.NoCommit {
+			if bound && (fact.After == record.NoCommit || fact.Forced) {
 				err = e.store.ClearTaskBaseAncestry(ctx, tx, key, issue.Generation, task.Task)
 			} else {
 				err = e.store.SupersedeBaseAncestry(ctx, tx, key, issue.Generation, task.Task)

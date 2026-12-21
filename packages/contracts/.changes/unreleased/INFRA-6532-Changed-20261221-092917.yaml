@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The shared GitHub push golden (`fixtures/github-envelopes/push.json`) carries `forced` again
+  (`"false"`), which the Envoy listener sends on every push envelope once more.
+time: 2026-12-21T09:29:17Z
+custom:
+  Issue: INFRA-6532

@@ -1211,6 +1211,7 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 					After:  field("after"),
 					Pusher: field("pusher"),
 					Sender: field("sender"),
+					Forced: field("forced") == "true",
 				}
 				if got, ok := decoded.Fact.(Push); !ok || got != want {
 					t.Fatalf("%s's push decoded %#v, want %#v from the golden's own payload", repository, decoded.Fact, want)

@@ -1576,6 +1576,11 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // commit a BasePush records (record.PullRequest.BaseMoved) is only a mark that the merge state on
 // record may be stale. It is compared for equality and cleared by the next read, and nothing reads
 // it as a commit.
+//
+// Either fact carries GitHub's flag that it forced the push, the listener's `forced` ("true" or
+// "false"), as Forced: a forced push is no fast-forward, so what a read found the branch holds is
+// taken back at once (workflow's baseAncestryOnPush). A listener that sends no flag gives a push
+// GitHub did not force, which the workflow reads as one that may be a fast-forward.
 func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, error) {
 	ref, _ := rawString(raw, "ref")
 	branch, isHead := strings.CutPrefix(ref, "refs/heads/")
@@ -1588,19 +1593,21 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	}
 	named := repository.String()
 	before, _ := rawString(raw, "before")
+	forcedFlag, _ := rawString(raw, "forced")
+	forced := forcedFlag == "true"
 	if after == record.NoCommit {
-		return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
+		return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after, Forced: forced}, nil
 	}
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		var linked bool
 		named, linked = links.headLinked(named, branch)
 		if !linked {
-			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
+			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after, Forced: forced}, nil
 		}
 	}
 	pusher, _ := rawString(raw, "pusher")
 	sender, _ := rawString(raw, "sender")
-	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
+	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender, Forced: forced}
 	if named != repository.String() {
 		push.BaseRepo = repository.String()
 	}

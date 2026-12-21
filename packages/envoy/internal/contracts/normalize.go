@@ -1309,6 +1309,11 @@ func githubPayload(event string, body map[string]any) string {
 			"head_subject": FirstNonEmptyLine(nestedString(body, "head_commit", "message")),
 			"commit_count": strconv.Itoa(len(sliceValue(body["commits"]))),
 			"compare_url":  stringValue(body["compare"]),
+			// forced is GitHub's own flag, "true" or "false" on every push. The Legion daemon reads a
+			// forced push of a branch it read to hold a task's passed head as a rewrite of that
+			// branch, which takes the answer back at once (its workflow's baseAncestryOnPush); a
+			// push from a listener that sends no flag reads as one GitHub did not force.
+			"forced": strconv.FormatBool(boolValue(body["forced"])),
 			// pushed_at is GitHub's time of the push, which the merge window's decision journal
 			// takes as the time of a push to the default branch.
 			"pushed_at": githubTime(nested(body, "repository", "pushed_at")),
