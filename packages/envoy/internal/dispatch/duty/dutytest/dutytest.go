@@ -28,6 +28,14 @@ var ErrFailedLapse = errors.New("the first cleanup lapse failed")
 // IsTake reports whether sql is a hold's take: duty's insert or take-over of the hold's row.
 func IsTake(sql string) bool { return strings.HasPrefix(sql, "insert into duty_holds") }
 
+// IsTakeBegin reports whether opts begins a hold's take transaction: duty sends each take in a
+// transaction of its own whose begin query sets the take's idle bound (duty.TryHold). A double that
+// must hold a take before its transaction starts, and so before the transaction's now() is read,
+// picks the take out here.
+func IsTakeBegin(opts pgx.TxOptions) bool {
+	return strings.HasPrefix(opts.BeginQuery, "begin; set local idle_in_transaction_session_timeout")
+}
+
 // IsUnansweredLapse reports whether sql is the lapse of a take whose commit answer was lost
 // (duty.LapseHeldBy), which inserts a lapsed row where none was committed. Hold.Lapse's statement
 // also begins "with lapsed as" but only updates the row, so it is not one.

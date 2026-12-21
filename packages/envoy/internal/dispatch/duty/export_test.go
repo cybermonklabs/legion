@@ -33,6 +33,10 @@ const (
 	ReadPeriod = readPeriod
 )
 
+// TakeBoundsQuery is the begin query of a take's transaction, so a test can check that dutytest
+// picks the take's transaction out (dutytest.IsTakeBegin).
+var TakeBoundsQuery = takeBoundsQuery
+
 // ErrLockNotHeld is what FreeSessionLock answers when the unlock reports the session never held
 // the lock.
 var ErrLockNotHeld = errLockNotHeld

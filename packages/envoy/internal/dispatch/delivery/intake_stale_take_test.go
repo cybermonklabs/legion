@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -26,15 +25,17 @@ import (
 // delivered. The take keeps the start, and the standby creates the durable there and is handed
 // each unacknowledged message once.
 //
-// The standby's take statement waits, once its read has found no row, until the other process
-// has stopped (heldTake): the gap between the two statements, stretched for as long as the row
-// needs. The standby's hold clock is a fake (holdTries) that stands still while the take waits,
-// so the take's own bound, intakeHoldRenew on that clock, never runs out. The other process is
-// its statements, in the order heldDurable.takeOver and heldDurable.stop send them: it takes the
-// hold, records the start its take-over would create the durable at (the stream sequence after
-// the floor, takeOverStart's), deletes the durable and lapses the hold. Its hold renews at no
-// moment of the test, so its row stays as its lapse left it until the standby's take. The row
-// then lets the take go and moves the standby through its tries until one delivers.
+// The standby's take waits, once its read has found no row and before the take's transaction
+// begins, until the other process has stopped (heldTake): the gap between the two statements,
+// stretched for as long as the row needs. The take's transaction begins only then, so its now() is
+// read after the other process's lapse, as it would be for a take sent then. The standby's hold
+// clock is a fake (holdTries) that stands still while the take waits, so the take's own bound,
+// intakeHoldRenew on that clock, never runs out. The other process is its statements, in the order
+// heldDurable.takeOver and heldDurable.stop send them: it takes the hold, records the start its
+// take-over would create the durable at (the stream sequence after the floor, takeOverStart's),
+// deletes the durable and lapses the hold. Its hold renews at no moment of the test, so its row
+// stays as its lapse left it until the standby's take. The row then lets the take go and moves the
+// standby through its tries until one delivers.
 func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -105,11 +106,11 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	requireDeliveredFromTheFloor(t, publisher, standby, acknowledged, unacknowledged)
 }
 
-// heldTake is one process's lease pool whose first take of a hold waits, once the process sends
-// it, until the row closes release: it closes reached as the take arrives. duty.TryHold sends the
-// take in a transaction of its own (BeginTx), so the wait is inside that transaction, before the
-// take's statement; the process's idle-transaction bound is the long test one (tuningFor). Every
-// other statement goes straight through.
+// heldTake is one process's lease pool whose first take of a hold waits, once the process asks for
+// the take's transaction (duty.TryHold sends each take in a transaction of its own,
+// dutytest.IsTakeBegin), until the row closes release: it closes reached as the take arrives, and
+// begins the transaction only once release is closed, so the take's now() is read after whatever
+// the row does meanwhile. Every other statement and transaction goes straight through.
 type heldTake struct {
 	DurableLeases
 	reached, release chan struct{}
@@ -117,31 +118,17 @@ type heldTake struct {
 }
 
 func (h *heldTake) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := h.DurableLeases.BeginTx(ctx, opts)
-	if err != nil {
-		return nil, err
-	}
-	return heldTakeTx{Tx: tx, gate: h}, nil
-}
-
-// heldTakeTx is a take's transaction whose first take statement waits at its heldTake.
-type heldTakeTx struct {
-	pgx.Tx
-	gate *heldTake
-}
-
-func (tx heldTakeTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	held := false
-	if dutytest.IsTake(sql) {
-		tx.gate.once.Do(func() { held = true })
+	if dutytest.IsTakeBegin(opts) {
+		h.once.Do(func() { held = true })
 	}
 	if held {
-		close(tx.gate.reached)
+		close(h.reached)
 		select {
-		case <-tx.gate.release:
+		case <-h.release:
 		case <-ctx.Done():
-			return pgconn.CommandTag{}, ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
-	return tx.Tx.Exec(ctx, sql, arguments...)
+	return h.DurableLeases.BeginTx(ctx, opts)
 }
