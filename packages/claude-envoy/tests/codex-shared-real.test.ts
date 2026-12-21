@@ -566,12 +566,21 @@ async function daemon(home: Home) {
   }
 }
 
-function launchRows() {
-  if (!existsSync(launchLog)) return []
-  return readFileSync(launchLog, "utf8")
-    .trimEnd()
+/** The JSON lines that other processes have finished appending to `log`. A process can still be
+ *  writing its last line when the test reads the file, so a line no newline ends yet is left for a
+ *  later read. */
+function appendedRows(log: string): unknown[] {
+  if (!existsSync(log)) return []
+  const text = readFileSync(log, "utf8")
+  return text
+    .slice(0, text.lastIndexOf("\n") + 1)
     .split("\n")
-    .map((line) => JSON.parse(line) as ServerStart)
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line))
+}
+
+function launchRows() {
+  return appendedRows(launchLog) as ServerStart[]
 }
 
 function launches(standby = false) {
@@ -587,11 +596,7 @@ interface SessionDelete {
 }
 
 function deleteRows() {
-  if (!existsSync(deleteLog)) return []
-  return readFileSync(deleteLog, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as SessionDelete)
+  return appendedRows(deleteLog) as SessionDelete[]
 }
 
 async function mcpLaunch(home: Home, before: number, deadline: number, what: string) {
@@ -1417,12 +1422,8 @@ ${bundle}`,
   )
 }
 
-function hookCalls(): { event: string; at: number }[] {
-  if (!existsSync(hookLog)) return []
-  return readFileSync(hookLog, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line))
+function hookCalls() {
+  return appendedRows(hookLog) as { event: string; at: number }[]
 }
 
 /** Why a run counts for no result: a run that passed every check did not drive the path it exists
