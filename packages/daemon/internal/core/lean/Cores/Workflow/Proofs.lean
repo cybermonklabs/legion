@@ -7141,22 +7141,20 @@ end
 
 /-! ## Attesting plans: the reports that move no task, and those of a phase their task left -/
 
-/-- What the settle of the attestations does to the stepping `pre` it settles into `out` (doc.go rule 17, "Last,
-whatever r moved, the attestations settle"): it only appends effects, and each task is as `pre` left it, made done,
-or, waiting for attestation or not implementing, waits for attestation or for a verifying, or has its run ended or its
-attester rejoined by an emitted effect, or, passed or waiting for its attestation (`holdable`), waits for a
-verifying. -/
+/-- What the settle does to `pre` (doc.go rule 17, "Last, whatever r moved, the attestations settle"). It only
+appends effects. Each task is unchanged, made done, left waiting for attestation, or moved by an emitted end or join.
+The separate `RepeatedHold` alternative identifies the pass that wrote a verifying wait, directly or after an
+ordinary attestation wait. -/
 def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
   out.1.tasks.map (·.id) = pre.s.tasks.map (·.id) ∧
   ∃ m, out.2 = pre.effects ++ m ∧
     ∀ j, out.1.tasks.getD j default = pre.s.tasks.getD j default ∨
          out.1.tasks.getD j default = { pre.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
          (((pre.s.tasks.getD j default).wait = WaitAttestation ∨ implements (pre.s.tasks.getD j default) = false) ∧
-          ((out.1.tasks.getD j default).wait = WaitAttestation ∨ (out.1.tasks.getD j default).wait = WaitVerifying ∨
+          ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
-         (holdable (pre.s.tasks.getD j default) = true ∧
-          out.1.tasks.getD j default = { pre.s.tasks.getD j default with wait := WaitVerifying })
+         SettleFrame.RepeatedHold pre out.1.tasks j
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by

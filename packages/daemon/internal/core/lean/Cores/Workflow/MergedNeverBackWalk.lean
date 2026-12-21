@@ -1723,15 +1723,10 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
     · exact hsame
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
-      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | heq | ⟨hi, -⟩
+      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | ⟨-, -, -, heq, -⟩ | ⟨hi, hv, -⟩
       · rw [heq]; exact hsame
       -- while a task verifies the rejoin holds the task: the wait writes only its wait
       · rw [heq]; exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
-      -- while a task verifies the rejoin is `y` or the wait for that verifying
-      rcases Bool.eq_false_or_eq_true (aTaskVerifies y.s.tasks) with hv | hv
-      · rcases SettleAttest.rejoin_of_verifying y (taskIndex y.s.tasks t.id).1 hv with e | e
-        · rw [e]; exact hsame
-        · rw [e]; exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
       cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
       · rw [SettleAttest.rejoin_noop y _ hok']; exact hsame

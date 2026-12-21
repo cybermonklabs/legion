@@ -93,19 +93,6 @@ theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.g
   dsimp only
   simp [hi]
 
-/-- A step that writes at most the task at `n` (`Frame`), and keeps that task verifying where it does, keeps a task
-verifying. -/
-theorem verifies_frame {x y : Stepping} {n : Nat} (hF : Frame n x y) (hv : aTaskVerifies x.s.tasks = true)
-    (hn : (x.s.tasks.getD n default).state = TaskVerifying → (y.s.tasks.getD n default).state = TaskVerifying) :
-    aTaskVerifies y.s.tasks = true := by
-  obtain ⟨m, hm, hmv⟩ := verifying_at hv
-  refine verifies_at (m := m) (by rw [hF.1.length]; exact hm) ?_
-  by_cases h : m = n
-  · rw [h] at hmv ⊢; exact hn hmv
-  · rcases hF.2 m h with e | ⟨hp, -⟩
-    · rw [e]; exact hmv
-    · rw [hmv] at hp; exact absurd hp (by decide)
-
 /-- A step that writes at most the task at `n` (`Frame`) writes no wait for a verifying at another index. -/
 theorem waits_frame {x y : Stepping} {n m : Nat} (hF : Frame n x y) (hmn : m ≠ n)
     (hw : (y.s.tasks.getD m default).wait = WaitVerifying) : (x.s.tasks.getD m default).wait = WaitVerifying := by
