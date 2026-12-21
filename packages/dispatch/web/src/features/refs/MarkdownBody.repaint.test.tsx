@@ -908,6 +908,65 @@ test("a reselection puts a decision card's footer of more than a batch's nodes i
   }
 });
 
+for (const stop of ["a newer paint", "an unmount"] as const) {
+  test(`a replacing paint in slices puts a decision card's footer of more than a batch's nodes in whole, so ${stop} in the middle of its attach unmounts the card without a throw`, () => {
+    const options = Array.from({ length: 120 }, (_, at) => `- O${at}: Option ${at}`).join("\n");
+    // A batch of paragraphs ahead of the decision, so its card mounts off the page before the
+    // attach reaches its footer, and paragraphs after it, so a stop there is in the middle.
+    const markdown = `${"x\n\n".repeat(300)}:::ask{urgency="high"}\nWhich one?\n\n${options}\n:::\n\n${"y\n\n".repeat(50)}`;
+    const faults: string[] = [];
+    let ended = 0;
+    let body: Element | null = null;
+    const check = (): void => {
+      ended += 1;
+      for (const footer of body?.querySelectorAll("[data-dispatch-ask-footer]") ?? []) {
+        const shown = footer.textContent?.match(/Option \d+/g)?.length ?? 0;
+        if (shown !== 120) faults.push(`task ${ended}: ${shown} options`);
+      }
+    };
+    const tasks = pageTasks(check);
+    const view = renderWithQueries(
+      <SelectedResult selected={false}>
+        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={displayTree(markdown)} />
+      </SelectedResult>
+    );
+    try {
+      body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+      check();
+      tasks.until(() => body?.querySelector("[data-dispatch-ask-footer]") !== null);
+      expect(
+        body.getAttribute("data-markdown-pending"),
+        "cannot decide: the footer went in with the paint's last batch"
+      ).toBe("true");
+      const footer = body.querySelector("[data-dispatch-ask-footer]") as HTMLElement;
+      const whole = nodesOf(footer).size > ATTACH_BATCH && opensForAttach(footer);
+      let thrown: unknown;
+      try {
+        if (stop === "an unmount") {
+          view.unmount();
+        } else {
+          view.rerender(
+            <SelectedResult selected={false}>
+              <MarkdownBody markdown="Newer words." taskComments={WHOLE_TEXT} />
+            </SelectedResult>
+          );
+        }
+      } catch (error) {
+        thrown = error;
+      }
+      expect({ faults, thrown }).toEqual({ faults: [], thrown: undefined });
+      expect(
+        whole,
+        "cannot decide: the card's footer is no container of more than a batch's nodes"
+      ).toBe(true);
+      if (stop === "a newer paint") expect(body.textContent).toBe("Newer words.");
+    } finally {
+      tasks.restore();
+      view.unmount();
+    }
+  });
+}
+
 test("a reselection that a render of its own staging stops paints that render's words, from the step it was stopped in", async () => {
   let armed = false;
   let rewrite: ((words: string) => void) | undefined;
