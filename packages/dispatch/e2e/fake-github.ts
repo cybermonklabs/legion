@@ -1630,19 +1630,24 @@ const fake = {
         await Bun.sleep(fault.hold_ms);
       }
       const runs = repo.check_runs?.[sha] ?? [];
-      return Response.json({
-        check_runs: pageOf(runs, url).map(
-          ({ app_id, check_suite_id, completed_at, html_url, output, ...run }) => ({
-            ...run,
-            app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
-            check_suite: { id: check_suite_id },
-            completed_at: completed_at ?? null,
-            html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
-            output: output ?? { summary: null, title: null },
-          })
-        ),
-        total_count: runs.length,
-      });
+      // Dispatch's read follows the next link GitHub names, not total_count.
+      const listed = linkedPageOf(runs, url);
+      return Response.json(
+        {
+          check_runs: listed.page.map(
+            ({ app_id, check_suite_id, completed_at, html_url, output, ...run }) => ({
+              ...run,
+              app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
+              check_suite: { id: check_suite_id },
+              completed_at: completed_at ?? null,
+              html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
+              output: output ?? { summary: null, title: null },
+            })
+          ),
+          total_count: runs.length,
+        },
+        { headers: listed.headers }
+      );
     }
 
     // The pull requests GitHub names for a commit, which Dispatch reads through when a result
