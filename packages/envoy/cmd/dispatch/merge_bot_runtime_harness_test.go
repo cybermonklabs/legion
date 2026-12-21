@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -226,14 +227,6 @@ func runtimeSource(t *testing.T) string {
 	return filepath.Clean(filepath.Join(dir, "../../../.."))
 }
 
-// runtimeFiles is the repository's root as the test's declared files hold it, for a row that only
-// reads files the staging proof reads or mutates: four directories up from the working directory,
-// this package's directory of the checkout under go test and of the runfiles under Bazel, so such a
-// row reads no file its target does not declare.
-func runtimeFiles() string {
-	return filepath.Join("..", "..", "..", "..")
-}
-
 // runtimeDeclaredBinary resolves a Bazel-declared command, or leaves a go test run to build it.
 // A configured but missing command fails rather than falling back to a build.
 func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
@@ -256,7 +249,6 @@ func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
 	}
 	return path, true
 }
-
 func runtimeJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	b, err := json.MarshalIndent(value, "", "  ")
@@ -778,18 +770,9 @@ func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) 
 func (h *mergeBotRuntime) cli(args ...string) string {
 	h.t.Helper()
 	home := h.t.TempDir()
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		h.t.Fatal(err)
-	}
-	// Resolve mise's shim before the child is given a home with no tool configuration.
-	if strings.Contains(bun, "shims") {
-		c := exec.Command("mise", "which", "bun")
-		out, err := c.Output()
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		bun = strings.TrimSpace(string(out))
 	}
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{filepath.Join(h.root, "packages/envoy-client/bin/dispatch.ts")}, args...)...)
 	command.Dir = home
