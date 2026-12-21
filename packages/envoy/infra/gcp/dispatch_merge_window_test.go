@@ -193,6 +193,34 @@ func TestDispatchRendersTheVerificationSettings(t *testing.T) {
 	}
 }
 
+func TestDispatchRendersTheVerificationAppIds(t *testing.T) {
+	t.Parallel()
+	const variable = "ENVOY_VERIFICATION_APP_ID"
+	for _, row := range []struct {
+		name, value string
+		ids         []string
+	}{
+		{name: "unset"},
+		{name: "explicitly empty", ids: []string{}},
+		{name: "configured in input order", ids: []string{"5341305", "5341240"}, value: "5341305,5341240"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			if row.ids != nil {
+				inputs["verificationAppIds"] = stringArray(row.ids...)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.value == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.value, env[variable])
+		})
+	}
+}
+
 func TestDispatchRefusesAVerificationRepoOutsideTheWindow(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

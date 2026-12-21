@@ -181,7 +181,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
 	}
-	verificationAppIDs, err := contracts.ParseVerificationApps(os.Getenv(VerificationAppEnvVar))
+	verificationAppIDs, err := contracts.ParseVerificationAppIDs(os.Getenv(VerificationAppEnvVar))
 	if err != nil {
 		return err
 	}

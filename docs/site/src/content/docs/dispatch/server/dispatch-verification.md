@@ -14,6 +14,22 @@ The Dispatch component renders this setting from its `verificationRepos` input.
 `Dispatch verification` uses the GitHub App named by `DISPATCH_APP_ID`.
 Configuring an entry does not change the merge window's approval settings.
 
+## GitHub App settings
+
+Set `ENVOY_VERIFICATION_APP_ID` to the same comma-separated list of GitHub App IDs on the listener and on Dispatch.
+For Dispatch, the component renders this setting from `verificationAppIds`.
+Use both App IDs during an App change.
+
+With the list set, the listener marks `Dispatch verification` runs from those Apps as Dispatch's own check.
+Dispatch applies the same rule when it recovers a run from GitHub.
+Both ignore runs of that name from other Apps.
+When the list is unset or blank, both handle the runs as ordinary continuous integration (CI).
+
+A marked run stays in `check_runs` with its conclusion but does not appear in any CI group.
+It cannot hold or fail CI settlement.
+A new completed run or a changed conclusion causes the listener to publish another settlement.
+If the CI snapshot was already verified and did not change, this does not require another verification request.
+
 ## Verification documents
 
 A Verification check cannot use `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot` as its `ci_check`.

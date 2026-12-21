@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,6 +80,9 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 			closeWatch()
 		}
 	}()
+	if len(boot.VerificationAppIDs) != 0 {
+		slog.Info(contracts.VerificationAppEnvVar+" set", "app_ids", boot.VerificationAppIDs)
+	}
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch,
 		cistore.WithWriterVerificationApps(boot.VerificationAppIDs))
 	if err != nil {

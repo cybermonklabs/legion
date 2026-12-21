@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -87,23 +88,43 @@ func TestADispatchVerificationRunOfAnotherAppIsDropped(t *testing.T) {
 	}
 }
 
-func TestVerificationRunsRecoveredByDispatchRespectTheAppList(t *testing.T) {
+func TestDroppedVerificationLogRemembersOnlyRecentRuns(t *testing.T) {
+	var store Store
+	for id := uint64(1); id <= verificationDropLogCapacity+1; id++ {
+		if !store.rememberForeignVerification(id) {
+			t.Fatalf("first sighting of run %d was suppressed", id)
+		}
+	}
+	if store.rememberForeignVerification(verificationDropLogCapacity + 1) {
+		t.Fatal("a duplicate of the latest run should not log again")
+	}
+	if !store.rememberForeignVerification(1) {
+		t.Fatal("the oldest run should have been evicted")
+	}
+}
+
+func TestTheReconcileWriterDropsAVerificationRunOfAnotherApp(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn)
+	writer := dispatchWriter(t, conn, WithWriterVerificationApps([]string{windowApp}))
+	ci := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
+	foreign := verificationObservation(4, "completed", "failure", "2026-11-22T00:08:00Z", foreignApp)
+	recordVerificationWriterRuns(t, writer, ci, foreign)
+	st, _ := recordRunsStored(t, store)
+	if _, held := st.Checks[verificationName]; held || st.Checks["ci-ok"].CheckRunID != 1 {
+		t.Fatalf("recovered checks = %+v, want ci-ok and no verification run from the other App", st.Checks)
+	}
+}
+
+func TestTheReconcileWriterMarksANewVerificationRunOfItsApp(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn)
 	writer := dispatchWriter(t, conn, WithWriterVerificationApps([]string{windowApp, botApp}))
 	ci := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
-	foreign := verificationObservation(4, "completed", "failure", "2026-11-22T00:08:00Z", foreignApp)
-	if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{ci, foreign}); err != nil || !changed {
-		t.Fatalf("recover regular CI and a foreign run: changed %v, error %v", changed, err)
-	}
-	if _, held := storedChecksWire(t, store)[verificationName]; held {
-		t.Fatal("recovery stored the wrong App's run")
-	}
 	trusted := verificationObservation(3, "completed", "failure", "2026-11-22T00:07:00Z", botApp)
-	if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{foreign, trusted}); err != nil || !changed {
-		t.Fatalf("recover trusted and foreign runs: changed %v, error %v", changed, err)
-	}
+	recordVerificationWriterRuns(t, writer, ci, trusted)
 	st, _ := recordRunsStored(t, store)
 	if got := st.Checks[verificationName]; !got.Verification || uint64(got.CheckRunID) != trusted.CheckRunID {
 		t.Fatalf("recovered verification = %+v, want the marked trusted run", got)
@@ -113,23 +134,119 @@ func TestVerificationRunsRecoveredByDispatchRespectTheAppList(t *testing.T) {
 	}
 }
 
+func TestTheReconcileWriterKeepsTheMarkOnASameIDWrite(t *testing.T) {
+	for _, row := range []struct {
+		name                     string
+		listenerApps, writerApps []string
+		marked                   bool
+	}{
+		{name: "configured writer", listenerApps: []string{windowApp}, writerApps: []string{windowApp}, marked: true},
+		{name: "unconfigured writer", listenerApps: []string{windowApp}, marked: true},
+		{name: "previously unmarked", writerApps: []string{windowApp}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			store := openStore(t, conn, WithVerificationApps(row.listenerApps))
+			writer := dispatchWriter(t, conn, WithWriterVerificationApps(row.writerApps))
+			run := verificationObservation(3, "completed", "success", "2026-11-22T00:07:00Z", windowApp)
+			if err := store.Record(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			run.Conclusion = "failure"
+			recordVerificationWriterRuns(t, writer, run)
+			st, _ := recordRunsStored(t, store)
+			if got := st.Checks[verificationName]; got.Verification != row.marked || got.Conclusion != "failure" || got.CheckRunID != 3 {
+				t.Fatalf("updated check = %+v, want run 3 with conclusion failure and mark %v", got, row.marked)
+			}
+		})
+	}
+}
+
+func TestTheReconcileWriterFirstMarksNoOtherCheck(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn)
+	writer := dispatchWriter(t, conn, WithWriterVerificationApps([]string{windowApp}))
+	legacy := windowRun(1, "failure", "2026-11-22T00:07:00Z", windowApp)
+	order := windowRun(2, "failure", "2026-11-22T00:07:00Z", windowApp)
+	order.CheckName = "Legion merge order"
+	bot := botRun(3, "failure", "2026-11-22T00:07:00Z", windowApp)
+	recordVerificationWriterRuns(t, writer, legacy, order, bot)
+	st, _ := recordRunsStored(t, store)
+	for _, run := range []contracts.CIObservation{legacy, order, bot} {
+		got := st.Checks[run.CheckName]
+		if uint64(got.CheckRunID) != run.CheckRunID || got.MergeWindow || got.MergeBot || got.Verification {
+			t.Errorf("%s = %+v, want the ordinary run %d", run.CheckName, got, run.CheckRunID)
+		}
+	}
+}
+
+func TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	run := verificationObservation(4, "completed", "failure", "2026-11-22T00:08:00Z", foreignApp)
+	recordVerificationWriterRuns(t, writer, run)
+	st, _ := recordRunsStored(t, store)
+	if got := SummaryOf(st).Failed; got.Count != 1 || !slices.Equal(got.Checks, []string{verificationName}) {
+		t.Fatalf("without configured Apps, failed checks = %+v, want Dispatch verification", got)
+	}
+}
+
+func recordVerificationWriterRuns(t *testing.T, writer *Writer, runs ...contracts.CIObservation) {
+	t.Helper()
+	if changed, err := writer.RecordRuns(t.Context(), runs); err != nil || !changed {
+		t.Fatalf("record runs: changed %v, error %v", changed, err)
+	}
+}
+
 func TestALegionMergeOrderRunOfTheWindowsAppIsMarked(t *testing.T) {
-	h := claimVerificationHead(t)
-	h.answer(t, h.request, h.ciOK, h.window)
-	h.pass()
-	run := windowRun(3, "failure", "2026-11-22T00:08:00Z", windowApp)
-	run.CheckName = "Legion merge order"
-	h.observe(t, run)
-	stored, _ := recordRunsStored(t, h.s)
-	if check := stored.Checks[run.CheckName]; !check.MergeWindow || stored.Hash() != h.claimed.Hash() {
-		t.Fatalf("new window run = %+v under hash %q, want marked with hash %q", check, stored.Hash(), h.claimed.Hash())
-	}
-	h.pass()
-	if got := h.pub.count(); got != 2 {
-		t.Fatalf("settlements = %d, want 2 after the new window run", got)
-	}
-	if got := h.settlement(t); got.Failed.Count != 0 || len(got.FailingChecks) != 0 || !slices.Contains(got.CheckRuns, CheckRunRef{Name: run.CheckName, ID: run.CheckRunID, Conclusion: "failure", AppID: 5341305}) {
-		t.Fatalf("the window's hold should be visible as a run but not a CI failure: %+v", got)
+	for _, name := range []string{"merge-window", "Legion merge order"} {
+		t.Run(name, func(t *testing.T) {
+			h := claimVerificationHead(t)
+			h.answer(t, h.request, h.ciOK, h.window)
+			h.pass()
+			run := windowRun(3, "failure", "2026-11-22T00:08:00Z", windowApp)
+			run.CheckName, run.Status, run.Conclusion = name, "in_progress", ""
+			h.observe(t, run)
+			stored, _ := recordRunsStored(t, h.s)
+			check := stored.Checks[name]
+			if !check.MergeWindow || stored.Hash() != h.claimed.Hash() {
+				t.Fatalf("new window run = %+v under hash %q, want marked with hash %q", check, stored.Hash(), h.claimed.Hash())
+			}
+			if terminal(stored) || !waitsOnAnEnd(stored) {
+				t.Fatalf("the in-progress %s run must hold settlement like the legacy window run", name)
+			}
+			if !hasCheckRunID(State{Checks: map[string]Check{name: check}}) {
+				t.Fatalf("the %s run ID was lost", name)
+			}
+			h.pass()
+			if got := h.pub.count(); got != 1 {
+				t.Fatalf("settlements = %d while window run is in progress, want still 1", got)
+			}
+			run.Status, run.Conclusion = "completed", "failure"
+			if err := h.s.Record(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			waitHeadCached(t, func(st State) bool { return st.Checks[name].Conclusion == "failure" }, h.s)
+			h.pass()
+			if got := h.pub.count(); got != 2 {
+				t.Fatalf("settlements = %d, want 2 after the window run completes", got)
+			}
+			got := h.settlement(t)
+			if !slices.Equal(got.Failed.Checks, []string{name}) || len(got.FailingChecks) != 1 || got.FailingChecks[0].Name != name ||
+				!slices.Contains(got.CheckRuns, CheckRunRef{Name: name, ID: run.CheckRunID, Conclusion: "failure", AppID: 5341305}) {
+				t.Fatalf("the window's hold should be visible in the failed group and as a run: %+v", got)
+			}
+			if summary := h.pub.last().PayloadSummary; !strings.Contains(summary, "failing: "+name) {
+				t.Fatalf("settlement notice = %q, want %s in the failing checks", summary, name)
+			}
+			if revision, held := heldRequest(t, h.s); held {
+				t.Fatalf("window check wrote a verify request at %d, want none", revision)
+			}
+		})
 	}
 }
 

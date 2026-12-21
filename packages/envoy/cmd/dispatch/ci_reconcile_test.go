@@ -96,6 +96,54 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	awaitCIReconcileHeadRecord(t, bucket, key)
 }
 
+func TestTheCIReconcilerGetsTheVerificationApps(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCIReconcileHead(t, database)
+	_, natsURL := testnats.Start(t)
+	makeCIStateBucket(t, natsURL)
+	run := func(id, app int) map[string]any {
+		return map[string]any{
+			"id": id, "name": "Dispatch verification", "head_sha": ciReconcileHeadSHA,
+			"status": "completed", "conclusion": "failure",
+			"app": map[string]any{"id": app},
+		}
+	}
+	// The higher id would win if the reconcile wrote both runs as ordinary CI.
+	github := startCIReconcileGitHub(t, run(13, 5341305), run(14, 999))
+	_, pemText := githubtest.Key(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		NATSURL: natsURL,
+		Env: map[string]string{
+			"DISPATCH_APP_CLIENT_ID":                   "Iv1.cireconcile",
+			"DISPATCH_APP_PEM_B64":                     pemText,
+			"DISPATCH_GITHUB_API_BASE":                 github.URL,
+			"DISPATCH_REVIEWER_APP_ID":                 ciReconcileReviewerApp,
+			"ENVOY_VERIFICATION_APP_ID":                "5341240, 5341305",
+			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
+			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
+			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
+		},
+	})
+	process.waitHealthy(t)
+	bucket := ciStateBucket(t, natsURL)
+	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	awaitCIReconcileHeadRecord(t, bucket, key)
+	entry, err := bucket.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state cistore.State
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		t.Fatal(err)
+	}
+	got := state.Checks["Dispatch verification"]
+	if got.CheckRunID != 13 || !got.Verification || got.Conclusion != "failure" {
+		t.Fatalf("Dispatch reconciliation wrote verification check %+v, want marked trusted run 13", got)
+	}
+	process.WaitForOutput(t, `ENVOY_VERIFICATION_APP_ID set`)
+}
+
 func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -263,7 +311,7 @@ func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 // the two reads of one head. The webhook redelivery sweep's own listing answers empty, and every
 // other path -- a repository's open pull requests among them -- answers GitHub's 404, as GitHub
 // answers a path the App cannot see.
-func startCIReconcileGitHub(t *testing.T) *httptest.Server {
+func startCIReconcileGitHub(t *testing.T, extraRuns ...map[string]any) *httptest.Server {
 	t.Helper()
 	installation := map[string]any{
 		"id":          1,
@@ -295,7 +343,7 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
-		write(w, http.StatusOK, map[string]any{"total_count": 2, "check_runs": []map[string]any{
+		runs := []map[string]any{
 			{
 				"id": 11, "name": "build", "head_sha": ciReconcileHeadSHA,
 				"status": "completed", "conclusion": "success",
@@ -308,7 +356,9 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 				"completed_at": "2026-01-02T03:04:06Z",
 				"app":          map[string]any{"id": json.Number(ciReconcileReviewerApp)},
 			},
-		}})
+		}
+		runs = append(runs, extraRuns...)
+		write(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-suites", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, http.StatusOK, map[string]any{"total_count": 1, "check_suites": []map[string]any{

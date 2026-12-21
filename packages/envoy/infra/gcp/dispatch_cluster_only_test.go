@@ -190,6 +190,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = dispatchMergeWindowImage }},
 		{"mergeWindowRepos", func(a *gcp.DispatchArgs) { a.MergeWindowRepos = []string{"owner-a/repo-a"} }},
 		{"verificationRepos", func(a *gcp.DispatchArgs) { a.VerificationRepos = []string{"owner-a/repo-a=AAA"} }},
+		{"verificationAppIds", func(a *gcp.DispatchArgs) { a.VerificationAppIds = []string{"5341305"} }},
 		{"mergeWindowQueueCaps", func(a *gcp.DispatchArgs) { a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6} }},
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},

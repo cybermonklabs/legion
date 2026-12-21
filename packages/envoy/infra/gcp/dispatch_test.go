@@ -951,6 +951,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in a verification repository entry", "verificationRepos[0]", func(a *gcp.DispatchArgs) {
 			a.VerificationRepos = []string{"owner-a/" + seed + "=AAA"}
 		}},
+		{"a seed in a verification App ID", "verificationAppIds[0]", func(a *gcp.DispatchArgs) {
+			a.VerificationAppIds = []string{seed}
+		}},
 		{"a seed in a queue cap's repository", "mergeWindowQueueCaps", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

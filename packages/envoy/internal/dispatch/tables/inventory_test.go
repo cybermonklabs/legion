@@ -95,6 +95,7 @@ var sharedFiles = []string{
 	"internal/contracts/self_dependent_check_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
 	"internal/contracts/verdict_app_test.go",
+	"internal/contracts/verification_apps_test.go",
 }
 
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {

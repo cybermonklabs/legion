@@ -597,7 +597,10 @@ type Store struct {
 	// listener configured to mark no run.
 	mergeBotApp         string
 	verificationApps    []string
-	droppedVerification sync.Map
+	dropLogMu           sync.Mutex
+	droppedVerification map[uint64]struct{}
+	dropLogOrder        []uint64
+	dropLogNext         int
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
 	summaryObserver SummaryObserver
 	// ttl is the expiry the store opened the bucket with (WithTTL): a verify wait whose head's last
@@ -1561,7 +1564,7 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
 	verification := s.verificationRun(observation)
 	if s.foreignVerificationRun(observation) {
-		if _, seen := s.droppedVerification.LoadOrStore(observation.CheckRunID, struct{}{}); !seen {
+		if s.rememberForeignVerification(observation.CheckRunID) {
 			s.logOwnRun("dispatch verification run of another app dropped", observation)
 		}
 		return nil
@@ -1589,6 +1592,31 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 		s.logOwnRun(markLog, observation)
 	}
 	return err
+}
+
+const verificationDropLogCapacity = 4096
+
+// Remember recent drops so webhook redeliveries do not repeatedly log them.
+// A stream of distinct foreign runs must not grow the listener's memory forever.
+func (s *Store) rememberForeignVerification(id uint64) bool {
+	s.dropLogMu.Lock()
+	defer s.dropLogMu.Unlock()
+	if _, seen := s.droppedVerification[id]; seen {
+		return false
+	}
+	if s.droppedVerification == nil {
+		s.droppedVerification = make(map[uint64]struct{})
+		s.dropLogOrder = make([]uint64, 0, verificationDropLogCapacity)
+	}
+	if len(s.dropLogOrder) < verificationDropLogCapacity {
+		s.dropLogOrder = append(s.dropLogOrder, id)
+	} else {
+		delete(s.droppedVerification, s.dropLogOrder[s.dropLogNext])
+		s.dropLogOrder[s.dropLogNext] = id
+		s.dropLogNext = (s.dropLogNext + 1) % verificationDropLogCapacity
+	}
+	s.droppedVerification[id] = struct{}{}
+	return true
 }
 
 func (s *Store) logOwnRun(message string, observation contracts.CIObservation) {
@@ -2755,7 +2783,7 @@ func suiteHolds(suite Suite) bool {
 // does not settle (SettlementReady), and its held line names it (logHeld).
 func hasCheckRunID(st State) bool {
 	for _, check := range st.Checks {
-		if check.CheckRunID > 0 && !check.outsideCIGroups() {
+		if check.CheckRunID > 0 && !check.Verification {
 			return true
 		}
 	}
@@ -2767,7 +2795,7 @@ func terminal(st State) bool {
 		return false
 	}
 	for _, check := range st.Checks {
-		if check.outsideCIGroups() {
+		if check.Verification {
 			continue
 		}
 		switch classify(check) {

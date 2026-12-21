@@ -244,8 +244,9 @@ type DispatchArgs struct {
 	// The component joins them with commas as DISPATCH_MERGE_WINDOW_REPOS. Empty by default,
 	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
 	// and is refused with clusterOnly.
-	MergeWindowRepos  []string `pulumi:"mergeWindowRepos,optional"`
-	VerificationRepos []string `pulumi:"verificationRepos,optional"`
+	MergeWindowRepos   []string `pulumi:"mergeWindowRepos,optional"`
+	VerificationRepos  []string `pulumi:"verificationRepos,optional"`
+	VerificationAppIds []string `pulumi:"verificationAppIds,optional"`
 	// MergeWindowQueueCaps is each repository's configured merge queue cap, by its owner/name.
 	// A cap applies only while the recorded base-branch required checks include the exact name
 	// merge-window; otherwise the effective cap is 0 and the window plans no tail removal.
@@ -1074,6 +1075,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("verificationRepos[%d]", i), true
 		}
 	}
+	for i, id := range args.VerificationAppIds {
+		if bus.HoldsSeed(id) {
+			return fmt.Sprintf("verificationAppIds[%d]", i), true
+		}
+	}
 	// A key is a repository's name, so a seed there is named by the input alone, never its key.
 	for repo := range args.MergeWindowQueueCaps {
 		if bus.HoldsSeed(repo) {
@@ -1722,6 +1728,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"verificationRepos", len(args.VerificationRepos) > 0},
+		{"verificationAppIds", len(args.VerificationAppIds) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},

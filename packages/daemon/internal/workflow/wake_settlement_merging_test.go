@@ -26,9 +26,12 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 		name       string
 		wasFailing bool
 		failing    bool
+		check      string
 	}{
-		{name: "the window clears a held head", wasFailing: true},
-		{name: "the window holds a head without sending it back", failing: true},
+		{name: "the window clears a held head", check: "merge-window", wasFailing: true},
+		{name: "the window holds a head without sending it back", check: "merge-window", failing: true},
+		{name: "the renamed window clears a held head", check: "Legion merge order", wasFailing: true},
+		{name: "the renamed window holds a head without sending it back", check: "Legion merge order", failing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -36,10 +39,10 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 			setWakeIssuePhase(t, rig.pool, phase.Merging)
 			settled := func(generation int64, failing bool) intake.PullRequestChecks {
 				fact := laterSettlement("head1", generation)
-				fact.CheckRuns = []record.AttemptRun{{Name: "merge-window", ID: generation, Conclusion: record.RunSucceeded}}
+				fact.CheckRuns = []record.AttemptRun{{Name: tc.check, ID: generation, Conclusion: record.RunSucceeded}}
 				if failing {
 					fact.CheckRuns[0].Conclusion = record.RunFailed
-					fact.Failing = []string{"merge-window"}
+					fact.Failing = []string{tc.check}
 				}
 				return fact
 			}
@@ -69,8 +72,14 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 			rig.apply("window-change", fact)
 			oneWake(t, rig.pool, claim.RoleMerger, pods.WakeChecks, "head1")
 			assertPhase(t, rig.pool, phase.Merging)
-			if pr := recordedPR(t, rig.pool, "LEGION-208"); pr.CheckedHead != "head1" || slices.Contains(pr.Failing, "merge-window") != tc.failing {
-				t.Fatalf("the head's recorded settlement = %+v, want merge-window failing %t at head1", pr, tc.failing)
+			pr := recordedPR(t, rig.pool, "LEGION-208")
+			want := record.RunSucceeded
+			if tc.failing {
+				want = record.RunFailed
+			}
+			if pr.CheckedHead != "head1" || slices.Contains(pr.Failing, tc.check) != tc.failing ||
+				len(pr.CheckRuns) != 1 || pr.CheckRuns[0].Name != tc.check || pr.CheckRuns[0].Conclusion != want {
+				t.Fatalf("the head's recorded settlement = %+v, want %s at head1 with conclusion %s", pr, tc.check, want)
 			}
 			assertOutboxCount(t, rig.pool, "dispatch_status", 0)
 		})

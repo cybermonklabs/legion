@@ -8,8 +8,8 @@ import (
 // VerificationAppEnvVar names the Apps allowed to post Dispatch verification.
 const VerificationAppEnvVar = "ENVOY_VERIFICATION_APP_ID"
 
-// ParseVerificationApps keeps webhook intake and CI reconciliation on the same App allow-list.
-func ParseVerificationApps(value string) ([]string, error) {
+// ParseVerificationAppIDs keeps webhook intake and CI reconciliation on the same App allow-list.
+func ParseVerificationAppIDs(value string) ([]string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil
