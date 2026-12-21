@@ -1215,11 +1215,24 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	if ownDecided {
 		if e.byReviewer(fact, reviewerClaim) {
-			if why := reviewedCommitStays(fact, entry); why != "" {
-				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
-					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "submitted_entry", submission(fact).Entry, "entry", entry.Entry.Entry)
-			} else if err := recordReview(ctx, tx, e.store, *issue, &reviewer, entry, decision.Head); err != nil {
+			// Where GitHub does not decide the step (githubDecides false: the task's own work, or
+			// every input it attests, is on main), the reviewer's report alone decides it, so its
+			// review on GitHub is no report and moves no commit the history holds as read: the
+			// history is taken from the accepted report (settleByReport).
+			decides, err := e.githubDecides(ctx, tx, s, pulls.own)
+			switch {
+			case err != nil:
 				return intake.Result{}, err
+			case !decides:
+				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: its report decides work on main",
+					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head)
+			default:
+				if why := reviewedCommitStays(fact, entry); why != "" {
+					e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
+						"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "submitted_entry", submission(fact).Entry, "entry", entry.Entry.Entry)
+				} else if err := recordReview(ctx, tx, e.store, *issue, &reviewer, entry, decision.Head); err != nil {
+					return intake.Result{}, err
+				}
 			}
 		}
 		reviewer.Decision = &decision
@@ -1964,6 +1977,18 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 			trigger = TriggerReviewRejected
 		}
 		return true, e.waitAttestation(ctx, tx, s, trigger, row)
+	}
+	// The report decides the step, so it is the review the history holds as read: the commit it
+	// names, recorded before the move (recordReview), as the reviewer's own review on GitHub is where
+	// GitHub decides (review). The workflow core keeps no reviewed commit for the reviewer's own
+	// completion (its reviewedHead runs at a step phase alone, core/workflow/step.go:250-253).
+	if row.HandoffCommit != "" && run.Entry.Task != "" {
+		if err := recordReview(ctx, tx, e.store, s.issue, &row, run, row.HandoffCommit); err != nil {
+			return false, err
+		}
+		if err := e.store.PutPhase(ctx, tx, row); err != nil {
+			return false, err
+		}
 	}
 	if step.passed() {
 		if err := e.passAttestedByReport(ctx, tx, s, task, step); err != nil {

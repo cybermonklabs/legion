@@ -594,6 +594,7 @@ go_test(
         "work_on_main_named_fail_test.go",
         "work_on_main_passed_head_test.go",
         "work_on_main_report_decides_test.go",
+        "work_on_main_review_history_test.go",
         "work_on_main_stale_report_test.go",
         "worker_claim_test.go",
         "working_copy_at_send_test.go",
