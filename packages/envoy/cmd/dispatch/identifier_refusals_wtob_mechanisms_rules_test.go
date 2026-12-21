@@ -643,6 +643,81 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 		if res := compareR4WToB(wLog, bLog, r4ComparisonConfig{Mode: compareWToB}); res.Equal {
 			t.Fatal("the reworded line with no rule must stay a difference")
 		}
+
+		// A rule that fails is a difference and applies nothing, binding included, and the comparison
+		// goes on over the values as they were: the rules after it at the same location still run, and
+		// every other member still compares.
+		const stream = "effect:nats-calls[0].headers.Nats-Expected-Stream"
+		failing := header
+		failing.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: stream, Kind: "compat", Source: "WB-13"})
+			return header.UnwrapBody(left, right, cfg, res)
+		}
+		wPlanted := effects(lWin, delta(lWin, 10, map[string][]map[string]any{"nats": {note(11, keyOnly, map[string]any{"X-Planted": []any{"a"}})}}, nil, nil))
+		bPlanted := effects(rWin, delta(rWin, 40, map[string][]map[string]any{"nats": {note(41, keyOnly, map[string]any{
+			"Nats-Expected-Stream": []any{"OTHER"}, "Nats-Rollup": []any{"sub"}, "X-Planted": []any{"b"},
+		})}}, nil, nil))
+		res := compareIdentifierAnswersUnrecorded(wPlanted, bPlanted, withRules(compareWToB, identifierWToBRules{Paths: []identifierWToBPathRule{
+			{At: "effect:nats-calls[*].headers", Rule: failing},
+			{At: "effect:nats-calls[*].headers", Rule: dropMember("WB-24", "Nats-Rollup", []any{"sub"})},
+		}}))
+		if !failsWith(res, "effect:nats-calls[0].headers compat rule WB-13 body unwrap failed") || !differsAt(res, stream) || bound(res, stream, "compat", "WB-13") {
+			t.Fatalf("a failing path rule must be a difference and leave unbound the member it would have taken out: %v %v", res.Differences, res.Bindings)
+		}
+		if !differsAt(res, "effect:nats-calls[0].headers.X-Planted") {
+			t.Fatalf("a failing path rule must leave every other member of its value compared: %v", res.Differences)
+		}
+		if differsAt(res, "effect:nats-calls[0].headers.Nats-Rollup") {
+			t.Fatalf("the path rule after a failing one must still apply: %v", res.Differences)
+		}
+
+		// A path rule at a log attribute runs before the attribute's run-scoped check, and takes out
+		// only the difference it names: the rest of the value, and each other attribute of the line,
+		// still meets its own check.
+		pageText := identifierCompatibilityRule{ID: "WB-36", UnwrapBody: func(left, right any, _ identifierComparisonConfig, _ *identifierComparisonResult) (any, any, bool, error) {
+			r, _ := right.(string)
+			rest, ok := strings.CutPrefix(r, "list workflow runs (page 1): ")
+			if !ok {
+				return nil, nil, false, fmt.Errorf("WB-36 permits only B's page prefix")
+			}
+			return left, "page 1 (after 3 attempts): " + rest, false, nil
+		}}
+		ownRun := func(l, r string) error {
+			if strings.ReplaceAll(l, "run-W", "run") != strings.ReplaceAll(r, "run-B", "run") {
+				return fmt.Errorf("the texts differ outside each side's run")
+			}
+			return nil
+		}
+		elapsed := func(l, r string) error {
+			for _, v := range []string{l, r} {
+				if n, err := strconv.Atoi(v); err != nil || n < 0 {
+					return fmt.Errorf("%q is no elapsed time", v)
+				}
+			}
+			return nil
+		}
+		errorLog := func(text, ms string) map[string][]r4LogEntry {
+			return map[string][]r4LogEntry{"error-log": {{Attrs: map[string]any{"msg": "list failed", "error": text, "elapsed_ms": ms}}}}
+		}
+		pages := func(b map[string][]r4LogEntry) identifierComparisonResult {
+			cfg := withR4Rules(compareWToB, identifierWToBRules{Paths: []identifierWToBPathRule{{At: "log:error-log[*].error", Rule: pageText}}})
+			cfg.LogRunScopedAttrs = map[string]func(string, string) error{"error-log.error": ownRun, "error-log.elapsed_ms": elapsed}
+			w := r4Observation{Role: "W", Window: lWin, Logs: errorLog("page 1 (after 3 attempts): status 422 run-W", "4")}
+			return compareR4WToB(w, r4Observation{Role: "B", Window: rWin, Logs: b}, cfg)
+		}
+		if res := pages(errorLog("list workflow runs (page 1): status 422 run-B", "7")); !res.Equal {
+			t.Fatalf("a path rule at a run-scoped log attribute must apply before its check: %v", res.Differences)
+		}
+		if res := pages(errorLog("list workflow runs (page 1): status 500 run-B", "7")); !failsWith(res, "log:error-log[0].error run-scoped binding failed") {
+			t.Fatalf("the rest of the value a path rule rewrote must still meet its run-scoped check: %v", res.Differences)
+		}
+		if res := pages(errorLog("list workflow runs (page 1): status 422 run-B", "-7")); !failsWith(res, "log:error-log[0].elapsed_ms run-scoped binding failed") {
+			t.Fatalf("another attribute of the line must still meet its run-scoped check: %v", res.Differences)
+		}
+		res = pages(errorLog("page one: status 422 run-B", "7"))
+		if !failsWith(res, "log:error-log[0].error compat rule WB-36 body unwrap failed") || !failsWith(res, "log:error-log[0].error run-scoped binding failed") {
+			t.Fatalf("a failing path rule at a log attribute must leave the attribute's check to run over the values as they were: %v", res.Differences)
+		}
 	})
 
 	t.Run("path-rules-run-before-derived-bindings", func(t *testing.T) {
