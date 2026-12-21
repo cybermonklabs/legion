@@ -118,6 +118,53 @@ test("Stop cancels the run when the held creation response arrives", async ({ br
   }
 });
 
+test("Escape before the answer card mounts sends no request", async ({ browser }) => {
+  test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
+  await createIssue({ project: "CORE", title: "Quasar sightings log" });
+  const context = await asUser(browser, "alice");
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const page = await context.newPage();
+    const cardAsset = /\/assets\/GoingCard-[^/]+\.js$/u;
+    const posts: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === requestPath && request.method() === "POST") {
+        const { words } = request.postDataJSON() as { words: string };
+        posts.push(words);
+      }
+    });
+    await page.route(cardAsset, async (route) => {
+      held.resolve();
+      await release.promise;
+      await route.continue();
+    });
+    const bar = await openBar(page);
+    const input = bar.getByRole("combobox", { name: "Search" });
+    await input.fill(question);
+    await held.promise;
+    await expect(bar.getByText("Answering…")).toBeVisible();
+    await input.press("Escape");
+    await expect(bar).toHaveCount(0);
+    const script = page.waitForResponse(cardAsset);
+    release.resolve();
+    await (await script).finished();
+
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const next = "quasar sightings this week";
+    const accepted = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === requestPath && response.request().method() === "POST"
+    );
+    await input.fill(next);
+    expect((await accepted).status()).toBe(201);
+    expect(posts).toEqual([next]);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+});
+
 test("typing again replaces the card's answer", async ({ browser }) => {
   test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
   await createIssue({ project: "CORE", title: "Quasar sightings log" });
