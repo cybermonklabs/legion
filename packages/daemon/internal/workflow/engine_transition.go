@@ -109,7 +109,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	if stops {
-		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+		row = Row{From: at, Trigger: trigger, To: at, FromPlace: w.Place, ToPlace: w.Place}
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
@@ -119,14 +119,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
 			return err
 		}
-	}
-	// A move into a step no role may start (lostAt: its role neither the deployment nor the plan in
-	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
-	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
-	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
-	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
-	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
-		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
 	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
@@ -232,7 +224,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// task of the phase it reaches names, with each defect an earlier return carried for that task:
 	// the returned work takes them, and this generation's merge ends them (D7).
 	var carried []record.Defect
-	if movedBack {
+	if movedBack && !stops {
 		if err := e.recordPass(ctx, tx, s, at, row.To, pr, len(open) > 0); err != nil {
 			return err
 		}
@@ -250,7 +242,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		reviewFailed = found && w.reviewFails(run)
 	}
-	if trigger == TriggerReviewRejected || reviewFailed {
+	if !stops && (trigger == TriggerReviewRejected || reviewFailed) {
 		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
 			return err
 		}

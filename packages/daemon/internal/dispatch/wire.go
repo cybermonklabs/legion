@@ -59,6 +59,7 @@ type issueResponse struct {
 	Title                  string          `json:"title"`
 	Status                 string          `json:"status"`
 	Parent                 *string         `json:"parent"`
+	AncestorInBacklog      *bool           `json:"ancestor_in_backlog"`
 	Rank                   string          `json:"rank"`
 	Priority               *int            `json:"priority"`
 	ResolvedPriority       json.RawMessage `json:"resolved_priority"`
@@ -86,6 +87,7 @@ func (r issueResponse) issue() Issue {
 		Title:                  r.Title,
 		Status:                 r.Status,
 		Parent:                 r.Parent,
+		AncestorInBacklog:      r.AncestorInBacklog,
 		Rank:                   r.Rank,
 		Priority:               r.Priority,
 		Resolved:               resolvedPriority(r.ResolvedPriority, r.PriorityFrom),

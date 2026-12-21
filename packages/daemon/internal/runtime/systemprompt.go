@@ -90,6 +90,11 @@ func (e *PromptTooLarge) Error() string {
 		e.Role, e.Bytes, e.Frame, shimwire.MaxFrameBytes)
 }
 
+// RoleUnavailable means deploying the same model and role configuration cannot start the step.
+type RoleUnavailable struct{ Reason string }
+
+func (e *RoleUnavailable) Error() string { return e.Reason }
+
 // WriteSystemPrompt writes text, a composed system prompt, to `<state_dir>/secrets/<owner>-system-prompt.md`
 // as every secret file under stateDir is written (WriteSecretFile: 0600 in the 0700 secrets
 // directory, replaced whole, and under a pane user the group's instead), and returns that path,

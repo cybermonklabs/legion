@@ -141,15 +141,6 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
 		}
 		firstPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-		if lost, ok := s.walk.lostAt(firstPlace, e.cfg.Deployment); ok {
-			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {
-				return err
-			}
-			if err := readAgain(); err != nil {
-				return err
-			}
-			continue
-		}
 		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 			return err
 		}

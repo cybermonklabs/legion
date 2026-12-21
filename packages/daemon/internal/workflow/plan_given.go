@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -484,7 +483,6 @@ func refusalUnless(err error, refusal *intake.Refusal) *intake.Refusal {
 // run's work started (started): a task of the version in force stood at an act of its line. A first
 // plan is taken only before the work (beforeItsWork), so without stored rows it did not.
 type writtenVersion struct {
-	stopped []string
 	started bool
 }
 
@@ -501,9 +499,6 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		for _, task := range given.stored.Tasks {
 			if !slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
 				removed = append(removed, task.Task)
-			}
-			if task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
-				written.stopped = append(written.stopped, task.Task)
 			}
 			written.started = written.started || task.Place.Started()
 		}
@@ -643,54 +638,21 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // SentTask). Each other running task the version leaves as it was goes on as it stood too.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
-	ended := stopsEnded(fact, given, written)
-	if !written.started && len(ended) == 0 {
+	if !written.started || issue.WantsBacklogStop() || issue.BacklogAt != nil {
 		return nil
 	}
-	// The plan is read once here, and again after the stops only where a stopped task was
-	// restarted, which writes its rows.
-	var stored *record.StoredPlan
-	if written.started {
-		var err error
-		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
-		if recordsSteps(issue) {
-			if err := e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored)); err != nil {
-				return err
-			}
-		}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
 	}
-	for _, end := range ended {
-		now, err := e.store.Issue(ctx, tx, issue.Key)
-		if err != nil {
+	if recordsSteps(issue) {
+		if err := e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored)); err != nil {
 			return err
 		}
-		s, err := e.scopeOf(ctx, tx, *now, end.task)
-		if err != nil {
-			return err
-		}
-		reason := fmt.Sprintf("the owner gave version %d of the plan while task %s was stopped", fact.Plan.Version, strings.Join(end.stopped, ", "))
-		if !written.started {
-			err = e.waitForFirstStep(ctx, tx, s, reason)
-		} else {
-			err = e.startAtFirstStep(ctx, tx, s, reason)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if !written.started {
-		return nil
 	}
 	now, err := e.store.Issue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
-	}
-	if len(ended) > 0 {
-		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
 	}
 	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
 }
@@ -723,42 +685,6 @@ func SentTask(held, task string, stored *record.StoredPlan) string {
 	return WithTaskText(held, own.BlockText)
 }
 
-// endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of
-// the version before that it ends, which the task's worker is told.
-type endedStop struct {
-	task    string
-	stopped []string
-}
-
-// stopsEnded is each stop fact's version ends, in task id order, whatever the plan's count of
-// tasks: a stopped task the version changes and keeps ends its own stop; and a version that keeps
-// no task of the version before replaces the plan whole, so each task it gives ends the stop of
-// every stopped task it removes and starts as that one would have, told the version (the one task
-// of a plan of one that a later version gives in place of its stopped task among them). A version
-// that keeps a task gives its new tasks no stop to end: each starts when its needs are done
-// (startReady). A stopped task the version removes is deleted (writeVersion) and starts nothing
-// itself.
-func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersion) []endedStop {
-	holds := func(id string) bool {
-		return slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == id })
-	}
-	var ended []endedStop
-	var removed []string
-	for _, task := range written.stopped {
-		if holds(task) {
-			ended = append(ended, endedStop{task: task, stopped: []string{task}})
-		} else {
-			removed = append(removed, task)
-		}
-	}
-	if len(removed) > 0 && !slices.ContainsFunc(given.stored.Tasks, func(row record.PlanTask) bool { return holds(row.Task) }) {
-		for _, next := range fact.Plan.Tasks {
-			ended = append(ended, endedStop{task: next.ID, stopped: removed})
-		}
-	}
-	slices.SortFunc(ended, func(a, b endedStop) int { return strings.Compare(a.task, b.task) })
-	return ended
-}
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after
 // the route read it unrecorded, still waits there for the issue's first step: the issue stands

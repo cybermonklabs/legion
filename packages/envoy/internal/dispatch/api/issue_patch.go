@@ -1515,13 +1515,6 @@ func (s *server) queueInheritedPriorityEvents(
 	if err != nil {
 		return nil, err
 	}
-	var backlogged map[string]bool
-	if slices.Contains(changed, "ancestor_in_backlog") {
-		backlogged, err = refs.AncestorsInBacklog(ctx, tx, keys)
-		if err != nil {
-			return nil, err
-		}
-	}
 	queued := make([]*model.Event, 0, len(keys))
 	for _, key := range keys {
 		issue, stored := issues[key]
@@ -1531,10 +1524,6 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
-		if backlogged != nil {
-			stopped := backlogged[key]
-			payload.AncestorInBacklog = &stopped
-		}
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
