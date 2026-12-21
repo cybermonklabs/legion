@@ -104,8 +104,8 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-// Observe records a tracked delivery when the merge-state store is ready.
-func (l *Listener) Observe(ctx context.Context, event string, body map[string]any) error {
+// Observe records a tracked delivery, GitHub's delivery GUID, when the merge-state store is ready.
+func (l *Listener) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
