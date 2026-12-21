@@ -120,6 +120,7 @@ test("a card the screen reports near between its render and its commit stops hol
   const cards: NearCards = {
     keep: (id) => near.add(id),
     near: (id) => near.has(id),
+    released: () => false,
     subscribe: () => () => {},
     watches: true,
   };

@@ -62,6 +62,9 @@ const MESSAGES: ThreadMessageLike[] = [
 /** Whether the parts are open: a fold draws no words, as every reasoning element of the thread. */
 const Open = createContext(true);
 
+/** Whether the session still writes the newest turn. */
+const NewestRunning = createContext(false);
+
 function Part({ text }: { text: string }): ReactNode {
   return useContext(Open) ? <ReasoningBody text={text} /> : null;
 }
@@ -85,7 +88,11 @@ function FirstDraw(): null {
  *  newest screenful. */
 function Turn(): ReactNode {
   const turn = useAuiState((state) => state.message.id);
-  const facts = useMemo(() => ({ newest: turn === "newest", running: false, turn }), [turn]);
+  const runningNewest = useContext(NewestRunning);
+  const facts = useMemo(
+    () => ({ newest: turn === "newest", running: runningNewest && turn === "newest", turn }),
+    [runningNewest, turn]
+  );
   return (
     <ReasoningTurn.Provider value={facts}>
       <MessagePrimitive.Root>
@@ -100,11 +107,13 @@ function Thread({
   column = null,
   holdLine,
   open = true,
+  running = false,
 }: {
   cards: NearCards;
   column?: HTMLElement | null;
   holdLine: () => () => void;
   open?: boolean;
+  running?: boolean;
 }): ReactNode {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
@@ -115,15 +124,17 @@ function Thread({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <Open.Provider value={open}>
-        <NearTurns.Provider value={cards}>
-          <ReadersLine.Provider value={holdLine}>
-            <ReasoningColumn element={column}>
-              <ThreadPrimitive.Messages
-                components={{ AssistantMessage: Turn, UserMessage: () => null }}
-              />
-            </ReasoningColumn>
-          </ReadersLine.Provider>
-        </NearTurns.Provider>
+        <NewestRunning.Provider value={running}>
+          <NearTurns.Provider value={cards}>
+            <ReadersLine.Provider value={holdLine}>
+              <ReasoningColumn element={column}>
+                <ThreadPrimitive.Messages
+                  components={{ AssistantMessage: Turn, UserMessage: () => null }}
+                />
+              </ReasoningColumn>
+            </ReadersLine.Provider>
+          </NearTurns.Provider>
+        </NewestRunning.Provider>
         <FirstDraw />
       </Open.Provider>
     </AssistantRuntimeProvider>
@@ -131,21 +142,25 @@ function Thread({
 }
 
 /** The thread's nearness, which a row moves by hand: a turn is near once `comeNear` names it,
- *  and far again once `goFar` does. */
+ *  and far again, let go as a band lets a card go, once `goFar` does. */
 function nearCards(): {
   cards: NearCards;
   comeNear: (id: string) => void;
   goFar: (id: string) => void;
 } {
   const near = new Set<string>();
+  const released = new Set<string>();
   const listeners = new Map<string, Set<() => void>>();
   const tell = (id: string) => {
     for (const listener of [...(listeners.get(id) ?? [])]) listener();
   };
   return {
     cards: {
-      keep: (id) => near.add(id),
+      keep: (id) => {
+        if (!released.has(id)) near.add(id);
+      },
       near: (id) => near.has(id),
+      released: (id) => released.has(id),
       subscribe: (id, listener) => {
         const each = listeners.get(id) ?? new Set();
         each.add(listener);
@@ -155,11 +170,13 @@ function nearCards(): {
       watches: true,
     },
     comeNear: (id) => {
+      released.delete(id);
       near.add(id);
       tell(id);
     },
     goFar: (id) => {
       near.delete(id);
+      released.add(id);
       tell(id);
     },
   };
@@ -206,6 +223,56 @@ test("a held part holds the reader's line from its turn coming near until after 
     expect(keeper).toHaveBeenCalledTimes(1);
   } finally {
     keeper.mockRestore();
+    view.unmount();
+  }
+});
+
+test("a newest part the band let go holds the reader's line as its turn comes back near, until after its body's formatted paint", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear, goFar } = nearCards();
+  const events: string[] = [];
+  const holdLine = () => {
+    events.push("hold");
+    return () => events.push("release");
+  };
+  const view = render(<Thread cards={cards} holdLine={holdLine} />);
+  const held = () => view.container.querySelectorAll("[data-markdown-held]").length;
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    await act(() => worker.answer(0));
+    expect(held()).toBe(1);
+
+    act(() => goFar("newest"));
+    expect(held()).toBe(2);
+    expect(events).toEqual([]);
+
+    act(() => comeNear("newest"));
+    expect(events).toEqual(["hold"]);
+    expect(held()).toBe(1);
+    // The body draws the parse it was answered before, and lets go after that paint.
+    await waitFor(() => expect(events).toEqual(["hold", "release"]));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a part still being written takes no hold on the reader's line as its turn comes back near, since its body never left", async () => {
+  installFakeParseWorker();
+  const { cards, comeNear, goFar } = nearCards();
+  const events: string[] = [];
+  const holdLine = () => {
+    events.push("hold");
+    return () => events.push("release");
+  };
+  const view = render(<Thread cards={cards} holdLine={holdLine} running />);
+
+  try {
+    act(() => goFar("newest"));
+    expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
+    act(() => comeNear("newest"));
+    expect(events).toEqual([]);
+  } finally {
     view.unmount();
   }
 });

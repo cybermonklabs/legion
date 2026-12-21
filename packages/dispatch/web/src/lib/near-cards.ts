@@ -21,12 +21,13 @@ import { keyedListeners } from "./keyed-listeners";
  * (`NearCardsWatch.release`) has a second observer count a near card far again once it leaves
  * that band, so its work is let go while the reader is far from it, and the gap between the two
  * margins keeps a card at the edge from flipping. A screenful of cards where the reader starts
- * (`FIRST_CARDS`) is never held, so a short list holds nothing, and neither does a page whose
- * browser reports no intersections (`IntersectionObserver` not defined).
+ * (`FIRST_CARDS`) is near as it is drawn, so a short list holds nothing, and so is every card of
+ * a page whose browser reports no intersections (`IntersectionObserver` not defined); a band lets
+ * a card where the reader started go once it leaves the band, as it does any other.
  */
 
-/** How many cards where the reader starts hold nothing: a screenful of cards at any width,
- *  which do their work as they are drawn. */
+/** How many cards where the reader starts are near as they are drawn: a screenful of cards at any
+ *  width, which do their work as they are drawn. */
 export const FIRST_CARDS = 20;
 
 /** How far above and below the screen a card counts as near: two screens each way. */
@@ -38,6 +39,8 @@ export interface NearCards {
   readonly watches: boolean;
   /** Whether the card `id` has come near the screen, or was kept near. */
   near(id: string): boolean;
+  /** Whether a band let the card `id` go since it was last near: a kept card is near until then. */
+  released(id: string): boolean;
   /** Counts the card `id` near, as one of the cards where the reader starts. */
   keep(id: string): void;
   /** Tells `listener` when the card `id` comes near or goes far, until the function it answers
@@ -67,9 +70,8 @@ interface NearCardsStore extends NearCards {
 
 function nearCardsStore(): NearCardsStore {
   const near = new Set<string>();
-  // The cards the band let go since they were last near: a kept card among them is not counted
-  // near again by `keep`, since its element is watched only for coming near, and would stay near
-  // once it left the kept screenful, far from the reader.
+  // The cards the band let go since they were last near: `keep` counts none of them near again,
+  // since only the screen's report brings a card back near once the band has let it go.
   const released = new Set<string>();
   const listeners = keyedListeners();
   const comeNear = (id: string) => {
@@ -83,6 +85,7 @@ function nearCardsStore(): NearCardsStore {
   return {
     watches,
     near: (id) => near.has(id),
+    released: (id) => released.has(id),
     keep: (id) => {
       if (released.has(id) || near.has(id)) return;
       comeNear(id);
@@ -181,7 +184,8 @@ export function useNearCards(
 
 /**
  * Whether the card `id` is near the screen, or is one of the cards where the reader starts
- * (`kept`, `FIRST_CARDS`), which never hold; always where the browser reports no intersections.
+ * (`kept`, `FIRST_CARDS`) and no band has let it go since it was last near; always where the
+ * browser reports no intersections.
  * A card that comes near or goes far draws again the component that reads it, and nothing else.
  * The subscription is taken in the commit that draws the card, and a report that came between
  * that render and its commit draws the card again too, so none is missed. `comingNear` and
@@ -200,24 +204,22 @@ export function useCardNear(
   coming.current = comingNear;
   const going = useRef(goingFar);
   going.current = goingFar;
-  const keptNow = useRef(kept);
-  keptNow.current = kept;
   const [, drawAgain] = useReducer((count: number) => count + 1, 0);
   const nearAtDraw = cards.near(id);
-  // A kept card stays near once cards drawn beside it move it out of the kept screenful: its
-  // work ran as it was drawn, and no hold comes back until the reader leaves it far behind. Only
-  // a held card takes a hold as it comes near; a kept one still reads what it drew as it goes
-  // far, for when it is held again.
+  // A kept card is near from its first draw, before the list's watch counts it, and stays near
+  // once cards drawn beside it move it out of the kept screenful, until a band lets it go.
+  // `comingNear` knows whether the card was drawn held, and so whether it needs a hold;
+  // `goingFar` reads what the card drew, for when it is held again.
   useLayoutEffect(() => {
     const before = cards.near(id);
     if (kept) cards.keep(id);
     const changed = () => {
       if (!cards.near(id)) going.current?.();
-      else if (!keptNow.current) coming.current?.();
+      else coming.current?.();
       drawAgain();
     };
     if (before !== nearAtDraw) changed();
     return cards.subscribe(id, changed);
   }, [cards, id, kept, nearAtDraw]);
-  return kept || nearAtDraw || !cards.watches;
+  return nearAtDraw || (kept && !cards.released(id)) || !cards.watches;
 }

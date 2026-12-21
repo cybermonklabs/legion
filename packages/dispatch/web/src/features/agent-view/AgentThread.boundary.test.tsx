@@ -504,30 +504,28 @@ test("a part still being written is formatted from its first draw and stays so a
   }
 });
 
-test("a part whose turn leaves the band while among the newest stays formatted there, and is held once it leaves the newest", async () => {
+test("a newest part is formatted from its first draw, before the reader is placed, and is held once the reader is placed and its turn leaves the band", async () => {
   const viewport = installIntersectionObserver();
+  const drawsHeld = heldBlockDrawn();
   try {
-    const view = render(<Harness messages={[reasoningTurn(false)]} />);
+    render(<Harness messages={[reasoningTurn(false)]} />);
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
     const turn = await watchedTurn(viewport);
+    expect(drawsHeld.seen()).toBe(false);
 
     act(() => viewport.hide(turn));
-    expect(screen.getByTestId("agent-reasoning").querySelector("[data-markdown-held]")).toBeNull();
-    expect(reasoningWords()).toBe("Weighing both paths.");
-
-    // Turns drawn after it take it out of the newest screenful while it is still far.
-    view.rerender(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
     const held = screen
       .getByTestId("agent-reasoning")
       .querySelector<HTMLElement>("[data-markdown-held]");
     expect(held?.textContent).toBe("Weighing **both** paths.");
   } finally {
+    drawsHeld.stop();
     cleanup();
     viewport.restore();
   }
 });
 
-test("a turn drawn with no reasoning, then given a part among the newest while far from the reader, is held once it leaves the newest", async () => {
+test("a turn drawn with no reasoning, then given a part among the newest while far from the reader, is held once the band lets it go", async () => {
   const viewport = installIntersectionObserver();
   const answered: KeyedMessage = {
     ...reasoningTurn(false, "Take the left path."),
@@ -545,16 +543,41 @@ test("a turn drawn with no reasoning, then given a part among the newest while f
     view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
     act(() => viewport.hide(turn));
-
-    view.rerender(
-      <Harness messages={[reasoningTurn(false, "Take the left path."), ...laterTurns()]} />
-    );
     expect(reasoningHeld()).toBe(true);
   } finally {
     cleanup();
     viewport.restore();
   }
 });
+
+/** Whether the page draws a held block from now until `stop`: an added element that is one, or
+ *  an element that becomes one. */
+function heldBlockDrawn(): { seen: () => boolean; stop: () => void } {
+  let seen = false;
+  const isHeld = (node: Node) =>
+    node instanceof Element &&
+    (node.hasAttribute("data-markdown-held") ||
+      node.querySelector("[data-markdown-held]") !== null);
+  const read = (records: MutationRecord[]) => {
+    for (const record of records) {
+      const nodes = record.type === "attributes" ? [record.target] : [...record.addedNodes];
+      if (nodes.some(isHeld)) seen = true;
+    }
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(document.body, {
+    attributeFilter: ["data-markdown-held"],
+    childList: true,
+    subtree: true,
+  });
+  return {
+    seen: () => {
+      read(observer.takeRecords());
+      return seen;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
 
 /** Whether the reasoning draws its held block in place of its body. */
 function reasoningHeld(): boolean {

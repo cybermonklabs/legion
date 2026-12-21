@@ -22,6 +22,7 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
 export const NearTurns = createContext<NearCards>({
   keep: () => {},
   near: () => true,
+  released: () => false,
   subscribe: () => () => {},
   watches: false,
 });
@@ -32,8 +33,9 @@ export const ReadersLine = createContext<(() => () => void) | null>(null);
 
 /** What a reasoning part reads of the turn it is drawn in, which the turn already holds: the key
  *  the nearness and the follow hook know it by, whether the session still writes it, and whether
- *  it is one of the newest screenful (`FIRST_CARDS`), which is never held. A part reads it here
- *  rather than through selectors of its own, since a replay draws a hundred and more parts. */
+ *  it is one of the newest screenful (`FIRST_CARDS`), which is drawn near and held only once the
+ *  band lets it go. A part reads it here rather than through selectors of its own, since a replay
+ *  draws a hundred and more parts. */
 export interface ReasoningTurnFacts {
   readonly newest: boolean;
   readonly running: boolean;
@@ -130,22 +132,24 @@ function holdsTheReader(element: Element): boolean {
  * A transcript opens every part it replays at once, a hundred and more, so a part draws its words
  * as plain text, line breaks kept, in a block that says its formatting is owed
  * (`data-markdown-pending`, `data-markdown-held`), until its turn comes near the reader
- * (`useCardNear`) or is one of the newest screenful, where the view places a reader who follows;
- * only then does it mount its Markdown body. A held block has a fixed height, its words clipped
- * to it: `heldLines`' estimate, or the height its body drew where the part was formatted before
- * at the same text and column width. The browser lays its words out only as it nears the screen
- * (`content-visibility`), so the commit that draws a page of earlier turns lays out none of their
- * text, and laying them out on a jump moves nothing, however far the estimate is from their own
- * height. A part whose turn leaves the band around the reader is held again, so the swap moves
- * nothing and a transcript the reader has scrolled through whole keeps only the parts near them
- * formatted; a part still being written stays formatted, and so does a body that holds the
- * keyboard's focus or an end of the selection, until the reader leaves it. A landing puts many
- * held parts on screen at once, and their bodies grow or shrink as they format, so the reader's
- * place across that has one keeper: the part takes a hold on the reader's line as its turn comes
- * near (`useCardNear`'s `comingNear`), before the body replaces the text, and lets go at the body's
- * first formatted paint, as it is held again, or as it leaves the page, a fold included
- * (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where it stood
- * meanwhile, and a body that formats under the hold keeps no place of its own (`keepsPlace`).
+ * (`useCardNear`) or is one of the newest screenful, drawn near where the view places a reader
+ * who follows; only then does it mount its Markdown body. A held block has a fixed height, its
+ * words clipped to it: `heldLines`' estimate, or the height its body drew where the part was
+ * formatted before at the same text and column width. The browser lays its words out only as it
+ * nears the screen (`content-visibility`), so the commit that draws a page of earlier turns lays
+ * out none of their text, and laying them out on a jump moves nothing, however far the estimate
+ * is from their own height. A part whose turn leaves the band around the reader is held again,
+ * one of the newest screenful included, since the band watches the turns only once the reader is
+ * placed; so the swap moves nothing and a transcript the reader has scrolled through whole keeps
+ * only the parts near them formatted. A part still being written stays formatted, and so does a
+ * body that holds the keyboard's focus or an end of the selection, until the reader leaves it. A
+ * landing puts many held parts on screen at once, and their bodies grow or shrink as they format,
+ * so the reader's place across that has one keeper: the part takes a hold on the reader's line as
+ * its turn comes near (`useCardNear`'s `comingNear`), before the body replaces the text, and lets
+ * go at the body's first formatted paint, as it is held again, or as it leaves the page, a fold
+ * included (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where
+ * it stood meanwhile, and a body that formats under the hold keeps no place of its own
+ * (`keepsPlace`).
  */
 export function ReasoningBody({ text }: { text: string }): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
@@ -157,10 +161,9 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
   const [readerIn, setReaderIn] = useState(false);
-  // Whether the body was last drawn formatted while its turn was far: kept for the reader, so its
-  // turn coming near swaps nothing, and a hold taken then would have no paint to let it go.
-  const keptForReader = useRef(false);
-  keptForReader.current = readerIn;
+  // Whether the part was last drawn as its held block, so its turn coming near swaps its body in
+  // under a hold on the reader's line; a body already drawn would have no paint to let that go.
+  const drawnHeld = useRef(false);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   const letGo = useCallback(() => {
@@ -174,7 +177,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
     turn,
     newest || running,
     () => {
-      if (holding.current !== undefined || holdLine === null || keptForReader.current) return;
+      if (holding.current !== undefined || holdLine === null || !drawnHeld.current) return;
       holding.current = holdLine();
       setLineHeld(true);
     },
@@ -211,7 +214,8 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
     };
   }, [markdown, readerIn, width]);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
-  if (!near && !readerIn) {
+  drawnHeld.current = !near && !readerIn && !running;
+  if (drawnHeld.current) {
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width
         ? `${drawn.height}px`
