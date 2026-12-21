@@ -1,6 +1,6 @@
--- 20261220184215_artifact_versions_file_text_trigger.up.sql
+-- 20261221053013_artifact_versions_file_text_trigger.up.sql
 --
--- Owes 20261220184214's file_text the text of each new version of a file, and of the latest
+-- Owes 20261221053011's file_text the text of each new version of a file, and of the latest
 -- version of each file stored before this migration.
 --
 -- artifact_versions_file_text runs after each insert into artifact_versions of a version with no
@@ -40,7 +40,7 @@
 -- it, and the trigger then owes rows that nothing reads. To drop it by hand:
 --   drop trigger artifact_versions_file_text on artifact_versions;
 --   drop function artifact_versions_file_text();
---   delete from schema_migrations where version = 20261220184215;
+--   delete from schema_migrations where version = 20261221053013;
 set local lock_timeout = '500ms';
 
 create function artifact_versions_file_text() returns trigger language plpgsql as $$

@@ -16,7 +16,7 @@ import (
 const fileTextExtractorInterval = time.Second
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
-// version of each file stored before migration 20261220184215, and each version the release
+// version of each file stored before migration 20261221053013, and each version the release
 // before this one inserts during a roll. Every fileTextExtractorInterval it runs a batch, and runs
 // another at once while a batch comes back full (store.FileTextBatch), until ctx ends. objects is
 // the file store a row with no bytes is read from, nil where none is configured. The boot starts

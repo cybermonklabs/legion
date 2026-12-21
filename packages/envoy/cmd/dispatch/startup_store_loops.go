@@ -105,7 +105,7 @@ func (startup *startupState) startStoreLoops() {
 	// costs one take of the lease and one read of the record.
 	// Boot fill.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-	// file_text (migrations 20261220184214 and 20261220184215) holds the file text of each
+	// file_text (migrations 20261221053011 and 20261221053013) holds the file text of each
 	// uploaded file's latest version. An upload writes it in its version's transaction; the
 	// extractor writes the rest - every file stored before the migration, and each version the
 	// release before this one inserts during a roll - every second, in every process with no lease:

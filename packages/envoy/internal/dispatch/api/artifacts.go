@@ -1138,7 +1138,7 @@ func (s *server) storeArtifact(
 			return
 		}
 		// A file's text is written here, from the bytes the upload holds, after the insert whose
-		// trigger owes it (migration 20261220184215) and in the same transaction, so a reader of
+		// trigger owes it (migration 20261221053013) and in the same transaction, so a reader of
 		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
 		// the extractor reads the versions the release before this one inserts. An image has none,
 		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:

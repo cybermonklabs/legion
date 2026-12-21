@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
-// file_text (migrations 20261220184214 and 20261220184215) holds the file text of the latest
+// file_text (migrations 20261221053011 and 20261221053013) holds the file text of the latest
 // version of each file an issue or a project owns: owed (pending) from the version's insert, by
 // the trigger on artifact_versions, until an upload of this build or the extractor writes it, in
 // state text or not_text. Every write of a result goes through WriteFileText, so a result is
@@ -56,7 +56,7 @@ const FileTextBatch = 16
 // one statement and so in one short transaction of its own: a row is owed (state pending) and
 // unclaimed, or claimed more than a minute ago, by a process that stopped or whose read failed.
 // Latest owed first, through file_text_pending, so a version owed while the extractor reads the
-// files stored before migration 20261220184215 is claimed by the next batch rather than after them
+// files stored before migration 20261221053013 is claimed by the next batch rather than after them
 // all. `for update skip locked` passes over a row another claim or a version's insert holds, so two
 // processes' batches claim no row in common, and a claim's time keeps every other batch from
 // taking the row for a minute. It answers each row's file and the version it owes.

@@ -1,4 +1,4 @@
--- 20261220184214_file_text.up.sql
+-- 20261221053011_file_text.up.sql
 --
 -- The file text of the latest version of each uploaded file, so that Dispatch search can read an
 -- uploaded text file (a .sql, .txt or .json file, a log) as it reads a Markdown document of the
@@ -16,7 +16,7 @@
 --                put in artifact_versions.markdown, which other readers take as a document's
 --                (api's serveArtifactVersion).
 --   owed_at      when the row last became owed: the transaction that inserted its version, or,
---                for a file stored before 20261220184215, when its latest version was created.
+--                for a file stored before 20261221053013, when its latest version was created.
 --   claimed_at   when an extractor last claimed the row to read its version's bytes; null where
 --                none has, or where a write since moved the row. After a read that failed, a
 --                time ahead of now, so that no batch claims the row again before its backoff
@@ -26,7 +26,7 @@
 --                4 and so on), at most a day, before it reads the row again, so a file whose bytes
 --                it can never read costs a read a day, not a read a minute.
 --
--- Three writers keep it. 20261220184215's trigger owes the row each new version of the file that
+-- Three writers keep it. 20261221053013's trigger owes the row each new version of the file that
 -- either build of a roll inserts, and owes the latest version of each file stored before it. An
 -- upload of this build writes the text of its version in the version's transaction (api's
 -- storeArtifact), since it holds the bytes. The extractor (store.ExtractFileTexts, which every
@@ -35,7 +35,7 @@
 -- write never puts back the text of an older version.
 --
 -- file_text_pending is the extractor's claim of the owed rows, latest owed first and then in key
--- order, so a version owed during the first pass over the files stored before 20261220184215 is
+-- order, so a version owed during the first pass over the files stored before 20261221053013 is
 -- claimed by the next batch rather than after that whole pass. An owed row is rare once that pass
 -- is done, so a batch that finds none reads one page of the index.
 --

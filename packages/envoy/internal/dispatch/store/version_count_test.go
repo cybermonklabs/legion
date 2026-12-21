@@ -149,7 +149,7 @@ func seedVersionCountArtifact(t *testing.T, ctx context.Context, s *Store, proje
 // insertFileVersion writes version $2 of the file $1 with no markdown. No row trigger of
 // artifact_versions that writes a row per document fires for a version with no markdown (the
 // document_search, block index, reference and issue search triggers name `new.markdown is not
-// null`); the file_text trigger (migration 20261220184215) does, and writes the file's own row of
+// null`); the file_text trigger (migration 20261221053013) does, and writes the file's own row of
 // file_text. So a second writer of the file waits on nothing but the file's rows of file_text and
 // artifact_version_counts.
 const insertFileVersion = `
