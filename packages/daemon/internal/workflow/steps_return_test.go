@@ -403,6 +403,66 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 	})
 }
 
+// The control of TestAFailedStepReturnsAndNoCountStopsATask: its review that requests changes
+// again, with its implementer step's stored type set to review before the review rejects. No step
+// before the reviewer is of the type implementation, so no step can take the work back, and in a
+// run that predates task attestations no step attests its own task: the reviewer runs again
+// itself, at its own place, as one return of its task (R7). The issue stands in reviewing with no
+// hold, task a runs at step 3, its pass and its review round each rise by one, no implementer
+// starts, and the reviewer's start is queued at a raised entry marked as a move back, which asks
+// for its work again. The first test's assertion of that review, that the issue stands in
+// implementing, fails on it.
+//
+// The fault it catches is a re-run that counts no return, so neither the deployment's hooks nor
+// the review round cap can read it (its control: transitionReporting whose returned reads movedBack
+// alone, agents-b-red-r7-in-place-return.patch), and a fail with no step to return to that holds
+// or stops the task.
+func TestAReturnWithNoImplementationStepRunsTheStepAgainAsOneReturn(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
+	// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
+	// gives, or a role of the deployment standing before the implementer, reaches the re-run this
+	// test asserts (returnTarget).
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+		t.Fatalf("store the implementer step's type as review: %v", err)
+	}
+	before := taskOf(t, pool, engine, root.Key).Counts
+	implementers := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
+	entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleReviewer).Entry.Entry
+
+	reviewRequestsChanges(t, pool, engine, root.Key)
+
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s stands in %s with hold %+v, want reviewing with no hold: the reviewer runs again itself", root.Key, issue.Phase, issue.Hold)
+	}
+	task := taskOf(t, pool, engine, root.Key)
+	if task.State != record.TaskRunning || task.Place != stepPlace(3) {
+		t.Fatalf("task a is %s at %+v, want running at step 3, the reviewer's", task.State, task.Place)
+	}
+	if task.Counts.Pass != before.Pass+1 || task.Counts.Rounds != before.Rounds+1 {
+		t.Fatalf("task a counts %+v after the review with no step to return to (before %+v), want its pass and its review round each raised by one: the step that runs again itself is one return",
+			task.Counts, before)
+	}
+	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementers {
+		t.Fatalf("the re-run started the implementer %d times, want none: no step before the reviewer takes the work", got-implementers)
+	}
+	run := roleEntryOf(t, pool, engine, root.Key, claim.RoleReviewer)
+	if run.Entry.Entry <= entry || !run.Entry.MovedBack {
+		t.Fatalf("the reviewer's entry after the re-run = %+v, want one raised past %d and marked as a move back", run.Entry, entry)
+	}
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+	if len(starts) == 0 || starts[len(starts)-1].Phase != phase.Reviewing || starts[len(starts)-1].Entry != run.Entry.Entry {
+		t.Fatalf("the reviewer's starts after the re-run = %+v, want the last of reviewing at entry %d", starts, run.Entry.Entry)
+	}
+}
+
 // failedTest is the tester's completion of testing on key, generation 1, that fails its step and
 // names step returnTo of the task as the one the task returns to (0 names none), with handoff as
 // its handoff record.
