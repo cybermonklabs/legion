@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -97,8 +98,9 @@ func (r *rig) seedTesterClaim(token claim.Token, given int64) {
 	}
 }
 
-// rollForward applies again each migration of the testing move the ways back took away, as the
-// next upgrade's Migrate does.
+// rollForward applies again each migration of the testing move the ways back took away, oldest
+// first, as the next upgrade's Migrate does. A migration of another change, newer or older, is left
+// as the rig applied it: no way back took it away.
 func (r *rig) rollForward() {
 	r.t.Helper()
 	all, err := migrations.All()
@@ -106,7 +108,7 @@ func (r *rig) rollForward() {
 		r.t.Fatal(err)
 	}
 	for _, m := range all {
-		if m.Version < testingMoveMigrations[0] {
+		if !slices.Contains(testingMoveMigrations, m.Version) {
 			continue
 		}
 		if _, err := r.pool.Exec(r.t.Context(), m.SQL); err != nil {
