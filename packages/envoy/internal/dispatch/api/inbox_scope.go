@@ -72,6 +72,7 @@ type inboxTypedThreadFilters struct {
 // marked at all.
 type inboxReadScope struct {
 	reply, agent bool
+	replyViewer  []byte
 	// types are the Reply rows' types a request by type names (inboxThreadTypes less agent), nil
 	// for every one: a request by kind, and one by type that names every one of them, narrows the
 	// Reply rows by none.

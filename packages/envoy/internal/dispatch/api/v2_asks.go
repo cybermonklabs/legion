@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -694,6 +695,12 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		state = cmp.Or(state, "all")
 	}
+	viewer, err := s.viewerOf(r.Context(), actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read.where(inboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 	if condition := askStateCondition(cmp.Or(state, "open"), true); condition != "" {
 		read.where(condition)
 	}

@@ -669,6 +669,33 @@ func TestWriteRecipientsObserveDocumentCreatedAsks(t *testing.T) {
 	}
 }
 
+func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	assigned := f.write(t, "/api/v1/issues", map[string]any{
+		"project": "RECIP", "title": "Check the delivery", "assignee": "bob",
+	}, false)["key"].(string)
+	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`); err != nil {
+		t.Fatalf("make the project private: %v", err)
+	}
+	for _, tc := range []struct {
+		issue string
+		want  []string
+	}{{assigned, nil}, {f.issue, []string{"alice"}}} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.issue+"/asks",
+			map[string]any{"question": "Is the delivery on time?"}, false, uuid.NewString(), true))
+		var people []string
+		for _, item := range answer.Items {
+			if item.Kind == "person" && item.State == "inbox" {
+				people = append(people, item.ID)
+			}
+		}
+		if !answer.Known || !slices.Equal(people, tc.want) {
+			t.Errorf("Inbox recipients of the ask on %s: %v (known=%t), want %v", tc.issue, people, answer.Known, tc.want)
+		}
+	}
+}
+
 func TestReadRowsDoNotCarryWriteRecipients(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
