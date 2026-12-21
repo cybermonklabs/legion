@@ -177,9 +177,15 @@ func TestA28TaskKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
 			token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, seenByStart, 0)
 			machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, seenByStart, 0)
 			const task = "Review the A28 fixture case: cobalt."
-			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{
+			start := record.SuperviseRequest{
 				Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Task: task,
-			}, time.Now())
+			}
+			if tc.bypassKeep {
+				// Use the exit-wake route without a source delivery. This starts the same
+				// architect for the same task without deriving provenance from a kept task row.
+				start.ExitWake, start.WakeKind, start.WakeDetail = true, pods.WakeRoleMessage, string(token)
+			}
+			row := mustOutboxRow(t, reconcileRoot, start, time.Now())
 			if tc.bypassKeep {
 				// Deliver directly to the executor without committing a kept task.
 				if err := r.pool.QueryRow(r.ctx, "select nextval(pg_get_serial_sequence('outbox', 'id'))").Scan(&row.ID); err != nil {
@@ -214,7 +220,20 @@ func TestA28TaskKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
 			if kept == tc.bypassKeep {
 				t.Fatalf("the durable task read = %t during %s; the start alone cannot prove a keep", kept, tc.name)
 			}
-			if !tc.bypassKeep && !tc.bypassHold {
+			if tc.bypassKeep {
+				launches := loggedMessages(t, logs.String(), "supervise: launched")
+				if len(launches) != 1 || launches[0]["claim"] != string(token) {
+					t.Fatalf("control must record exactly one real launch of %s: %v", token, launches)
+				}
+				if id, present := launches[0]["keptDeliveryId"]; present {
+					t.Fatalf("control launch must omit the kept delivery ID, got %v", id)
+				}
+				if err := lateA28CheckLaunchDelivery(launches, token, claimAfter.Pending.ID); err == nil {
+					t.Fatal("the launch reader accepted a worker start without the kept task's delivery ID")
+				}
+				return
+			}
+			if !tc.bypassHold {
 				if err := r.runner.execute(r.ctx, row); err != nil {
 					t.Fatalf("retry the kept task's start: %v", err)
 				}
