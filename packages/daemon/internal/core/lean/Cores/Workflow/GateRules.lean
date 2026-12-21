@@ -182,8 +182,8 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 
 /-! ## The stepping at a task's move -/
 
-/-- The body of `settleAttestations`'s loop, in the copy's own words, for the task `t` of the list `settled` that
-`finishAttested` left, from the stepping `st`; `settleAttestations_eq` shows the copy runs it. -/
+/-- The body of `settlePass`'s loop, in the copy's own words, for the task `t` of the list `settled` that
+`finishAttested` left, from the stepping `st`; `settlePass_eq` shows the copy runs it. -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t

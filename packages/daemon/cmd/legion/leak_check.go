@@ -177,11 +177,11 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 		call.appSlug = ghAppSlug(readEnv)
 	}
 	defer func() { call.end(status) }()
-	guard := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, OnCurl: call.curlRead(ghKindPrePush),
-		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
+	guard := leakguard.New(leakguardOptions(leakguard.Options{
+		OnCurl: call.curlRead(ghKindPrePush), RoleState: ghRoleStateBase,
+		GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
 		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
-	})
+	}))
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean, nil
 	}
@@ -320,7 +320,7 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 	if err != nil {
 		return leakCheckReport(ctx, stderr, kind, &leakguard.SetupFailure{What: kind, Why: "the text could not be read", Err: err})
 	}
-	guard := leakguard.New(leakguard.Options{Curl: leakguardCurl})
+	guard := leakguard.New(leakguardOptions(leakguard.Options{}))
 	return leakCheckReport(ctx, stderr, kind, guard.Text(ctx, leakguard.TextRequest{Text: string(text)}))
 }
 

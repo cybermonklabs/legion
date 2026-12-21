@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -117,9 +118,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 	for _, statement := range statements {
 		_, err := failing.Exec(ctx, statement)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-			t.Fatalf("%q while a session holds %q answered %v; want it to give up at its lock timeout (55P03)", statement, hold, err)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("%q while a session holds %q answered %v; want it to give up at its lock timeout (%s)", statement, hold, err, pgerrcode.LockNotAvailable)
 		}
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -818,7 +818,7 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 		Drop:             true,
 		CallerRetries:    true,
 		Timeout:          pgmigrate.IndexBuildLockTimeout,
-		Err:              &pgconn.PgError{Code: "55P03"},
+		Err:              &pgconn.PgError{Code: pgerrcode.LockNotAvailable},
 	}
 	deferred := deferredRetirementError(timedOut)
 	// DiagnoseLockTimeout fills Diagnoses after the attempt returns, which is after the join.

@@ -1,3 +1,5 @@
+//go:build e2e
+
 package daemon
 
 // The owner of the Docker objects of one case of the broker boot recovery proof
@@ -9,10 +11,7 @@ package daemon
 // while a create is still in flight, and it removes the object of a create whose driver was
 // killed while that create ran.
 //
-// This file has no build tag, so the ordinary test build compiles it beside its tests
-// (broker_boot_recovery_docker_owner_test.go), which drive it against a fake docker that keeps
-// state, and the e2e build compiles it beside the driver that uses it. broker-boot-recovery.sh
-// copies this file, and not those tests, into the base's tree.
+// broker-boot-recovery.sh copies this file into the base's tree.
 
 import (
 	"bufio"

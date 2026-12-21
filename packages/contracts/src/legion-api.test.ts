@@ -564,6 +564,16 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a completion that is not of its task's own current run at the place
+  // the task stands at and the words that refusal tells the worker to act on
+  // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
+  // `internal/api`'s TestNotCurrentStepInstructionGolden so that
+  // `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's description for
+  // that code to the daemon's own text, word for word.
+  "not-current-step.json": z.strictObject({
+    code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
@@ -4771,7 +4781,7 @@ test("the state golden names the claims nothing will wake, and the list may be l
 test("the state golden names the held lifecycle rows, and the list may be left out", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   expect(state.heldOutboxRows).toEqual([
-    { id: 3, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 2 },
+    { id: 4, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 3 },
   ]);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).heldOutboxRows).toEqual([]);
 
@@ -5027,13 +5037,13 @@ test("the state goldens carry the pause that stands and the last pause, and both
     ],
     held: [
       {
-        id: 3,
+        id: 4,
         kind: "supervise",
         issue: "LEGION-208",
         claim: "legion-legion-legion-208-architect",
         waitedSeconds: 160,
       },
-      { id: 4, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
+      { id: 5, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
     ],
   });
   expect(paused.lastPause).toBeUndefined();

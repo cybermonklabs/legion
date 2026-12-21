@@ -247,7 +247,9 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  if reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -459,7 +461,7 @@ def answer : List Input := [{ key := "a", head := "a1" }, { key := "head:c", hea
 def digest : String := "digest-c"
 
 /-- The engine's write of the read's answer into `c` (E1, `answeredTask`). -/
-def readOf (s : State) : State := withTask s 1 (answeredTask s (s.tasks.getD 1 default) answer digest)
+def readOf (s : State) : State := withTask s 1 (answeredTask s (s.tasks.getD 1 default) answer digest "c-c")
 
 /-- The second fact: the read's answer; then its close. -/
 def acts2 (s : State) : List Act := [.write (readOf s)]
@@ -521,7 +523,7 @@ theorem planted1_waits (reaches : Notice → Prop) :
 head, the join ready, the answer `a` at the head the read expects and `c`'s own head, the pull request at the joined
 head), which leaves the loader's contract, no hold and the running steps as they were. -/
 theorem acts2_plant : FactActs stepWith 300 [] [] planted1 [] (acts2 planted1) := by
-  refine ⟨trivial, [], [], .readAnswer planted1 1 answer digest (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer planted1 1 answer digest "c-c" (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 

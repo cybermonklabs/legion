@@ -640,8 +640,8 @@ name: Private names
 on: pull_request_target
 jobs:
   private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-latest
     steps:
       - run: echo names
@@ -653,6 +653,74 @@ printf 'name: Called\non: workflow_call\njobs:\n  private-names:\n    runs-on: u
   > "$root/.github/workflows/called.yaml"
 run_check "$root"
 check "a job of a workflow that runs only when called, whose check carries the caller's prefix: exits 0" "$(is "$status" 0)"
+
+echo "case: private-names.yaml's trigger leaves out no base branch"
+# GitHub runs main's copy of the file whatever the pull request's base, so a base filter on its
+# trigger can only leave bases out: a pull request into one of them gets no run, and nothing else
+# checks its head and text against the deployment's list.
+# base_trigger <fixture> <on: block>: private-names.yaml with that trigger, through the check.
+base_trigger() {
+  local root
+  root=$(fixture "$1")
+  printf 'name: Private names\n%s\njobs:\n  private-names:\n    name: %s\n    if: %s\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo names\n' \
+    "$2" \
+    "\${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}" \
+    "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id" \
+    > "$root/.github/workflows/private-names.yaml"
+  run_check "$root"
+}
+types='    types: [opened, synchronize, reopened, ready_for_review, edited]'
+base_trigger base-every $'on:\n  pull_request_target:\n'"$types"
+check "no base filter: exits 0" "$(is "$status" 0)"
+check "  and says the trigger, under the key written on, has no base-branch filter" \
+  "$(contains "$out" "^.github/workflows/private-names.yaml's pull_request_target trigger, under the key written \`on\`, has no base-branch filter$")"
+# The filter that keeps the run to pull requests into main: a pull request into any other base,
+# such as a task's into its legion/<KEY> join branch, gets a pr-title check and no private-names
+# run.
+base_trigger base-main-only $'on:\n  pull_request_target:\n'"$types"$'\n    branches: [main]'
+check "branches: [main], under which a pull request into any other base gets no run: exits 1" "$(is "$status" 1)"
+check "  names the filter and why the workflow takes none" \
+  "$(has_text "$out" ".github/workflows/private-names.yaml: on.pull_request_target sets branches (['main']), but this workflow must leave out no base branch: no other job checks a pull request's head and text against the deployment's list")"
+check "  refuses that one and nothing else" "$(is "$(errors "$out")" 1)"
+base_trigger base-not-main $'on:\n  pull_request_target:\n'"$types"$'\n    branches-ignore: [main]'
+check "the control, branches-ignore: [main], which leaves a pull request into main unchecked: exits 1" "$(is "$status" 1)"
+check "  names the filter" "$(has_text "$out" "on.pull_request_target sets branches-ignore (['main'])")"
+base_trigger base-every-pattern $'on:\n  pull_request_target:\n'"$types"$'\n    branches: [\'**\']'
+check "a filter that names every base is refused too, since none says it plainly: exits 1" "$(is "$status" 1)"
+check "  names the filter" "$(has_text "$out" "on.pull_request_target sets branches (['**'])")"
+base_trigger base-listed $'on:\n  pull_request_target:\n    - branches: [main]'
+check "a trigger written as a list, which GitHub's syntax does not take: exits 1" "$(is "$status" 1)"
+check "  names it" \
+  "$(has_text "$out" ".github/workflows/private-names.yaml: on.pull_request_target is [{'branches': ['main']}], neither empty nor a mapping")"
+base_trigger base-no-target 'on: pull_request'
+check "no pull_request_target trigger: exits 1" "$(is "$status" 1)"
+check "  names the missing trigger" \
+  "$(has_text "$out" ".github/workflows/private-names.yaml has no pull_request_target trigger, so no pull request gets this workflow's run from main's copy of the file")"
+# A loaded document holds a `yes` key as it holds `on`; GitHub reads the triggers only from `on`.
+base_trigger base-yes-key 'yes: pull_request_target'
+check "a key yes, which loads as the key on does, and no key on: exits 1" "$(is "$status" 1)"
+check "  names the missing key" \
+  "$(has_text "$out" ".github/workflows/private-names.yaml has no key written \`on\`, the key GitHub's workflow syntax reads the triggers from")"
+check "  and never says the trigger has no base-branch filter" "$(is "$(has_text "$out" "has no base-branch filter")" false)"
+# A file whose `on:` the rule cannot read runs on no pull request either, and is no pass.
+for shape in empty list; do
+  root=$(fixture "base-$shape-file")
+  case $shape in
+    empty) : > "$root/.github/workflows/private-names.yaml" ;;
+    list) printf -- '- private-names\n' > "$root/.github/workflows/private-names.yaml" ;;
+  esac
+  run_check "$root"
+  check "a private-names.yaml that is $shape, no mapping: exits 1" "$(is "$status" 1)"
+  check "  names it as unread" \
+    "$(has_text "$out" ".github/workflows/private-names.yaml holds no workflow mapping rule 9 can read, so it runs on no pull request")"
+  check "  and never says the trigger has no base-branch filter" "$(is "$(has_text "$out" "has no base-branch filter")" false)"
+done
+root=$(fixture base-no-file)
+workflow "$root/.github/workflows/build.yaml"
+run_check "$root"
+check "a tree with no private-names.yaml: exits 0" "$(is "$status" 0)"
+check "  and says its bases are UNKNOWN, not checked" \
+  "$(has_text "$out" "the base branches .github/workflows/private-names.yaml runs on UNKNOWN: there is no such file, so rule 9 read no trigger of it")"
 
 # Rule 11's refused expression and its valid, literal replacement.
 old_text='  The calling step runs after the job'"'"'s go test step with `if: ${{ !cancelled() }}`: under a
@@ -772,5 +840,33 @@ for fault in repeated-key aliased-merge-key; do
   check "reports an error annotation for the action for $fault" \
     "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
 done
+
+echo "case: an on: list that holds a mapping is read without a Python traceback, and the faults of the files before and after it are reported"
+# build.yaml's on: list holds a mapping. broken.yaml sorts before it and deploy.yaml after it, each
+# with a fault of its own, so a run that stops at the list, or at its first fault, fails a row.
+root=$(fixture on-list-mapping)
+printf 'name: Build\non: [push, {pull_request: {branches: [main]}}]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n' \
+  > "$root/.github/workflows/build.yaml"
+printf 'name: Broken\nname: Again\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n' \
+  > "$root/.github/workflows/broken.yaml"
+cat > "$root/.github/workflows/deploy.yaml" <<'YAML'
+name: Deploy
+on: push
+env:
+  http_proxy: http://proxy.invalid:3128
+  HTTP_PROXY: http://proxy.invalid:3128
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo deploy
+YAML
+run_check "$root"
+check "the run prints no traceback" "$(is "$(has_text "$out" "Traceback")" false)"
+check "  reports broken.yaml's repeated key, before the list" \
+  "$(contains "$out" "^::error file=.github/workflows/broken.yaml,line=2::.github/workflows/broken.yaml:2: the mapping key 'name' is the key 'name' of line 1 again after upper-casing")"
+check "  reports deploy.yaml's env key repeated after upper-casing, after the list" \
+  "$(contains "$out" "^::error file=.github/workflows/deploy.yaml,line=5::.github/workflows/deploy.yaml:5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again after upper-casing")"
+check "  and exits 1" "$(is "$status" 1)"
 
 summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"
