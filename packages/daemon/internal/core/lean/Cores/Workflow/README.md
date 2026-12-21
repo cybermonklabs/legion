@@ -154,9 +154,11 @@ reviewer's own review on GitHub (`engineRecordReport`, `handler_history_on_main`
 The core's settle reads a request for changes beside a report that decided the step as a rejection only where an input
 the step failed on this attempt went back for it (`returnedFailure` in `rowRejects`, Go 78aa5bad, LEGION 2026-12-21;
 `settle_request_returned`): fail evidence of a round that returned nothing is GitHub's, and an explicit pass stands.
-A fail keeps the receipt of the return made for it (`Attestation.returnedFor`, Go a4c2beb5's `ReturnedFor` with its
-`ReturnedKnown`), which both returns write (`markReturned`); `returnRecordOf` reads a value against the row's entry
-and attempt as a return made, no return, or no record, the last by the rule before the receipt.
+A fail keeps the record of the return of it (`Attestation.returnedFor`, Go a4c2beb5's `ReturnedFor` with its
+`ReturnedKnown`, under the identity of the fail it answers since 8fcf4e27), which the record stamps as it writes the
+row and a return writes as returned (`markReturned`); `returnRecordOf` reads a value against the row's entry and
+attempt as a return made, no return, or no record, the last for a row of no record and for a record of another
+identity, both by the rule before the receipt.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.

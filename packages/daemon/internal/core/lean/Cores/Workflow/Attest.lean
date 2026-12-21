@@ -181,14 +181,17 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
       failed := failed ++ [id]
   return failed
 
-/-- Go's `returnKey`: the key a receipt of a return names, the run's entry and the join attempt the fail was read on. -/
-def returnKey (entry attempt : Int64) : String := s!"{entry}:{attempt}"
+/-- Go's `receiptKey`: what a fail's row keeps of the return of it, the entry and join attempt the fail was of and
+whether that fail returned the work it names (`record.Receipt` writes the same value). -/
+def receiptKey (entry attempt : Int64) (returned : Bool) : String :=
+  s!"{entry}:{attempt}:{if returned then "returned" else "none"}"
 
 /-- What a fail's `returnedFor` says of the return made for it, read against the entry and join attempt the row stands
-at: `returned` where its receipt names that fail, `noReturn` where the record says the fail returned nothing, and
-`unknown` where there is no record of it (a row a release before the receipt's migration wrote, whose real returns
-left no receipt) or the value names another fail (a daemon of that release wrote its own report over the row and kept
-the receipt, which belongs to the fail it was of). Every reading of the receipt goes through here. -/
+at: `returned` where its receipt says that fail returned the work it names, `noReturn` where it says the fail returned
+nothing, and `unknown` where there is no record of it (a row a release before the receipt's migration wrote, whose
+real returns left no receipt) or the receipt's identity is not the row's, so it answers another fail: a daemon of
+that release writes its own entry, attempt and report over a row and keeps the receipt as it stands. Every reading of
+the receipt goes through here. -/
 inductive ReturnRecord where
   | returned
   | noReturn
@@ -198,7 +201,10 @@ inductive ReturnRecord where
 def returnRecordOf (v : Option String) (entry attempt : Int64) : ReturnRecord :=
   match v with
   | none => .unknown
-  | some s => if s == returnKey entry attempt then .returned else if s == "" then .noReturn else .unknown
+  | some s =>
+    if s == receiptKey entry attempt true then .returned
+    else if s == receiptKey entry attempt false then .noReturn
+    else .unknown
 
 /-- Go's `returnedFailure` (`core/workflow/attest.go` at infra-6532/t-g1-wom-p2-mig a4c2beb5): whether an input the
 step at `place` of `t` failed on this attempt (`failedInputs` of `entry`) went back for that failure, which its fail
@@ -224,7 +230,7 @@ def putAttestation (evidence : List Attestation) (a : Attestation) : List Attest
 (`returnedFor`, the key of its own entry and join attempt), leaving every other field of it as it stands. -/
 def markReturned (evidence : List Attestation) (input attester : String) (place : Int64) : List Attestation :=
   let (a, ok) := evidenceOf evidence input attester place
-  if ok then putAttestation evidence { a with returnedFor := some (returnKey a.entry a.attempt) } else evidence
+  if ok then putAttestation evidence { a with returnedFor := some (receiptKey a.entry a.attempt true) } else evidence
 
 /-- `markReturned` of each input a return sent back. -/
 def markReturnedAll (evidence : List Attestation) (attester : String) (place : Int64) :

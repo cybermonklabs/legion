@@ -1553,11 +1553,12 @@ Go's `work_on_main_report_decides_test.go` (`workflow/`, infra-6532/t-g1-wom-p2-
 the round of a reviewer that completed, where GitHub does not decide the step, by the report alone, whatever GitHub's
 round came to (`settleByReport`). -/
 
-/-- `a` passed at `a1`; `m`'s read of it at `m1`, of its review's run at entry 1 and its join attempt 1. The core wrote
-it, so it carries this release's record that no return was made for it (`returnedFor = some ""`). -/
+/-- `a` passed at `a1`; `m`'s read of it at `m1`, of its review's run at entry 1 and its join attempt 1. The record
+stamped it as it wrote the row, so it keeps the record of this fail that no return was made for it
+(`receiptKey 1 1 false`). -/
 def readOfA : Attestation :=
   { task := "a", attester := "m", position := 1, entry := 1, attempt := 1, sourceHead := "a1", readHead := "m1",
-    verdict := VerdictRead, report := "rec-rev", returnedFor := some "" }
+    verdict := VerdictRead, report := "rec-rev", returnedFor := some (receiptKey 1 1 false) }
 
 /-- `a`, the one input `m` attests, on main, `m`'s reviewer completed with verdict pass, its read of `a` kept. -/
 def readReported : State :=
@@ -1803,17 +1804,28 @@ def passBesideRequest : Row := { failBesideRequest.rows.getD 0 default with verd
 (`returnedFor`, the key of the fail's own entry and join attempt). -/
 def returnedBesideRequest : State :=
   { failBesideRequest with
-    evidence := failBesideRequest.evidence.map fun a => { a with returnedFor := some (returnKey a.entry a.attempt) } }
+    evidence := failBesideRequest.evidence.map fun a =>
+      { a with returnedFor := some (receiptKey a.entry a.attempt true) } }
 
-/-- **The case of a request beside a round that returned nothing** (78aa5bad, its receipt at a4c2beb5; LEGION
-2026-12-21): `a` never went back for the failure its evidence holds, and that fail keeps this release's record of it
-(`returnedFor = some ""`), so the evidence is GitHub's own and nothing is to be read again: the core's settle reads no
-rejection from the request, and the explicit pass stands. The control: `a` went back for that failure, which its fail
-keeps the receipt of, and the request rejects as before, joining `m` again for a fresh read of `a`'s head. Before
-78aa5bad fail evidence alone made the request a rejection. -/
+/-- **The case of a request beside a round that returned nothing** (78aa5bad, its receipt at a4c2beb5, the receipt's
+identity at 8fcf4e27; LEGION 2026-12-21): `a` never went back for the failure its evidence holds, and that fail keeps
+the record of this fail that no return was made for it (`receiptKey 1 1 false`), so the evidence is GitHub's own and
+nothing is to be read again: the core's settle reads no rejection from the request, and the explicit pass stands.
+Three controls: `a` went back for that failure, which its fail keeps the receipt of, and the request rejects as
+before, joining `m` again for a fresh read of `a`'s head; a row of no record (a release before the receipt wrote it)
+rejects by the rule of that release; and a record of another fail's identity, which a daemon of that release left
+behind when it wrote its own entry over the row, reads as no record and rejects likewise. Before 78aa5bad fail
+evidence alone made the request a rejection. -/
 theorem settle_request_returned :
     rowRejects failBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = false ∧
-    rowRejects returnedBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = true := by
+    rowRejects returnedBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
+    rowRejects { failBesideRequest with
+      evidence := failBesideRequest.evidence.map fun a => { a with returnedFor := none } }
+      (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
+    rowRejects { failBesideRequest with
+      evidence := failBesideRequest.evidence.map fun a =>
+        { a with returnedFor := some (receiptKey (a.entry + 1) a.attempt false) } }
+      (failBesideRequest.tasks.getD 1 default) passBesideRequest = true := by
   decide +kernel
 
 /-- **The case of a report-decided return of what the report named** (d1541f1a): `m`'s own work on main, its report
