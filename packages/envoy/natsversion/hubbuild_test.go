@@ -100,9 +100,10 @@ func TestAHubRuleRefusesWithErrHubNotFixedOrErrHubUnread(t *testing.T) {
 // A listed patched build checks no service by itself: General has it check every service, and a
 // hold the services it names, ahead of the minimum; a minimum has every service checked. A held
 // service with no minimum passes only a listed patched build, by version and commit; once the
-// minimum is set it passes a release from the minimum too. Four planted readings each take a row
-// the wrong way, so the rows fail each: a hold that refuses every hub to a held service, a hold
-// that ignores the minimum, a list alone read as general, and a check that ignores General.
+// minimum is set it passes a release from the minimum too, with General set as well. Five planted
+// readings each take a row the wrong way, so the rows fail each: a hold that refuses every hub to a
+// held service, a hold that ignores the minimum, a list alone read as general, a check that
+// ignores General, and a combined branch that passes only listed patched builds.
 func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 	t.Parallel()
 	listed, stock := HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}, HubBuild{Version: "2.15.4", GitCommit: "a1b2c3d"}
@@ -110,6 +111,7 @@ func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 	withMinimum := HubRule{Minimum: "2.15.5", Hold: held.Hold, Patched: held.Patched}
 	listAlone := HubRule{Patched: held.Patched}
 	general := HubRule{General: true, Patched: held.Patched}
+	allThree := HubRule{General: true, Minimum: "2.15.5", Hold: held.Hold, Patched: held.Patched}
 	rows := []struct {
 		name    string
 		rule    HubRule
@@ -128,6 +130,9 @@ func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 		{"a service the hold does not name, with no minimum, on stock 2.15.4", held, ServiceRoleService, stock, true},
 		{"a service the hold does not name, under the minimum, on stock 2.15.4", withMinimum, ServiceRoleService, stock, false},
 		{"a service the hold does not name, under the minimum, on the listed build", withMinimum, ServiceRoleService, listed, true},
+		{"General, a hold and a minimum: a held service on 2.15.5, not listed", allThree, ServiceFanOut, HubBuild{Version: "2.15.5", GitCommit: "bbb2222"}, true},
+		{"General, a hold and a minimum: a held service on stock 2.15.4", allThree, ServiceFanOut, stock, false},
+		{"General, a hold and a minimum: a held service on the listed build", allThree, ServiceFanOut, listed, true},
 	}
 	planted := []struct {
 		name, wrongOn string
@@ -147,6 +152,12 @@ func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 		}},
 		{"a check that ignores General", "the general list: the role service on stock 2.15.4", func(r HubRule, s Service, b HubBuild) bool {
 			return !(HubRule{Minimum: r.Minimum, Patched: r.Patched, Refused: r.Refused, Hold: r.Hold}).SetFor(s) || r.Passes(b)
+		}},
+		{"a combined branch that passes only listed patched builds", "General, a hold and a minimum: a held service on 2.15.5, not listed", func(r HubRule, s Service, b HubBuild) bool {
+			if r.General && slices.Contains(r.Hold, s) {
+				return slices.Contains(r.Patched, b)
+			}
+			return !r.SetFor(s) || r.Passes(b)
 		}},
 	}
 	wrong := map[string][]string{}

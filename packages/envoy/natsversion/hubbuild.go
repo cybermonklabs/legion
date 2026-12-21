@@ -9,8 +9,8 @@ import (
 )
 
 // HubBuild is a nats-server build as the INFO its server sends a client names it: the version
-// (INFO's version, 2.15.5, or 2.15.4-envoy.1 for a build patched for the hub) and the commit it was
-// built from (INFO's git_commit, seven hex digits).
+// (INFO's version, such as 2.15.5) and the commit it was built from (INFO's git_commit, seven hex
+// digits).
 type HubBuild struct {
 	Version   string
 	GitCommit string
@@ -24,9 +24,9 @@ type HubRule struct {
 	// version or a later one by semver passes, a prerelease counting as before its release.
 	Minimum string
 	// Patched are the builds patched for the hub, each as its INFO names it, version and commit
-	// both; a patched build marks its own version (2.15.4-envoy.1). A listed build passes every
-	// service the rule checks, and the list alone has the rule check no service: General or Hold
-	// says which it checks before Minimum is set.
+	// both, since a patched build's version need not differ from a release's. A listed build passes
+	// every service the rule checks, and the list alone has the rule check no service: General or
+	// Hold says which it checks before Minimum is set.
 	Patched []HubBuild
 	// Refused are the versions of NATS releases whose fault cases show harm, refused whatever
 	// Minimum says. They set no rule of their own.

@@ -605,7 +605,7 @@ are in [`consumernames/README.md`](consumernames/README.md).
 ## The hub's nats-server build
 
 nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an empty subject can be stored over a live one ([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)).
-`natsversion`'s hub rule names the builds that carry the fix in two forms: a minimum NATS release, which every later release by semver passes, a prerelease counting as before its release; and the builds patched for the hub, each named as its server's INFO names it, `version` with `git_commit` (a patched build marks its own version, such as `2.15.4-envoy.1`).
+`natsversion`'s hub rule names the builds that carry the fix in two forms: a minimum NATS release, which every later release by semver passes, a prerelease counting as before its release; and the builds patched for the hub, each named as its server's INFO names it, `version` with `git_commit` (a patched build's version need not differ from a release's).
 It also holds the releases refused whatever the minimum, for a release whose fault cases show harm, and the hold, which names services (`catch-up`, `fan-out`, `role-service`).
 A listed patched build checks no service by itself: the rule's general value (`General`) has the list check every service, and a hold the services it names, ahead of the minimum; a service neither names is not checked until the minimum is set, and a checked service passes only the listed builds until then.
 Once the minimum is set every service passes the minimum's releases and the listed patched builds.
@@ -614,7 +614,7 @@ The rule is unset until the first hold, general value or minimum, and while it d
 
 A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; each gate is made for one service and every connection it holds to the hub (`bus.NewHubGate(natsversion.ServiceFanOut, connections...)`), and a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read or a gate with no connection.
 `bus.NewHubGateForTest` is the same gate checking a rule a test gives, in place of the hub's own (`natsversion.CurrentHubRule`).
-A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
+A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
 The gate checks the server its connection is on, at start and again once a reconnect, or a client's replacement connection, puts it on another server; it reads no other server.
 So during a hub rollout a service can serve while a server that is not fixed leads the streams it uses.
 Each service asks `Serving` before any write to a store, its start and periodic passes included, and before any lease, claim, consumer or NATS Services endpoint subscription, so a replica that may not serve holds no endpoint subscription and answers no `$SRV` ping.

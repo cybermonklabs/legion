@@ -197,7 +197,7 @@ func passesOnly(rule natsversion.HubRule, service natsversion.Service, passes fu
 // not refuse, or a patched build listed by version and commit both. A listed patched build checks
 // no service by itself: its general value has it check every service, and a hold the services it
 // names, ahead of the minimum, so a gate of a service neither names is not checked until a minimum
-// is set. Nine planted checks a looser reading would write each take the row named beside it the
+// is set. Ten planted checks a looser reading would write each take the row named beside it the
 // wrong way, so the rows fail each one.
 func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	t.Parallel()
@@ -207,6 +207,7 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{patched}, Refused: []string{"2.15.7"}}
 	held := natsversion.HubRule{Hold: []natsversion.Service{catchUp, fanOut}, Patched: rule.Patched}
 	heldWithMinimum := natsversion.HubRule{Hold: held.Hold, Patched: rule.Patched, Minimum: "2.15.5"}
+	allThree := natsversion.HubRule{General: true, Hold: held.Hold, Patched: rule.Patched, Minimum: "2.15.5"}
 	rows := []struct {
 		name    string
 		rule    natsversion.HubRule
@@ -232,6 +233,9 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 		{"the hold with a minimum: fan-out, on the minimum", heldWithMinimum, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
 		{"the hold with a minimum: fan-out, on stock 2.15.4", heldWithMinimum, fanOut, stock, false},
 		{"catch-up's hold alone: fan-out, which it does not name, on stock 2.15.4", natsversion.HubRule{Hold: []natsversion.Service{catchUp}, Patched: rule.Patched}, fanOut, stock, true},
+		{"General, a hold and a minimum: fan-out, on 2.15.5, not listed", allThree, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
+		{"General, a hold and a minimum: fan-out, on stock 2.15.4", allThree, fanOut, stock, false},
+		{"General, a hold and a minimum: fan-out, on the listed patched build", allThree, fanOut, patched, true},
 	}
 	// Each planted check is a passes function and, where the check reads the hold its own way,
 	// which services it checks (nil for the rule's own SetFor).
@@ -276,6 +280,12 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 		}, func(r natsversion.HubRule, s natsversion.Service) bool {
 			return natsversion.HubRule{Minimum: r.Minimum, Patched: r.Patched, Hold: r.Hold}.SetFor(s)
 		}},
+		{"a combined branch that passes only listed patched builds", "General, a hold and a minimum: fan-out, on 2.15.5, not listed", func(r natsversion.HubRule, s natsversion.Service, b natsversion.HubBuild) bool {
+			if r.General && slices.Contains(r.Hold, s) {
+				return slices.Contains(r.Patched, b)
+			}
+			return r.Passes(b)
+		}, nil},
 	}
 	wrong := map[string][]string{}
 	for _, row := range rows {

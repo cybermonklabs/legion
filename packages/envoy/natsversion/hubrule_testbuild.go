@@ -11,7 +11,7 @@ import (
 )
 
 // TestHubRuleEnv names the hub rule, a HubRule as JSON, such as
-// {"Hold":["catch-up","fan-out"],"Patched":[{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"}]},
+// {"Hold":["catch-up","fan-out"],"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]},
 // that a build with the tag hubruletest takes in place of the compiled one, for a test that runs a
 // built binary of a service on the hub. A build without the tag has no such variable.
 const TestHubRuleEnv = "ENVOY_TEST_HUB_RULE"
