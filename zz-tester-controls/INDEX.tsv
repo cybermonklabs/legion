@@ -18,3 +18,4 @@ access-clause-out-of-plain-list	Take the access clause out of the plain list's s
 descendants-filter-whole-project	A build whose descendants read filters the whole project by a walk's result (the candidates of ancestor= read the issues of the walk's projects and keep those whose key the walk holds)
 walk-past-d4-filter-and-row	a build whose priority walk does not stop at d4, in the priority filter's descent and in a row's priority chain alike
 route-status-two-snapshots	A route_status page that reads its summaries in a second snapshot, after its candidates' transaction (readRouteStatusSummaries reads through the pool)
+route-status-read-committed	A route_status page whose candidates and summaries read two snapshots: the list's transaction at read committed, so each statement takes its own snapshot
