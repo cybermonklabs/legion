@@ -219,6 +219,10 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments(t)
 	mainRelatedKeyword, mainRelatedMeaning := f.relatedLexemeArgumentsFor(f.project)
+	// The check's meaning statement binds the meaning vector choice of a check of the fixture's
+	// project after every other argument (relatedMeaningSearch).
+	checkScope := searchParameters{project: f.project, viewer: everyProjectViewer}
+	relatedMeaningBound := withMeaningVectorChoice(t, ctx, f.database, checkScope, slices.Concat(relatedMeaning, documentSearchSeen()))
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
@@ -241,7 +245,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			// reason document_search_oracle_test.go gives. It binds main's own eighteen parameters,
 			// without the caller's viewer or the snippet-origin flag and cut.
 			oracle:          mainAt4975SearchQueryMeaningScoped,
-			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
+			arguments:       withMeaningVectorChoice(t, ctx, f.database, subject, presentSearchArguments(t, ctx, f.database, subject, meaningArguments)),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
 			present:         &subject,
 			holds:           documents,
@@ -261,7 +265,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			name:            "the related-item check's meaning stage",
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
-			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
+			arguments:       relatedMeaningBound,
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, documentSearchSeen()))),
 			boundMatches:    true,
 			holds:           documents,
@@ -334,6 +338,10 @@ func (f documentSearchFixture) relatedLexemeArgumentsFor(project string) (keywor
 func (f documentSearchFixture) excludingStatements(t testing.TB) []documentSearchStatement {
 	keyword, meaning := f.relatedArguments(t)
 	owners := []any{[]string{"issue:" + f.issueKey}}
+	// The meaning statement binds the meaning vector choice of a check of the fixture's project
+	// after every other argument (relatedMeaningSearch).
+	meaning = withMeaningVectorChoice(t, context.Background(), f.database,
+		searchParameters{project: f.project, viewer: everyProjectViewer}, slices.Concat(meaning, owners, documentSearchSeen()))
 	return []documentSearchStatement{
 		{
 			name:         "the related-item check's keyword stage, excluding its own issue",
@@ -346,7 +354,7 @@ func (f documentSearchFixture) excludingStatements(t testing.TB) []documentSearc
 			// project (relatedMeaningStatementFor).
 			name:         "the related-item check's meaning stage, excluding its own issue",
 			statement:    relatedMeaningScopedExcludingQuery,
-			arguments:    slices.Concat(meaning, owners, documentSearchSeen()),
+			arguments:    meaning,
 			boundMatches: true,
 		},
 	}

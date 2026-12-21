@@ -61,25 +61,26 @@ var (
 	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
 	// keyword legs with the meaning arms, over the same matched rows and the text's embedding.
 	// Parameters: searchQueryMeaningBody's $1-$11, then $12-$15 the matched rows (relatedOpener),
-	// $16 the acting credential, $17 the caller's viewer, and searchOriginLateral's two at $18 and
-	// $19. It is composed three times, as search's own is: scoped on the candidate row's own
-	// `e.project_key = $2`, scoped on the owner each meaning arm joins, and unscoped, with no
-	// project predicate in any arm (meaningProjectScope).
+	// $16 the acting credential, $17 the caller's viewer, searchOriginLateral's two at $18 and
+	// $19, and the vector arms' reach from $20 (relatedMeaningVectors). It is composed three
+	// times, as search's own is: scoped on the candidate row's own `e.project_key = $2`, scoped on
+	// the owner each meaning arm joins, and unscoped, with no project predicate in any arm
+	// (meaningProjectScope).
 	relatedMeaningQuery = relatedOpener(12, relatedMeaningSeen) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject, relatedMeaningVectors(relatedMeaningSeen))
 	relatedMeaningScopedQuery = relatedOpener(12, relatedMeaningSeen) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject, relatedMeaningVectors(relatedMeaningSeen))
 	relatedMeaningJoinedQuery = relatedOpener(12, relatedMeaningSeen) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined, relatedMeaningVectors(relatedMeaningSeen))
 	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $16,
-	// which moves the acting credential to $17, the viewer to $18 and searchOriginLateral's two to
-	// $19 and $20, and its two scoped counterparts.
+	// which moves the acting credential to $17, the viewer to $18, searchOriginLateral's two to
+	// $19 and $20 and the vector arms' reach to $21, and its two scoped counterparts.
 	relatedMeaningExcludingQuery = relatedOpener(12, relatedMeaningExcludingSeen) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningEveryProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningEveryProject, relatedMeaningVectors(relatedMeaningExcludingSeen))
 	relatedMeaningScopedExcludingQuery = relatedOpener(12, relatedMeaningExcludingSeen) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject, relatedMeaningVectors(relatedMeaningExcludingSeen))
 	relatedMeaningJoinedExcludingQuery = relatedOpener(12, relatedMeaningExcludingSeen) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProjectJoined)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProjectJoined, relatedMeaningVectors(relatedMeaningExcludingSeen))
 	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
 	// that names a project runs relatedMeaningScopedStatement in place of the second once the
 	// embeddings project_key fill has finished, and relatedMeaningJoinedStatement until it has
@@ -88,7 +89,41 @@ var (
 	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
 	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
 	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
+	// relatedMeaningBeforeFillStatement and its scoped and joined counterparts are the three
+	// meaning statements with the vector arms' exact read over embeddings, which a check runs until
+	// meaning_vectors_fill records itself done (meaningVectorsFilled, meaningVectorParams.beforeFill).
+	relatedMeaningBeforeFillStatement = relatedStatement{
+		plain: relatedOpener(12, relatedMeaningSeen) +
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject, relatedMeaningVectorsBeforeFill(relatedMeaningSeen)),
+		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningEveryProject, relatedMeaningVectorsBeforeFill(relatedMeaningExcludingSeen)),
+	}
+	relatedMeaningScopedBeforeFillStatement = relatedStatement{
+		plain: relatedOpener(12, relatedMeaningSeen) +
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject, relatedMeaningVectorsBeforeFill(relatedMeaningSeen)),
+		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject, relatedMeaningVectorsBeforeFill(relatedMeaningExcludingSeen)),
+	}
+	relatedMeaningJoinedBeforeFillStatement = relatedStatement{
+		plain: relatedOpener(12, relatedMeaningSeen) +
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined, relatedMeaningVectorsBeforeFill(relatedMeaningSeen)),
+		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProjectJoined, relatedMeaningVectorsBeforeFill(relatedMeaningExcludingSeen)),
+	}
 )
+
+// relatedMeaningVectors places the vector arms' reach of a check's meaning statement that binds
+// the acting credential at seen: after the credential, the viewer and searchOriginLateral's two
+// (relatedSearch).
+func relatedMeaningVectors(seen int) meaningVectorParams {
+	return meaningVectorParams{first: seen + 4}
+}
+
+// relatedMeaningVectorsBeforeFill is relatedMeaningVectors with the vector arms' exact read over
+// embeddings, for the check's statements before meaning_vectors_fill records itself done.
+func relatedMeaningVectorsBeforeFill(seen int) meaningVectorParams {
+	return meaningVectorParams{first: seen + 4, beforeFill: true}
+}
 
 // relatedOpener is what each of the check's eight statements opens with: its q (relatedQOpener)
 // and keyword_matches, the rows relatedKeywordMatchesQuery answered for the check, bound as four

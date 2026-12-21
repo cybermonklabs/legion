@@ -446,7 +446,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, relatedMatches{}, nil)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, relatedMatches{}, nil, nil)
 			return err
 		}},
 		{"other projects", func() error {
@@ -579,9 +579,9 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		})
 	}
 
-	// The unscoped and scoped meaning statements hold a branch for a search a filter narrows
-	// (meaning_issue_filtered_candidates), which no route sends - a filtered search takes the joined
-	// statement (meaningStatementFor) - and which the statements still answer when bound with one.
+	// The unscoped and scoped meaning statements still answer a search a filter narrows, which no
+	// route sends to them - a filtered search takes the joined statement (meaningStatementFor) -
+	// since every arm applies q's filters inside its walk and its exact read (searchMeaningVectorArm).
 	// Bound for bob with a status filter, neither answers or counts an issue of VAULT: the one of
 	// every project answers what it answers where VAULT was never written, and the one of VAULT
 	// answers nothing.
@@ -760,8 +760,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 
 // TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's
 // file belong to no project, and a search answers each by its owner's rule (searchOwnedReadable,
-// access.OwnedRowClause; for the present's meaning ask arm, searchMeaningAskOwnerRule above the
-// arm's limit): to the conversation's own session whatever project is private, to an open reader
+// access.OwnedRowClause; for the present's meaning ask arm, inside its read of the asks of no
+// project, before that read's limit, meaningVectorAskArm): to the conversation's own session whatever project is private, to an open reader
 // while no project is private (nothing then ties the session to a project), and never to a
 // restricted member whom no party of the conversation names. The comment is found by its words,
 // the ask by its meaning alone (its window is the query's own vector, and no word of the query is

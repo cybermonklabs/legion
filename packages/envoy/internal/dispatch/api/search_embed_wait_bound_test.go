@@ -37,6 +37,13 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	statements := &backendStatements{}
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held()})
 	endSearchStatementsAt(t, srv, bound)
+	// The server reads the meaning vector fill's record once and keeps a done answer. Read here,
+	// before the create, whose related-item check reads it under the check's own deadline and keeps
+	// a read that deadline cut off as not done for a second: the search then reads its vector arms'
+	// reach, inside the bound this test holds, rather than every project exactly before the fill.
+	if !srv.meaningVectorsFilled(t.Context()) {
+		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
+	}
 	createInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
 	mark := len(statements.statements())
@@ -128,6 +135,9 @@ func stepUS(t *testing.T, what string, record storedSearchRecord, name string) i
 // still bound to what the count left would run up to the wait's length past it, and one bound to
 // the bound less the wait alone would run the read's length past it. The count and the round trips
 // between the steps are left out, so the limit is looser than the true one and passes a right bound.
+// The timeout must also be set after every other statement the page statement's transaction runs
+// before it, such as the vector arms' reach read and their partition lock: one set before them
+// would leave the page statement the time they took as well.
 func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, record storedSearchRecord, bound time.Duration) {
 	t.Helper()
 	countAt, pageAt, _ := pageAfterTheCount(t, seen)
@@ -139,6 +149,18 @@ func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, r
 	if limit := (bound.Microseconds()-read-wait)/1000 + 1; left > limit {
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
 			what, left, read/1000, wait/1000, limit, bound)
+	}
+	const setting = "set local "
+	boundAt := -1
+	for at := countAt + 1; at < pageAt; at++ {
+		if seen[at].pid == seen[pageAt].pid && strings.Contains(seen[at].sql, "set local statement_timeout = ") {
+			boundAt = at
+		}
+	}
+	for at := max(boundAt, countAt) + 1; at < pageAt; at++ {
+		if statement := strings.TrimSpace(seen[at].sql); seen[at].pid == seen[pageAt].pid && !strings.HasPrefix(statement, setting) {
+			t.Errorf("%s: the page statement's statement_timeout was set before this statement of its transaction ran, so the page statement had its time as well:\n%.300s", what, statement)
+		}
 	}
 }
 

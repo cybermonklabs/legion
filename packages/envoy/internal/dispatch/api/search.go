@@ -654,14 +654,6 @@ func searchJoinedReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer"))
 }
 
-// searchJoinedReadableOrNone is searchJoinedReadable for an arm whose rows can belong to no
-// project: a row of a project passes where the caller may read it, and a row of no project passes
-// here, for its owner rule to test above the arm's limit (searchMeaningAskOwnerRule).
-func searchJoinedReadableOrNone(project string) string {
-	return searchPlanNeutral(`(` + project + ` is null or ` +
-		access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer") + `)`)
-}
-
 // searchPlanNeutral writes test, an access test that is true or false and never null, as a null
 // test of the same value: true where test is true, false where it is false. The planner prices a
 // null test of an expression it holds no statistics of as passing nearly every row
@@ -935,47 +927,58 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() { pair.build(k, 0) })
+	pair.once.Do(func() { pair.build(k, 0, false) })
 	return pair
 }
 
-// searchStatementsAround holds the statements for each set of kinds and missing indexes,
-// built on first use and retained for the process lifetime.
+// searchStatementsAround holds the statements for each set of kinds, missing indexes and form of
+// the vector arms' exact read, built on first use and retained for the process lifetime.
 var searchStatementsAround sync.Map
 
-// searchStatementsAroundKey is the key of searchStatementsAround: the set of kinds left out and
-// the set of search indexes missing.
+// searchStatementsAroundKey is the key of searchStatementsAround: the set of kinds left out, the
+// set of search indexes missing, and whether the vector arms read embeddings exactly because
+// meaning_vectors_fill has not recorded itself done (meaningVectorParams.beforeFill).
 type searchStatementsAroundKey struct {
-	kinds   searchKinds
-	missing store.SearchIndexSet
+	kinds      searchKinds
+	missing    store.SearchIndexSet
+	beforeFill bool
 }
 
 // statementsAround answers the texts this set runs while the search indexes missing are not
-// built: its statements (statements) where every one is, and otherwise the ones that read none of
-// the missing indexes (searchBM25ReadSQL, searchBM25Totals), built on the first ask and kept in
-// searchStatementsAround.
+// built (statementsFor), with the vector arms' exact read over meaning_vectors.
 func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchStatements {
-	if missing == 0 {
+	return k.statementsFor(missing, false)
+}
+
+// statementsFor answers the texts this set runs while the search indexes missing are not built,
+// with the vector arms' exact read over embeddings where beforeFill: its statements (statements)
+// where every index is built and the fill is done, and otherwise the ones that read none of the
+// missing indexes (searchBM25ReadSQL, searchBM25Totals) in that form, built on the first ask and
+// kept in searchStatementsAround.
+func (k searchKinds) statementsFor(missing store.SearchIndexSet, beforeFill bool) *searchStatements {
+	if missing == 0 && !beforeFill {
 		return k.statements()
 	}
-	key := searchStatementsAroundKey{kinds: k, missing: missing}
+	key := searchStatementsAroundKey{kinds: k, missing: missing, beforeFill: beforeFill}
 	if built, ok := searchStatementsAround.Load(key); ok {
 		return built.(*searchStatements)
 	}
 	built := &searchStatements{}
-	built.build(k, missing)
+	built.build(k, missing, beforeFill)
 	kept, _ := searchStatementsAround.LoadOrStore(key, built)
 	return kept.(*searchStatements)
 }
 
 // statements answers the texts this search runs: its kinds' statements, read around the search
-// indexes it found missing (searchKinds.statementsAround).
+// indexes it found missing, in the form of the vector arms' exact read the fill's record chose
+// (searchKinds.statementsFor).
 func (p searchParameters) statements() *searchStatements {
-	return p.kinds.statementsAround(p.missingIndexes)
+	return p.kinds.statementsFor(p.missingIndexes, p.meaningVectorsBeforeFill)
 }
 
-// build writes every statement of the set k, read around the search indexes missing.
-func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
+// build writes every statement of the set k, read around the search indexes missing, with the
+// vector arms' exact read over embeddings where beforeFill.
+func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet, beforeFill bool) {
 	exclude := k.exclusion()
 	k = k.candidateKinds()
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
@@ -1004,8 +1007,15 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
-		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) +
-			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
+		bm25 := searchBM25ParamsFor(12, seen, window)
+		// The vector arms' reach follows the capped count's answer, or the read's arrays where the
+		// statement counts inside itself and binds no count (searchBM25Totals).
+		vectors := meaningVectorParams{first: bm25.count + 1, beforeFill: beforeFill}
+		if missing.Has(searchBM25CountIndex) {
+			vectors.first = bm25.count
+		}
+		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds, vectors) +
+			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, bm25, missing)
 	}
 	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
 	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
@@ -1104,10 +1114,12 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     not move at ef_search 40, 400 or 1,000, with iterative_scan relaxed_order or off, at
 //     work_mem 256MB or hnsw.scan_mem_multiplier 16 - so neither the LIMIT nor
 //     hnsw.max_scan_tuples (20,000) was what ended the walk. Near-duplicate vectors can exhaust
-//     the graph before its limit (INFRA-988). The issue, ask and message arms reuse a short
-//     per-kind walk when it covers all qualifying rows, or use an exact sort otherwise
-//     (searchMeaningCandidates). The document and comment arms keep the shared index's approximate
-//     reach. Relaxed rather than
+//     the graph before its limit. The issue, ask and message arms walk each project partition's
+//     own graph with their tests inside the scan and rerank what it hands up by the full vector
+//     (searchMeaningVectorArm); a walk that hands up fewer windows than its limit is counted
+//     against the rows that qualify, and where it does not hold all of them, the arm reads the
+//     walked projects exactly in its place (meaningVectorArmKind.exactWhenShort). The document and
+//     comment arms keep the shared index's approximate reach. Relaxed rather than
 //     strict: every arm re-ranks its rows by r (distinct on, then ranked), so nothing downstream
 //     reads the index's order.
 //   - plan_cache_mode: custom plans keep the bound project and filters visible to
@@ -1286,6 +1298,17 @@ func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	return s.beginSearchScan(ctx, searchMeaningScan, bound)
 }
 
+// applyMeaningStatementSettings sets server.meaningStatementSettings in tx, each in an Exec of its
+// own, as a transaction at a cut takes them (beginSearchScan).
+func (s *server) applyMeaningStatementSettings(ctx context.Context, tx pgx.Tx) error {
+	for _, setting := range s.meaningStatementSettings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // beginKeywordRead opens the keyword statement's transaction of a search (runKeywordSearch), and
 // beginMeaningRead the meaning statement's (runMeaningSearch), under bound, with the settings
 // searchParameters.readScan adds to scan.
@@ -1404,27 +1427,16 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 }
 
 // searchQueryMeaningBody extends searchQueryBody with a second list per kind, ranked by cosine distance
-// to the query's own embedding ($9, a pgvector literal) against embeddings.embedding
-// (0072_embeddings_core.up.sql), rather than ts_rank_cd. Each kind's meaning candidates are their
-// own CTE (meaning_issue_candidates and so on), with a walk doing plainly
-// `order by embedding <=> $9 limit n`, which pgvector's HNSW index serves directly
-// (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
-// one shared window spanning every kind, which would force a sequential scan of embeddings once
-// per leg. The document and comment arms are written for embeddings_cosine, which held every kind's
-// vectors; no statement of this build runs them (searchMeaningUnindexedKinds), and this release
-// drops that graph (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
-// kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
-// shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
-// vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
-// million of the statement's 1.25 million shared buffers in production's split of 2026-11-26
-// (dispatch://INFRA-6601). Whether a statement's plan walks such an index is the planner's choice;
-// searchMeaningIssueArm says what the issue arm needed for it. Each of those indexes is partial on the arm's own
-// `kind = '…' and embedding is not null`, which the arm writes as literals so the planner proves
-// it in a generic plan too. The vector is the bound parameter itself ($9::vector), never a column
-// of q: the index orders by distance only to a value fixed for the whole scan, and a column
-// joined in from q is not one, so ordering by it sorts every candidate in memory instead. Each
-// candidate CTE reads
-// only vectors whose embeddings.model is $11, the query embedder's own identity
+// to the query's own embedding ($9, a pgvector literal) rather than ts_rank_cd. Each kind's meaning
+// candidates are their own CTE (meaning_issue_candidates and so on). The issue, ask and message
+// arms read meaning_vectors (search_meaning_vector_arms.go): each walks the resident graph of every
+// project partition it reaches and reads every other project of its scope exactly
+// (meaningVectorReachOf, searchMeaningVectorArm), so no arm walks a graph that holds another
+// project's vectors, and the ask arm reads the windows of no project exactly. The document and
+// comment arms are written for embeddings_cosine, which held every kind's vectors; no statement of
+// this build runs them (searchMeaningUnindexedKinds), and this release drops that graph
+// (store.RetiredIndexes). Each candidate CTE reads
+// only vectors whose model is $11, the query embedder's own identity
 // (embed.Embedder.Identity, INFRA-393): a vector another model or place made lives in a different
 // space, and its cosine distance to this query means nothing. The coverage pass (embedqueue.Cover)
 // drops such vectors once the configured embedder has answered, so the filter has to catch what a
@@ -1433,11 +1445,6 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // floor-filtered (searchMeaningFloor) before kinds ever sees it: a candidate below the floor is
 // noise, not a weak match, and reaching legs at all would put it on the page as an answer and
 // score it as one.
-//
-// The per-kind arms count their materialized walk once (searchMeaningCandidates). A full walk
-// supplies the candidates. A short walk checks whether more rows qualify: it is reused when
-// complete, or replaced by an exact sort otherwise, with `distance + 0` preventing another
-// HNSW walk. This also applies to both issue branches and every joined scope.
 //
 // Four of the five arms read windows of neighbouring blocks (INFRA-370: kinds document_block,
 // comment_block, message_block and ask_part), where an issue's arm still reads the issue's one
@@ -1501,7 +1508,8 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // $17 the caller's viewer, $18 whether the search reads display trees and $19 its cut.
 // The Until forms bind $16 updated_to, the credential at $17, the viewer at $18 and the
 // origin parameters at $19 and $20. A statement of the present appends the BM25 read's six
-// parameters (searchBM25StatementArguments).
+// parameters (searchBM25StatementArguments), and a statement whose set ranks a vector arm then
+// binds the arms' reach last, where meaningVectorParams places it (meaningVectorBindings).
 
 // meaningProjectScope is which of the three shapes of the meaning statement is being composed,
 // and candidateProject is the whole of the difference: the project predicate each meaning
@@ -1577,7 +1585,8 @@ func (scope meaningProjectScope) joined() bool {
 // fused (searchFusedSQL or relatedFusedSQL, as searchQueryBody takes it), without or with an
 // exclusion (searchKindsCTE), and scoped to one project - on the row's own column or on the
 // owner each arm joins - or to every one, each arm keeping a date window of its start alone. seen
-// is the parameter the acting credential is bound at.
+// is the parameter the acting credential is bound at, and vectors places the vector arms' reach
+// after every other parameter.
 //
 // Each candidate CTE binds the predicate of its own node kind besides the one searchKindsCTE
 // binds over every arm, and the caller's project access (searchReadable) over the project its
@@ -1593,8 +1602,8 @@ func (scope meaningProjectScope) joined() bool {
 // artifacts once for each embedding row. The probe's `limit 1` keeps Postgres from pulling the
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
-func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
+func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, vectors meaningVectorParams) string {
+	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0, vectors)
 }
 
 // buildSearchMeaningBody emits the selected meaning arms and the page over them and keywordLegs,
@@ -1603,17 +1612,20 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 // follows searchMeaningArms with searchBM25MeaningPage. Window-owner joins inside the candidate
 // limit probe a primary key through a lateral LIMIT 1, preventing an expensive join when q is
 // inlined.
-func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, vectors meaningVectorParams) string {
 	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
-	return searchMeaningArms(seen, scope, window, arms) +
+	return searchMeaningArms(seen, scope, window, arms, vectors) +
 		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
 }
 
 // searchMeaningArms is the meaning arms' CTEs of the kinds a statement ranks, each
-// meaning_<kind> in the keyword arms' column shape, under scope's project predicate and window's
-// filters, with the acting credential at seen.
-func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
-	issue := searchMeaningIssueArm(scope, window, seen)
+// meaning_<kind> in the keyword arms' column shape, under window's filters, with the acting
+// credential at seen. The issue, ask and message arms walk meaning_vectors under the graph check
+// (meaningVectorGraphs), reading the projects the vector arms' reach bound where vectors places
+// it, whatever their kinds; the document and comment arms read embeddings under scope's project
+// predicate.
+func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, vectors meaningVectorParams) string {
+	issue := searchMeaningVectorArm(searchMeaningVectorArms[0], window, seen, vectors)
 	document := `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, ds.created_at) as updated_at,
@@ -1633,76 +1645,15 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 ),
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
-	// The window arms of the shapes that read the label (every shape but the joined ones) drop a
-	// window of a project the caller may not read on that label before they read its owner. In a
-	// joined shape, whose owner-side estimate is a handful of rows (q's filters), a filter on the
-	// window's scan can move the ask arm's embeddings read to the inner side of a nested loop
-	// rescanned once a candidate; the joined shapes read a named project's owners first and gain
-	// nothing from it.
-	label := ""
-	if !scope.joined() {
-		label = "\n     and " + searchLabelReadable("e.project_key", true)
+	ask := searchMeaningVectorArm(searchMeaningVectorArms[1], window, seen, vectors)
+	message := searchMeaningVectorArm(searchMeaningVectorArms[2], window, seen, vectors)
+	graphs := ""
+	if kinds.hasVectorArm() {
+		// A set that ranks no vector arm binds no reach (meaningVectorReach.arguments), so its
+		// statement names none of the reach's parameters.
+		graphs = meaningVectorGraphs(vectors)
 	}
-	ask := searchMeaningCandidates("meaning_ask", `
-  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
-         i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from asks k where k.id = `+windowItemUUID+` limit 1) k on true
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
-     and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
-     and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
-	message := searchMeaningCandidates("meaning_message", `
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+label+`
-     and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
-	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
-}
-
-// searchMeaningCandidates keeps an HNSW walk's fast path and exact-sort candidate reach.
-// A full walk supplies the candidates. For a short walk, count at most one more qualifying
-// row than it returned, without reading or scoring vectors. If that is the entire scope,
-// reuse the walk, which already scored every qualifying row. Otherwise replace it with an
-// exact sort. OFFSET 0 keeps the exact read's distance projection below its distance-plus-zero
-// sort, so the planner cannot both score the vector again and serve the sort with HNSW.
-func searchMeaningCandidates(name, selection, distance, depth string) string {
-	walk, full := name+"_walk", name+"_walk_full"
-	return walk + ` as materialized (` + selection + `
-   order by ` + distance + `
-   limit ` + depth + `
-),
-` + full + ` as materialized (
-  select case when n = ` + depth + ` then true else n = (
-    select count(*) from (` + selection + `
-     limit walked.n + 1
-    ) exact_scope
-  ) end as complete
-    from (select count(*) as n from ` + walk + `) walked
-),
-` + name + `_candidates as (
-  select * from ` + walk + ` where (select complete from ` + full + `)
-  union all
-(select scored.* from (` + selection + `
-     and not (select complete from ` + full + `)
-     offset 0
-  ) scored
-   order by scored.distance + 0
-   limit ` + depth + `)
-),
-`
+	return graphs + joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
 }
 
 func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
@@ -1744,7 +1695,16 @@ var (
    order by meaning_document_candidates.id, r desc, window_id
 ),
 `
-	searchMeaningAskProjection     = searchMeaningAskProjectionWhere("")
+	searchMeaningAskProjection = `meaning_ask as (
+  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
+         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10
+   order by meaning_ask_candidates.id, r desc, window_id
+),
+`
 	searchMeaningMessageProjection = `meaning_message as (
   select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
          window_id, covers,
@@ -1755,37 +1715,6 @@ var (
 ),
 `
 )
-
-// searchMeaningAskProjectionWhere is searchMeaningAskProjection with extra, a condition beside the
-// floor of its candidates, which the present's ask arm sets to searchMeaningAskOwnerRule and a
-// search at a cut, whose candidates hold the owner rule already, leaves empty.
-func searchMeaningAskProjectionWhere(extra string) string {
-	return `meaning_ask as (
-  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10` + extra + `
-   order by meaning_ask_candidates.id, r desc, window_id
-),
-`
-}
-
-// searchMeaningAskOwnerRule is the present ask arm's owner rule for an ask of no project - one on
-// an agent conversation's file - applied above the arm's candidate limit, over the candidates
-// alone: access.ItemOwnerClause, which reads the ask's document by its id for the conversation's
-// session and holds that session to the party and content rules. Inside the walk the arm tests the
-// project of an ask that has one and lets an ask of no project through
-// (searchJoinedReadableOrNone): the rule's reads - the session's ties, the fill's one-row marker -
-// are no index walk of embeddings, and inside the walk they turned the arm's read of
-// embeddings_cosine_ask_part into one with a whole read in it
-// (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan). An ask of no project the caller may
-// not read can so take a place in the walk's limit and is never answered; asks of no project are
-// the few left on conversation files from before such files took no asks (ARTIFACT_AGENT_OWNED).
-var searchMeaningAskOwnerRule = `
-     and (owner_project is not null or issue_key is not null or ` +
-	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
 
 // searchMeaningRankedPage joins the selected keyword and meaning arms, then ranks and pages
 // their results. seen is the parameter for the acting credential. A search at a cut runs it: its
@@ -2033,136 +1962,6 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
    where w.r >= $10
 ),
 `
-}
-
-// searchMeaningIssueArm is searchQueryMeaningBody's issue arm. Under a joined scope it is
-// searchMeaningIssueArmJoined, which joins issues inside its ordered, limited select, where that
-// scope's project predicate and q's three filters stand. Under every other scope it is two
-// branches, of which a request runs one: with none of q's filters set, it takes the nearest issue
-// vectors from embeddings alone and joins issues above its limit, for the row's own fields; with
-// any of them set, it is the joined arm, so the filters still narrow the issues inside the limit.
-// Each branch is gated by a test of q alone (searchUnfiltered), an uncorrelated subquery that
-// Postgres runs once, before either branch, and the branch it refuses reads nothing.
-//
-// Why the join moved. The arm walks embeddings_cosine_issue (migration 20261206023335), and the
-// planner takes that walk only while it believes the limit cuts it short. Inside the select, the
-// join `i.key = e.id` is priced by the distinct ids of the whole of embeddings, every kind's, so
-// the planner counts a few dozen issues where every issue qualifies, prices a walk of the whole
-// index to fill $7, and sorts every issue vector instead: on production on 2026-12-06 it planned
-// 25 rows for 21,947 issues and sorted them all (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt),
-// and on a seeded copy with the index present it planned 349 for 10,000 and did the same. Above
-// the limit the join reads $7 issues by their key. Nothing it could drop takes a place in the
-// limit: an issue vector's id is its issue's key, and no path deletes an issue row. The project
-// predicate stays inside, on the vector's own column (meaningProjectScope.candidateProject), as
-// does the visibility predicate, over the issue key the vector's id is, so neither another
-// project's issues nor issues the acting person may not see take a place in the limit.
-//
-// The caller's project access is a predicate on the same column, which the walk can test only of
-// a labelled vector: the walk takes labelled vectors of projects the caller may read alone
-// (searchLabelReadable with unlabelledPasses false), and the vectors the label fill has not reached
-// are a branch of their own, meaning_issue_unlabelled, which joins each one's issue and tests its project before
-// its own limit of $7. Those vectors are few - none once the fill is done, and the branch reads
-// them through embeddings_kind_project's `kind = 'issue' and project_key is null` - so it sorts
-// them exactly, and it reads them only where some may exist or the walk may have missed some: the
-// walk came back short, or the fill has not recorded itself done (searchLabelFillDone). Once the
-// fill is done the label trigger (20261110064913) labels every vector a write inserts, so a full
-// walk reads no embeddings row beyond its own (TestPerKindMeaningWalksKeepExactSortReach). The
-// arm keeps the $7 nearest of the two (meaning_issue_nearest), so a vector of a
-// project the caller may not read takes no place in the limit whatever the fill has labelled. A
-// label is its issue's project, written by the database from the issue (migrations 20261109120000
-// and 20261110064913) and kept, as no write moves an issue between projects; the projection above
-// the limit tests the issue's own project once more, over the $7 issues it reads by key, so an
-// answer never rests on the label alone.
-//
-// The filtered branch keeps the join inside for its filters' sake. A search a person sends with a
-// filter runs the joined statement in any case (meaningStatementFor); this branch is for a caller
-// that runs an unjoined statement with one, which answers as it did before the walk
-// (TestSearchAnswersMainsRowsOrderTotalAndReachable).
-func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
-	if scope.joined() {
-		return searchMeaningIssueArmJoined(scope, window, seen)
-	}
-	unfiltered := searchUnfiltered(window)
-	return searchMeaningCandidates("meaning_issue", `
-  select e.id as issue_key, e.embedding <=> $9::vector as distance
-    from embeddings e
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
-     and `+searchLabelReadable("e.project_key", false)+`
-     and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
-     and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
-		`meaning_issue_unlabelled as materialized (
-  select e.id as issue_key, e.embedding <=> $9::vector as distance
-    from embeddings e
-    join issues i on i.key = e.id
-   where e.kind = 'issue' and e.project_key is null and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
-     and ` + searchReadable("i.project_key") + `
-     and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
-     and (select ` + unfiltered + ` from q)
-     and (not (select complete from meaning_issue_walk_full) or not ` + searchLabelFillDone + `)
-   order by (e.embedding <=> $9::vector) + 0
-   limit $7
-),
-meaning_issue_nearest as (
-  select issue_key, distance from (
-    select issue_key, distance from meaning_issue_candidates
-    union all
-    select issue_key, distance from meaning_issue_unlabelled
-  ) nearest
-   order by distance
-   limit $7
-),
-` + searchMeaningCandidates("meaning_issue_filtered", `
-  select i.key as issue_key, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join issues i on i.key = e.id, q
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
-     and (select not (`+unfiltered+`) from q)`, "e.embedding <=> $9::vector", "$7") +
-		`meaning_issue as (
-  select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         i.title as issue_title, i.status as issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ` + searchMeaningSimilarity + ` as r
-    from meaning_issue_nearest
-    join issues i on i.key = meaning_issue_nearest.issue_key
-   where ` + searchMeaningSimilarity + ` >= $10
-     and ` + searchReadable("i.project_key") + `
-  union all
-  select 'issue', 'meaning', issue_key, null::uuid, null::uuid, issue_key, null::text,
-         null::text, null::text[],
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, ` + searchMeaningSimilarity + `
-    from meaning_issue_filtered_candidates where ` + searchMeaningSimilarity + ` >= $10
-),
-`
-}
-
-// searchUnfiltered is the test that q names none of its filters (searchRowFilters): no status,
-// no author, and no date window's start, nor its end under searchUntil.
-func searchUnfiltered(window searchWindow) string {
-	test := `q.status_filter = '' and q.author_filter = '' and q.updated_since is null`
-	if window == searchUntil {
-		test += ` and q.updated_to is null`
-	}
-	return test
-}
-
-// searchMeaningIssueArmJoined is the issue arm that joins issues inside its candidate limit, where
-// the joined scopes read the project off the issue and apply q's three filters.
-func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningCandidates("meaning_issue", `
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join issues i on i.key = e.id, q
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
-		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
 }
 
 // searchMeaningCommentArm is searchQueryMeaningBody's comment arm. It is two arms, not one,
@@ -3270,22 +3069,27 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
+	// The fills' records are read on pooled connections of their own (meaningVectorsFilled,
+	// embeddingProjectKeysFilledAtACut), which a caller already holding the search's would be
+	// refused (poolguard), so they are read first.
+	vectorsFilled := s.meaningVectorsFilled(ctx)
+	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx)
 	tx, err := s.beginMeaningRead(ctx, parameters, bound)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var statement, shape string
+	// Until meaning_vectors_fill records itself done, the vector arms read embeddings exactly, in
+	// the statements written for that (searchKinds.statementsFor, meaningStatementAtACut).
+	parameters.meaningVectorsBeforeFill = !vectorsFilled
+	reached := parameters
 	if parameters.versions != nil {
-		// The flag is read only where it can change the statement, a search naming one project,
-		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
-		filled := false
-		if parameters.project != "" {
-			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-			}
-		}
-		statement, shape = meaningStatementAtACut(parameters, filled)
+		// Every search at a cut reads the flag: it chooses the statement of a search naming one
+		// project, filtered or not (meaningStatementAtACut says why a filter changes nothing at a
+		// cut), and whether any statement's exact reads also take the rows labelled with no project.
+		statement, shape = meaningStatementAtACut(parameters, labelsFilled)
+		reached = parameters.meaningVectorReachAtACut(labelsFilled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -3332,6 +3136,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	degraded := ""
 	var arguments []any
+	walks := false
 	// The embedding is collected in this open transaction, since the page statement must read the
 	// read's snapshot, so the wait is held to the search's bound less what the page statement needs
 	// (collect, searchEmbedWaitReserve).
@@ -3344,14 +3149,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
-	}
-	if waited {
-		// countBM25 bounded the page statement to what the bound left when the count ended; the
-		// wait since spent part of it, so the page statement takes only what is left, and the read,
-		// the wait and the page statement together stay within the one bound.
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-		}
+		walks = true
 	}
 	if parameters.versions == nil {
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
@@ -3359,13 +3157,53 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
+	// The vector arms bind how they reach the search's projects (meaningVectorReachOf), read in
+	// this transaction, where the statement ranks one of them, for the projects its statement's
+	// scope reads (meaningVectorReachAtACut); until meaning_vectors_fill reads done they read every
+	// such project exactly (meaningVectorReachBeforeFill).
+	var reach meaningVectorReach
+	binds := walks && (parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm()
+	if binds {
+		if !parameters.meaningVectorsBeforeFill {
+			reach, err = meaningVectorReachOf(ctx, tx, reached, s.meaningVectorExactBound(), func(string) bool { return true })
+		} else {
+			reach, err = meaningVectorReachBeforeFill(ctx, tx, reached)
+		}
+		if err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
+		if err := lockMeaningVectorGraphs(ctx, tx, reach.walkedProjects()); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
+	}
+	if err := s.applyMeaningStatementSettings(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
-	defer rows.Close()
-
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	if parameters.versions == nil && (waited || binds) {
+		// countBM25 bounded the page statement to what the bound left when the count ended; the wait
+		// for the embedding, the vector arms' reach read and their partition lock since spent part of
+		// it, so the page statement takes only what is left, and the steps together stay within the
+		// one bound.
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
+	}
+	run := func(reach meaningVectorReach) (displaymodel.SearchResponse, error) {
+		bindings := arguments
+		if binds {
+			bindings = append(slices.Clip(arguments), meaningVectorBindings(reach)...)
+		}
+		rows, err := tx.Query(ctx, statement, bindings...)
+		if err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		defer rows.Close()
+		return scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	}
+	response, err := run(reach)
+	if err == nil && binds && meaningVectorGraphsMoved(ctx, tx, reach) {
+		response, err = run(meaningVectorReachExactly(reach))
+	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3437,23 +3275,26 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 
 // meaningStatementAtACut is the meaning statement a search at the cut of parameters.versions runs,
 // and the shape that names it on the search's request line (noteShape), filled being what
-// embeddingProjectKeysFilled answered in that search's own transaction. A search naming one
-// project once the fill has labelled every window takes searchAsOfMeaningScopedQuery, whose walks
-// read that project's windows alone by `x.project_key = $2`, as meaningStatementFor gives an
-// unfiltered search of the present meaningScoped. A search naming no project, and one naming a
-// project while the fill runs, take searchAsOfMeaningQuery, whose walks read every project's
-// windows: until the fill is done, `null = $2` would leave out each window it has not labelled
-// (meaningProjectScope).
+// embeddingProjectKeysFilledAtACut answered before that search's transaction opened. A search
+// naming one project once the fill has labelled every window takes searchAsOfMeaningScopedQuery,
+// whose ask and message item maps hold that project's posts alone (searchAsOfAsksOfProject,
+// searchAsOfMessagesOfProject), as meaningStatementFor gives an unfiltered search of the present
+// meaningScoped. A search naming no project, and one naming a project while the fill runs, take
+// searchAsOfMeaningQuery, whose maps test each post's project through its owners
+// (searchAsOfAsksOfEveryProject). The arms of both walk or read exactly the partitions of
+// meaning_vectors the reach gives them (meaningVectorReachOf), for the projects their statement's
+// scope reads (meaningVectorReachAtACut): a copy's partition is its owner's project
+// (meaning_vectors_owner), not its window's embeddings.project_key. Until meaning_vectors_fill has
+// recorded itself done, they read embeddings exactly (meaningVectorParams.beforeFill), and until
+// the project_key fill has, their exact reads also take the rows labelled with no project whose
+// item is of a project they read (meaningVectorParams.labelled).
 //
 // A filtered search takes the scoped statement as an unfiltered one does, where at the present it
 // takes the joined statement whatever the fill has reached. The present takes the joined one
 // because the comment arm of its other two statements applies q's three filters above its
 // candidate limit (searchMeaningCommentArm), where one author's nearer windows can fill that
-// limit. No arm at a cut does that: in both statements each walk's test applies the project and
-// the three filters to each window before the arm's limit counts it (searchAsOfWindows), and the
-// walk's project predicate leaves out only windows that test refuses, but for one shape of ask
-// that cmd/dispatch-seed writes and no route does, which searchAsOfMeaningQuery keeps and the
-// scoped walk does not read (searchAsOfAskWindowProject). For every other window the scoped
+// limit. No arm at a cut does that: in both statements each window's test applies the project and
+// the three filters before the arm's limit counts it (searchAsOfWindowTest), so the scoped
 // statement keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered
 // search too.
 //
@@ -3462,11 +3303,66 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // /api/v2/search-results holds no history (the search handler), and every statement at a cut
 // reads $2 as one project or none. So neither statement has a several-projects form.
 func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
-	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
+	versions, ranksFirst, beforeFill := *parameters.versions, parameters.ranksFirstAtACut(), parameters.meaningVectorsBeforeFill
 	if parameters.project != "" && filled {
-		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
+		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds, beforeFill), searchShapeMeaningAsOfScoped
 	}
-	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
+	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds, beforeFill, filled), searchShapeMeaningAsOf
+}
+
+// meaningVectorReachAtACut is the search whose reach (meaningVectorReachOf,
+// meaningVectorReachBeforeFill) the vector arms of meaningStatementAtACut's statement bind, filled
+// being what that choice read of the embeddings project_key fill: p for
+// searchAsOfMeaningScopedQuery, and p with no project for searchAsOfMeaningQuery, so its arms read
+// every project its caller may read, as that statement's scope does. Its ask map keeps an ask with
+// an issue whose block is in a document of $2 (searchAsOfAsksOfEveryProject), and the copy of such
+// an ask, where its issue does not exist at the cut, lies in its issue's project's partition
+// though the ask is of $2 then (searchAsOfAskWindowProject). Each arm of the statement still tests
+// $2 inside its walk, before its limit, so the wider reach changes which partitions it reads, not
+// which windows of $2 it keeps.
+func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters {
+	if !filled {
+		p.project = ""
+	}
+	return p
+}
+
+// embeddingProjectKeysFilledAtACut is embeddingProjectKeysFilled for a search at a cut, read as the
+// server reads its other fills' records (fillRecordRead): before the search's transaction opens,
+// a true answer kept for the life of the process and a false one read again at most once a
+// fillRecordReread, so a deployment whose fill is done pays no read of the record for a search at
+// a cut, and a process that skipped the pass learns within a second that another finished it. It
+// reads the record past fillRecordRead.done's answer of not done at a cut, since the record holds
+// no history, and under the present's lock bound (readEmbeddingProjectKeysFilled). A read that
+// fails answers false: the statement of every project, whose exact reads also take the rows
+// labelled with no project, which of the two drops no row.
+func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context) bool {
+	return s.embeddingProjectKeysFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
+		return s.readEmbeddingProjectKeysFilled(ctx, embeddingProjectKeysFilledLockWait)
+	}, "dispatch search: read whether the embeddings project_key fill is finished; a search at a cut reads every project and the rows labelled with no project until a read answers")
+}
+
+// readEmbeddingProjectKeysFilled is embeddingProjectKeysFilledAtACut's read of the fill's record:
+// embeddingProjectKeysFilledQuery in a read-only transaction of its own on the server's pool, after
+// lockWait, a `set local` of lock_timeout that ends with that transaction. The server passes
+// embeddingProjectKeysFilledLockWait, the bound the present's read takes inside its savepoint
+// (embeddingProjectKeysFilled), so behind a lock somebody holds on embeddings_project_key_backfill
+// the read fails at 200 ms with lock_not_available (SQLSTATE 55P03) rather than waiting out the
+// search's own bound, and fillRecordRead.done answers not done for it. That costs the search only
+// speed: the statement it then runs is the one written for before the fill, which drops no row
+// whatever the fill has reached.
+func (s *server) readEmbeddingProjectKeysFilled(ctx context.Context, lockWait string) (bool, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, lockWait); err != nil {
+		return false, err
+	}
+	var done bool
+	err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
+	return done, err
 }
 
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
@@ -3529,17 +3425,17 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // the transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
-// the lock bound, and the rollback to the savepoint sent together with its release, which go
-// apart at a cut for a fourth (endEmbeddingProjectKeysFilledRead) - for every search that reads
-// it: a project-scoped meaning search narrowing by none of q's filters, a project-scoped meaning
-// search at a cut, filtered or not (meaningStatementAtACut), and the related-item check of one
-// project, which narrows by none of them ever (relatedMeaningSearch). The other way out was to
-// read the row before beginSearchScan opens the transaction at all, which costs no savepoint
-// but a second acquisition from the pool per search, and the pool is the resource a deployment
-// under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
-// backends holding it full). This way also keeps the read where both callers already make it,
-// on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
-// places that could drift apart.
+// the lock bound, and the rollback to the savepoint sent together with its release
+// (endEmbeddingProjectKeysFilledRead) - for every search that reads it: a project-scoped meaning
+// search of the present narrowing by none of q's filters, and the related-item check of one
+// project, which narrows by none of them ever (relatedMeaningSearch). A search at a cut reads the
+// record before its transaction opens, as the server reads its other fills' records
+// (embeddingProjectKeysFilledAtACut). The other way out for these two was to read the row before
+// beginSearchScan opens the transaction at all, which costs no savepoint but a second acquisition
+// from the pool per search, and the pool is the resource a deployment under meaning-search load
+// runs out of first (searchMeaningScan's own measurement of 219 backends holding it full). This
+// way also keeps the read where both callers already make it, on the transaction they pass in
+// (runMeaningSearch, relatedMeaningSearch), rather than in two places that could drift apart.
 func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
 		return false, err
@@ -3579,24 +3475,11 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 // refuses once the read has failed (SQLSTATE 25P02). So the savepoint is one this read names.
 //
 // It sends the two in one Exec: they carry no argument, so pgx sends them as one list over the
-// simple protocol, as beginSearchScan sends its settings. A transaction at a cut runs through
-// the store's cutTx, which binds each statement to the cut and refuses a list (asof.Bind, a
-// *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
-// is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
-// transaction the read ran in, so a caller that opened the transaction under one context and
-// passed another here cannot send a cutTx a list it refuses. It answers any other error, from the
-// list or from either statement sent alone, and sends nothing after it: the savepoint did not
-// end, and embeddingProjectKeysFilled hands that error to its caller, which ends its search with
-// it.
+// simple protocol, as beginSearchScan sends its settings. It answers the list's error and sends
+// nothing after it: the savepoint did not end, and embeddingProjectKeysFilled hands that error to
+// its caller, which ends its search with it.
 func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
-	var refused *asof.RefusedError
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
-		return err
-	}
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	_, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease)
 	return err
 }
 
@@ -3612,23 +3495,19 @@ const (
 )
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
-// queue behind, set inside the savepoint that read runs in (embeddingProjectKeysFilled). 200 ms
-// is far above what taking an uncontended lock on a one-row table costs and far below the 15
-// seconds a search may not spend on a flag: a read that waits that long is behind a lock
-// somebody holds on embeddings_project_key_backfill - a hand repair, a migration of a later
-// release - and the answer it would give is the one a failed read already gives.
+// queue behind, set inside the savepoint the present's read runs in (embeddingProjectKeysFilled)
+// and inside the transaction of its own a search at a cut reads it in
+// (readEmbeddingProjectKeysFilled). 200 ms is far above what taking an uncontended lock on a
+// one-row table costs and far below the 15 seconds a search may not spend on a flag: a read that
+// waits that long is behind a lock somebody holds on embeddings_project_key_backfill - a hand
+// repair, a migration of a later release - and the answer it would give is the one a failed read
+// already gives.
 const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 
 // embeddingProjectKeysFilledQuery reads that row's done and nothing else of it: the kind and id
 // beside it are the pass's keyset cursor, which the pass alone reads
 // (store.FillEmbeddingProjectKeys).
 const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
-
-// searchLabelFillDone is embeddingProjectKeysFilledQuery as a statement's own read of that one
-// row: whether store.FillEmbeddingProjectKeys has labelled every embeddings row stored before
-// migration 20261109120000. The issue arm reads unlabelled issue vectors only while it is false or
-// its walk came back short (searchMeaningIssueArm).
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 // scanSearchRows reads the shared keyword/meaning/related/as-of column shape into a response:
 // identity and score, headline/window/sentinels, PostgreSQL's window start and optional

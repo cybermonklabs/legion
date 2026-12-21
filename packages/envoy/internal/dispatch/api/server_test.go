@@ -348,6 +348,12 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// meaningStatementSettings are set just before each meaning statement the server runs
+	// (server.meaningStatementSettings); nil sets nothing, as every server the deployment builds.
+	meaningStatementSettings []string
+	// meaningVectorExactWindows is the server's bound of copies its vector arms read exactly
+	// (server.meaningVectorExactWindows); zero keeps store.MeaningVectorExactWindows.
+	meaningVectorExactWindows int64
 	// referencesBound is the bound an issue's references read runs under
 	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
 	// passes referencesClosureBound.
@@ -723,6 +729,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.meaningStatementSettings = options.meaningStatementSettings
+	served.meaningVectorExactWindows = options.meaningVectorExactWindows
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit

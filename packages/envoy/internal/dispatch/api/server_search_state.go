@@ -59,6 +59,13 @@ type serverSearchState struct {
 	// holds that one leg of the related-item check past its grace, holding its slot as a read
 	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
+	// meaningStatementSettings are set in a meaning statement's transaction just before that
+	// statement runs, after every setting the transaction made of its own and after the bm25 read's
+	// reset; nil, which every server the deployment builds leaves it, sets nothing. Only a test sets
+	// it: it is how a case runs the meaning arms under walk settings lowered so far that a walk of a
+	// small fixture is approximate (hnsw.ef_search, hnsw.max_scan_tuples, and the plan settings that
+	// keep a graph walk on a table that small).
+	meaningStatementSettings []string
 	// betweenPersonPageReads runs on a person page's read once it has decided the page is shown
 	// and before it lists the rows (readPersonNodes, which GET /api/v1/people/{login}/nodes and
 	// GET /api/v2/nodes both run), inside the transaction both reads share; nil, which every
@@ -84,6 +91,11 @@ type serverSearchState struct {
 	// test sets it, so a case about something else of a write's meaning half (the slots it shares)
 	// is not decided by its machine's speed against 200 ms.
 	writeSearchBudget time.Duration
+	// meaningVectorExactWindows overrides the most copies of a kind in one project that the vector
+	// arms read exactly rather than walk (meaningVectorExactBound); zero, which every server the
+	// deployment builds leaves it, means store.MeaningVectorExactWindows. Only a test sets it, so a
+	// fixture of tens of windows has partitions a search walks.
+	meaningVectorExactWindows int64
 	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
 	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
 	// Only a test sets it: it is the control of the test that reads the cancelled read's backend
@@ -162,4 +174,8 @@ type serverSearchState struct {
 	// copies the vector arms read once it is done and embeddings before (meaningVectorsFilled): a
 	// done read is kept for the process's life, a not-done one for a second.
 	meaningVectorsFill fillRecordRead
+	// embeddingProjectKeysFill is what this process has read of the fill of embeddings.project_key,
+	// which a search at a cut reads before its transaction opens (embeddingProjectKeysFilledAtACut):
+	// a done read is kept for the process's life, a not-done one for a second.
+	embeddingProjectKeysFill fillRecordRead
 }

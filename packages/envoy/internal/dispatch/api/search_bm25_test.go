@@ -927,11 +927,71 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 }
 
 // presentMeaningArguments is presentSearchArguments for a meaning statement of the present, the
-// query embedded to vector by the embedder identity names.
+// query embedded to vector by the embedder identity names, with what the search binds after them
+// for its vector arms' reach (withMeaningVectorChoice).
 func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
-	return presentSearchArguments(t, ctx, database, parameters,
-		searchMeaningQueryArguments(ctx, parameters, vector, identity))
+	return withMeaningVectorChoice(t, ctx, database, parameters, presentSearchArguments(t, ctx, database, parameters,
+		searchMeaningQueryArguments(ctx, parameters, vector, identity)))
+}
+
+// withMeaningVectorChoice is arguments with what a search of parameters binds after them for its
+// vector arms' choice of projects (testMeaningVectorReach, meaningVectorBindings), and arguments
+// alone where the set ranks no vector arm, whose statement binds none.
+func withMeaningVectorChoice(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
+	t.Helper()
+	if !(parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() {
+		return arguments
+	}
+	return append(arguments, meaningVectorBindings(testMeaningVectorReach(t, ctx, database, parameters))...)
+}
+
+// withMeaningVectorChoiceWhere is withMeaningVectorChoice where meaning, the arguments of a meaning
+// statement, and arguments alone for a keyword statement, which binds no choice.
+func withMeaningVectorChoiceWhere(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool, arguments []any) []any {
+	t.Helper()
+	if !meaning {
+		return arguments
+	}
+	return withMeaningVectorChoice(t, ctx, database, parameters, arguments)
+}
+
+// testMeaningVectorReach is how the vector arms of a search of parameters reach its projects, read
+// on database in a transaction of its own with a bound of exact reads below any count of copies:
+// every resident graph is walked, and every other project read exactly; before the vector fill is
+// done, every project is read exactly (meaningVectorReachBeforeFill). The reach estimates a
+// partition's copies of a kind from its statistics, which put a kind no value of the sample repeats
+// at none, as a small fixture's often is, so a bound of 0 or more would read such a partition
+// exactly.
+func testMeaningVectorReach(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) meaningVectorReach {
+	t.Helper()
+	return testMeaningVectorReachBound(t, ctx, database, parameters, -1)
+}
+
+// testMeaningVectorReachBound is testMeaningVectorReach with exact the bound of an exact read:
+// store.MeaningVectorExactWindows reads every project as a server reads it, exactly where it holds
+// at most that many copies of a kind.
+func testMeaningVectorReachBound(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, exact int64) meaningVectorReach {
+	t.Helper()
+	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
+	if err != nil {
+		t.Fatalf("begin the meaning vector reach's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
+	if err != nil {
+		t.Fatalf("read whether the meaning vector fill is done: %v", err)
+	}
+	var reach meaningVectorReach
+	if filled {
+		reach, err = meaningVectorReachOf(ctx, tx, parameters, exact, func(string) bool { return true })
+	} else {
+		reach, err = meaningVectorReachBeforeFill(ctx, tx, parameters)
+	}
+	if err != nil {
+		t.Fatalf("read the meaning vector reach of %q: %v", parameters.text, err)
+	}
+	return reach
 }
 
 // mainAt4975Arguments is what main's statements at 497581c7 (search_oracle_test.go) bind for the
@@ -1274,24 +1334,24 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 }
 
 // requireSearchItemsReadByKeyOrWord holds the plan of a page statement of the present to reading
-// search_items through search_items_pkey by a hit's kind and id, or through search_items_search,
-// the GIN index of the words: the statement takes its keyword candidates from the bm25 read's
-// answer and its count from the count statement's (searchBM25Totals), so it reads the table only to
-// test the fused hits it already holds: the totals' test of each fused hit the words do not match
-// (an issue named by key alone, a meaning hit), the count of the fused hits while the count's GIN
-// index is missing, and in a meaning statement the test of a meaning candidate against the query's
-// conditions (searchBM25MeaningPage). The planner may test such a hit's words through the GIN index
-// rather than its key; neither reads the table whole. It answers how many reads of the table the
-// plan holds.
+// search_items by a hit's kind and id, an index scan whose condition binds both, or through
+// search_items_search, the GIN index of the words: the statement takes its keyword candidates from
+// the bm25 read's answer and its count from the count statement's (searchBM25Totals), so it reads
+// the table only to test the fused hits it already holds: the totals' test of each fused hit the
+// words do not match (an issue named by key alone, a meaning hit), which offset 0 keeps a probe for
+// each hit, the count of the fused hits while the count's GIN index is missing, and in a meaning
+// statement the test of a meaning candidate against the query's conditions
+// (searchBM25MeaningPage). The planner may test such a hit's words through the GIN index rather
+// than its key; neither reads the table whole. It answers how many reads of the table the plan
+// holds.
 func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, plan json.RawMessage) int {
 	t.Helper()
 	reads := searchItemsReads(t, plan)
 	for _, read := range reads {
-		keyed := read.Index == "search_items_pkey" &&
-			(read.NodeType == "Index Scan" || read.NodeType == "Index Only Scan") &&
+		keyed := (read.NodeType == "Index Scan" || read.NodeType == "Index Only Scan") &&
 			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
 		if read.Index != searchItemsSearchIndex && !keyed {
-			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
+			t.Errorf("%s reads search_items by a %s of %q under %q, want it read by a hit's kind and id, both in the index condition, or through %s:\n%s",
 				name, read.NodeType, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, plan))
 		}
 	}

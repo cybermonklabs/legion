@@ -85,10 +85,12 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 
 	// Each ask is a meaning match for wibbleflorp, at a cosine above the floor, on an axis of
 	// its own, under the embedder's identity, which meaning search compares a query with alone;
-	// no other row has an embedding. Each short ask holds one window over its parts.
+	// no other row has an embedding. Each short ask holds one window over its parts. The vector is
+	// recorded as embedded at the window's text (embedded_hash), as the embed queue records it,
+	// since the meaning arms read only a copy whose source row is current.
 	for index, ask := range asks {
 		tag, err := database.Pool.Exec(context.Background(),
-			`update embeddings set embedding = $2::vector, model = $3 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`,
+			`update embeddings set embedding = $2::vector, model = $3, embedded_hash = content_hash where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`,
 			ask.id, embed.Literal(angledVector(0.9-0.05*float64(index), 2+index)), embedder.Identity())
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("embed the window of the ask %q: %v (%d rows)", ask.question, err, tag.RowsAffected())

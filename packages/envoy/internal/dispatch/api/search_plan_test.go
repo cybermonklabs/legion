@@ -39,6 +39,13 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	}}
 	trace := &searchPlanTrace{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace})
+	// The server reads the fill's record once and keeps a done answer; read here, before the issue's
+	// create, whose related-item check would read it under the check's own deadline, and a read that
+	// deadline cut off answers not done for a second, in which a search would take the statements of
+	// before the fill while ExplainSearch, reading the record itself, takes the filled ones.
+	if !served.meaningVectorsFilled(t.Context()) {
+		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
+	}
 	createInteractionIssue(t, handler, "PLAN", title, spec)
 	processAllPending(t, database, embedder)
 	// Settled first, so nothing writes the issue or its spec between a search and its explain, and
@@ -77,9 +84,14 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
 			// The BM25 read's answer is four arrays after the statement's own arguments, and the
 			// capped count's answer follows them where the count ran (countBM25,
-			// searchBM25StatementArguments). A read that found nothing binds four empty arrays,
-			// which would hold neither read to the other.
+			// searchBM25StatementArguments), then the vector arms' reach where the statement ranks a
+			// vector arm (meaningVectorBindings, written after the graphs' check it then holds). A
+			// read that found nothing binds four empty arrays, which would hold neither read to the
+			// other.
 			answer := plan.Arguments
+			if strings.Contains(plan.Statement, "meaning_vector_graphs as") {
+				answer = answer[:len(answer)-(2*len(meaningVectorArmKinds)+1)]
+			}
 			if len(answer) > 0 {
 				if _, counted := answer[len(answer)-1].(int64); counted {
 					answer = answer[:len(answer)-1]

@@ -152,8 +152,13 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if meaning {
 			arguments = searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity)
 		}
-		if present {
-			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
+		switch {
+		case present:
+			arguments = withMeaningVectorChoiceWhere(t, t.Context(), f.database, parameters, meaning,
+				presentSearchArguments(t, t.Context(), f.database, parameters, arguments))
+		case meaning:
+			// A meaning statement at a cut binds its vector arms' reach after its own arguments.
+			arguments = withMeaningVectorChoice(t, t.Context(), f.database, parameters, arguments)
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
@@ -213,8 +218,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
 		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false),
-			accessTestsOf: matchName[project]}
+		arguments = appendSearchOrigins(t.Context(), arguments, false)
+		if meaning {
+			arguments = withMeaningVectorChoice(t, t.Context(), f.database, searchParameters{project: project, viewer: viewer}, arguments)
+		}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments, accessTestsOf: matchName[project]}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))
@@ -259,7 +267,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
 		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
+		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(
+			testRelatedOtherProjectsReach(t, t.Context(), f.database, "OPEN", viewer, -1), queryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
@@ -268,8 +277,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		list = append(list,
 			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false, false),
-			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true, false),
-			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0)), func(p *searchParameters) {
+			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0, false, true)), filter, true, false),
+			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0, false)), func(p *searchParameters) {
 				one(p)
 				if filter != nil {
 					filter(p)

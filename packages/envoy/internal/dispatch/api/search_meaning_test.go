@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -31,10 +32,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -465,15 +468,17 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 // TestSearchMeaningFloorExcludesWeakMatches is the regression the floor exists for: a result
 // Cohere ranks closest to the query, in a kind otherwise empty of better candidates, is not the
 // same thing as a relevant result. Below searchMeaningFloor the content never reaches legs at
-// all; at or above it, it does.
+// all; above it, it does. Neither match sits on the floor: the issue, ask and message arms
+// measure distance between halfvec(1536) copies (meaning_vectors), whose rounding moves a cosine
+// of exactly 0.25 to 0.249996, so a match on the floor itself is not one a search can promise.
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	t.Parallel()
 	const belowFloor = 0.1 // < searchMeaningFloor (0.25)
-	const atFloor = 0.25
-	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Right at the line", "Body text."
+	const aboveFloor = 0.3 // > searchMeaningFloor, by far more than halfvec's rounding
+	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(weakTitle, spec): angledVector(belowFloor, 2),
-		issueEmbeddingText(lineTitle, spec): angledVector(atFloor, 3),
+		issueEmbeddingText(lineTitle, spec): angledVector(aboveFloor, 3),
 		"wibbleflorp":                       queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
@@ -490,7 +495,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 		t.Errorf("a %.2f-similarity match appeared in results; want it excluded below searchMeaningFloor (0.25)", belowFloor)
 	}
 	if !ids[line.Key] {
-		t.Errorf("a %.2f-similarity match (at the floor) did not appear; want >= searchMeaningFloor included", atFloor)
+		t.Errorf("a %.2f-similarity match (above the floor) did not appear; want it included above searchMeaningFloor", aboveFloor)
 	}
 }
 
@@ -1656,6 +1661,192 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	searchHit(t, response, "message", messageID)
 }
 
+// A search at a cut reads the fill's record before its transaction opens
+// (embeddingProjectKeysFilledAtACut), in a transaction of its own under the lock bound the
+// present's read takes (embeddingProjectKeysFilledLockWait). So behind an ACCESS EXCLUSIVE lock on
+// embeddings_project_key_backfill the read gives up at that bound with lock_not_available
+// (SQLSTATE 55P03), where a read with no bound would wait out the search's own. A read that gives
+// up answers not done, so the search naming the project, whose fill is recorded done, takes the
+// statement written for before the fill (searchAsOfMeaningQuery, which also reads the rows labelled
+// with no project; shape meaning-as-of), and answers what the same search answers once the lock is
+// gone and the server has read the record done (searchAsOfMeaningScopedQuery, meaning-as-of-scoped).
+// Each search runs under a request context that ends at searchStatementBound, the bound a meaning
+// statement may take, so a read that waits that bound out fails the search here by name.
+//
+// The read's time behind the lock is taken on the read alone, with the lock still held, and that
+// read must end at its lock bound too. Control: the same read with no lock bound (lock_timeout 0)
+// waits until its context ends, cutProgressReadControlWait, far past the bound, and fails that
+// check. How soon the search answers is a service level, which
+// TestASearchAtACutBehindALockedProgressRowAnswersInsideItsLockBound holds in benchtime's timing
+// lane.
+func TestASearchAtACutDoesNotWaitOutItsBoundForALockedProgressRow(t *testing.T) {
+	t.Parallel()
+	cutSearchBehindALockedProgressRow(t, benchtime.EveryRun)
+}
+
+// TestASearchAtACutBehindALockedProgressRowAnswersInsideItsLockBound is the row above in
+// benchtime's timing lane (benchtime.TimedRow): the search at a cut behind the ACCESS EXCLUSIVE
+// lock answers within 5 s on the machine's clock, as the present's scoped search does
+// (TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound).
+func TestASearchAtACutBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
+	// Not parallel: it holds the search's time on the machine's clock to 5 s, which the load of the
+	// package's parallel tests could push past.
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), cutSearchBehindALockedProgressRow)
+}
+
+// cutProgressReadControlWait is how long the read of the fill's record waits behind the lock in
+// the control of cutSearchBehindALockedProgressRow: ten times the read's lock bound.
+const cutProgressReadControlWait = 2 * time.Second
+
+// cutSearchBehindALockedProgressRow is the scene of the two rows above; lane says whether the
+// search is timed and held to 5 s (benchtime.Lane).
+func cutSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
+	const project, title, spec = "CUTLCKD", "Quillmotor gearbox maintenance", "Routine upkeep notes."
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		searchAtCutQuery:                queryVector(),
+	}}
+	trace := &statementTrace{}
+	logged, logger := serverLog()
+	held := clocktest.Held()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, logger: logger, clock: held})
+	issue := createInteractionIssue(t, handler, project, title, spec)
+	processAllPending(t, database, embedder)
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	recordEmbeddingProjectKeyFill(t, database, true)
+
+	// The two statements the search can send, as the store binds them to the cut: it names no
+	// kind and no filter, so it ranks first over every kind.
+	versions := store.TextVersions{Cut: cut.Time()}
+	beforeFill := !served.meaningVectorsFilled(t.Context())
+	boundAtTheCut := func(name, statement string) string {
+		t.Helper()
+		bound, err := asof.Bind(statement, cut)
+		if err != nil {
+			t.Fatalf("bind %s to the cut: %v", name, err)
+		}
+		return bound
+	}
+	unlabelled := boundAtTheCut("the statement written for before the fill", searchAsOfMeaningQuery(versions, true, 0, beforeFill, false))
+	scoped := boundAtTheCut("the scoped statement", searchAsOfMeaningScopedQuery(versions, true, 0, beforeFill))
+	query := url.Values{"q": {searchAtCutQuery}, "project": {project}, asOfParameter: {cut.String()}}.Encode()
+
+	type answered struct {
+		took     time.Duration
+		shape    string
+		reads    []string
+		sent     map[string]int
+		response displaymodel.SearchResponse
+	}
+	search := func(name string) answered {
+		t.Helper()
+		mark, lines := len(trace.recorded()), len(accessLines(t, logged))
+		ctx, cancel := context.WithTimeout(context.Background(), searchStatementBound)
+		defer cancel()
+		request, response := aliceSearch(ctx, "/api/v1/search", query), httptest.NewRecorder()
+		started := time.Now()
+		testwait.Returns(t, name+" to answer", func() { handler.ServeHTTP(response, request) })
+		took := time.Since(started)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s answered %d after %v: %s", name, response.Code, took.Round(time.Millisecond), response.Body.String())
+		}
+		written := accessLines(t, logged)[lines:]
+		if len(written) != 1 {
+			t.Fatalf("%s wrote %d request lines, want one:\n%s", name, len(written), strings.Join(written, "\n"))
+		}
+		shape, _ := horizontest.Field(written[0], "search_shape")
+		search := answered{took: took, shape: shape, sent: map[string]int{}, response: decodeBody[displaymodel.SearchResponse](t, response)}
+		for _, event := range trace.recorded()[mark:] {
+			switch {
+			case event.ended && event.sql == embeddingProjectKeysFilledQuery:
+				code := "answered"
+				if event.err != nil {
+					code = event.err.Error()
+					if failure := store.ReadSQLState(event.err).PgError(); failure != nil {
+						code = failure.Code
+					}
+				}
+				search.reads = append(search.reads, code)
+			case !event.ended && (event.sql == unlabelled || event.sql == scoped):
+				search.sent[event.sql]++
+			}
+		}
+		if search.response.Degraded != "" || len(search.response.Results) == 0 || search.response.Results[0].ID != issue.Key {
+			t.Fatalf("%s answered %+v, degraded %q; want %s first, not degraded: the fixture no longer reaches this path",
+				name, search.response.Results, search.response.Degraded, issue.Key)
+		}
+		return search
+	}
+	requireStatement := func(name string, search answered, statement, statementName, shape string) {
+		t.Helper()
+		if want := map[string]int{statement: 1}; !maps.Equal(search.sent, want) {
+			t.Errorf("%s sent the statement written for before the fill %d times and the scoped one %d times, want %s once",
+				name, search.sent[unlabelled], search.sent[scoped], statementName)
+		}
+		if search.shape != shape {
+			t.Errorf("%s names search_shape=%q on its request line, want %q", name, search.shape, shape)
+		}
+	}
+
+	release := holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")
+	locked := search("the search at the cut behind the lock")
+	t.Logf("the search at the cut behind the lock on the fill's progress row answered in %v", locked.took.Round(time.Millisecond))
+	if lane == benchtime.OnTheClock && locked.took > 5*time.Second {
+		t.Errorf("the search at the cut behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s",
+			locked.took.Round(time.Millisecond))
+	}
+	if !slices.Equal(locked.reads, []string{pgerrcode.LockNotAvailable}) {
+		t.Errorf("the search at the cut's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want one that ends at its lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (%s)",
+			locked.reads, pgerrcode.LockNotAvailable)
+	}
+	requireStatement("the search at the cut behind the lock", locked, unlabelled, "the statement written for before the fill", searchShapeMeaningAsOf)
+
+	readBehindTheLock := func(lockWait string) (time.Duration, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), cutProgressReadControlWait)
+		defer cancel()
+		started := time.Now()
+		_, err := served.readEmbeddingProjectKeysFilled(ctx, lockWait)
+		return time.Since(started), err
+	}
+	endsAtItsLockBound := func(tb testing.TB, what string, took time.Duration, err error) {
+		if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			tb.Errorf("%s behind an ACCESS EXCLUSIVE lock ended after %v with %v, want its lock bound's lock_not_available (%s)",
+				what, took.Round(time.Millisecond), err, pgerrcode.LockNotAvailable)
+		}
+	}
+	took, err := readBehindTheLock(embeddingProjectKeysFilledLockWait)
+	t.Logf("the read of the fill's record at a cut behind the lock ended after %v: %v", took.Round(time.Millisecond), err)
+	endsAtItsLockBound(t, "the read of the fill's record at a cut", took, err)
+	explaintest.RequireControlFails(t, "the read of the fill's record at a cut with no lock bound (lock_timeout 0)", "the control",
+		"a read that gives up at its lock bound from one that waits until its context ends", nil, func(tb testing.TB) {
+			took, err := readBehindTheLock("set local lock_timeout = 0")
+			endsAtItsLockBound(tb, "the read with no lock bound", took, err)
+		})
+	release()
+
+	// The server reads a not-done record again a fillRecordReread after it last read it.
+	held.Advance(fillRecordReread)
+	unlocked := search("the search at the cut once the lock is gone")
+	if !slices.Equal(unlocked.reads, []string{"answered"}) {
+		t.Errorf("the search at the cut once the lock is gone read the fill's progress row with %q, want one read that answered", unlocked.reads)
+	}
+	requireStatement("the search at the cut once the lock is gone", unlocked, scoped, "the scoped statement", searchShapeMeaningAsOfScoped)
+	hits := func(response displaymodel.SearchResponse) []string {
+		var named []string
+		for _, result := range response.Results {
+			named = append(named, result.Kind+" "+result.ID)
+		}
+		return named
+	}
+	if !slices.Equal(hits(locked.response), hits(unlocked.response)) || locked.response.Total != unlocked.response.Total {
+		t.Errorf("the search at the cut behind the lock answered %v (total %d), want what it answers once the lock is gone, %v (total %d)",
+			hits(locked.response), locked.response.Total, hits(unlocked.response), unlocked.response.Total)
+	}
+}
+
 // cacheTheProgressRead reads the fill's progress row once on database's connection, which leaves
 // it holding a prepared plan for that read (pgx's QueryExecModeCacheStatement, the pool's own
 // default). A deployment's connections hold such a plan after one search apiece; a database a
@@ -1683,40 +1874,26 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // read before it, so a release that kept the read's `set local` would fail here, and the
 // statements after the read would give up on any lock they wait for after 200 ms.
 //
-// Each transaction is the one each caller opens - a meaning search of the present, one at a cut,
-// a related-item check - and each is read with the fill done, still labelling, and behind a lock
+// Each transaction is the one each caller opens - a meaning search of the present and a
+// related-item check - and each is read with the fill done, still labelling, and behind a lock
 // that ends the read with 55P03. That last one records the fill done first, so the false it
-// answers is the failed read's and not the row's.
-//
-// The last caller opens its transaction at a cut but passes the read a present-time context: the
-// end of the savepoint must follow the transaction it ran in, not that context, so a cut
-// transaction still ends the savepoint in two statements rather than one list its cut refuses.
+// answers is the failed read's and not the row's. A search at a cut reads the fill's record before
+// its transaction opens (embeddingProjectKeysFilledAtACut), so no caller reads it on a transaction
+// at a cut.
 func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	served := directServer(deps)
 	present := testwait.Context(t)
-	cut := databaseCut(t, database)
-	atCut := asof.WithCut(present, cut)
 	for _, caller := range []struct {
-		name    string
-		ctx     context.Context
-		readCtx context.Context
-		begin   func(context.Context) (pgx.Tx, error)
+		name  string
+		begin func(context.Context) (pgx.Tx, error)
 	}{
-		{"meaning search of the present", present, present, func(ctx context.Context) (pgx.Tx, error) {
+		{"meaning search of the present", func(ctx context.Context) (pgx.Tx, error) {
 			bound, _ := served.searchBounds(ctx)
 			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
 		}},
-		{"meaning search at a cut", atCut, atCut, func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
-		}},
-		{"related-item check", present, present, func(ctx context.Context) (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
-		{"a cut transaction read with a present context", atCut, present, func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
-		}},
+		{"related-item check", func(ctx context.Context) (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
 	} {
 		for _, read := range []struct {
 			name   string
@@ -1734,7 +1911,7 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 				if read.locked {
 					defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
 				}
-				ctx := caller.ctx
+				ctx := present
 				tx, err := caller.begin(ctx)
 				if err != nil {
 					t.Fatalf("begin the caller's transaction: %v", err)
@@ -1745,7 +1922,7 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 					t.Fatalf("read lock_timeout before the progress read: %v", err)
 				}
 
-				filled, err := served.embeddingProjectKeysFilled(caller.readCtx, tx)
+				filled, err := served.embeddingProjectKeysFilled(ctx, tx)
 				if err != nil {
 					t.Fatalf("embeddingProjectKeysFilled: %v", err)
 				}
@@ -1782,11 +1959,9 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 // caller on to a meaning statement that fails with SQLSTATE 25P02, which no caller reads as the
 // bound (embeddingProjectKeysFilled).
 //
-// Each row answers one statement of the end with the bound's error (boundEndsTheEndTx): the list
-// of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two that a
-// transaction at a cut sends alone. The stand-in wraps the cut transaction itself, so it is the
-// cut's own refusal of the list (asof.Bind) that sends the end down its two statements. The fill
-// is recorded done, so a read whose end's error was lost answers true.
+// Each row answers the list of ROLLBACK TO and RELEASE that ends the read with the bound's error
+// (boundEndsTheEndTx). The fill is recorded done, so a read whose end's error was lost answers
+// true.
 //
 // The last row holds the read behind a lock too, so the read fails with 55P03 before its end
 // fails. The read hands back both errors, and the search classifies them as its bound ending the
@@ -1797,47 +1972,34 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 	_, database, deps := newTestServer(t, testServerOptions{})
 	served := directServer(deps)
 	present := testwait.Context(t)
-	cut := databaseCut(t, database)
-	atCut := asof.WithCut(present, cut)
 	list := embeddingProjectKeysFilledUndo + "; " + embeddingProjectKeysFilledRelease
 	recordEmbeddingProjectKeyFill(t, database, true)
 	for _, row := range []struct {
-		name     string
-		ctx      context.Context
-		versions *store.TextVersions
-		ended    string
-		refused  []string
-		locked   bool
+		name   string
+		locked bool
 	}{
-		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, nil, list, nil, false},
-		{"a cut transaction whose ROLLBACK TO the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledUndo, []string{list}, false},
-		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, []string{list}, false},
-		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, nil, true},
+		{"a transaction whose list of ROLLBACK TO and RELEASE the bound ends", false},
+		{"a transaction whose read fails behind a lock and whose list the bound ends", true},
 	} {
 		// Not parallel: the last row locks the one progress row every row reads.
 		t.Run(row.name, func(t *testing.T) {
 			if row.locked {
 				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
 			}
-			bound, _ := served.searchBounds(row.ctx)
-			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: row.versions}, bound)
+			bound, _ := served.searchBounds(present)
+			read, err := served.beginMeaningRead(present, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = read.Rollback(present) }()
-			tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
+			tx := &boundEndsTheEndTx{Tx: read, statement: list}
 
-			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
-			if !slices.Equal(tx.refused, row.refused) {
-				t.Errorf("the transaction refused %q, want %q: a cut transaction refuses the list of ROLLBACK TO and RELEASE, which is what sends the end down its two statements",
-					tx.refused, row.refused)
-			}
+			filled, err := served.embeddingProjectKeysFilled(present, tx)
 			if filled || err == nil {
 				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
-					filled, err, row.ended)
+					filled, err, list)
 			}
-			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
+			if !errors.Is(searchFailed(present, searchEndedAt(err, bound)), errSearchTimedOut) {
 				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
 					err)
 			}
@@ -1863,25 +2025,18 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 	}
 }
 
-// boundEndsTheEndTx answers statement, one statement that ends the progress read's savepoint
+// boundEndsTheEndTx answers statement, the list that ends the progress read's savepoint
 // (endEmbeddingProjectKeysFilledRead), with the error Postgres raises for a statement its bound
 // ended, SQLSTATE 57014, without sending it, and sends every other statement on the transaction
-// it wraps. A test cannot make the server end that one statement on cue. refused holds each
-// statement the wrapped transaction refused at its cut (asof.Bind).
+// it wraps. A test cannot make the server end that one statement on cue.
 type boundEndsTheEndTx struct {
 	pgx.Tx
 	statement string
-	refused   []string
 }
 
 func (tx *boundEndsTheEndTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if sql == tx.statement {
 		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
 	}
-	tag, err := tx.Tx.Exec(ctx, sql, arguments...)
-	var refusal *asof.RefusedError
-	if errors.As(err, &refusal) {
-		tx.refused = append(tx.refused, sql)
-	}
-	return tag, err
+	return tx.Tx.Exec(ctx, sql, arguments...)
 }

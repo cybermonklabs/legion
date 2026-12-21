@@ -1775,12 +1775,19 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
 // rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
 // clock (embedQuery), which this row holds, so the bound never ends it.
+//
+// The server reads the fill's record as it reads its other fills' records
+// (embeddingProjectKeysFilledAtACut): a not-done read stands for a fillRecordReread on that clock,
+// so a shape that records the fill done first moves the clock past it, and a done read stands for
+// the process's life, so every meaning search that runs while the fill is not done comes before
+// the shapes that record it done.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	t.Parallel()
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
 	logged, logger := serverLog()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
+	held := clocktest.Held()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: held, logger: logger})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -1824,6 +1831,9 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			recordEmbeddingProjectKeyFill(t, database, shape.filled)
+			if shape.filled {
+				held.Advance(fillRecordReread)
+			}
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
 			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SearchPlanRequest names a search of the present as GET /api/v2/search-results takes it, by a
@@ -93,6 +94,15 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	parameters.ownKeys = keys
 	if len(keys) == 0 && engine.nodes == 0 {
 		return SearchPlan{}, errSearchPlanNoStatement
+	}
+	if !request.KeywordsOnly {
+		// Until meaning_vectors_fill records itself done the vector arms read embeddings exactly
+		// (explainSearchReach), in the statements written for that (searchKinds.statementsFor).
+		filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
+		if err != nil {
+			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
+		}
+		parameters.meaningVectorsBeforeFill = !filled
 	}
 	statements := parameters.statements()
 	var plan SearchPlan

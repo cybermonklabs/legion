@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,29 +133,32 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 	}
 }
 
-// A large project among small ones must retain the message HNSW walk without the
-// artificial planner switches the one-row index-shape test below needs.
+// A large project among small ones: the vector arms' reach walks the message kind of its partition,
+// and the meaning statement can serve that walk from the partition's graph.
 //
-// The twenty thousand windows of another kind make embeddings_cosine, the graph of every kind's
-// vectors, large enough that the planner walks the message kind's own graph: with them it prices
-// the statement walking the shared graph 10% above the statement walking the message kind's
-// (74,124 against 67,270), and with twelve thousand the plan without the access tests walks the
-// shared graph. What the plan reads of those windows is the size of the shared graph, their kind's
-// share of embeddings and the project each is labelled with (embeddings_project_key_label takes it
-// from its owner), so they are the windows of one long comment of the large project, which the
-// planner prices as it prices a comment for each: twenty thousand comments would add as many rows
-// to comments and search_items, which no read of this statement touches.
-func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
+// The large project, CACHE, holds five thousand message windows and twenty thousand windows of
+// another kind, the windows of one long comment, in its partition of meaning_vectors, so its graph
+// is large and the message kind holds a fifth of it; each of a hundred small projects holds one
+// message window in a partition of its own. The reach is read under a bound of exact reads below
+// CACHE's copies (a server's meaningVectorExactWindows, as the walk fixtures set it), since the
+// production bound walks only above store.MeaningVectorExactWindows. Whether the planner takes the
+// graph unforced is a matter of costs the walk measurement reads on the synthetic corpus
+// (TestExactMeaningReadsCostOnASyntheticCorpus's graph scans); here the plan is taken with the
+// sequential scan and the sort priced off, so it shows the graph can serve the walk. The control
+// orders the walk by an expression the graph cannot serve, and the plan then reads no graph.
+func TestMeaningMessageArmWalksItsPartitionGraphForALargeProject(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	const commentWindows = 20000
+	const cacheMessages = 5000
+	const messages = cacheMessages + 100
 	// Identical vectors let HNSW pack many row IDs into one graph node; the
 	// shared and partial graphs can then have inverted sizes on different runs.
 	// Give every row a distinct, repeatable vector near the query instead.
 	random := rand.New(rand.NewPCG(8426, 6601))
 	vector := queryVector()
-	vectors := make([]string, 5201+commentWindows)
+	vectors := make([]string, messages+101+commentWindows)
 	for index := range vectors {
 		for axis := 1; axis < 64; axis++ {
 			vector[axis] = float32(0.08 * random.NormFloat64())
@@ -179,10 +183,10 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
 				{`insert into messages (issue_key, author, body)
 				  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
-				  from generate_series(1, 5000) n
+				  from generate_series(1, $1) n
 				  union all
 				  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
-				  from projects where key like 'CACHES%'`, nil, 5100},
+				  from projects where key like 'CACHES%'`, []any{cacheMessages}, messages},
 				// A subscript of the array parameter walks the array to its element for each row,
 				// which doubled the time the twenty thousand comment vectors took to write.
 				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
@@ -192,12 +196,12 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				          from messages m join issues i on i.key = m.issue_key
 				         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
 				  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
-				  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
+				  order by m.issue_key, m.body`, []any{identity, vectors[:messages]}, messages},
 				{`update embeddings e set embedding = v.embedding::vector, model = $1,
 				         embedded_hash = e.content_hash, embedded_at = now()
 				  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
 				          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
-				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[messages : messages+101]}, 101},
 				{`insert into comments (issue_key, author, body)
 				  values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind')`, nil, 1},
 				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
@@ -205,7 +209,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, v.embedding::vector, now(), array['b' || v.n]
 				  from comments c cross join unnest($2::text[]) with ordinality v(embedding, n)
 				  where c.issue_key = 'CACHE-1'
-				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
+				  order by v.n`, []any{identity, vectors[messages+101:]}, commentWindows},
 			} {
 				tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
 				if err != nil {
@@ -217,6 +221,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 			}
 		})
 	})
+	buildWalkTwinGraphs(t, database, "CACHE")
 	drainThenAnalyze(t, ctx, database, "analyze")
 	var fixture string
 	if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
@@ -225,9 +230,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
 	     'cpu_operator_cost','default_statistics_target','jit')),
 	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
-	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine_message_block'::regclass)),
-	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
-	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
+	    from pg_class where relname in (public.meaning_vectors_partition_name('CACHE'), public.meaning_vectors_partition_name('CACHE') || '_hnsw'))
 	)`).Scan(&fixture); err != nil {
 		t.Fatal(err)
 	}
@@ -239,17 +242,31 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		"set local hnsw.ef_search = 400",
 		"set local hnsw.iterative_scan = relaxed_order",
 		"set local plan_cache_mode = force_custom_plan",
+		"set local enable_seqscan = off",
+		"set local enable_sort = off",
 	}
-	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), identity)
-	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
-	if opaque == statement {
-		t.Fatal("the fixture did not replace the live query-parameter CTE")
+	arguments := presentSearchArguments(t, ctx, database, parameters,
+		searchMeaningQueryArguments(ctx, parameters, queryVector(), identity))
+	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
-	for _, node := range explaintest.Nodes(t, control) {
-		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 {
-			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
+	reach, err := meaningVectorReachOf(ctx, tx, parameters, 1, func(string) bool { return true })
+	_ = tx.Rollback(context.WithoutCancel(ctx))
+	if err != nil {
+		t.Fatalf("read the reach: %v", err)
+	}
+	if !slices.Equal(reach.walked[searchMessageKind], []string{"CACHE"}) {
+		t.Fatalf("the reach walks %v of the message kind, want CACHE, which holds %d copies", reach.walked, cacheMessages)
+	}
+	arguments = append(arguments, meaningVectorBindings(reach)...)
+	walksGraph := func(plan json.RawMessage) bool {
+		for _, node := range explaintest.Nodes(t, plan) {
+			if walkTwinPartitionGraph.MatchString(node.Index) && node.Loops > 0 && node.Rows > 0 {
+				return true
+			}
 		}
+		return false
 	}
 	// Compare the same statement with its access tests made true. This is the
 	// pre-access-filter baseline, not a verbatim statement from main.
@@ -260,19 +277,18 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		name string
 		plan json.RawMessage
 	}{{"without access tests", baseline}, {"with access tests", plan}} {
-		nodes := explaintest.Nodes(t, candidate.plan)
-		found := false
-		for _, node := range nodes {
-			if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
-				t.Logf("%s: %s loops=%.0f rows=%.0f shared_hits=%.0f shared_reads=%.0f filter=%s",
-					candidate.name, node.Index, node.Loops, node.Rows, node.SharedHitBlocks, node.SharedReadBlocks, node.Filter)
-				found = true
-				break
-			}
+		requireNoSharedGraph(t, candidate.name, explaintest.Nodes(t, candidate.plan), "cache")
+		if !walksGraph(candidate.plan) {
+			t.Errorf("%s: the large project's message arm never walked its partition's graph:\n%s", candidate.name, candidate.plan)
 		}
-		if !found {
-			t.Errorf("%s: the large project's message arm never walked embeddings_cosine_message_block:\n%s", candidate.name, candidate.plan)
-		}
+	}
+	// The control: the walk ordered by its distance plus nothing, which no graph serves.
+	unserved := strings.Replace(statement, "order by "+meaningVectorPrefixDistance, "order by ("+meaningVectorPrefixDistance+") + 0", 1)
+	if unserved == statement {
+		t.Fatal("control: the statement's walk is not ordered by meaningVectorPrefixDistance")
+	}
+	if walksGraph(explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, unserved, settings, arguments...)) {
+		t.Error("control: a walk ordered by an expression the graph cannot serve still scanned the partition's graph, so the check reads nothing")
 	}
 }
 
@@ -381,20 +397,18 @@ func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store
 	}
 }
 
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own
-// shape - `order by embedding <=> $qvec limit $k` against embeddings alone, with no shared window
-// spanning every kind, filtered to the query embedder's identity - is what lets pgvector's planner
-// pick an Index Scan on each issue, ask and message arm's own HNSW index
-// (searchMeaningArmIndexes). Searches at the present and at a cut leave out the document and
-// comment arms (searchMeaningUnindexedKinds). This explains the actual BM25 meaning statement
-// over every project with the BM25 read's answer bound after its normal parameters.
-// meaningPlanOf also checks that read and the statement's reads of search_items. The scoped
-// shape's plan is TestTheScopedMeaningStatementReadsTheProjectIndex. meaningQueryPlan forces
-// enable_seqscan and enable_sort off: a few rows are cheaper to read whole and sort, confirmed
-// empirically: without enable_sort off, the planner chose exactly that plan, an Index Scan on
-// embeddings_pkey feeding a Sort node, not embeddings_cosine at all), so this proves the query's
-// shape permits an index scan and which index the planner takes among them, which is the claim
-// under test. What a corpus of production's size makes the planner choose is
+// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning arm's walk - `order by
+// embedding_prefix <=> $qvec limit` over meaning_vectors, under the walked projects, the kind and
+// the query embedder's identity - is what lets pgvector's planner pick an Index Scan on the graph
+// of the walked project's own partition (searchMeaningVectorArm), never a graph over every
+// project's vectors. Searches at the present and at a cut leave out the document and comment arms
+// (searchMeaningUnindexedKinds). This explains the actual BM25 meaning statement over every
+// project with the BM25 read's answer and the vector arms' reach bound after its normal
+// parameters. meaningPlanOf also checks that read and the statement's reads of search_items. The
+// scoped shape's plan is TestTheScopedMeaningStatementReadsTheProjectPartition. meaningQueryPlan
+// forces enable_seqscan and enable_sort off: a few rows are cheaper to read whole and sort, so
+// this proves the walk's shape permits the graph's index scan, which is the claim under test.
+// What a corpus of production's size makes the planner choose is
 // dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt's: there it sorted every issue,
 // ask window and message window exactly while embeddings_cosine was their only HNSW index.
 func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
@@ -406,6 +420,9 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "IDX1", title, spec)
 	processAllPending(t, database, embedder)
+	buildWalkTwinGraphs(t, database, "IDX1")
+	requireUnfencedTotalsReadSearchItemsWhole(t, database, embedder, searchKinds(0).statements().meaningEvery, "",
+		"set local enable_seqscan = off", "set local enable_sort = off")
 
 	root, planJSON := meaningQueryPlan(t, database, embedder)
 
@@ -416,7 +433,6 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 		t.Fatal("the present's meaning statement holds no meaning arm, so this test reads nothing")
 	}
 	for _, kind := range kinds {
-		index := searchMeaningArmIndexes[kind]
 		t.Run(kind, func(t *testing.T) {
 			alias := "meaning_" + kind + "_walk"
 			leg := root.find(func(node planNode) bool {
@@ -430,29 +446,20 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 				t.Fatalf("re-encode %s: %v", alias, err)
 			}
 			if leg.find(func(node planNode) bool { return node.NodeType == "Seq Scan" }) != nil {
-				t.Errorf("%s meaning leg's plan uses a Seq Scan, want an Index Scan on %s:\n%s", kind, index, legPlan)
+				t.Errorf("%s meaning leg's plan uses a Seq Scan, want an Index Scan on IDX1's partition graph:\n%s", kind, legPlan)
 			}
-			scan := leg.find(func(node planNode) bool { return node.IndexName == index })
+			if shared := leg.find(func(node planNode) bool { return walkTwinSharedGraph(node.IndexName) }); shared != nil {
+				t.Errorf("%s meaning leg walks %s, a graph of every project's vectors:\n%s", kind, shared.IndexName, legPlan)
+			}
+			scan := leg.find(func(node planNode) bool { return walkTwinPartitionGraph.MatchString(node.IndexName) })
 			if scan == nil {
-				t.Fatalf("%s meaning leg's plan never names %s, want it to use that index:\n%s", kind, index, legPlan)
+				t.Fatalf("%s meaning leg's plan names no partition's graph, want it to walk IDX1's:\n%s", kind, legPlan)
 			}
 			if !strings.Contains(scan.Filter+scan.IndexCond, "model") {
-				t.Errorf("%s meaning leg's index scan does not filter on embeddings.model:\n%s", kind, legPlan)
+				t.Errorf("%s meaning leg's graph scan does not filter on meaning_vectors.model:\n%s", kind, legPlan)
 			}
 		})
 	}
-}
-
-// searchMeaningArmIndexes is the HNSW index each meaning arm of search orders its
-// candidates by. The issue, ask and message arms each read the index of its own kind's vectors
-// alone (migrations 20261206023335 to 20261206023337), since a kind that holds a small share of
-// the shared graph is sorted exactly rather than walked there at production's counts. Each is
-// partial on the arm's own `kind = '…' and embedding is not null`, so a plan that reads it is the
-// arm's own.
-var searchMeaningArmIndexes = map[string]string{
-	"issue":   "embeddings_cosine_issue",
-	"ask":     "embeddings_cosine_ask_part",
-	"message": "embeddings_cosine_message_block",
 }
 
 // meaningQueryPlan is the plan Postgres builds for the meaning statement of the present over every
@@ -466,6 +473,26 @@ func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedd
 	t.Helper()
 	return meaningPlanOf(t, database, embedder, searchKinds(0).statements().meaningEvery, "",
 		"set local enable_seqscan = off", "set local enable_sort = off")
+}
+
+// requireUnfencedTotalsReadSearchItemsWhole is the control of the totals' probe of search_items
+// (searchBM25Totals): statement with the offset 0 that keeps the probe one per fused hit taken out,
+// planned as meaningPlanOf plans it, must fail requireSearchItemsReadByKeyOrWord, since the planner
+// then pulls the test up into an anti join that reads search_items whole.
+func requireUnfencedTotalsReadSearchItemsWhole(t *testing.T, database *store.Store, embedder embed.Embedder, statement, project string, settings ...string) {
+	t.Helper()
+	unfenced := strings.Replace(statement, "::tsquery) offset 0))", "::tsquery)))", 1)
+	if unfenced == statement {
+		t.Fatal("control: the statement's totals hold no fenced probe of search_items to take the fence out of")
+	}
+	parameters := searchParameters{text: "index test", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	_, planJSON := planTreeOf(t, database, unfenced,
+		presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity()), settings...)
+	plan := explaintest.OnePlan(t, planJSON)
+	explaintest.RequireControlFails(t, "the totals without their fence", "the control",
+		"a probe of search_items for each fused hit from a read of it whole", plan, func(tb testing.TB) {
+			requireSearchItemsReadByKeyOrWord(tb, "the totals without their fence", plan)
+		})
 }
 
 // meaningPlanOf is the plan Postgres builds for a meaning statement of the present with project
@@ -519,32 +546,21 @@ func planTreeOf(
 	return plan[0].Plan, planJSON
 }
 
-// TestTheCrossProjectQuestionStatementReadsTheHNSWIndex holds relatedOtherProjectsSQL to
-// embeddings_cosine_ask_part, the HNSW index of the ask windows alone, as the test at the top of
-// this file holds search's own ask arm to it. The statement is the cross-project leg of the
-// related-item check (relatedOtherProjects): it reads the ask_part windows of the other projects,
-// ordered by the cosine distance to the check's own vector and cut to searchWindowCandidates.
-// Every test of its filters (`e.model`, `k.kind`, `k.state`, `k.answer` and the project) names a
-// joined table or a column the HNSW index does not hold. The joins and those filters stand inside
-// the ordered, limited candidate select, between the index scan and the limit, as they do in
-// search's own ask arm (meaning_ask_candidates), so what keeps the index is the order alone: the
-// windows are taken from embeddings by the cosine distance, which the ask windows' index serves.
-//
-// Nothing else in the suite would say that this order was lost. The failure is silent by the
-// leg's design: a plan that reads embeddings whole takes far longer than the 300 ms grace of a
-// question's check (crossProjectGrace), the stage then answers with no cross-project item and
-// records no reason, since the leg is offered beside the check's own result and never decides it
-// (TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer). This case catches a statement
-// whose order the index cannot serve; it does not catch a planner that joins before ordering.
-// TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin checks that for the issue arm.
+// TestTheCrossProjectQuestionStatementReadsTheOtherProjectsPartitions holds relatedOtherProjectsSQL,
+// the cross-project leg of the related-item check (relatedOtherProjects), to the partitions of
+// meaning_vectors of the projects its reach gives it (relatedOtherProjectsReachOf), the other
+// projects its caller may read: at production's bound it reads XPLOT's few copies exactly and walks
+// no graph, and with a bound of exact reads below any count it walks XPLOT's graph; either way it
+// walks no graph of every project's vectors and reads no partition of XPLAN, the project that asks,
+// so a window its reader may not read takes no place in its candidates. Every table it reads is
+// read through an index, and its reads of embeddings are probes of each copy's source row by the
+// primary key, tested on the query embedder's identity (`e.model`), so it reads no other embedder's
+// vectors. TestCrossProjectMeaningWalkKeepsExactSortReach holds its walk's reach to an exact sort's.
 //
 // enable_seqscan and enable_sort are off for this EXPLAIN only, for the reason the test at the
 // top of this file gives: a fixture's handful of rows is read whole and sorted however the
 // statement is written, so without those two the plan says nothing about the statement's shape.
-// So this proves that the statement's shape permits the index scan, which is the claim under
-// test, not what a real corpus's planner would choose. No test measures this statement on a real
-// corpus: search_bench_test.go's TestSearchLatencyOnCorpus times GET /api/v1/search alone.
-func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
+func TestTheCrossProjectQuestionStatementReadsTheOtherProjectsPartitions(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	embedder.vectors[crossProjectQuestion] = queryVector()
@@ -560,65 +576,76 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 	if windows == 0 {
 		t.Fatalf("the answered question %s of XPLOT holds no embedded window, so the statement has nothing to plan for", offered)
 	}
+	buildWalkTwinGraphs(t, database, "XPLAN", "XPLOT")
+	fillPlanEmbeddings(t, database, embedder.Identity(), "XPLAN")
 
-	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL,
-		relatedOtherProjectsArguments(queryVector(), "XPLAN", embedder.Identity(), everyProjectViewer),
-		"set local enable_seqscan = off", "set local enable_sort = off")
-
-	if scan := root.find(func(node planNode) bool { return node.NodeType == "Seq Scan" }); scan != nil {
-		t.Errorf("the cross-project statement's plan reads %s with a Seq Scan, want every table read through an index:\n%s",
-			scan.Relation, planString(t, planJSON))
+	for _, read := range []struct {
+		name  string
+		exact int64
+		walks bool
+	}{{"at production's bound", store.MeaningVectorExactWindows, false}, {"with every resident graph walked", -1, true}} {
+		what := "the cross-project statement " + read.name
+		reach := testRelatedOtherProjectsReach(t, t.Context(), database, "XPLAN", everyProjectViewer, read.exact)
+		statement := explaintest.Statement{SQL: relatedOtherProjectsSQL,
+			Args: relatedOtherProjectsArguments(reach, queryVector(), "XPLAN", embedder.Identity(), everyProjectViewer)}
+		plan := explainSearch(t, database, statement,
+			append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", what, 1)
+		nodes := explaintest.Nodes(t, plan)
+		for _, node := range nodes {
+			if node.Type == "Seq Scan" {
+				t.Errorf("%s reads %s with a Seq Scan, want every table read through an index:\n%s", what, node.Relation, explaintest.Outline(t, plan))
+			}
+		}
+		requireNoSharedGraph(t, what, nodes, "xplot")
+		if read.walks {
+			requireWalkedPartition(t, what, "other_project", nodes, true, "xplot")
+		} else {
+			requireWalkedPartition(t, what, "other_project", nodes, false, "xplot")
+			requireExactRead(t, what, nodes)
+		}
+		probes := 0
+		for _, node := range nodes {
+			if node.Relation != "embeddings" || node.Loops == 0 {
+				continue
+			}
+			probes++
+			if node.Type != "Index Scan" || !strings.Contains(node.IndexCond, "kind =") || !strings.Contains(node.IndexCond, "id =") {
+				t.Errorf("%s reads embeddings by %s under %q, want a probe of its primary key that binds the window's kind and id", what, node, node.IndexCond)
+			}
+			if !strings.Contains(node.Filter+" "+node.IndexCond, "model") {
+				t.Errorf("%s reads embeddings by %s with no condition on embeddings.model, so it reads the vectors of every embedder", what, node)
+			}
+		}
+		if probes == 0 {
+			t.Errorf("%s probes no source row of embeddings:\n%s", what, explaintest.Outline(t, plan))
+		}
+		t.Logf("measured: with %d embedded ask window(s) of XPLOT, %s probes embeddings in %d scan(s)", windows, what, probes)
 	}
-	index := searchMeaningArmIndexes["ask"]
-	cosine := root.find(func(node planNode) bool { return node.IndexName == index })
-	if cosine == nil {
-		t.Fatalf("the cross-project statement's plan never names %s, so its windows are not taken by the vector order:\n%s",
-			index, planString(t, planJSON))
-	}
-	if !strings.Contains(cosine.Filter+cosine.IndexCond, "model") {
-		t.Errorf("the cross-project statement's scan of %s carries no condition on embeddings.model, so it reads the vectors of every embedder:\n%s",
-			index, planString(t, planJSON))
-	}
-	t.Logf("measured: with %d embedded ask window(s) of XPLOT, the cross-project statement plans %q on %s under %q",
-		windows, cosine.NodeType, index, cosine.Filter+cosine.IndexCond)
 }
 
-// TestTheScopedMeaningStatementReadsTheProjectIndex is the other half of the pair above, and
-// the reason there are three statements rather than one predicate (meaningProjectScope). A
-// project-scoped search carries `e.project_key = $2` inside every candidate CTE, and for a
-// project holding few of a kind's rows the plan that answers it is an exact read of those rows
-// through embeddings_kind_project (migration 20261110155257) and a sort of them, not a walk of
-// the kind's HNSW index filtered down to them (migration 20261109120000's header holds the
-// measured plans). The unscoped statement's own plan is the test above, which reads each arm's
-// HNSW index (searchMeaningArmIndexes); one "$2 is empty, or it matches" predicate would have to
-// be planned once for all of them and can lose any. The arm this reads is the message arm's walk
-// (meaning_message_walk, searchMeaningCandidates), which carries the predicate on the window row
-// as every arm of the present does; the present's statements hold no comment or document arm
+// TestTheScopedMeaningStatementReadsTheProjectPartition holds a project-scoped search's message
+// arm to its project's own partition of meaning_vectors. A project whose partition holds no valid
+// graph is read exactly (meaningVectorReachOf, exactWhenUnwalkable): the arm's exact read takes that partition's
+// rows alone, sorts them and cuts them to its limit, and reads no partition of another project and
+// no graph, so another project's crowd of nearer windows takes no place in it. The statement
+// explained is the one the read path itself picks for this project (meaningStatementFor) over the
+// flag it itself reads (embeddingProjectKeysFilled), on each side of that flag: the arms over
+// meaning_vectors take the copy's project from its owner, so both statements read the same
+// partition. The present's statements hold no comment or document arm
 // (searchMeaningUnindexedKinds).
 //
-// It is also the switch's other side. The statement explained is the one the read path itself
-// picks for this project (meaningStatementFor) over the flag it itself reads
-// (embeddingProjectKeysFilled), so what the plan says is what a scoped search runs: with the
-// fill's row recorded done that is the column's own predicate and this index, and with the
-// same row not done it is the joined statement, whose message walk cuts its candidates by the
-// project of the message's own issue inside the same limit, and tests no project on the window
-// row. A search before the fill finishes is answered by the owner each arm joins
-// (TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling); this exact read is what
-// finishing the pass buys. Each side is the other's control: the scoped side's read of the
-// window row's project is what the joined side must not hold, and the joined side's read of the
-// issue's project is what the scoped side replaces.
-//
-// The fixture is the shape the measurement was taken on: one small project beside a crowd of
-// another project's windows, analyzed so the planner's statistics hold the difference.
-// enable_seqscan is off, as every plan test of this package reads its plan; enable_sort is left
-// on, because the exact sort is half of the plan under test.
-func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
+// The fixture is one small project beside a crowd of another project's windows, analyzed so the
+// planner's statistics hold the difference. enable_seqscan is off, as every plan test of this
+// package reads its plan; enable_sort is left on, because the exact sort is half of the plan under
+// test.
+func TestTheScopedMeaningStatementReadsTheProjectPartition(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the scoped plan", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	ctx := context.Background()
 	loud := createInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
 	issue := createInteractionIssue(t, handler, "SARM", title, spec)
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One message, so the arm has a window to read."}, "alice")
@@ -626,60 +653,33 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "Another project's message."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(context.Background(), "analyze embeddings"); err != nil {
-		t.Fatalf("analyze embeddings: %v", err)
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
-	const walk = "CTE meaning_message_walk"
-	// readsTheWindowsProject matches a read of embeddings that tests the window row's own
-	// project: a scan naming the table, or an index of it, under a project_key condition.
-	readsTheWindowsProject := func(node planNode) bool {
-		return (node.Relation == "embeddings" || strings.HasPrefix(node.IndexName, "embeddings")) &&
-			strings.Contains(strings.Join(node.conditions(), " "), "project_key")
+	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+		t.Fatalf("analyze: %v", err)
 	}
+	const exact = "CTE meaning_message_exact"
 
-	recordEmbeddingProjectKeyFill(t, database, true)
-	root, planJSON := meaningPlanOf(t, database, embedder, meaningStatementAsSearchPicksIt(t, database, "SARM"),
-		"SARM", "set local enable_seqscan = off")
-	leg := root.find(func(node planNode) bool { return node.SubplanName == walk })
-	if leg == nil {
-		t.Fatalf("the plan has no node for %s:\n%s", walk, planString(t, planJSON))
-	}
-	scan := leg.find(func(node planNode) bool { return node.IndexName == "embeddings_kind_project" })
-	if scan == nil {
-		t.Fatalf("the scoped message arm reads no index named embeddings_kind_project, so the project predicate is not what cuts its candidates:\n%s",
-			planString(t, planJSON))
-	}
-	if !readsTheWindowsProject(*scan) {
-		t.Errorf("the scoped message arm's scan of embeddings_kind_project carries no project_key condition:\n%s", planString(t, planJSON))
-	}
-	if leg.find(func(node planNode) bool { return node.NodeType == "Limit" }) == nil {
-		t.Errorf("the scoped message arm's candidates are read under no limit:\n%s", planString(t, planJSON))
-	}
-
-	// The other side, on the same fixture: with the row back as a running fill leaves it, the
-	// statement the read path picks cuts the message arm's candidates by the project of the
-	// message's own issue inside that same limit, since `e.project_key = $2` loses every row the
-	// fill has not labelled yet (meaningProjectScope's candidateProject).
-	recordEmbeddingProjectKeyFill(t, database, false)
-	joined := meaningStatementAsSearchPicksIt(t, database, "SARM")
-	root, planJSON = meaningPlanOf(t, database, embedder, joined, "SARM", "set local enable_seqscan = off")
-	leg = root.find(func(node planNode) bool { return node.SubplanName == walk })
-	if leg == nil {
-		t.Fatalf("the plan has no node for %s:\n%s", walk, planString(t, planJSON))
-	}
-	limit := leg.find(func(node planNode) bool { return node.NodeType == "Limit" })
-	if limit == nil {
-		t.Fatalf("the joined message arm's candidates are read under no limit:\n%s", planString(t, planJSON))
-	}
-	if cut := limit.find(func(node planNode) bool {
-		return node.Relation == "issues" && strings.Contains(strings.Join(node.conditions(), " "), "project_key")
-	}); cut == nil {
-		t.Errorf("while the fill runs the joined message arm cuts its %d candidates by no issue's project inside its limit, so another project's crowd takes them:\n%s",
-			searchWindowCandidates, planString(t, planJSON))
-	}
-	if window := limit.find(readsTheWindowsProject); window != nil {
-		t.Errorf("while the fill runs the joined message arm tests the window row's project at %s, which loses every row the fill has not labelled:\n%s",
-			window.NodeType, planString(t, planJSON))
+	for _, filled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("project keys filled %t", filled), func(t *testing.T) {
+			recordEmbeddingProjectKeyFill(t, database, filled)
+			root, planJSON := meaningPlanOf(t, database, embedder, meaningStatementAsSearchPicksIt(t, database, "SARM"),
+				"SARM", "set local enable_seqscan = off")
+			nodes := explaintest.Nodes(t, explaintest.OnePlan(t, planJSON))
+			requireNoSharedGraph(t, "the scoped statement", nodes, "sarm")
+			requireExactRead(t, "the scoped statement", nodes)
+			leg := root.find(func(node planNode) bool { return node.SubplanName == exact })
+			if leg == nil {
+				t.Fatalf("the plan has no node for %s:\n%s", exact, planString(t, planJSON))
+			}
+			if leg.find(func(node planNode) bool { return walkTwinPartition.MatchString(node.Relation) }) == nil {
+				t.Errorf("the scoped message arm's exact read reads no partition of meaning_vectors:\n%s", planString(t, planJSON))
+			}
+			if leg.find(func(node planNode) bool { return node.NodeType == "Limit" }) == nil {
+				t.Errorf("the scoped message arm's candidates are read under no limit:\n%s", planString(t, planJSON))
+			}
+		})
 	}
 }
 
@@ -730,7 +730,9 @@ func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.8, 3))
 	processAllPending(t, database, embedder)
 	statement := fullMeaningArmStatement(meaningEveryProject, 0)
-	arguments := searchMeaningQueryArguments(t.Context(), searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())
+	parameters := searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	arguments := withMeaningVectorChoice(t, t.Context(), database, parameters,
+		searchMeaningQueryArguments(t.Context(), parameters, queryVector(), embedder.Identity()))
 	root, planJSON := planTreeOf(t, database, statement, arguments, "set local enable_seqscan = off", "set local enable_sort = off")
 	path := root.pathTo(func(node planNode) bool {
 		return node.IndexName == "embeddings_cosine" && strings.Contains(node.Filter+node.IndexCond, "comment_block")
@@ -751,10 +753,13 @@ func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 	t.Fatalf("the comment arm's scan of embeddings_cosine feeds no limit:\n%s", planString(t, planJSON))
 }
 
-// TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin holds the issue arm's HNSW scan to
-// feeding its own LIMIT before any join. A join inside the limit can cause a walk of the whole
-// index and a sort instead. It explains the present's meaning statement (meaningQueryPlan) and
-// the scoped statement a search picks (meaningStatementAsSearchPicksIt).
+// TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin holds the issue arm's walk of its
+// partition's graph to feeding the walk's LIMIT in the graph's order. The owner, visibility and
+// filter tests stand inside that limit (searchMeaningVectorArm), so each join on the way must take
+// the scan's rows as its outer side, one at a time: a sort, a hash or merge join, or a nested loop
+// whose inner side is the scan reads every vector of the partition before the limit cuts any. It
+// explains the present's meaning statement (meaningQueryPlan) and the scoped statement a search
+// picks (meaningStatementAsSearchPicksIt).
 func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the issue arm's plan", "Body text."
@@ -767,7 +772,10 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	// The fill's row reads done, as production's does, so the scoped search picks the statement
 	// scoped on the vector's own column, not the joined one (meaningStatementFor).
 	recordEmbeddingProjectKeyFill(t, database, true)
-	index := searchMeaningArmIndexes["issue"]
+	buildWalkTwinGraphs(t, database, "IARM")
+	requireUnfencedTotalsReadSearchItemsWhole(t, database, embedder, searchKinds(0).statements().meaningEvery, "",
+		"set local enable_seqscan = off", "set local enable_sort = off")
+	graph := func(node planNode) bool { return walkTwinPartitionGraph.MatchString(node.IndexName) }
 
 	for _, row := range []struct {
 		name      string
@@ -780,50 +788,101 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			root, planJSON := meaningPlanOf(t, database, embedder, row.statement, row.project,
 				"set local enable_seqscan = off", "set local enable_sort = off")
-			path := root.pathTo(func(node planNode) bool { return node.IndexName == index })
+			walk := root.find(func(node planNode) bool { return node.SubplanName == "CTE meaning_issue_walk" })
+			if walk == nil {
+				t.Fatalf("the plan has no walk of the issue arm:\n%s", planString(t, planJSON))
+			}
+			path := walk.pathTo(graph)
 			if path == nil {
-				t.Fatalf("no scan of %s reads the issue vectors:\n%s", index, planString(t, planJSON))
+				t.Fatalf("the issue arm's walk reads no partition's graph:\n%s", planString(t, planJSON))
 			}
 			for above := len(path) - 2; above >= 0; above-- {
 				node := path[above]
 				if node.NodeType == "Limit" {
 					return
 				}
-				if seesEveryRow(node.NodeType) {
-					t.Fatalf("a %s stands between the issue arm's scan of %s and its limit, so the arm joins and orders before the index cuts its candidates:\n%s",
-						node.NodeType, index, planString(t, planJSON))
+				outer := node.NodeType == "Nested Loop" && len(node.Plans) > 0 && node.Plans[0].find(graph) != nil
+				if seesEveryRow(node.NodeType) && !outer {
+					t.Fatalf("a %s stands between the issue arm's scan of %s and its limit, so the arm reads every vector before the graph cuts its candidates:\n%s",
+						node.NodeType, path[len(path)-1].IndexName, planString(t, planJSON))
 				}
 			}
-			t.Fatalf("the issue arm's scan of %s feeds no limit, so it reads every issue vector:\n%s", index, planString(t, planJSON))
+			t.Fatalf("the issue arm's scan of %s feeds no limit, so it reads every issue vector:\n%s", path[len(path)-1].IndexName, planString(t, planJSON))
 		})
 	}
 }
 
-// The fixture's few vectors are read whole and sorted unless index scans are forced, so this plan
-// differs from the larger corpus's plan under normal settings below: each must read each arm's
-// embeddings once.
-func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
+// The fixture's few copies are read whole and sorted unless index scans are forced, so this plan
+// differs from the larger corpus's plan under normal settings below. With the partition's graph
+// built and a bound of exact reads below any count (testMeaningVectorReach), each arm walks WALK's
+// partition, whose walk holds every window that qualifies, and each must read the copies of
+// meaning_vectors through its walk, probe each copy's source row once, and read the projects it
+// reads exactly in the scans the state of the project_key fill gives it, which name no project it
+// walks whole (requireCutWalkPlan). A second project, outside the search's reach, holds windows of
+// each kind (planOtherProject), so a scan bound by the kind alone reads more rows than one bound by
+// the project too. The statement is explained on the same rows with the fill recorded not done and
+// then done (meaningVectorParams.labelled). One control writes the source row's probe with its id
+// hidden from the index, so the probe reads embeddings by kind and filters the id; the other binds
+// the walked projects in each exact read again (cutExactReadWalkedBack), in each state.
+func TestASearchAtACutProbesEachWindowOnceUnderForcedIndexScans(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the cut's plan", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(title, spec): angledVector(0.9, 2)}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "WALK", title, spec)
 	processAllPending(t, database, embedder)
+	buildWalkTwinGraphs(t, database, "WALK")
+	fillPlanEmbeddings(t, database, embedder.Identity(), "WALK")
+	fillPlanEmbeddings(t, database, embedder.Identity(), planOtherProject)
 	cut := asof.CutAt(time.Now())
-	bound, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
-	if err != nil {
-		t.Fatal(err)
+	parameters := searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	arguments := withMeaningVectorChoice(t, t.Context(), database, parameters,
+		searchMeaningQueryArguments(t.Context(), parameters, queryVector(), embedder.Identity()))
+	settings := append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off")
+	for _, labelled := range []bool{false, true} {
+		recordEmbeddingProjectKeyFill(t, database, labelled)
+		bound, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, 0, false, labelled), cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statement := explaintest.Statement{SQL: bound, Args: arguments}
+		plan := explainSearch(t, database, statement, settings, "analyze", fmt.Sprintf("search at the cut, the fill done %t", labelled), 1)
+		if !slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool {
+			return node.Loops > 0 && walkTwinPartitionGraph.MatchString(node.Index)
+		}) {
+			t.Fatalf("the search at the cut walks no partition's graph, so its plan shows no walk:\n%s", explaintest.Outline(t, plan))
+		}
+		requireCutWalkPlan(t, database, plan, labelled, "WALK")
+		requireCutWalkedBackFails(t, database, statement, settings, labelled, "WALK")
+		if labelled {
+			continue
+		}
+		control := statement
+		control.SQL = strings.ReplaceAll(statement.SQL, "and e.id = v.id", "and e.id || '' = v.id")
+		if control.SQL == statement.SQL {
+			t.Fatal("the statement at the cut probes no source row by `e.id = v.id`, which the control rewrites")
+		}
+		controlPlan := explainSearch(t, database, control, settings, "analyze", "the control's search at the cut", 1)
+		explaintest.RequireControlFails(t, "the search at the cut", "its source rows probed with their id hidden from the index",
+			"a probe of embeddings by kind from one by its primary key", controlPlan, func(tb testing.TB) {
+				for _, problem := range cutWalkPlanProblems(t, database, controlPlan, labelled, "WALK") {
+					tb.Errorf("%s", problem)
+				}
+			})
 	}
-	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(t.Context(),
-		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())}
-	plan := explainSearch(t, database, statement,
-		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
-	requireCutWalkPlan(t, database, plan)
 }
 
 // The corpus at this scale once let a joined test read every window again for each item. Send
-// the actual search as well as explaining it: a valid one-read plan must still answer normally.
-func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
+// the actual search as well as explaining it: a valid plan, each arm reading its partitions exactly
+// at production's bound and probing each copy's source row once, must still answer normally. A
+// second project, outside the search's reach, holds windows of each kind (planOtherProject), so a
+// scan bound by the kind alone reads more rows than one bound by the corpus's project too, and a
+// third, which the search walks whole, holds more copies than the server reads exactly
+// (fillPlanWalkedProject), so each arm's exact read must name the corpus's project and not that
+// one. The search runs on the same rows with the project_key fill recorded not done and then done,
+// each state's statement in the scans that state gives it (requireCutWalkPlan). The control binds
+// the walked projects in each exact read again (cutExactReadWalkedBack), in each state.
+func TestASearchAtACutProbesEachWindowOnceAtSmallScale(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -843,19 +902,184 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: vector}}
-	statements := &statementCounter{}
-	// The test reads the search's answer and plan, not its speed, so the meaning statement's 9 s share
-	// of the bound at a cut is a product bound it does not mean to race: it takes a value past any run.
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun})
-	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
-	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze", "scale-0.01 search", 1)
-	requireCutWalkPlan(t, database, plan)
+	fillPlanEmbeddings(t, database, embedder.Identity(), planOtherProject)
+	fillPlanWalkedProject(t, database, embedder.Identity(), cut)
+	for _, labelled := range []bool{false, true} {
+		recordEmbeddingProjectKeyFill(t, database, labelled)
+		statements := &statementCounter{}
+		// The test reads the search's answer and plan, not its speed, so the meaning statement's 9 s
+		// share of the bound at a cut is a product bound it does not mean to race: it takes a value past
+		// any run. The bound of exact reads lies below the walked project's copies and above the
+		// corpus's.
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun,
+			meaningVectorExactWindows: planFillerRows - 1})
+		statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
+		plan := explainSearch(t, database, statement, searchMeaningScan, "analyze", fmt.Sprintf("scale-0.01 search, the fill done %t", labelled), 1)
+		reach := statement.Args[len(statement.Args)-(2*len(meaningVectorArmKinds)+1):]
+		for arm := range meaningVectorArmKinds {
+			walked, exact := reach[2*arm].([]string), reach[2*arm+1].([]string)
+			if !slices.Contains(walked, planWalkedProject) || slices.Contains(exact, planWalkedProject) {
+				t.Fatalf("the search at the cut walks %v and reads %v exactly for its arm %d, want %s walked", walked, exact, arm, planWalkedProject)
+			}
+		}
+		requireCutWalkPlan(t, database, plan, labelled, planWalkedProject)
+		requireCutWalkedBackFails(t, database, statement, searchMeaningScan, labelled, planWalkedProject)
+	}
 }
 
-// requireCutWalkPlan fails the test unless each meaning arm of a search at a cut reads embeddings
-// in one physical scan that runs at most once; a bitmap scan and its index child are one read.
-// plan must be analyzed: without ANALYZE each scan's loops are 0, and a repeated read goes unseen.
-func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessage) {
+// cutExactReadArray finds where an exact read at a cut binds its one array, the exact projects and
+// the projects whose walks came back short (searchMeaningVectorArmAt), by the exact projects'
+// parameter.
+var cutExactReadArray = regexp.MustCompile(`any\(\(\$(\d+)::text\[\] \|\| \(select coalesce\(array_agg\(project\), '\{\}'\) from `)
+
+// cutExactReadWalkedBack is sql, a statement at a cut, with each exact read binding its arm's
+// walked projects again beside its array, as the read bound them before it took the one array: the
+// walked projects' parameter is the one before the exact projects' (meaningVectorParams).
+func cutExactReadWalkedBack(t *testing.T, sql string) string {
+	t.Helper()
+	walkedBack := cutExactReadArray.ReplaceAllStringFunc(sql, func(match string) string {
+		exact, err := strconv.Atoi(cutExactReadArray.FindStringSubmatch(match)[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("any(($%d::text[] || $%d::text[] || (select coalesce(array_agg(project), '{}') from ", exact, exact-1)
+	})
+	if walkedBack == sql {
+		t.Fatal("the statement at the cut binds no exact read's array of its exact and short projects, which the control rewrites")
+	}
+	return walkedBack
+}
+
+// requireCutWalkedBackFails fails the test unless the plan of statement with its walked projects
+// bound in each exact read again (cutExactReadWalkedBack), explained under settings, fails
+// cutWalkPlanProblems' test that no exact read names a project of walked, labelled being whether
+// the statement is the one written once the project_key fill is done.
+func requireCutWalkedBackFails(t *testing.T, database *store.Store, statement explaintest.Statement, settings []string, labelled bool, walked ...string) {
+	t.Helper()
+	control := statement
+	control.SQL = cutExactReadWalkedBack(t, statement.SQL)
+	controlPlan := explainSearch(t, database, control, settings, "analyze", "the walked-back control's search at the cut", 1)
+	explaintest.RequireControlFails(t, "the search at the cut", "its walked projects bound in each exact read again",
+		"an exact read that reads no project it walks whole from one that reads them all", controlPlan, func(tb testing.TB) {
+			for _, problem := range cutWalkPlanProblems(t, database, controlPlan, labelled, walked...) {
+				tb.Errorf("%s", problem)
+			}
+		})
+}
+
+// fillPlanEmbeddings writes planFillerRows rows of embeddings of each of the issue, ask and message
+// window kinds under model's identity, each with a vector and of project, with their copy into
+// meaning_vectors paused (meaning_vectors_insert), so no arm walks them and no read of the windows
+// of no project reads them, then analyzes embeddings. A deployment's embeddings holds many rows of
+// each kind under one model, where a plan test's fixture holds a handful, and the planner chooses
+// each source row's probe by how many rows each index of embeddings would hand it: on a handful,
+// an index of the model (embeddings_vector_model) or of the kind (embeddings_window_owner) costs it
+// no more than the primary key does. Each row's id names its project, so a fixture can fill several.
+func fillPlanEmbeddings(t *testing.T, database *store.Store, model, project string) {
+	t.Helper()
+	ctx := t.Context()
+	setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, created_at, covers, project_key)
+		select k.kind, k.kind || '/filler-' || $3 || '-' || n || '#0', 'filler', 'filler', 'filler', $1, $2::vector,
+		       now() - interval '1 day', now() - interval '1 day', '{}'::text[], $3
+		  from unnest(array['issue', 'ask_part', 'message_block']) k (kind), generate_series(1, $4::int) n`,
+		model, embed.Literal(angledVector(0.1, 7)), project, planFillerRows); err != nil {
+		t.Fatalf("write the filler rows of embeddings: %v", err)
+	}
+	setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert")
+	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+}
+
+// planFillerRows is how many rows of each window kind fillPlanEmbeddings writes.
+const planFillerRows = 1000
+
+// planOtherProject is the project of the windows the cut's plan tests add outside the search's
+// reach (fillPlanEmbeddings), no project of the projects table, so that an exact read bound by its
+// kind alone reads more rows than one bound by the project it reads.
+const planOtherProject = "PLANOTHER"
+
+// planWalkedProject is the project the small-scale cut's plan test walks whole
+// (fillPlanWalkedProject).
+const planWalkedProject = "PLANWALK"
+
+// fillPlanWalkedProject writes planWalkedProject, a project of the projects table, with
+// planFillerRows windows of each of the issue, ask and message kinds under model's identity,
+// embedded before cut, and their copies in its partition of meaning_vectors, and builds that
+// partition's graph, so that a search at cut whose bound of exact reads lies below planFillerRows
+// walks it. No item stands behind its windows, so none passes an arm's test, and its walk, holding
+// every window that does, is whole: the search has nothing of it to read exactly.
+func fillPlanWalkedProject(t *testing.T, database *store.Store, model string, cut asof.Cut) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, 'Plan walked', 'alice')`, planWalkedProject); err != nil {
+		t.Fatalf("create %s: %v", planWalkedProject, err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make %s's partition of meaning_vectors: %v", planWalkedProject, err)
+	}
+	setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, created_at, covers, project_key)
+		select k.kind, k.kind || '/walked-' || n || '#0', 'walked', 'walked', 'walked', $1, $2::vector,
+		       $3::timestamptz - interval '1 hour', $3::timestamptz - interval '1 hour', '{}'::text[], $4
+		  from unnest(array['issue', 'ask_part', 'message_block']) k (kind), generate_series(1, $5::int) n`,
+		model, embed.Literal(angledVector(0.2, 9)), cut.Time(), planWalkedProject, planFillerRows); err != nil {
+		t.Fatalf("write %s's windows: %v", planWalkedProject, err)
+	}
+	setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert")
+	if _, err := database.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+		select project_key, kind, id, id, model, embedding::halfvec(1536) from public.embeddings where project_key = $1`, planWalkedProject); err != nil {
+		t.Fatalf("copy %s's windows into meaning_vectors: %v", planWalkedProject, err)
+	}
+	buildWalkTwinGraphs(t, database, planWalkedProject)
+}
+
+// cutArmNames is the name each meaning arm of a search at a cut writes its CTEs under
+// (searchAsOfArm), by its kind: <name>_walk, <name>_exact, <name>_short and <name>_none.
+var cutArmNames = map[string]string{"issue": "meaning_issue_cut", "ask": "meaning_ask_cut", "message": "meaning_message_cut"}
+
+// meaningVectorCopies reports whether relation, as a plan names it, holds copies of meaning_vectors:
+// a project's partition, or the default partition, where the copies of a project with no partition
+// of its own stand until the maintenance pass makes it one (store/README.md, "Meaning vectors").
+func meaningVectorCopies(relation string) bool {
+	return walkTwinPartition.MatchString(relation) || relation == "meaning_vectors_default" || relation == "meaning_vectors"
+}
+
+// requireCutWalkPlan fails the test with each problem cutWalkPlanProblems finds in plan, labelled
+// being whether its statement is the one written once the project_key fill is done and walked
+// naming the projects the search walks whole, and prints the plan's outline where it finds one.
+func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessage, labelled bool, walked ...string) {
+	t.Helper()
+	problems := cutWalkPlanProblems(t, database, plan, labelled, walked...)
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	if len(problems) > 0 {
+		t.Logf("the plan at the cut:\n%s", explaintest.Outline(t, plan))
+	}
+}
+
+// cutWalkPlanProblems is a phrase for each way plan, of a search at a cut, falls short of the walk's
+// budget: each meaning arm reads the copies of meaning_vectors through its walk alone, reads each
+// copy's source row in embeddings by one probe of its primary key, and reads the projects it reads
+// exactly from embeddings in the scans the state of the project_key fill gives it. Every read of
+// embeddings in an arm but its exact read and its read of the windows of no project is an index
+// scan whose condition binds the window's kind and id, never a scan or a filter by kind, and those
+// probes run no more times than the arm's reads of meaning_vectors hand up copies. The exact read,
+// found by its shape (cutReadsExactTests), reads embeddings in scans that each run at most once
+// and each bind the arm's kind and the projects it reads in their index conditions, since a scan
+// bound by its kind alone reads every project's windows of that kind: once the fill is done
+// (labelled), one scan of its projects' rows; before, that scan and one of the rows labelled with
+// no project (meaningVectorParams.labelled). No condition names a project of walked, the projects
+// the search walks whole: a walk that holds every window that qualifies leaves its project nothing
+// to read exactly. The read of the windows of no project (<name>_none, cutArmNames) reads embeddings
+// in one physical scan that runs at most once. A bitmap scan and its index children are one read,
+// and each of those children's conditions is the read's. plan must be analyzed: without ANALYZE
+// each node's loops are 0, and a repeated probe goes unseen.
+func cutWalkPlanProblems(t *testing.T, database *store.Store, plan json.RawMessage, labelled bool, walked ...string) []string {
 	t.Helper()
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
@@ -863,22 +1087,120 @@ func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessag
 	if !found {
 		t.Fatalf("the cut's plan holds no meaning arms:\n%s", explaintest.Outline(t, plan))
 	}
+	var problems []string
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		var scans []int
-		for _, at := range arms[searchMeaningArmKinds[kind]] {
-			if tree.physicalScanOf(t, at, "embeddings", catalog) {
-				scans = append(scans, at)
+		window := searchMeaningArmKinds[kind]
+		nodes := arms[window]
+		none := map[int]bool{}
+		for _, at := range nodes {
+			if tree.nodes[at].SubplanName == "CTE "+cutArmNames[kind]+"_none" {
+				for _, under := range explaintest.Subtree(tree.nodes, at) {
+					none[under] = true
+				}
 			}
 		}
-		if len(scans) != 1 {
-			t.Errorf("SINGLE READ: the %s arm reads embeddings in %d scans, want one", kind, len(scans))
-			continue
+		exactScans, _ := cutReadsExactTests(t, tree, catalog, nodes, func(at int) bool { return none[at] })
+		underExact := func(at int) bool { return tree.above(at, func(above int) bool { return exactScans[above] }) }
+		var copies, probes float64
+		var noneScans, exactReads []int
+		for _, at := range nodes {
+			node := tree.nodes[at]
+			relation := tree.relationOf(t, at, catalog)
+			switch {
+			case meaningVectorCopies(relation):
+				if node.Type != "Bitmap Index Scan" {
+					copies += node.Rows * node.Loops
+				}
+			case relation != "embeddings":
+			case none[at]:
+				if tree.physicalScanOf(t, at, "embeddings", catalog) {
+					noneScans = append(noneScans, at)
+				}
+			case exactScans[at]:
+				exactReads = append(exactReads, at)
+			case underExact(at):
+			case !cutReadsSourceProbe(node):
+				problems = append(problems, fmt.Sprintf("SOURCE PROBE: the %s arm reads embeddings by %s under %q, not by a probe of its primary key that binds the window's kind and id",
+					kind, node, node.IndexCond))
+			default:
+				probes += node.Loops
+			}
 		}
-		scan := tree.nodes[scans[0]]
-		if scan.Loops > 1 {
-			t.Errorf("SINGLE READ: the %s arm's %s runs %.0f times, want at most once", kind, scan, scan.Loops)
+		if probes > copies {
+			problems = append(problems, fmt.Sprintf("SOURCE PROBE: the %s arm probes embeddings %.0f times for the %.0f copies its reads of meaning_vectors hand up, want at most one probe for each",
+				kind, probes, copies))
+		}
+		if len(noneScans) > 1 || len(noneScans) == 1 && tree.nodes[noneScans[0]].Loops > 1 {
+			problems = append(problems, fmt.Sprintf("SINGLE READ: the %s arm's read of the windows of no project reads embeddings in %d scans, want one that runs at most once:\n%s",
+				kind, len(noneScans), tree.describe(noneScans)))
+		}
+		problems = append(problems, cutExactReadProblems(tree, kind, window, exactReads, labelled, walked)...)
+		t.Logf("the %s arm at the cut probes embeddings %.0f times for %.0f copies of meaning_vectors", kind, probes, copies)
+	}
+	return problems
+}
+
+// cutExactReadProblems is a phrase for each way exactReads, the physical scans of embeddings of the
+// exact read of the arm of kind, whose windows are of kind window, falls short of its scans: once
+// the project_key fill is done (labelled), one scan whose index conditions bind the window's kind
+// and its projects (project_key = ANY); before, that scan and one whose conditions bind the kind
+// and no project (project_key IS NULL). Each runs at most once, and no condition names a project of
+// walked. A scan's conditions are an index scan's own, or every index condition of a bitmap scan's
+// index children.
+func cutExactReadProblems(tree searchPlanTree, kind, window string, exactReads []int, labelled bool, walked []string) []string {
+	labels := []string{"project_key = ANY"}
+	if !labelled {
+		labels = append(labels, "project_key IS NULL")
+	}
+	if len(exactReads) != len(labels) {
+		return []string{fmt.Sprintf("EXACT READ: the %s arm's exact read reads embeddings in %d scans, want %d (%s) with the project_key fill done %t:\n%s",
+			kind, len(exactReads), len(labels), strings.Join(labels, ", "), labelled, tree.describe(exactReads))}
+	}
+	var problems []string
+	bound := map[string]bool{}
+	for _, at := range exactReads {
+		read := tree.nodes[at]
+		if read.Loops > 1 {
+			problems = append(problems, fmt.Sprintf("EXACT READ: the %s arm's exact read runs its scan %s %.0f times, want once", kind, read, read.Loops))
+		}
+		conditions := []string{read.IndexCond}
+		if read.Type == "Bitmap Heap Scan" {
+			conditions = nil
+			for _, under := range explaintest.Subtree(tree.nodes, at) {
+				if tree.nodes[under].Type == "Bitmap Index Scan" {
+					conditions = append(conditions, tree.nodes[under].IndexCond)
+				}
+			}
+		}
+		if len(conditions) == 0 {
+			conditions = []string{""}
+		}
+		for _, condition := range conditions {
+			label := ""
+			for _, candidate := range labels {
+				if strings.Contains(condition, candidate) {
+					label = candidate
+				}
+			}
+			if !strings.Contains(condition, "kind = '"+window+"'") || label == "" {
+				problems = append(problems, fmt.Sprintf("EXACT READ: the %s arm's exact read reads embeddings by %s under %q, want an index condition that binds the kind %s and %s",
+					kind, read, condition, window, strings.Join(labels, " or ")))
+			}
+			bound[label] = true
+			for _, project := range walked {
+				if strings.Contains(condition, project) {
+					problems = append(problems, fmt.Sprintf("EXACT READ: the %s arm's exact read reads the windows of %s, a project the search walks whole, under %q",
+						kind, project, condition))
+				}
+			}
 		}
 	}
+	for _, label := range labels {
+		if !bound[label] {
+			problems = append(problems, fmt.Sprintf("EXACT READ: no scan of the %s arm's exact read binds %s", kind, label))
+		}
+	}
+	return problems
 }
 
 // seesEveryRow answers whether a node standing between a window arm's index scan and its LIMIT
@@ -895,7 +1217,7 @@ func seesEveryRow(nodeType string) bool {
 // bitmap heap scan makes, or a filter - and the issue arm's test below asks which, so all three
 // are read, with the join filter a node that names no relation of its own carries. Relation is
 // the table a scan reads, which is how a test asks what stands inside an arm's own limit
-// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it.
+// (TestTheScopedMeaningStatementReadsTheProjectPartition) rather than above it.
 type planNode struct {
 	NodeType    string     `json:"Node Type"`
 	Alias       string     `json:"Alias,omitempty"`
@@ -1268,11 +1590,13 @@ func (tree searchPlanTree) kindsArms() ([]int, bool) {
 // embeddingsKind matches the window kind a scan of embeddings tests, as a plan writes it.
 var embeddingsKind = regexp.MustCompile(`kind = '([a-z_]+)'`)
 
-// meaningArms is every arm of the kinds CTE that reads embeddings, which only a meaning arm
-// does, by the kind its scan of embeddings tests (`issue`, `document_block`, ...), and false where
-// the plan holds no kinds CTE. A scan of a partial index tests no condition the index's predicate
-// implies, so the scan of an arm's own kind's HNSW index (searchMeaningArmIndexes) names its kind
-// in that predicate alone, which is read from the catalog.
+// meaningArms is every arm of the kinds CTE that reads embeddings or a partition of
+// meaning_vectors, which only a meaning arm does, by the kind its scan tests (`issue`,
+// `document_block`, ...), and false where the plan holds no kinds CTE. An arm of meaning_vectors
+// reads its copies in CTEs it materializes (searchMeaningVectorArm's walk and exact read), so an
+// arm's nodes are its subtree with the subtree of each CTE it scans. A scan of a partial index tests
+// no condition the index's predicate implies, so the scan of a partial index on one kind, such as
+// embeddings_cosine_issue, names its kind in that predicate alone, which is read from the catalog.
 func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) (map[string][]int, bool) {
 	t.Helper()
 	arms, found := tree.kindsArms()
@@ -1281,9 +1605,10 @@ func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) 
 	}
 	meaning := map[string][]int{}
 	for _, arm := range arms {
-		nodes := explaintest.Subtree(tree.nodes, arm)
+		nodes := tree.throughCTEs(arm)
 		for _, at := range nodes {
-			if tree.relationOf(t, at, catalog) != "embeddings" {
+			relation := tree.relationOf(t, at, catalog)
+			if relation != "embeddings" && relation != "meaning_vectors" && !walkTwinPartition.MatchString(relation) {
 				continue
 			}
 			node := tree.nodes[at]
@@ -1298,6 +1623,37 @@ func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) 
 		}
 	}
 	return meaning, true
+}
+
+// throughCTEs is the subtree of the node at root with the subtree of each CTE a node of it scans,
+// and of each CTE those scan, each node once. A CTE defined inside a subtree it already holds is
+// not followed by its name: the subtree holds it, and another arm can define a CTE of that name.
+func (tree searchPlanTree) throughCTEs(root int) []int {
+	var nodes []int
+	held := map[int]bool{}
+	for queue := []int{root}; len(queue) > 0; queue = queue[1:] {
+		subtree := explaintest.Subtree(tree.nodes, queue[0])
+		for _, at := range subtree {
+			if !held[at] {
+				held[at] = true
+				nodes = append(nodes, at)
+			}
+		}
+		for _, at := range subtree {
+			name := tree.nodes[at].CTE
+			if name == "" {
+				continue
+			}
+			defined := func(node explaintest.Node) bool { return node.SubplanName == "CTE "+name }
+			if slices.ContainsFunc(subtree, func(at int) bool { return defined(tree.nodes[at]) }) {
+				continue
+			}
+			if cte := slices.IndexFunc(tree.nodes, defined); cte >= 0 && !held[cte] {
+				queue = append(queue, cte)
+			}
+		}
+	}
+	return nodes
 }
 
 // describe is nodes one to a line, as a failure prints them.
@@ -1321,8 +1677,9 @@ type meaningStatementPair struct {
 func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStatementPair {
 	t.Helper()
 	// related is a related-item meaning statement's arguments over this fixture: this build's,
-	// bound with the rows the check's match answered (relatedArgumentsFor), and main's, bound with
-	// the lexemes and their idf that main's text matches itself (relatedLexemeArgumentsFor).
+	// bound with the rows the check's match answered (relatedArgumentsFor) and the meaning vector
+	// choice the check binds (relatedMeaningSearch), and main's, bound with the lexemes and their
+	// idf that main's text matches itself (relatedLexemeArgumentsFor).
 	related := func(project string, excluding bool) (live, main []any) {
 		_, live = f.relatedArgumentsFor(t, project)
 		_, lexemed := f.relatedLexemeArgumentsFor(project)
@@ -1330,7 +1687,9 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 			owners := []string{"issue:" + f.issueKey}
 			live, lexemed = append(live, owners), append(lexemed, owners)
 		}
-		return append(live, documentSearchSeen()...), withoutViewer(searchArgumentsWithoutOrigins(append(lexemed, documentSearchSeen()...)))
+		live = withMeaningVectorChoice(t, t.Context(), f.database, searchParameters{project: project, viewer: everyProjectViewer},
+			append(live, documentSearchSeen()...))
+		return live, withoutViewer(searchArgumentsWithoutOrigins(append(lexemed, documentSearchSeen()...)))
 	}
 	var pairs []meaningStatementPair
 	for set := range searchKinds(len(searchStatementsByKinds)) {
@@ -1350,7 +1709,7 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 			arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), f.embedder.Identity())
 			pairs = append(pairs, meaningStatementPair{
 				searchSetStatementName(set, field.name), fullMeaningArmStatement(scope, set), main[i].text,
-				arguments, mainAt4975Arguments(arguments, true),
+				withMeaningVectorChoice(t, t.Context(), f.database, parameters, slices.Clip(arguments)), mainAt4975Arguments(arguments, true),
 				set != searchNoKind && !slices.Contains(searchKindsAsked(set), "document"),
 			})
 		}
@@ -1549,8 +1908,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			t.Fatalf("set 0's meaningEvery holds no %q for the control to take out", issueArm)
 		}
 		parameters := searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}
-		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity()))
+		arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.embedder.Identity())
 		for _, plan := range searchStatementPlans(t, connection, "growing_reads_control", control, arguments) {
 			tree := newSearchPlanTree(t, plan.plan)
 			explaintest.RequireControlFails(t, "set 0 meaningEvery without its issue arm, "+plan.mode+" plan", "the control",
@@ -1569,8 +1927,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		control := searchMeaningConditionTest.ReplaceAllString(text, `s.kind || '/' || s.id = k.kind || '/' || k.id${1}and to_tsvector('english', s.text) @@ ${2}::tsquery`)
 		for _, query := range searchOperatorQueries {
 			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
-			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
-				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
+			plan := searchStatementPlanWithValues(t, connection, control,
+				presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.embedder.Identity()))
 			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
 				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
 					requireSearchItemsReadByKeyOrWord(tb, "the control", plan)
@@ -1601,7 +1959,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			if meaning {
 				arguments = searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())
 			}
-			arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
+			arguments = withMeaningVectorChoiceWhere(t, ctx, fixture.database, parameters, meaning,
+				presentSearchArguments(t, ctx, fixture.database, parameters, arguments))
 			t.Run(name, func(t *testing.T) {
 				if !bm25Read[project] {
 					bm25Read[project] = true
@@ -1658,8 +2017,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 						read, path := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
 						requireKeyed(t, name+", its bm25 read", mode, read, true)
 						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds(), path)
-						arguments = presentSearchArguments(t, ctx, fixture.database, operator,
-							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
+						arguments = presentMeaningArguments(t, ctx, fixture.database, operator, queryVector(), fixture.embedder.Identity())
 						operatorArguments[[2]string{project, query}] = arguments
 					}
 					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)

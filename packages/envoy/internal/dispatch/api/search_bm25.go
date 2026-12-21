@@ -1079,8 +1079,11 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+	// offset 0 keeps the probe a correlated subplan, one probe of search_items for each fused hit:
+	// without it the planner may pull the test up into an anti join and, once the meaning arms'
+	// candidates make the fused hits look many, serve it by reading search_items whole.
 	unmatched := `(select count(*) from fused f
-    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + ` offset 0))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,

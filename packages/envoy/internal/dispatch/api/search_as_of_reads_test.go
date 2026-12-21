@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -61,212 +61,128 @@ var cutReadsCounts = asOfSyntheticCounts{
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
-// cutReadsPerWindow is the blocks each meaning arm at the cut may read beyond its walk (everything
-// but the scan of embeddings) for each window its test checks. The bound is the arm's own reads
-// and not a ratio with the same arm at the present, whose blocks measure its plan and the corpus.
-// Each present arm tests the visibility in graph_nodes of each window or post it reads before its
-// limit (the issue arm 1,136 times, the ask arm 600 and the message arm 950), by a sequential scan
-// of graph_nodes, 4 blocks, or by one probe of its primary key, 1 block, as the table's statistics
-// decide. The present ask and message arms read
-// the project's asks, messages and issues whole through a join, a fraction of a block a window on
-// this corpus, and on production's every window of that project, 13 and 43 times as many windows as the
-// arm takes; this corpus cannot hold that shape at a size this test can build.
-//
-// Each arm at the cut tests the item of each window against reads, each once for the whole search,
-// of the hidden nodes of its kind through graph_nodes_hidden (searchAsOfHiddenNode), one for each
-// set it tests, and reads no block of graph_nodes for each window. Beside that, for each window its
-// test checks:
-//
-//   - the issue arm reads the issue's present row (issues_pkey), its version at the cut
-//     (search_text_versions_item_start, searchAsOfVersionAt), its primary document
-//     (artifacts_one_primary) and that document's newest version number (artifact_versions);
-//   - the ask and message arms look the window's post up in their item map and test whether the
-//     post's issue exists at the cut (asof.IssueAtCut, a probe of events_issue_state:
-//     searchAsOfAskWindowProject, searchAsOfEntryIssueAtCut).
-//
-// The ask and message arms test a change of a post in that map, which they build once for the
-// search from one read of each post of the project searched, its present row and its version at
-// the cut, keeping the post where that version is its present text (searchAsOfPostWindows): the
-// map's reads are spread over the windows checked. The ask and message arms then read each
-// distinct issue of the windows they keep once, after their walk (searchAsOfKeptIssues).
-//
-// Measured on this corpus in 30 runs on CI's PostgreSQL 18.6 image, the largest figure of the 30
-// runs for each arm, in blocks a window beyond the walk: 12.03 for the issue arm, which took one
-// of two plans and read 11.03 in 10 of the runs and 12.03 in the other 20; 3.55 for the ask arm
-// and 4.38 for the message arm, each the same
-// in every run. Each bound is the arm's largest figure with at most 20% on it, rounded down to a
-// tenth of a block.
-//
-// A figure for each window checked, beyond the walk, does not see a regression that only adds
-// windows checked, each read as before, or only adds blocks to the walk: neither moves it. So the
-// test also holds each arm's windows checked to the count its corpus sets (cutReadsChecked) and
-// its walk to cutReadsWalk, all three in cutReadsArm.problems.
-var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2, "message": 5.2}
-
-// cutReadsWalk is the blocks each meaning arm's walk at the cut may read, its scan of embeddings
-// (cutReadsArm.walk), which cutReadsPerWindow leaves out. Each walk reads every window of the
-// arm's kind that the project searched holds, by a Bitmap Heap Scan of embeddings, and sorts
-// them, about 3.1 blocks a window: the corpus sets the walk, by the windows of the arm's kind and
-// the pages of embeddings that hold them, which are the same on every server (loadCutReadsWindows
-// says why). The ask and message walks also test the reader's sight of each window's item before
-// they read its distance (searchAsOfPostWindows), through one hashed read of the item kind's nodes
-// that searchAsOfVisibleItem holds: an Index Scan of graph_nodes_hidden, under the walk's Bitmap
-// Heap Scan of embeddings, 2 blocks on this corpus, whose graph_nodes holds no node that index
-// holds. The rest of each of those two walks reads what the oracle's walk (cutMainMeaningQuery)
-// reads, block for block. No plan of graph_nodes moves the other walks.
-//
-// Measured on this corpus on CI's PostgreSQL 18.6 image and on the PostgreSQL 18.7 server CI's
-// api_test runs (//bazel/postgres:server), the same in every run, on servers that
-// allow one backend 14 pins and on servers that allow it 34: 3,482 blocks for the issue arm, 3,799
-// for the ask arm and 3,977 for the message arm, where the oracle's walks of the ask and message
-// arms read 3,797 and 3,975 in the same runs: the 2 blocks more of each are that Index Scan of
-// graph_nodes_hidden. Each bound is the arm's measure, with nothing on it, since no walk moved
-// from run to run or from server to server: the bound is the smallest that holds every measured
-// run, and a second read of the hidden nodes in a walk breaks it (cutReadsWalkControl). A change
-// of the corpus, of the walk's plan or of the server's version that moves a walk changes it on
-// purpose and must set the bound again from new runs, as a change of the window limit must set
-// cutReadsChecked again.
-var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
-
-// cutReadsChecked is the windows each meaning arm checks on the corpus of
-// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent, where every window of the project
-// searched passes the arm's test, so the arm checks as many as the search's window limit keeps:
-// contracts.SearchKindDepth for the issue arm, searchAsOfMeaningBody's $7, and
-// searchWindowCandidates for every other arm, its searchWindowLimit. The project searched holds
-// more windows of each meaning kind than that: 1,136 issue, 1,233 ask and 1,291 message
-// windows. Measured the same in every run under both plans of graph_nodes.
-//
-// The counts are literals, and not read from those constants, on purpose: a change of the
-// search's window limit changes these counts and the blocks each arm reads, and so fails the test
-// until the change updates these counts, and the bounds beside them, on purpose. A raise of
-// searchWindowCandidates to 2,000, for one, makes the ask and message arms check 1,233 and 1,291
-// windows.
-var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}
-
 // cutReadsWindowStream is the second seed of the random stream the windows' vectors take, apart
 // from the streams the corpus's items, events and windows take (asOfSyntheticWindowStream).
 const cutReadsWindowStream = 3 << 32
 
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent holds each meaning arm of a search at a
-// past time to checking as many windows as its corpus sets (cutReadsChecked), to a walk of at most
-// cutReadsWalk blocks, and to reading at most cutReadsPerWindow blocks beyond its walk for each
-// window its test checks (that map says why the bound is the arm's own reads, and why the windows
-// checked and the walk have bounds of their own). The corpus is newCutReadsCorpus's at
-// cutReadsCounts: the synthetic corpus's (newAsOfSyntheticCorpus), its present tables derived from
-// its event log and its keyword table filled as TestAsOfMeaningCostOnASyntheticCorpus builds it,
-// with every window embedded before the cut, an hour after the corpus's newest event, so no item
-// changed after the cut. Each window's vector is at a cosine of 0.3 to 0.95 with the query's
-// (loadCutReadsWindows), so every window passes searchMeaningFloor and each arm joins its item for
-// each window it keeps.
+// past time to reading no more shared buffers for each window its test checks than the present arm
+// of its kind reads on the same walk, and the ask and message arms to testing each post of the
+// project searched once: their item map runs once and reads no post of another project and no row
+// as it stood at the cut (cutReadsMapProblems). The corpus is newCutReadsCorpus's at cutReadsCounts:
+// the synthetic corpus's (newAsOfSyntheticCorpus), its present tables derived from its event log,
+// its windows copied into meaning_vectors and its keyword table filled as
+// TestAsOfMeaningCostOnASyntheticCorpus builds it, with every window embedded before the cut, an
+// hour after the corpus's newest event, so no item changed after the cut. Each window's vector is at
+// a cosine of 0.3 to 0.95 with the query's (loadCutReadsWindows), so every window passes
+// searchMeaningFloor. The project searched gets its partitions' graphs (buildWalkTwinGraphs) and
+// the server a bound of exact reads below their copies, so both searches walk the same graphs.
 //
 // It sends a search, of a word no text holds and narrowed to the project with the more issues,
-// through the server at the cut alone, with the embeddings project_key fill recorded done, and
-// records the meaning statement it sent, bound to the cut as the store sends it
-// (cutReadsMeaningStatement): searchAsOfMeaningScopedQuery, the statement the read path picks at
-// a cut for one project once the fill is done. It then runs that statement as EXPLAIN (ANALYZE,
-// BUFFERS, TIMING OFF, FORMAT JSON) with the arguments it was sent with, under the meaning scan's
-// settings (cutReadsArmBlocks), once to warm the buffers and then to count them, and reads each
-// meaning arm of the kinds union (meaningArms) for the shared buffers its subtree and its walk hit
-// and read and the windows its test checked. A block a node reads twice counts twice, and a hit
-// counts as a read does, so the count is the plan's work and not the cache's state. Last it plants
-// a second read of the hidden nodes in the ask and message arms' walks, and fails unless the walk's
-// bound finds it (cutReadsWalkControl).
+// through the server at the cut and at the present, records each meaning statement it sent, and runs
+// each as cutReadsArmBlocks runs it. An arm's figure is all its blocks, its walk's, its count's and
+// its exact read's among them, for each window its walk handed up (cutReadsArm.walked). It may
+// exceed the present arm's by the blocks of its walk's lookup of each copy's source row, for each
+// such window, and by nothing else: the cut's tests read that row, so a copy they reject is looked
+// up too. That allowance holds only for a lookup of its fixed shape (cutReadsLookupAllowance); a
+// walk that reads embeddings otherwise gets none, and fails. The control plants, on a copy of the
+// statement at the cut, probes of graph_nodes by its primary key in each arm's test of a window,
+// before its test of the window's item (cutReadsPlantedProbes), and fails unless the check finds
+// each arm over the present's and its lookup's.
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	database, cut, project := built.database, built.cut, built.project
+	buildWalkTwinGraphs(t, database, project)
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	t.Logf("the project searched, %s, holds these windows: %s", project, cutReadsWindowCounts(t, database, project))
 
 	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder,
+		cutStatementBound: cutRoutedStatementBound, meaningVectorExactWindows: 1})
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
 	atCut := cutReadsMeaningStatement(t, statements, handler, target, cut)
-	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
-	if err != nil {
-		t.Fatalf("bind searchAsOfMeaningScopedQuery to the cut: %v", err)
-	}
-	if atCut.SQL != scoped {
-		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project once the fill is done", project)
-	}
-
-	arms := cutReadsArmBlocks(t, database, atCut)
-	var table strings.Builder
-	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twalk bound\twindows checked\twindows expected\tper window\tper-window bound")
-	var problems []string
-	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		bound, bounded := cutReadsPerWindow[kind]
-		if !bounded {
-			t.Fatalf("cutReadsPerWindow holds no bound for the %s arm", kind)
+	present := searchStatementSent(t, statements, handler, target, "", "meaning statements",
+		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") }, cutRoutedPageCheck(0))
+	posts, _ := cutReadsProjectPosts(t, database, project)
+	presentArms := cutReadsArmBlocks(t, database, present)
+	check := func(tb testing.TB, statement explaintest.Statement, label string) {
+		arms := cutReadsArmBlocks(t, database, statement)
+		var table strings.Builder
+		writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(writer, "arm\tblocks\twalk\twindows walked\twindows checked\tcopies handed up\tcopies kept by the cut's tests\tlookup blocks\tper window walked\tpresent per window walked\tlookup allowance\tbound\tmargin\tpresent blocks\tpresent walk\tpresent windows walked\tpresent windows checked")
+		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
+			arm, now := cutReadsArmOf(t, arms, kind), cutReadsArmOf(t, presentArms, kind)
+			if arm.walked == 0 || now.walked == 0 {
+				t.Fatalf("%s: the %s arm's walk handed up %.0f windows at the cut and %.0f at the present: both must walk the project's graphs", label, kind, arm.walked, now.walked)
+			}
+			perWindow, presentPerWindow := arm.blocks/arm.walked, now.blocks/now.walked
+			allowance, problem := cutReadsLookupAllowance(arm)
+			if problem != "" {
+				tb.Errorf("%s: the %s arm's walk gets no allowance for a lookup of each copy's source row: %s", label, kind, problem)
+			}
+			lookupBlocks := 0.0
+			if len(arm.lookups) == 1 {
+				lookupBlocks = arm.lookups[0].blocks
+			}
+			bound := presentPerWindow + allowance
+			fmt.Fprintf(writer, "%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.0f\t%.0f\t%.0f\t%.0f\n", kind, arm.blocks, arm.walk, arm.walked, arm.checked,
+				arm.copies, arm.keptCopies, lookupBlocks, perWindow, presentPerWindow, allowance, bound, bound-perWindow, now.blocks, now.walk, now.walked, now.checked)
+			if perWindow > bound {
+				tb.Errorf("%s: the %s arm read %.2f blocks for each of the %.0f windows its walk handed up, over the present arm's %.2f for each of its %.0f plus its lookup's %.2f",
+					label, kind, perWindow, arm.walked, presentPerWindow, now.walked, allowance)
+				t.Logf("what the %s arm read, by scan, at the cut:\n%s\nand at the present:\n%s", kind, arm.reads, now.reads)
+			}
+			if own, mapped := posts[kind]; mapped {
+				if arm.mapRuns != 1 {
+					tb.Errorf("%s: the %s arm's item map ran %.0f times, want once for the search", label, kind, arm.mapRuns)
+				}
+				for _, problem := range cutReadsMapProblems(kind, arm, own, project) {
+					tb.Errorf("%s: %s", label, problem)
+				}
+			}
 		}
-		walkBound, walkBounded := cutReadsWalk[kind]
-		if !walkBounded {
-			t.Fatalf("cutReadsWalk holds no bound for the %s arm", kind)
+		for _, kind := range searchKindsAsked(searchNoKind &^ searchMeaningUnindexedKinds) {
+			if _, held := arms[searchMeaningArmKinds[kind]]; held {
+				tb.Errorf("%s holds a %s meaning arm, want keyword matching alone for that kind", label, kind)
+			}
 		}
-		want, counted := cutReadsChecked[kind]
-		if !counted {
-			t.Fatalf("cutReadsChecked holds no count for the %s arm", kind)
-		}
-		arm := cutReadsArmOf(t, arms, kind)
-		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\t%.0f\t%v\t%.0f\t%d\t%.2f\t%v\n",
-			kind, arm.blocks, arm.rows, arm.walk, walkBound, arm.checked, want, arm.perWindow(), bound)
-		if found := arm.problems(kind, want, walkBound, bound); len(found) > 0 {
-			problems = append(problems, found...)
-			t.Logf("what the %s arm read, by scan, at the cut:\n%s", kind, arm.reads)
-		}
+		_ = writer.Flush()
+		t.Logf("shared buffers hit and read by each meaning arm, %s, beside the present's:\n%s", label, table.String())
 	}
-	for _, kind := range searchKindsAsked(searchNoKind &^ searchMeaningUnindexedKinds) {
-		if _, held := arms[searchMeaningArmKinds[kind]]; held {
-			problems = append(problems, fmt.Sprintf("the cut's plan holds a %s meaning arm, want keyword matching alone for that kind", kind))
-		}
-	}
-	_ = writer.Flush()
-	t.Logf("shared buffers hit and read by each meaning arm, the search of %s at the cut %s:\n%s", project, cut, table.String())
-	if len(problems) > 0 {
-		t.Errorf("at the cut %s", strings.Join(problems, "; "))
-	}
-	cutReadsWalkControl(t, database, atCut)
+	check(t, atCut, fmt.Sprintf("the search of %s at the cut %s", project, cut))
+	planted := cutReadsPlantedProbes(t, atCut)
+	explaintest.RequireControlFails(t, "the statement at the cut", "probes of graph_nodes planted in each arm's test of a window",
+		"an arm that reads more blocks for each window than the present's from one that does not", nil, func(tb testing.TB) {
+			check(tb, planted, "the statement at the cut with probes planted")
+		})
 }
 
-// cutReadsWalkPlants is the arms whose walk cutReadsWalkControl plants its read in: the ask and
-// message arms, whose walks test each window's post against the hidden nodes of its kind
-// (searchAsOfPostWindows' windowFilter).
-var cutReadsWalkPlants = []string{"ask", "message"}
-
-// cutReadsWalkControl plants, on a copy of statement, a second read of the hidden nodes of the
-// ask and the message arms' kinds in each of those arms' walks: each walk's test of a window's
-// post (searchAsOfVisibleItem, bound in the walk as searchAsOfPostWindows' windowFilter), made
-// twice. statement must hold each such test once, so that a plant that did not take fails the
-// test. PostgreSQL plans each copy of the test as a hashed subplan of its own under the walk's scan
-// of embeddings, so each walk reads the hidden nodes' index (graph_nodes_hidden) once more, 2
-// blocks on this corpus, and keeps the windows it kept. It reads the copy as cutReadsArmBlocks
-// reads statement, and fails the test unless the bounds of each of those arms
-// (cutReadsArm.problems) find its walk over cutReadsWalk, naming the arm and its walk where they
-// do not: a walk bound with slack for such a read, or a count that missed it, would pass the
-// regression the plant makes.
-func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaintest.Statement) {
+// cutReadsPlantedProbes is statement, a meaning statement at a cut, with cutReadsPlants probes of
+// graph_nodes by its primary key (refs.VisibleKind) in each arm's test of each window it checks,
+// before its test of the window's item against the hidden nodes of its kind
+// (searchAsOfHiddenItems). It fails the test unless each arm's test is there to plant on.
+func cutReadsPlantedProbes(t *testing.T, statement explaintest.Statement) explaintest.Statement {
 	t.Helper()
 	planted := statement
-	for _, kind := range cutReadsWalkPlants {
-		visible := searchAsOfVisibleItem(kind, windowItemUUIDOf("x")+"::text", searchMeaningSeenParam)
-		if count := strings.Count(planted.SQL, visible); count != 1 {
-			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, visible)
+	for kind, id := range map[string]string{"issue": "e.id", "ask": windowItemUUID + "::text", "message": windowItemUUID + "::text"} {
+		test := id + " not in (select h.id from meaning_" + kind + "_hidden h)"
+		if !strings.Contains(planted.SQL, test) {
+			t.Fatalf("the meaning statement holds no test %q of the %s arm, which the control plants on", test, kind)
 		}
-		planted.SQL = strings.Replace(planted.SQL, visible, visible+" and "+visible, 1)
-	}
-	arms := cutReadsArmBlocks(t, database, planted)
-	for _, kind := range cutReadsWalkPlants {
-		arm := cutReadsArmOf(t, arms, kind)
-		over := fmt.Sprintf("the %s arm's walk read %.0f blocks, over %v", kind, arm.walk, cutReadsWalk[kind])
-		if !slices.Contains(arm.problems(kind, cutReadsChecked[kind], cutReadsWalk[kind], cutReadsPerWindow[kind]), over) {
-			t.Errorf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found nothing: the walk read %.0f blocks, against a bound of %v; by scan:\n%s",
-				kind, arm.walk, cutReadsWalk[kind], arm.reads)
-			continue
+		probes := make([]string, 0, cutReadsPlants+1)
+		for range cutReadsPlants {
+			probes = append(probes, refs.VisibleKind(kind, id, searchParam(searchMeaningSeenParam)))
 		}
-		t.Logf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found it: %s", kind, over)
+		planted.SQL = strings.ReplaceAll(planted.SQL, test, strings.Join(append(probes, test), " and "))
 	}
+	return planted
 }
+
+// cutReadsPlants is how many probes of graph_nodes cutReadsPlantedProbes plants in each arm's test
+// of a window: each reads a block or more for each window, so together they lift an arm at the cut
+// over the present arm's blocks for each window.
+const cutReadsPlants = 6
 
 // cutReadsSharedIssuesCounts is cutReadsCounts with few issues, so that each issue of the project
 // searched holds many ask and message windows: the project searched holds 52 of the 80 issues,
@@ -357,7 +273,10 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 		control    func(statement explaintest.Statement)
 	}{
 		{name: "the search with no filter",
-			control: func(statement explaintest.Statement) { cutReadsMapControl(t, database, statement, posts, project) }},
+			control: func(statement explaintest.Statement) {
+				cutReadsMapControl(t, database, statement, posts, project)
+				cutReadsIssueReadControl(t, database, statement, cut, issues, project)
+			}},
 		{name: "the search narrowed by the status " + status, narrowed: url.Values{"status": {status}}, statusRead: true,
 			control: func(statement explaintest.Statement) {
 				cutReadsMapReadControl(t, database, statement, cut, posts["ask"], project)
@@ -632,6 +551,34 @@ func cutReadsMapReadControl(t *testing.T, database *store.Store, statement expla
 	t.Logf("the control planted the status filter in the ask arm's item map, and its bound found it: %s", read)
 }
 
+// cutReadsIssueReadControl plants, on a copy of statement, the meaning statement of a search of
+// project at cut narrowed by no filter, the read of the issue at the cut (searchAsOfIssueThen) in
+// the message arm's test of each window, after its filters (searchAsOfPostFilters): the read the
+// arm makes once for each distinct issue of the windows it keeps (searchAsOfKeptIssues), moved
+// inside the per-window test. It runs the copy as cutReadsArmBlocks runs statement, and fails the
+// test unless the copy's message arm reads an issue as it stood at the cut more than once for each
+// of the issues project holds, the bound TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows
+// holds the arm to.
+func cutReadsIssueReadControl(t *testing.T, database *store.Store, statement explaintest.Statement, cut asof.Cut, issues int, project string) {
+	t.Helper()
+	filters := searchAsOfPostFilters("messages", cut.Literal())
+	if !strings.Contains(statement.SQL, filters) {
+		t.Fatalf("the meaning statement holds no filters %q of the message arm's window test, which the control plants after", filters)
+	}
+	read := ` and (select i.key from (select present_issue.* from public.issues present_issue where present_issue.key = ` +
+		searchAsOfEntryIssue + ` offset 0) present_issue` + searchAsOfIssueThen(cut.Literal(), "key") + `) is not null`
+	planted := statement
+	planted.SQL = strings.ReplaceAll(statement.SQL, filters, filters+read)
+	arm := cutReadsArmOf(t, cutReadsArmBlocks(t, database, planted), "message")
+	if arm.issueReads <= float64(issues) {
+		t.Errorf("the control read the issue at the cut in the message arm's test of each window, and the once-per-issue bound found nothing: the arm read an issue as it stood then %.0f times, for the %d issues of %s and the %.0f windows it checked",
+			arm.issueReads, issues, project, arm.checked)
+		return
+	}
+	t.Logf("the control read the issue at the cut in the message arm's test of each window, and the once-per-issue bound found it: %.0f issue reads for the %d issues of %s",
+		arm.issueReads, issues, project)
+}
+
 // loadCutReadsWindows writes one row of embeddings for each window of corpus (windowKinds), as
 // copyWindows writes the synthetic corpus's windows (asOfSyntheticCorpus.windowRow), but with a
 // vector whose cosine with queryVector() is drawn from 0.3 to 0.95: its first component that
@@ -780,11 +727,11 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 // (loadCutReadsWindows). With ties, forty windows of each meaning kind of the project with the
 // most issues take one vector, nearer the query's than any other, before the vector indexes are
 // built. The windows are written with the triggers that copy them into meaning_vectors turned off
-// (cutReadsMirrorTriggers says why). It then fills the keyword table past the cut
-// (fillTextVersionsPast), builds the vector indexes again (asOfSyntheticFinish), records the
-// embeddings project_key fill done, turns autovacuum off for every table of its database outside
-// the system catalogs, then vacuums and analyzes every table so later vacuums cannot change
-// index-only scans' reads.
+// and copied there after by the boot's fill (cutReadsMirrorTriggers says why), and each project
+// gets its partition. It then fills the keyword table past the cut (fillTextVersionsPast), builds
+// the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill done,
+// turns autovacuum off for every table of its database outside the system catalogs, then vacuums
+// and analyzes every table so later vacuums cannot change index-only scans' reads.
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -813,6 +760,10 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	fillMeaningVectors(t, ctx, database)
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
+	}
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -854,12 +805,10 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 // window, and the update's statement trigger. meaning_vectors_sync plans its statements again for
 // each row it is called for, so with them on the copy of the corpus's windows is most of its build.
 // The build turns them off for its writes of the windows and on again after
-// (setEmbeddingsTriggers), so the corpus's windows
-// have no copy in meaning_vectors, and every write after the build, a test's own, is copied as
-// production copies it. No statement these tests measure reads meaning_vectors: a search at a cut
-// walks embeddings (searchAsOfWindows), and the copy serves the search of the present alone. The
-// triggers write no row of embeddings, so the windows and every table a search at a cut reads are
-// the same with them off.
+// (setEmbeddingsTriggers), then copies every window into meaning_vectors by the boot's fill, two
+// hundred at a time (fillMeaningVectors), so every write after the build, a test's own, is copied as
+// production copies it. The triggers write no row of embeddings, so the windows and every table a
+// search at a cut reads are the same with them off.
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
 
 // cutReadsTableStates is, for the test's log, each table whose size and statistics decide the
@@ -978,39 +927,61 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 }
 
 // cutReadsArm is what one meaning arm's subtree read: the shared buffers it hit and read, the
-// rows its root answered, the buffers of its walk (the scan of embeddings and the nodes under it),
-// the windows its test checked at a cut (the rows the walk handed up to it, searchAsOfWindows'
-// level e), how many times it read an issue as it stood at the cut (issueReads), the issue arm's
-// own version reads (versionReads, physical scans of cutReadsVersionTables' relation, a bitmap heap
-// scan and its index children counted once; cutReadsArmBlocks), for the ask and message arms the
-// rows their item map read from their
-// posts' table (cutReadsPostTables), which are the posts the map tests (searchAsOfPostWindows),
-// and the reads of a row as it stood at the cut in that map's plan:
-// an issue's (mapIssueReads), counted as issueReads counts them, and the reads of events
+// rows its root answered, the buffers of its walk (its reads of meaning_vectors' partitions, the
+// walk, its count and its exact reads, and the nodes under them), the windows its walk handed up
+// (walked, the rows of its <arm>_walk CTE), the windows its test checked (one for each probe of a
+// copy's source row in embeddings, each run of its exact read's test of a window, and each window
+// its read of the windows of no project handed up; cutReadsArmBlocks), whether it holds a probe or
+// an exact read's test at all (windowsFound), how many times it read an issue as it stood at the cut
+// (issueReads), the issue arm's own version reads (versionReads, physical scans of
+// cutReadsVersionTables' relation, a bitmap heap scan and its index children counted once), for the
+// ask and message arms the rows their item map read from their posts' table (cutReadsPostTables),
+// which are the posts the map tests (searchAsOfItemMap), how many times that map ran (mapRuns), and
+// the reads of a row as it stood at the cut in that map's plan: an issue's (mapIssueReads), counted
+// as issueReads counts them, and the reads of events
 // (mapEventReads), which in the map only a shadow makes, an issue's or a post's. For the test's log
 // it holds the buffers each kind of node of the arm read itself (its own less its children's)
 // with how often it ran, the most first. It also holds the blocks of the catalogs each counted run
 // of its measurement read, in run order (catalogReads, explainSearchSamples), the same for every
 // arm of one measurement, which a failure that compares two counts prints: anything but zeros
-// there means a reset of the backend's caches reached a counted run.
+// there means a reset of the backend's caches reached a counted run. For the walk's lookup of each
+// copy's source row (cutReadsLookupAllowance) it holds the copies its walk's scans of
+// meaning_vectors' partitions handed up (copies), every read of embeddings under its walk
+// (lookups), and for the log the copies that passed its walk's tests (keptCopies). For the order of
+// the issue arm's version reads (cutReadsVersionProblem) it holds the rows that left its per-window
+// test's row filters (filtered, cutReadsRowFilterSteps), whether it holds such a step (filterFound)
+// and a read of its version (versionFound), and the windows its exact read's test ran on
+// (exactTested), which the control of that order mutates (cutControlReadsVersion).
 type cutReadsArm struct {
 	blocks, rows                 float64
-	walk, checked                float64
+	walk, walked, checked        float64
+	windowsFound                 bool
 	issueReads, versionReads     float64
-	postRows                     float64
+	filtered, exactTested        float64
+	filterFound, versionFound    bool
+	postRows, mapRuns            float64
 	mapIssueReads, mapEventReads float64
+	copies, keptCopies           float64
+	lookups                      []cutReadsLookup
 	reads                        string
 	catalogReads                 []int64
 }
 
+// cutReadsLookup is one read of embeddings under an arm's walk, with the shared buffers it hit and
+// read itself, its own less its children's.
+type cutReadsLookup struct {
+	node   explaintest.Node
+	blocks float64
+}
+
 // cutReadsPostTables is the table of the posts the item map of the ask and the message arm reads
-// (searchAsOfPostWindows), by the arm's window kind. The map's plan is the one named
-// cutReadsItemMap, and each row its own scan of that table hands up, the one in the map's plan and
-// in no subplan of it, is a post the map tests, since the map's project test is a filter of that
-// scan (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). No other read of the table counts:
-// a read in a subplan of the map, such as a shadow's for a filter a search sets or for the document
-// of an ask of no issue, and a read outside the map, such as the ask arm's read of a window's ask
-// whose issue does not exist at the cut (searchAsOfAskWindowProject).
+// (searchAsOfItemMap), by the arm's window kind. The map's plan is the one cutReadsItemMaps names,
+// and each row its own scan of that table hands up, the one in the map's plan and in no subplan of
+// it, is a post the map tests, since the map's project test is a filter of that scan
+// (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). No other read of the table counts: a read
+// in a subplan of the map, such as a shadow's for a filter a search sets or for the document of an
+// ask of no issue, and a read outside the map, such as the ask arm's read of a window's ask whose
+// issue does not exist at the cut (searchAsOfAskWindowProject).
 var cutReadsPostTables = map[string]string{"ask_part": "asks", "message_block": "messages"}
 
 // cutReadsVersionTables is the version relation counted for the issue meaning arm, by window kind.
@@ -1019,9 +990,9 @@ var cutReadsPostTables = map[string]string{"ask_part": "asks", "message_block": 
 // additional reads of the issue's version. The ask and message arms' version reads are not counted.
 var cutReadsVersionTables = map[string]string{"issue": "search_text_versions"}
 
-// cutReadsItemMap is the name a plan gives the plan of the item map of the ask and the message
-// arms, the MATERIALIZED member item_tests of each arm's walk (searchAsOfPostWindows).
-const cutReadsItemMap = "CTE item_tests"
+// cutReadsItemMaps is the name a plan gives the plan of the item map of the ask and the message
+// arms (searchAsOfItemMap), by the arm's window kind.
+var cutReadsItemMaps = map[string]string{"ask_part": "CTE meaning_ask_items", "message_block": "CTE meaning_message_items"}
 
 // perWindow is the blocks the arm read beyond its walk for each window its test checked.
 func (a cutReadsArm) perWindow() float64 {
@@ -1030,29 +1001,6 @@ func (a cutReadsArm) perWindow() float64 {
 	}
 	return (a.blocks - a.walk) / a.checked
 }
-
-// problems is how the arm of kind broke its test's bounds at the cut, one phrase each that names
-// the arm and both numbers, or none: windows checked other than want, the count its corpus sets
-// (cutReadsChecked); a walk of more than walkBound blocks; and more
-// than perWindowBound blocks beyond its walk for each window checked (perWindow).
-func (a cutReadsArm) problems(kind string, want int, walkBound, perWindowBound float64) []string {
-	var found []string
-	if a.checked != float64(want) {
-		found = append(found, fmt.Sprintf("the %s arm checked %.0f windows, not the %d its corpus sets", kind, a.checked, want))
-	}
-	if a.walk > walkBound {
-		found = append(found, fmt.Sprintf("the %s arm's walk read %.0f blocks, over %v", kind, a.walk, walkBound))
-	}
-	if a.perWindow() > perWindowBound {
-		found = append(found, fmt.Sprintf("the %s arm read %.2f blocks beyond its walk for each of the %.0f windows it checked, over %v",
-			kind, a.perWindow(), a.checked, perWindowBound))
-	}
-	return found
-}
-
-// cutReadsWalkLevel matches the alias of the level of searchAsOfWindows that hands each window up
-// to its test, as a plan names it (e, or e_<n> where the statement holds several).
-var cutReadsWalkLevel = regexp.MustCompile(`^e(_[0-9]+)?$`)
 
 // explainSearch runs statement as EXPLAIN (options, FORMAT JSON) runs times, as
 // explainSearchSamples runs it with runs-1 warm-up runs and one counted run, and answers the
@@ -1468,9 +1416,19 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 // the runs leave out EXPLAIN's clock reads around each row of each node (TIMING OFF): ANALYZE
 // still counts each node's rows, loops and buffers, the figures every caller reads.
 //
-// An arm's issue reads are the loops of its scans of the issues table whose alias is not
-// present_issue's: the issues shadow's, which the ask and message arms read after their walks for
-// each distinct issue that changed after the cut (searchAsOfKeptIssues), and the status at the cut
+// An arm's walk is its reads of meaning_vectors' partitions, each subtree counted once, its read of
+// the windows of no project's scan of embeddings (<arm>_none), and at a cut its exact read's scan
+// of embeddings, which reads the windows of the projects it reads exactly in place of their copies
+// (cutReadsExactTests). The windows it checked are the windows its test of a window ran on: the
+// runs of its probes of a copy's source row in embeddings by the row's kind and id, one for each
+// copy its walk, count or exact read hands up to its test; the runs of its exact read's test of
+// each window it reads from embeddings, which stops at the read's limit; and the windows its read
+// of the windows of no project handed up. windowsFound is whether the arm holds a probe or an
+// exact read's test at all, which a reader of the windows checked requires (cutReadsArmOf): an arm
+// with neither counts no window, rather than a default that stands for none. An arm's issue reads
+// are the loops of its scans of the issues table whose alias is not present_issue's: the issues
+// shadow's, which the ask and message arms read after their walks for each distinct issue that
+// changed after the cut (searchAsOfKeptIssues), and the status at the cut
 // (searchAsOfIssueStatus), which a search that narrows by no status does not run. Every present
 // read of an issue is aliased present_issue: the issue arm's test, each project filter
 // (searchAsOfIssueProject, searchAsOfProjectIssues), the read of the kept windows' issues and the
@@ -1480,8 +1438,7 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 // its index children count once. It counts its version lateral's search_text_versions scans;
 // its primary-document probes are not reads of its own version and do not count. Arms absent
 // from cutReadsVersionTables count no version reads. The reads of the ask and message arms' item
-// maps are those of the nodes under
-// the plan named cutReadsItemMap in the arm (cutReadsArm).
+// maps are those of the nodes under the plan cutReadsItemMaps names in the arm (cutReadsArm).
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
 	const warmups, countedRuns = 1, 2
@@ -1492,9 +1449,10 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 	if !found {
 		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
 	}
-	walkLevel := func(at int) bool {
-		node := tree.nodes[at]
-		return node.Type == "Subquery Scan" && cutReadsWalkLevel.MatchString(node.Alias)
+	none := func(at int) bool {
+		return strings.HasSuffix(tree.nodes[at].SubplanName, "_none") || tree.above(at, func(above int) bool {
+			return strings.HasSuffix(tree.nodes[above].SubplanName, "_none")
+		})
 	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {
@@ -1505,26 +1463,71 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 		versions, counted := cutReadsVersionTables[kind]
 		// Sum scan subtrees once: a correlated second read is already in its parent scan's
 		// buffers, and a bitmap heap scan includes its index children.
-		for _, at := range nodes {
-			if tree.relationOf(t, at, catalog) == "embeddings" && !tree.underRelation(t, at, "embeddings", catalog) {
-				arm.walk += tree.nodes[at].SharedHitBlocks + tree.nodes[at].SharedReadBlocks
-			}
+		partition := func(at int) bool { return meaningVectorCopies(tree.relationOf(t, at, catalog)) }
+		walkPlan := func(at int) bool {
+			name := tree.nodes[at].SubplanName
+			return strings.HasPrefix(name, "CTE meaning_") && strings.HasSuffix(name, "_walk")
+		}
+		exactScans, exactTests := cutReadsExactTests(t, tree, catalog, nodes, none)
+		for _, test := range exactTests {
+			arm.checked += tree.nodes[test].Loops
+			arm.exactTested += tree.nodes[test].Loops
+			arm.windowsFound = true
+		}
+		for _, inner := range cutReadsRowFilterSteps(t, tree, catalog, nodes) {
+			arm.filtered += tree.nodes[inner].Loops
+			arm.filterFound = true
 		}
 		for _, at := range nodes {
 			node := tree.nodes[at]
-			if walkLevel(at) && !tree.above(at, walkLevel) {
-				arm.checked += node.Rows * node.Loops
+			if walkPlan(at) {
+				arm.walked += node.Rows * node.Loops
 			}
+			relation := tree.relationOf(t, at, catalog)
+			if walkPlan(at) || tree.above(at, walkPlan) {
+				switch {
+				case partition(at) && node.Type != "Bitmap Index Scan":
+					arm.copies += node.Rows * node.Loops
+				case relation == "embeddings" && tree.physicalScanOf(t, at, "embeddings", catalog):
+					own := node.SharedHitBlocks + node.SharedReadBlocks
+					for _, child := range tree.children[at] {
+						own -= tree.nodes[child].SharedHitBlocks + tree.nodes[child].SharedReadBlocks
+					}
+					arm.lookups = append(arm.lookups, cutReadsLookup{node: node, blocks: own})
+				}
+				if strings.Contains(node.Filter, "kept IS NOT NULL") {
+					arm.keptCopies += node.Rows * node.Loops
+				}
+			}
+			switch {
+			case partition(at) && !tree.above(at, partition):
+				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+			case relation != "embeddings" || !tree.physicalScanOf(t, at, "embeddings", catalog):
+			case none(at):
+				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+				arm.checked += node.Rows * node.Loops
+			case exactScans[at]:
+				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+			case cutReadsSourceProbe(node):
+				arm.checked += node.Loops
+				arm.windowsFound = true
+			}
+		}
+		itemMap := cutReadsItemMaps[kind]
+		for _, at := range nodes {
+			node := tree.nodes[at]
 			relation := tree.relationOf(t, at, catalog)
 			if relation == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
 				arm.issueReads += node.Loops
 			}
 			if counted && relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
 				arm.versionReads += node.Loops
+				arm.versionFound = true
 			}
-			if !mapped || node.SubplanName != cutReadsItemMap {
+			if !mapped || node.SubplanName != itemMap {
 				continue
 			}
+			arm.mapRuns += node.Loops
 			for _, under := range explaintest.Subtree(tree.nodes, at) {
 				scan := tree.nodes[under]
 				switch relation := tree.relationOf(t, under, catalog); {
@@ -1542,15 +1545,170 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 	return read
 }
 
-// cutReadsArmOf is the arm of kind in arms, failing the test unless its blocks, walk blocks and
-// windows checked are nonzero.
+// cutReadsSourceProbe answers whether node is a probe of a copy's source row: an index scan of
+// embeddings whose condition binds the window's kind and id, its primary key.
+func cutReadsSourceProbe(node explaintest.Node) bool {
+	return node.Type == "Index Scan" && strings.Contains(node.IndexCond, "kind =") && strings.Contains(node.IndexCond, "id =")
+}
+
+// cutReadsExactTests finds, among nodes, the arm's nodes of tree, each test of a window an exact
+// read of embeddings at a cut runs (searchMeaningVectorArmAt), by the plan's shape: a nested loop
+// whose inner side is a subquery scan, the lateral the test is written as, and whose outer side
+// reads embeddings by a scan that probes no copy's source row (cutReadsSourceProbe), outside any
+// subplan of that side, and reads no partition of meaning_vectors, as a walk's outer side does.
+// The read sorts its rows by distance and the test runs on each in turn until the read's limit is
+// met, so the inner side's loops are the windows the test ran on, never the rows the scan handed
+// up. It answers those scans of embeddings, each physical scan once (tree.physicalScanOf), and the
+// tests. A nested loop under the read of the windows of no project (none) is not an exact read's.
+func cutReadsExactTests(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, nodes []int, none func(int) bool) (map[int]bool, []int) {
+	t.Helper()
+	scans := map[int]bool{}
+	var tests []int
+	for _, at := range nodes {
+		if tree.nodes[at].Type != "Nested Loop" || none(at) {
+			continue
+		}
+		var sides []int
+		for _, child := range tree.children[at] {
+			if tree.nodes[child].SubplanName == "" {
+				sides = append(sides, child)
+			}
+		}
+		if len(sides) != 2 || tree.nodes[sides[1]].Type != "Subquery Scan" {
+			continue
+		}
+		outer := tree.nodes[sides[0]]
+		var read []int
+		copies := false
+		for _, under := range explaintest.Subtree(tree.nodes, sides[0]) {
+			node := tree.nodes[under]
+			if node.Subplan != outer.Subplan {
+				continue
+			}
+			relation := tree.relationOf(t, under, catalog)
+			copies = copies || meaningVectorCopies(relation)
+			if relation == "embeddings" && tree.physicalScanOf(t, under, "embeddings", catalog) && !cutReadsSourceProbe(node) {
+				read = append(read, under)
+			}
+		}
+		if len(read) == 0 || copies {
+			continue
+		}
+		tests = append(tests, sides[1])
+		for _, scan := range read {
+			scans[scan] = true
+		}
+	}
+	return scans, tests
+}
+
+// cutReadsRowFilterSteps finds, among nodes, the arm's nodes of tree, each step at which a window's
+// test reads the window's issue at the cut with its row filters: a nested loop whose outer side
+// scans a CTE whose own plan, outside any subplan of it, reads the issue's present row (the issues
+// table aliased present_issue), the read whose where holds the arm's project, access, status,
+// author and updated_since tests (searchAsOfIssueThen's issue_row), alone or through a subquery
+// scan of it. The nested loop runs its inner side once for each row that leaves those filters, so
+// it answers those inner sides, whose loops count the rows exactly where a row count is an average.
+func cutReadsRowFilterSteps(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, nodes []int) []int {
+	t.Helper()
+	issueRows := map[string]bool{}
+	for _, at := range nodes {
+		name, isCTE := strings.CutPrefix(tree.nodes[at].SubplanName, "CTE ")
+		if !isCTE {
+			continue
+		}
+		own := func(under int) bool {
+			for ; under != at; under = tree.nodes[under].Parent {
+				if tree.nodes[under].SubplanName != "" {
+					return false
+				}
+			}
+			return true
+		}
+		for _, under := range explaintest.Subtree(tree.nodes, at) {
+			if own(under) && tree.relationOf(t, under, catalog) == "issues" && strings.HasPrefix(tree.nodes[under].Alias, "present_issue") {
+				issueRows[name] = true
+				break
+			}
+		}
+	}
+	scansIssueRow := func(at int) bool {
+		node := tree.nodes[at]
+		if node.Type == "Subquery Scan" {
+			var under []int
+			for _, child := range tree.children[at] {
+				if tree.nodes[child].SubplanName == "" {
+					under = append(under, child)
+				}
+			}
+			if len(under) != 1 {
+				return false
+			}
+			node = tree.nodes[under[0]]
+		}
+		return node.Type == "CTE Scan" && issueRows[node.CTE]
+	}
+	var inners []int
+	for _, at := range nodes {
+		if tree.nodes[at].Type != "Nested Loop" {
+			continue
+		}
+		var sides []int
+		for _, child := range tree.children[at] {
+			if tree.nodes[child].SubplanName == "" {
+				sides = append(sides, child)
+			}
+		}
+		if len(sides) == 2 && scansIssueRow(sides[0]) {
+			inners = append(inners, sides[1])
+		}
+	}
+	return inners
+}
+
+// cutReadsArmOf is the arm of kind in arms, failing the test unless the arm holds a probe of a
+// copy's source row or an exact read's test of a window (cutReadsArm.windowsFound), and its
+// blocks, walk blocks and windows checked are nonzero.
 func cutReadsArmOf(t *testing.T, arms map[string]cutReadsArm, kind string) cutReadsArm {
 	t.Helper()
 	arm := arms[searchMeaningArmKinds[kind]]
+	if !arm.windowsFound {
+		t.Fatalf("the %s arm holds neither a probe of a copy's source row nor an exact read's test of a window, so the windows it checked cannot be counted:\n%s", kind, arm.reads)
+	}
 	if arm.blocks == 0 || arm.walk == 0 || arm.checked == 0 {
 		t.Fatalf("at the cut the %s arm reads %.0f blocks, its walk reads %.0f blocks and its test checks %.0f windows: an arm the plan lacks says nothing of its reads", kind, arm.blocks, arm.walk, arm.checked)
 	}
 	return arm
+}
+
+// cutReadsLookupAllowance is the blocks, for each window arm's walk handed up, that
+// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent allows an arm at a cut beyond the present
+// arm's: the blocks its walk's lookup of each copy's source row read itself. The cut's tests read
+// that row, so a copy they reject is looked up too, and the lookup grows with the copies the walk
+// hands up. The run that measures those blocks could raise its own allowance with a costlier read,
+// so it allows them only for a read of the lookup's shape: the walk's one read of embeddings, an
+// index scan of its primary key bound by the window's kind and id, run once for each copy the walk's
+// scans of meaning_vectors' partitions handed up (cutReadsArm.copies), at most one row each time.
+// Any other read of embeddings in the walk, a lookup repeated for a copy, or more lookups than
+// copies answers no allowance and the way the read differs.
+func cutReadsLookupAllowance(arm cutReadsArm) (float64, string) {
+	if len(arm.lookups) != 1 {
+		names := make([]string, len(arm.lookups))
+		for index, lookup := range arm.lookups {
+			names[index] = lookup.node.String()
+		}
+		return 0, fmt.Sprintf("its walk reads embeddings in %d scans (%s), want one lookup of each copy's source row", len(arm.lookups), strings.Join(names, ", "))
+	}
+	lookup := arm.lookups[0].node
+	switch {
+	case lookup.Type != "Index Scan" || lookup.Index != "embeddings_pkey" || !cutReadsSourceProbe(lookup):
+		return 0, fmt.Sprintf("its walk reads embeddings by %s under %q, not by its primary key bound by the window's kind and id", lookup, lookup.IndexCond)
+	case lookup.Loops != math.Round(arm.copies):
+		return 0, fmt.Sprintf("its walk looks up %.0f source rows for the %.0f copies its scans of meaning_vectors handed up, want one for each", lookup.Loops, arm.copies)
+	case lookup.Rows > 1:
+		return 0, fmt.Sprintf("its lookup answers %.2f rows each time, want at most one", lookup.Rows)
+	}
+	return arm.lookups[0].blocks / arm.walked, ""
 }
 
 // cutReadsByScan is the buffers each kind of node of nodes, a subtree of tree, read itself: its

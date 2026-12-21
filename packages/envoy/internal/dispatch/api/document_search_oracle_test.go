@@ -547,7 +547,7 @@ func pairVectorSQL(axis, other, similarity string) string {
 // mask. These statements retain direct checks on the full-arm generator.
 func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) string {
 	arms := kinds.candidateKinds()
-	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms) +
+	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms, meaningVectorParams{first: searchMeaningSeenParam + 4}) +
 		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms)
 }
 
@@ -556,7 +556,7 @@ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) s
 	if excluding {
 		seen, excluded = relatedMeaningExcludingSeen, relatedExcludedOwners(16)
 	}
-	return relatedOpener(12, seen) + searchMeaningArms(seen, scope, searchSince, 0) +
+	return relatedOpener(12, seen) + searchMeaningArms(seen, scope, searchSince, 0, relatedMeaningVectors(seen)) +
 		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
 }
 
@@ -590,7 +590,9 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 			owners := []string{"issue:" + f.issueKey}
 			live, main = append(live, owners), append(main, owners)
 		}
-		return append(live, documentSearchSeen()...), withoutViewer(searchArgumentsWithoutOrigins(append(main, documentSearchSeen()...)))
+		live = withMeaningVectorChoice(t, t.Context(), f.database, searchParameters{project: project, viewer: everyProjectViewer},
+			append(live, documentSearchSeen()...))
+		return live, withoutViewer(searchArgumentsWithoutOrigins(append(main, documentSearchSeen()...)))
 	}
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
@@ -615,7 +617,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 				arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
-					arguments:     arguments,
+					arguments:     withMeaningVectorChoice(t, t.Context(), f.database, parameters, slices.Clip(arguments)),
 					mainArguments: mainAt4975Arguments(arguments, true),
 				})
 			}

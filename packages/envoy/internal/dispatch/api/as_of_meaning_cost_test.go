@@ -601,8 +601,8 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 }
 
 // asOfSyntheticVectorIndexes is every HNSW index of embeddings that this release keeps: the index
-// of each kind's vectors alone that search's issue, ask and message arms read
-// (searchMeaningArmIndexes). The all-kind graph embeddings_cosine is retired (store.RetiredIndexes)
+// of each kind's vectors alone (migrations 20261206023335 to 20261206023337), which no search arm
+// walks any longer. The all-kind graph embeddings_cosine is retired (store.RetiredIndexes)
 // and stands on no database a test opens. The load drops each, so no row is inserted into a graph
 // one at a time, and asOfSyntheticFinish builds each again.
 var asOfSyntheticVectorIndexes = []string{

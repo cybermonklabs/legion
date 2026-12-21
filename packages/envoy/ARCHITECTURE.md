@@ -114,6 +114,11 @@ The three share one module, which pins their dependency versions, and one image;
   An item's words, issue and node are a function of the source rows that the cache's key names, through stable and immutable functions alone, and a change that makes them read another row adds that row to the key in the same pull request.
   Each pick still reads live, in the same snapshot, whether the item's row exists, its project, the read's filter and the reader's visibility, so no answer depends on what the cache holds.
 
+- Search's issue, ask and message meaning arms of the present and at a past time, the related-item check's, and the check's cross-project leg walk only the HNSW graphs of the `meaning_vectors` partitions of projects their reader may read, chosen in one place (`meaningVectorReachOf`, `internal/dispatch/api/search_meaning_vector_parts.go`), and read every other project of their scope exactly, and `embeddings` exactly until the meaning vector fill records itself done; no graph they walk holds another project's vectors, so a row the reader may not read changes no meaning result (INFRA-7302's R2).
+  This rests on the fact the word counts rest on: a row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no searchable kind takes.
+  A change that hides a row of a project from some of its readers keeps that row's copy out of the partition's graph, or reads it exactly, in the same pull request.
+  The ask arm reads the windows of no project exactly, under their owner's rule, before its limit; an arm at a past time tests the cut inside its walk, before its limit.
+
 ## Delegated credentials
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.

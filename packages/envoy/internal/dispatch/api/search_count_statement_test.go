@@ -93,7 +93,9 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
+	// The count's answer stays bound and typed, unread, so every parameter after it keeps its number.
+	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched, " +
+		searchParam(p.count) + "::bigint as bound)"
 	return strings.Replace(page, bound, counted, 1)
 }
 
@@ -192,12 +194,13 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 					t.Fatalf("countBM25 counted in a statement of its own: %t, want %t", read.matched != nil, counts)
 				}
 				page := presentPageStatement(parameters, row.meaning)
-				got := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read), nil)
-				inside := read
-				inside.matched = nil
+				got := readStatementAnswer(t, ctx, database, page, withMeaningVectorChoiceWhere(t, ctx, database, parameters, row.meaning,
+					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read)), nil)
+				// The statement with its count inside still binds the count's answer, which it
+				// leaves unread, so the meaning vector choice after it keeps its numbers.
 				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside), nil)
+					withMeaningVectorChoiceWhere(t, ctx, database, parameters, row.meaning,
+						searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read)), nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}
@@ -223,7 +226,7 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 		read.matched = &wrong
 		page := presentPageStatement(parameters, false)
 		got := readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read), nil)
-		read.matched = nil
+		// The statement with its count inside leaves the bound count unread (inStatementCount).
 		want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, false),
 			searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read), nil)
 		if slices.Equal(got.rows, want.rows) || got.total != want.total+1 {

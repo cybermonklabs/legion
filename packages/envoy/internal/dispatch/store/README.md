@@ -187,6 +187,9 @@ Ship the contraction no earlier than the following release, once no running buil
 
 - An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store once the process serves rather than by a migration ([Retired indexes](#retired-indexes)).
 
+- The release whose issue, ask and message meaning arms read `meaning_vectors` (INFRA-7302) keeps `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained: the release before it walks those graphs of `embeddings`, as `main` did, and may still serve beside it during the roll or after a rollback.
+  A later release retires them ([Retired indexes](#retired-indexes)).
+
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 
@@ -543,7 +546,7 @@ Migration `0072` still builds `embeddings_cosine` on a new database, and is not 
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
-No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+No statement of this release reads it: the issue, ask and message meaning arms read `meaning_vectors` ([Meaning vectors](#meaning-vectors)), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 The release that drops it deploys in this order:
@@ -623,7 +626,10 @@ A background pass creates missing project partitions and moves their rows from t
 On an older schema without `meaning_vectors`, it skips the pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
 Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
-No search reads this table yet.
+Search's issue, ask and message meaning arms of the present, and the related-item check's meaning statements, read this table (`api/search_meaning_vector_arms.go`).
+Each arm walks the graph of each project partition it reaches whose graph is resident, and reads every other project of its scope exactly; it never walks a graph over every project's vectors, and never leaves a project out (`exactWhenUnwalkable`).
+Until `meaning_vectors_fill` records itself done, this table lacks every vector written before its migration, so the arms read `embeddings` exactly instead, in statements written for that (`meaningVectorParams.beforeFill`), and walk no graph.
+A process reads the fill's record as it reads the server's other fills' records: a done record holds for the life of the process, and a record not done is read again at most once a second (`api.fillRecordRead`).
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
