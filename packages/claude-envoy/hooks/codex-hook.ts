@@ -210,7 +210,7 @@ async function startSession(
               pid,
               started,
               codexStandbyLogFile(servers),
-              pluginData,
+              { kind: "hook", stateDirectory: pluginData },
             )
             child.once("error", (error) => {
               process.stderr.write(
