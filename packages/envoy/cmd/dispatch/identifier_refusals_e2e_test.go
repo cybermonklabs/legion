@@ -4469,10 +4469,10 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 // waits up to 20s for background outbox publishing and delivery retries on this stack to settle
 // before taking an effect snapshot or cross-build comparison read, and then for every reap the
 // listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps) and, in a
-// settle that readies a window, every handover pass its kept-role sweep owes within that lead
-// (awaitHandoverPasses), settling the rest again after such a wait. It waits out a listener_ready
-// report, a document compaction and the relay viewer's confirmation lapse due within the lead its
-// place gives it (settleReadyLead): the bound of the window it readies, bound, plus
+// settle that readies a window, every takeover record write its kept-role sweep owes within that
+// lead (awaitTakeoverWrites), settling the rest again after such a wait. It waits out a
+// listener_ready report, a document compaction and the relay viewer's confirmation lapse due within
+// the lead its place gives it (settleReadyLead): the bound of the window it readies, bound, plus
 // identifierReadyLeadMargin, and none inside a window on its database, where it is the settle that
 // closes the window or one inside it. No columns are excluded from table fingerprints; if
 // background work stays busy past the deadline, the case fails naming exactly what remained busy.
@@ -4510,10 +4510,10 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	held := s.awaitSessionReaps(t, label)
 	at = phases.since("reaps", at)
 	phases.note("reaps", fmt.Sprintf("held=%d", held))
-	handed := s.awaitHandoverPasses(t, label, readyLead)
-	at = phases.since("handovers", at)
-	phases.note("handovers", fmt.Sprintf("held=%d", handed))
-	if held+handed > 0 {
+	written := s.awaitTakeoverWrites(t, label, readyLead)
+	at = phases.since("takeovers", at)
+	phases.note("takeovers", fmt.Sprintf("held=%d", written))
+	if held+written > 0 {
 		resettled := identifierSettleWaits{}
 		err = s.quiesceResult(context.Background(), label, false, readyLead, resettled, kept, false)
 		phases.since("resettle", at)
@@ -4923,204 +4923,259 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 }
 
 // identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
-// takeover and handover record (roleWakeInterval, cmd/listener/wake.go:164 at W 6cece6d2, :188 at B
-// 58d974a3 and H; the sweep starts at main.go:2316-2317 at W, :2617-2618 at B), so a pass a record
-// owes waits at most this long for the sweep that runs it.
+// takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
+// 6cece6d2, :188 at B 58d974a3 and H; the sweep starts at main.go:2316-2317 at W, :2617-2618 at B,
+// and lists the records at role_keep_sweep.go:648 takenRoles at W, :711 at B), so a write a record
+// owes waits at most this long for the sweep that makes it.
 const identifierKeptRoleSweepInterval = 5 * time.Minute
 
-// identifierHandoverReading is what one read of a handover record (bus.HandoverSubject) found: the
-// session it replaces and the session that claimed in its place, where its passes next read the
-// replaced session's own agent subject from (0 while no pass has found where to start), whether a
-// pass found no floor to start from, whether the record is finished, and the last sequence that
-// subject holds (0 for none).
-type identifierHandoverReading struct {
+// identifierTakeoverRecordRefresh is how old a record's last write may be before a pass that changed
+// nothing of it writes it again (takeoverRecordRefresh, cmd/listener/role_takeover.go:521 at W, :554
+// at B; the pass's settle at :625-631 at W, :658-664 at B).
+const identifierTakeoverRecordRefresh = 15 * time.Minute
+
+// identifierTakeoverRecordLife is how long after its claim a takeover record's passes run before the
+// first pass that reads to the end of the previous holder's subject finishes it and writes it so
+// (takeoverRecordLife = roleKeepWindow = roleholder.KeptRoleWindow, an hour, role_takeover.go:65 and
+// roleholder/roleholder.go:40 at both builds; finished at role_takeover.go:614, :799 at W, :647,
+// :832 at B). A handover record lives for the stream's retention (role_handover.go:48-65), so no
+// case outlives it.
+const identifierTakeoverRecordLife = time.Hour
+
+// identifierTakeoverReading is what one read of a takeover record (bus.TakeoverSubject) or a
+// handover record (bus.HandoverSubject) found: the session it takes from or replaces, the claimant
+// of a handover record ("" for a takeover record), the record's last write (its stream sequence and
+// stored time), the claim's time, where its passes next read the previous session's own agent
+// subject from (0 while no pass has found where to start), whether a pass found no floor to start
+// from, whether it is finished, and, for a handover record, the last sequence that subject holds (0
+// for none).
+type identifierTakeoverReading struct {
 	subject, previous, successor string
-	next, last                   uint64
+	sequence, next, last         uint64
+	written, claimedAt           time.Time
 	floorMissed, finished        bool
 }
 
-// passed reports whether the record owes no pass. A handover pass copies nothing while the replaced
-// session reads live; the first pass after that starts past the session's floor, copies each unread
-// message to the successor's subject and writes the record with where it stopped, at the end of the
-// subject (runTakeoverPass and takeoverStart, cmd/listener/role_takeover.go:606-818 and :847 at W,
-// :639-851 and :880 at B; role_handover.go:1-22 and :48-65 at both). So a record has passed once it
-// is finished or reads past its subject's last message, or once a pass that found no floor has no
+// passed reports whether a handover record owes no copy. A handover pass copies nothing while the
+// replaced session reads live; the first pass after that starts past the session's floor, copies
+// each unread message to the successor's subject and writes the record with where it stopped, at the
+// end of the subject (runTakeoverPass and takeoverStart, cmd/listener/role_takeover.go:606-818 and
+// :847 at W, :639-851 and :880 at B; role_handover.go:1-22 and :48-65 at both). So a record has
+// passed once it reads past its subject's last message, or once a pass that found no floor has no
 // message to start from.
-func (r identifierHandoverReading) passed() bool {
-	switch {
-	case r.finished:
-		return true
-	case r.next == 0:
+func (r identifierTakeoverReading) passed() bool {
+	if r.next == 0 {
 		return r.floorMissed && r.last == 0
 	}
 	return r.next > r.last
 }
 
-// identifierHandoverReadings reads each handover record js's notification stream holds, with the
-// last sequence of the agent subject of the session it replaces.
-func identifierHandoverReadings(js natsgo.JetStreamContext) ([]identifierHandoverReading, error) {
+// nextWrite is the write the record owes next and the moment a pass may make it at the earliest,
+// none for a finished record, which no pass runs: a refresh once its last write is
+// identifierTakeoverRecordRefresh old; for a handover record that has not passed, the copy once the
+// replaced session stops reading live (handoverFence's judge, role_handover.go:357-379 at W,
+// :350-372 at B), which is that session's last registration plus the live window
+// (contracts.SessionLiveWindow, five minutes at both builds), or at once where the session bucket
+// holds no record of it; and for a takeover record, its finish once its life has passed since the
+// claim. The first sweep at or after that moment makes it.
+func (r identifierTakeoverReading) nextWrite(registration func(session string) identifierSessionReapReading) (kind string, at time.Time, owed bool) {
+	if r.finished {
+		return "", time.Time{}, false
+	}
+	kind, at = "refresh", r.written.Add(identifierTakeoverRecordRefresh)
+	switch {
+	case r.successor != "" && !r.passed():
+		var lapse time.Time
+		if reg := registration(r.previous); reg.record && !reg.updatedAt.IsZero() {
+			lapse = reg.updatedAt.Add(contracts.SessionLiveWindow)
+		}
+		if lapse.Before(at) {
+			kind, at = "copy", lapse
+		}
+	case r.successor == "" && !r.claimedAt.IsZero():
+		if finish := r.claimedAt.Add(identifierTakeoverRecordLife); finish.Before(at) {
+			kind, at = "finish", finish
+		}
+	}
+	return kind, at, true
+}
+
+// identifierTakeoverReadings reads each takeover and handover record js's notification stream holds,
+// with the last sequence of the agent subject of the session each handover record replaces.
+func identifierTakeoverReadings(js natsgo.JetStreamContext) ([]identifierTakeoverReading, error) {
 	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: bus.TakeoverSubjectPrefix + ">"})
 	if err != nil {
 		return nil, fmt.Errorf("list the takeover subjects: %w", err)
 	}
-	var readings []identifierHandoverReading
+	var readings []identifierTakeoverReading
 	for _, subject := range slices.Sorted(maps.Keys(info.State.Subjects)) {
-		successor, handover := bus.TakeoverSuccessor(subject)
-		if !handover {
-			continue
-		}
 		tokens := strings.Split(subject, ".")
-		reading := identifierHandoverReading{subject: subject, previous: tokens[len(tokens)-2], successor: successor}
+		reading := identifierTakeoverReading{subject: subject, previous: tokens[len(tokens)-2]}
+		reading.successor, _ = bus.TakeoverSuccessor(subject)
 		stored, err := js.GetLastMsg(bus.Stream, subject)
 		if err != nil {
-			return nil, fmt.Errorf("read the handover record %s: %w", subject, err)
+			return nil, fmt.Errorf("read the takeover record %s: %w", subject, err)
 		}
 		var record bus.TakeoverRecord
 		if err := json.Unmarshal(stored.Data, &record); err != nil {
-			return nil, fmt.Errorf("decode the handover record %s: %w", subject, err)
+			return nil, fmt.Errorf("decode the takeover record %s: %w", subject, err)
 		}
+		reading.sequence, reading.written = stored.Sequence, stored.Time
 		reading.next, reading.floorMissed, reading.finished = record.Next, record.FloorMissed, record.Finished
-		last, err := js.GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(reading.previous))
-		switch {
-		case errors.Is(err, natsgo.ErrMsgNotFound):
-		case err != nil:
-			return nil, fmt.Errorf("read the end of %s's subject: %w", reading.previous, err)
-		default:
-			reading.last = last.Sequence
+		if record.ClaimedAt > 0 {
+			reading.claimedAt = time.UnixMilli(record.ClaimedAt)
+		}
+		if reading.successor != "" {
+			last, err := js.GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(reading.previous))
+			switch {
+			case errors.Is(err, natsgo.ErrMsgNotFound):
+			case err != nil:
+				return nil, fmt.Errorf("read the end of %s's subject: %w", reading.previous, err)
+			default:
+				reading.last = last.Sequence
+			}
 		}
 		readings = append(readings, reading)
 	}
 	return readings, nil
 }
 
-// identifierHandoverPassDue decides whether a record that has not passed may be passed within lead of
-// now, and from when. Its pass copies once the replaced session stops reading live (handoverFence's
-// judge, role_handover.go:357-379 at W, :350-372 at B): at its last registration plus the live
-// window (contracts.SessionLiveWindow, five minutes at both builds), or at once where the session
-// bucket holds no record of it.
-func identifierHandoverPassDue(registration identifierSessionReapReading, now time.Time, lead time.Duration) (lapse time.Time, due bool) {
-	if !registration.record || registration.updatedAt.IsZero() {
-		return time.Time{}, true
-	}
-	lapse = registration.updatedAt.Add(contracts.SessionLiveWindow)
-	return lapse, !now.Add(lead).Before(lapse)
-}
+// identifierOwedTakeovers is each record a settle holds owed a write, by subject, with the reading
+// it was held at, the write it owes and the moment from which it is bounded: the moment that write
+// comes due, or the read that first found it owed where that is later.
+type identifierOwedTakeovers map[string]identifierOwedTakeover
 
-// identifierOwedHandovers is each handover record a settle holds owed its pass, by subject, with its
-// last reading and the moment from which it is bounded: the replaced session's lapse, or the read
-// that first found it owed where that is later.
-type identifierOwedHandovers map[string]identifierOwedHandover
-
-type identifierOwedHandover struct {
-	reading identifierHandoverReading
+type identifierOwedTakeover struct {
+	reading identifierTakeoverReading
+	kind    string
 	from    time.Time
 }
 
-// hold holds each of readings that has not passed, is not held yet and whose pass is due within lead
-// of now, its replaced session's registration read by registration, and answers how many it newly
-// holds.
-func (o identifierOwedHandovers) hold(readings []identifierHandoverReading, registration func(session string) identifierSessionReapReading, now time.Time, lead time.Duration) int {
+// hold holds each of readings not held yet whose next write comes due within lead of now, the
+// previous session of a handover record read by registration, and answers how many it newly holds.
+func (o identifierOwedTakeovers) hold(readings []identifierTakeoverReading, registration func(session string) identifierSessionReapReading, now time.Time, lead time.Duration) int {
 	added := 0
 	for _, reading := range readings {
-		if _, held := o[reading.subject]; held || reading.passed() {
+		if _, held := o[reading.subject]; held {
 			continue
 		}
-		lapse, due := identifierHandoverPassDue(registration(reading.previous), now, lead)
-		if !due {
+		kind, at, owed := reading.nextWrite(registration)
+		if !owed || now.Add(lead).Before(at) {
 			continue
 		}
 		from := now
-		if lapse.After(now) {
-			from = lapse
+		if at.After(now) {
+			from = at
 		}
-		o[reading.subject] = identifierOwedHandover{reading: reading, from: from}
+		o[reading.subject] = identifierOwedTakeover{reading: reading, kind: kind, from: from}
 		added++
 	}
 	return added
 }
 
-// release drops each held record readings find passed or no longer hold, and keeps the last reading
-// of the others.
-func (o identifierOwedHandovers) release(readings []identifierHandoverReading) {
-	read := map[string]identifierHandoverReading{}
+// release drops each held record that readings find written since it was held, finished, or no
+// longer hold.
+func (o identifierOwedTakeovers) release(readings []identifierTakeoverReading) {
+	read := map[string]identifierTakeoverReading{}
 	for _, reading := range readings {
 		read[reading.subject] = reading
 	}
 	for subject, owed := range o {
-		reading, ok := read[subject]
-		if !ok || reading.passed() {
+		if reading, ok := read[subject]; !ok || reading.finished || reading.sequence != owed.reading.sequence {
 			delete(o, subject)
-			continue
 		}
-		owed.reading = reading
-		o[subject] = owed
 	}
 }
 
-// identifierHandoverPassBound is how long a held record may stay owed from its from: one sweep
-// interval for the first sweep after the lapse, which the sweep just before it may have found the
-// session live at, one more for a pass that found no floor and leaves the start to the next, and a
-// margin.
-const identifierHandoverPassBound = 2*identifierKeptRoleSweepInterval + 30*time.Second
+// identifierTakeoverWriteBound is how long a held record may stay owed from its from: one sweep
+// interval for the first sweep after the write comes due, which the sweep just before may have found
+// too early, one more for a handover pass that found no floor and leaves its start to the next, and
+// a margin.
+const identifierTakeoverWriteBound = 2*identifierKeptRoleSweepInterval + 30*time.Second
 
-// overdue names the first held record still owed identifierHandoverPassBound after its from, nil
+// overdue names the first held record still owed identifierTakeoverWriteBound after its from, nil
 // while none is.
-func (o identifierOwedHandovers) overdue(now time.Time) error {
+func (o identifierOwedTakeovers) overdue(now time.Time) error {
 	for _, subject := range slices.Sorted(maps.Keys(o)) {
 		owed := o[subject]
-		if now.Sub(owed.from) <= identifierHandoverPassBound {
+		if now.Sub(owed.from) <= identifierTakeoverWriteBound {
 			continue
 		}
 		r := owed.reading
-		return fmt.Errorf("the handover record %s still owes its pass %s after %s could first be passed (%s): two kept-role sweeps of %s (cmd/listener/wake.go:164 at W, :188 at B) and a margin, and the record reads %s's subject from %d (floor_missed=%t) while that subject's last message is %d",
-			subject, now.Sub(owed.from).Round(time.Second), owed.from.Format(time.RFC3339), identifierHandoverPassBound, identifierKeptRoleSweepInterval, r.previous, r.next, r.floorMissed, r.last)
+		return fmt.Errorf("the takeover record %s still owes its %s %s after it came due at %s (%s: two kept-role sweeps of %s, cmd/listener/wake.go:164 at W, :188 at B, and a margin): its last write is sequence %d at %s, and it reads %s's subject from %d (floor_missed=%t) while that subject's last message is %d",
+			subject, owed.kind, now.Sub(owed.from).Round(time.Second), owed.from.Format(time.RFC3339), identifierTakeoverWriteBound, identifierKeptRoleSweepInterval,
+			r.sequence, r.written.Format(time.RFC3339), r.previous, r.next, r.floorMissed, r.last)
 	}
 	return nil
 }
 
-// awaitHandoverPasses waits, in a settle that readies a window (readyLead above zero), until no
-// handover record on the stack's stream owes a pass due within identifierSessionReapLead, which
-// bounds what follows such a wait before a case's second snapshot. A due pass copies the replaced
-// session's unread messages to the successor's subject, raises the successor's wake and writes the
-// record, on the stack's stream although no request made it. Each owed record is waited for until a
-// read finds it passed, for at most identifierHandoverPassBound from the moment it could first be
-// passed (identifierOwedHandovers). A settle inside a window waits for none: a wait there could only
-// bring the copy into that window, whose readying settle waited out every pass due within it. It
-// answers how many records it held, so the caller settles the stack's other writers again after a
-// wait.
-func (s *identifierRoleStack) awaitHandoverPasses(t *testing.T, label string, readyLead time.Duration) int {
+// identifierTakeoverWaited is each stack's whole wait for its records' writes (awaitTakeoverWrites),
+// by stack, which each wait logs, so a run's cost of the wait is read from its log.
+var identifierTakeoverWaited sync.Map
+
+// awaitTakeoverWrites waits, in a settle that readies a window (readyLead above zero), until no
+// takeover or handover record on the stack's stream owes a write due within identifierSessionReapLead,
+// which bounds what follows such a wait before a case's second snapshot. The listener's kept-role
+// sweep makes each such write on the stack's stream although no request made it: a handover's copy
+// of the replaced session's unread messages, with the successor's wake, a record's refresh, a
+// takeover record's finish. Each owed record is waited for until a read finds it written since, for
+// at most identifierTakeoverWriteBound from the moment its write came due (identifierOwedTakeovers).
+// A settle inside a window waits for none: a wait there could only bring the write into that window,
+// whose readying settle waited out every write due within it. A wait logs one line,
+// "takeover-settle:", with the writes it held by kind, how long it took and the stack's whole wait so
+// far, and it answers how many records it held, so the caller settles the stack's other writers
+// again after a wait.
+func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, readyLead time.Duration) int {
 	t.Helper()
 	if readyLead <= 0 || s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
 		return 0
 	}
-	read := func() []identifierHandoverReading {
-		readings, err := identifierHandoverReadings(s.Probes.NATSJetStream)
+	read := func() []identifierTakeoverReading {
+		readings, err := identifierTakeoverReadings(s.Probes.NATSJetStream)
 		if err != nil {
-			t.Fatalf("read %s's handover records: %v", s.Role, err)
+			t.Fatalf("read %s's takeover records: %v", s.Role, err)
 		}
 		return readings
 	}
 	registration := func(session string) identifierSessionReapReading {
 		return s.readSessionReap(t, s.sessionBucket(t), session)
 	}
-	owed := identifierOwedHandovers{}
-	held := owed.hold(read(), registration, time.Now(), identifierSessionReapLead)
+	began := time.Now()
+	owed := identifierOwedTakeovers{}
+	held := owed.hold(read(), registration, began, identifierSessionReapLead)
 	if held == 0 {
 		return 0
 	}
-	testwait.Until(t, label+": the kept-role sweep of "+s.Role+"'s listener to run the handover passes it owes", func() (string, bool) {
+	kinds := map[string]string{}
+	note := func() {
+		for subject, each := range owed {
+			kinds[subject] = each.kind
+		}
+	}
+	note()
+	testwait.Until(t, label+": the kept-role sweep of "+s.Role+"'s listener to make the takeover record writes it owes", func() (string, bool) {
 		readings := read()
 		owed.release(readings)
 		if len(owed) == 0 {
-			if held += owed.hold(readings, registration, time.Now(), identifierSessionReapLead); len(owed) == 0 {
-				return "no handover pass owed", true
+			held += owed.hold(readings, registration, time.Now(), identifierSessionReapLead)
+			note()
+			if len(owed) == 0 {
+				return "no takeover record write owed", true
 			}
 		}
 		if err := owed.overdue(time.Now()); err != nil {
 			t.Fatalf("%s: %s's listener: %v", label, s.Role, err)
 		}
-		return fmt.Sprintf("%d handover pass(es) owed", len(owed)), false
+		return fmt.Sprintf("%d takeover record write(s) owed", len(owed)), false
 	})
+	byKind := map[string]int{}
+	for _, kind := range kinds {
+		byKind[kind]++
+	}
+	waited := time.Since(began)
+	total, _ := identifierTakeoverWaited.LoadOrStore(s, new(atomic.Int64))
+	sum := time.Duration(total.(*atomic.Int64).Add(int64(waited)))
+	t.Logf("takeover-settle: role=%s case=%s label=%q held=%d kinds=%v waited=%s stack_waited=%s", s.Role, t.Name(), label, held, byKind, waited.Round(time.Millisecond), sum.Round(time.Millisecond))
 	return held
 }
 
@@ -5504,17 +5559,18 @@ func TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead(t *testing.T) {
 	}
 }
 
-// TestIdentifierHandoverPassWaitKeepsTheCopyOutOfTheWindow holds the settle's wait for a handover
-// pass (awaitHandoverPasses) to a stream of its own, written as reply-controls' successor branch and
-// a listener's pass write it: a direct message to the replaced session, then the claim's handover
-// record. The record owes its pass, due once the replaced session stops reading live within the
-// lead, or at once where the bucket holds no record of it, and a pass still owed past its bound is
-// named. A window opened without the wait, in which the pass then copies the message to the
-// successor and writes the record, fails its B-to-H comparison naming the calls the other side's
-// window lacks; once the pass has run the record owes nothing, so a window the wait readies holds no
-// call and compares equal; and a message sent to the replaced session after the pass owes a pass
-// again.
-func TestIdentifierHandoverPassWaitKeepsTheCopyOutOfTheWindow(t *testing.T) {
+// TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow holds the settle's wait for the
+// writes a listener's kept-role sweep makes to takeover and handover records (awaitTakeoverWrites)
+// to a stream of its own, written as reply-controls' successor and role branches and a listener's
+// passes write it: a direct message to a replaced session, the claim's handover record, and a
+// takeover record of a role taken from its holder. A handover record owes its copy once the replaced
+// session stops reading live, every record owes a refresh once its last write is fifteen minutes old,
+// and a takeover record owes its finish an hour after its claim; each is held only once its write
+// comes due within the lead, and a record whose due write does not come is named at the bound. A
+// window opened without the wait, in which the copy or the refresh then lands, fails its B-to-H
+// comparison naming the calls the other side's window lacks; once the record is written it owes
+// nothing, so a window the wait readies holds no call and compares equal.
+func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
@@ -5524,6 +5580,7 @@ func TestIdentifierHandoverPassWaitKeepsTheCopyOutOfTheWindow(t *testing.T) {
 	}
 	const role, previous, successor = "ar1rpsucc-1", "ar1-rp1-successor-old", "ar1-rp1-successor-new"
 	const eventID = "0195d1a03242700080000000000000d1"
+	const lead = identifierSessionReapLead
 	publish := func(subject, msgID string, body map[string]any) uint64 {
 		t.Helper()
 		data, err := json.Marshal(body)
@@ -5541,53 +5598,24 @@ func TestIdentifierHandoverPassWaitKeepsTheCopyOutOfTheWindow(t *testing.T) {
 		}
 		return ack.Sequence
 	}
-	read := func() []identifierHandoverReading {
+	read := func() []identifierTakeoverReading {
 		t.Helper()
-		readings, err := identifierHandoverReadings(js)
+		readings, err := identifierTakeoverReadings(js)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return readings
 	}
-	message := publish(contracts.LegacyAgentSubject(previous), "dm-"+eventID, map[string]any{"event_id": eventID, "topic": contracts.LegacyAgentSubject(previous), "payload": "Reply branch direct message."})
-	record := bus.HandoverSubject(role, previous, successor)
-	claimedAt := time.Now()
-	publish(record, "", map[string]any{"role": "", "previous": "", "claimed_at": claimedAt.UnixMilli()})
-
-	claimed := read()
-	if len(claimed) != 1 || claimed[0] != (identifierHandoverReading{subject: record, previous: previous, successor: successor, last: message}) || claimed[0].passed() {
-		t.Fatalf("a claim's record before any pass must owe one, read with the replaced session's last message %d: %+v", message, claimed)
-	}
-	now := time.Now()
-	registered := func(ago time.Duration) func(string) identifierSessionReapReading {
-		return func(session string) identifierSessionReapReading {
-			if session != previous {
-				t.Fatalf("the wait read the registration of %s, want the replaced session %s", session, previous)
+	find := func(readings []identifierTakeoverReading, subject string) identifierTakeoverReading {
+		t.Helper()
+		for _, reading := range readings {
+			if reading.subject == subject {
+				return reading
 			}
-			return identifierSessionReapReading{record: true, updatedAt: now.Add(-ago), consumer: true}
 		}
+		t.Fatalf("no reading of %s in %+v", subject, readings)
+		return identifierTakeoverReading{}
 	}
-	if held := (identifierOwedHandovers{}).hold(claimed, registered(time.Second), now, identifierSessionReapLead); held != 0 {
-		t.Errorf("a replaced session that reads live past the lead owes no pass yet: held %d", held)
-	}
-	unregistered := func(string) identifierSessionReapReading { return identifierSessionReapReading{} }
-	if held := (identifierOwedHandovers{}).hold(claimed, unregistered, now, identifierSessionReapLead); held != 1 {
-		t.Errorf("a replaced session the bucket holds no record of owes its pass at once: held %d", held)
-	}
-	owed := identifierOwedHandovers{}
-	if held := owed.hold(claimed, registered(contracts.SessionLiveWindow-time.Minute), now, identifierSessionReapLead); held != 1 || !owed[record].from.Equal(now.Add(time.Minute)) {
-		t.Fatalf("a replaced session that stops reading live within the lead owes its pass from that moment: held %d %+v", held, owed)
-	}
-	if err := owed.overdue(now.Add(time.Minute + identifierHandoverPassBound)); err != nil {
-		t.Errorf("a pass owed within its bound is not overdue: %v", err)
-	}
-	want := fmt.Sprintf("reads %s's subject from 0 (floor_missed=false) while that subject's last message is %d", previous, message)
-	if err := owed.overdue(now.Add(time.Minute + identifierHandoverPassBound + time.Second)); err == nil || !strings.Contains(err.Error(), "the handover record "+record+" still owes its pass") || !strings.Contains(err.Error(), want) {
-		t.Errorf("a pass still owed past its bound must be named: %v", err)
-	} else {
-		t.Logf("must-fail control, a pass still owed past its bound: %v", err)
-	}
-
 	window := func(during func()) *identifierRequestEffectDelta {
 		t.Helper()
 		head := func() uint64 {
@@ -5617,35 +5645,112 @@ func TestIdentifierHandoverPassWaitKeepsTheCopyOutOfTheWindow(t *testing.T) {
 	compare := func(h *identifierRequestEffectDelta) identifierComparisonResult {
 		return wtobFxCompare(compareBToH, wtobFxNeutral(window(func() {}), nil), wtobFxNeutral(h, nil), identifierWToBRules{}, nil)
 	}
-	unwaited := compare(window(func() {
-		handed := contracts.LegacyAgentSubject(successor)
-		publish(handed, handed+":handover:"+eventID, map[string]any{"event_id": eventID, "topic": handed, "payload": "Reply branch direct message."})
-		publish(record, "", map[string]any{"role": "", "previous": "", "claimed_at": claimedAt.UnixMilli(), "next": message + 1})
-	}))
-	if unwaited.Equal || !slices.ContainsFunc(unwaited.Differences, func(d string) bool { return strings.HasPrefix(d, "effect:nats-calls-right[0]") }) {
-		t.Errorf("a window the pass copies into must fail naming the copy: %v", unwaited.Differences)
-	} else {
-		t.Logf("must-fail control, a window opened without the wait: %v", unwaited.Differences)
+	mustName := func(what string, res identifierComparisonResult) {
+		t.Helper()
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "effect:nats-calls-right[0]") }) {
+			t.Errorf("%s must fail naming the write: %v", what, res.Differences)
+			return
+		}
+		t.Logf("must-fail control, %s: %v", what, res.Differences)
 	}
 
-	passed := read()
-	owed.release(passed)
-	if len(owed) != 0 || len(passed) != 1 || !passed[0].passed() || passed[0].next != message+1 {
-		t.Fatalf("a record read past its replaced session's last message owes nothing: %+v, held %+v", passed, owed)
+	message := publish(contracts.LegacyAgentSubject(previous), "dm-"+eventID, map[string]any{"event_id": eventID, "topic": contracts.LegacyAgentSubject(previous), "payload": "Reply branch direct message."})
+	handover := bus.HandoverSubject(role, previous, successor)
+	claimedAt := time.Now()
+	publish(handover, "", map[string]any{"role": "", "previous": "", "claimed_at": claimedAt.UnixMilli()})
+	takeover := bus.TakeoverSubject("ar1rprole-2", "ar1-rp2-role-old", "eb447d510033410555dc9f4e5bef506e")
+	publish(takeover, "", map[string]any{"role": "ar1rprole-2", "previous": "ar1-rp2-role-old", "claimed_at": claimedAt.UnixMilli(), "next": 1})
+
+	claimed := read()
+	if h, tk := find(claimed, handover), find(claimed, takeover); len(claimed) != 2 || h.previous != previous || h.successor != successor || h.last != message || h.passed() || h.sequence == 0 ||
+		tk.previous != "ar1-rp2-role-old" || tk.successor != "" || tk.next != 1 || !tk.claimedAt.Equal(time.UnixMilli(claimedAt.UnixMilli())) {
+		t.Fatalf("the two records must read with their sessions, their last writes and the replaced session's last message %d: %+v", message, claimed)
 	}
-	if held := owed.hold(passed, registered(contracts.SessionLiveWindow+time.Minute), time.Now(), identifierSessionReapLead); held != 0 {
-		t.Errorf("a passed record must not be held again: held %d", held)
+	now := time.Now()
+	registered := func(ago time.Duration) func(string) identifierSessionReapReading {
+		return func(session string) identifierSessionReapReading {
+			if session != previous {
+				t.Fatalf("the wait read the registration of %s, want the replaced session %s", session, previous)
+			}
+			return identifierSessionReapReading{record: true, updatedAt: now.Add(-ago), consumer: true}
+		}
+	}
+	unregistered := func(string) identifierSessionReapReading { return identifierSessionReapReading{} }
+	if held := (identifierOwedTakeovers{}).hold(claimed, registered(time.Second), now, lead); held != 0 {
+		t.Errorf("fresh records whose replaced session reads live past the lead owe no write yet: held %d", held)
+	}
+	if gone := (identifierOwedTakeovers{}); gone.hold(claimed, unregistered, now, lead) != 1 || gone[handover].kind != "copy" {
+		t.Errorf("a replaced session the bucket holds no record of owes its copy at once: %+v", gone)
+	}
+
+	owed := identifierOwedTakeovers{}
+	if held := owed.hold(claimed, registered(contracts.SessionLiveWindow-time.Minute), now, lead); held != 1 || owed[handover].kind != "copy" || !owed[handover].from.Equal(now.Add(time.Minute)) {
+		t.Fatalf("a replaced session that stops reading live within the lead owes its copy from that moment: held %d %+v", held, owed)
+	}
+	if err := owed.overdue(now.Add(time.Minute + identifierTakeoverWriteBound)); err != nil {
+		t.Errorf("a copy owed within its bound is not overdue: %v", err)
+	}
+	want := fmt.Sprintf("reads %s's subject from 0 (floor_missed=false) while that subject's last message is %d", previous, message)
+	if err := owed.overdue(now.Add(time.Minute + identifierTakeoverWriteBound + time.Second)); err == nil || !strings.Contains(err.Error(), "the takeover record "+handover+" still owes its copy") || !strings.Contains(err.Error(), want) {
+		t.Errorf("a copy still owed past its bound must be named: %v", err)
+	} else {
+		t.Logf("must-fail control, a copy still owed past its bound: %v", err)
+	}
+	mustName("a window the copy lands in", compare(window(func() {
+		handed := contracts.LegacyAgentSubject(successor)
+		publish(handed, handed+":handover:"+eventID, map[string]any{"event_id": eventID, "topic": handed, "payload": "Reply branch direct message."})
+		publish(handover, "", map[string]any{"role": "", "previous": "", "claimed_at": claimedAt.UnixMilli(), "next": message + 1})
+	})))
+	copied := read()
+	owed.release(copied)
+	if h := find(copied, handover); len(owed) != 0 || !h.passed() || h.next != message+1 {
+		t.Fatalf("a record written since it was held, past its replaced session's last message, owes nothing: %+v, held %+v", copied, owed)
+	}
+	if held := owed.hold(copied, registered(contracts.SessionLiveWindow+time.Minute), time.Now(), lead); held != 0 {
+		t.Errorf("records written moments ago owe no write within the lead: held %d %+v", held, owed)
 	}
 	if res := compare(window(func() {})); !res.Equal {
-		t.Errorf("a window the wait readies once the pass has run must compare equal: %v", res.Differences)
+		t.Errorf("a window the wait readies once the copy is written must compare equal: %v", res.Differences)
+	}
+
+	written := find(copied, handover).written
+	refresh := identifierOwedTakeovers{}
+	if held := refresh.hold(copied, registered(contracts.SessionLiveWindow+time.Hour), written.Add(identifierTakeoverRecordRefresh-time.Minute), lead); held != 2 ||
+		refresh[handover].kind != "refresh" || !refresh[handover].from.Equal(written.Add(identifierTakeoverRecordRefresh)) || refresh[takeover].kind != "refresh" {
+		t.Fatalf("records whose last writes come fifteen minutes old within the lead owe their refresh: held %d %+v", held, refresh)
+	}
+	if err := refresh.overdue(written.Add(identifierTakeoverRecordRefresh + identifierTakeoverWriteBound + time.Second)); err == nil || !strings.Contains(err.Error(), "still owes its refresh") {
+		t.Errorf("a refresh still owed past its bound must be named: %v", err)
+	} else {
+		t.Logf("must-fail control, a refresh still owed past its bound: %v", err)
+	}
+	mustName("a window the refresh lands in", compare(window(func() {
+		publish(handover, "", map[string]any{"role": "", "previous": "", "claimed_at": claimedAt.UnixMilli(), "next": message + 1})
+	})))
+	refresh.release(read())
+	if _, still := refresh[takeover]; len(refresh) != 1 || !still {
+		t.Errorf("only the record written since it was held is released: %+v", refresh)
+	}
+
+	recent := find(copied, takeover)
+	recent.written = recent.claimedAt.Add(50 * time.Minute)
+	finish := identifierOwedTakeovers{}
+	if held := finish.hold([]identifierTakeoverReading{recent}, unregistered, recent.claimedAt.Add(identifierTakeoverRecordLife-time.Minute), lead); held != 1 ||
+		finish[takeover].kind != "finish" || !finish[takeover].from.Equal(recent.claimedAt.Add(identifierTakeoverRecordLife)) {
+		t.Errorf("a takeover record whose hour since its claim ends within the lead owes its finish: %+v", finish)
+	}
+	recent.finished = true
+	if held := (identifierOwedTakeovers{}).hold([]identifierTakeoverReading{recent}, unregistered, recent.claimedAt.Add(2*identifierTakeoverRecordLife), lead); held != 0 {
+		t.Errorf("a finished record owes no write: held %d", held)
 	}
 
 	later := publish(contracts.LegacyAgentSubject(previous), "dm-later", map[string]any{"event_id": "0195d1a03242700080000000000000d2", "payload": "A later message."})
-	if again := read(); len(again) != 1 || again[0].passed() || again[0].last != later {
-		t.Errorf("a message sent to the replaced session after the pass must owe a pass again: %+v", again)
+	again := find(read(), handover)
+	if kind, at, owes := again.nextWrite(registered(contracts.SessionLiveWindow + time.Minute)); again.passed() || again.last != later || !owes || kind != "copy" || at.After(now) {
+		t.Errorf("a message sent to the replaced session after its copy owes a copy again at once: %+v %s %s %t", again, kind, at, owes)
 	}
-	if !(identifierHandoverReading{floorMissed: true}).passed() || (identifierHandoverReading{floorMissed: true, last: message}).passed() || !(identifierHandoverReading{finished: true, last: later}).passed() {
-		t.Error("a pass that found no floor owes nothing only where the subject holds no message, and a finished record owes nothing")
+	if !(identifierTakeoverReading{floorMissed: true}).passed() || (identifierTakeoverReading{floorMissed: true, last: message}).passed() {
+		t.Error("a pass that found no floor owes no copy only where the subject holds no message")
 	}
 }
 
