@@ -228,7 +228,9 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   await expect(removedRow.locator("[data-plan-item-state]")).toHaveText("Waiting");
   const updated = "Rollout is confirmed; verify the retired task";
   const entry = entries.locator(":scope > li").filter({ hasText: updated });
-  await expect(body.getByText(/^Latest check-in:/)).toContainText(updated);
+  await expect(body.locator("p").filter({ hasText: /^Latest check-in:/ })).toHaveText(
+    `Latest check-in: ${updated}`
+  );
   await expect(entry).toContainText("State: Waiting → Done");
   await expect(entry).toContainText("State: Open → Waiting");
   await expect(entry).toContainText("Review Session");

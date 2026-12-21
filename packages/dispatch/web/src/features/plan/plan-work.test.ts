@@ -86,6 +86,7 @@ test("a task shows runs of its selected plan version, not just runs with its nam
 
 test("a documentless default task does not acquire a run with no recorded plan", () => {
   const item: PlanItem = {
+    block_id: "",
     issue: "CORE-1",
     item_id: "default-plan/default",
     kind: "legion",
