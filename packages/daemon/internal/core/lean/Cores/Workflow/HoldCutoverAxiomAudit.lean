@@ -8,7 +8,7 @@ import Cores.Workflow.Faults.HoldLinger
 
 open Lean
 
-/-- This audit enumerates the staged native wait, migration, and hold controls. It does not
+/- This audit enumerates the staged native wait, migration, and hold controls. It does not
     certify the broader progress or Joins modules. -/
 run_cmd do
   let allowed := #[``propext, ``Classical.choice, ``Quot.sound]
@@ -50,6 +50,6 @@ run_cmd do
     unless env.contains name do
       throwError "missing declaration {name}"
     let axioms ← collectAxioms name
-    for axiom in axioms do
-      unless allowed.contains axiom do
-        throwError "{name} depends on unexpected axiom {axiom}"
+    for dependency in axioms do
+      unless allowed.contains dependency do
+        throwError "{name} depends on unexpected axiom {dependency}"
