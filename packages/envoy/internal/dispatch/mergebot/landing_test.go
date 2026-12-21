@@ -52,8 +52,10 @@ type landingGitHub struct {
 	// failPostAt answers a success post on the head with an error of unknown outcome.
 	failPostAt map[string]bool
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
-	onMerge   func()
-	failStack bool
+	onMerge func()
+	// failStack answers the next stack merge call with it, an error of unknown outcome, as the App
+	// client words GitHub's answer of a 5xx.
+	failStack error
 	// workflows is whether each merge and stack merge, in order, asked for the workflows profile.
 	workflows []bool
 	// autoMerge is a pull request with GitHub's auto-merge on: GitHub merges it the moment the
@@ -324,9 +326,9 @@ func (g *landingGitHub) MergeStack(_ context.Context, repo string, top int, head
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
 	g.workflows = append(g.workflows, workflows)
-	if g.failStack {
-		g.failStack = false
-		return "", errors.New("merge-async outcome unknown: HTTP 502")
+	if failure := g.failStack; failure != nil {
+		g.failStack = nil
+		return "", failure
 	}
 	p, ok := g.pulls[top]
 	if _, stacked := g.stacks[top]; !ok || !stacked || p.head != head || p.merged || p.closed {
