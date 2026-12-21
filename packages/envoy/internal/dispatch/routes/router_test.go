@@ -2355,11 +2355,11 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 }
 
 // The 404 of a path no route serves, and of a method a known /api path does not serve, closes its
-// connection, under /api/v1 and /api/v2 alike, with its status and code as they were: the client's
-// next request opens a new connection. While a release rolls out, a client that meets a process of
-// the older build sends again on its schedule, and on a new connection, which a load balancer can
-// hand to a process of the newer build. A route the process serves keeps its connection, so the
-// next request reuses it.
+// connection, under /api/v1 and /api/v2 alike, with its status, code and body as they were, under
+// Connection: close: the client's next request opens a new connection. While a release rolls out,
+// a client that meets a process of the older build sends again on its schedule, and on a new
+// connection, which a load balancer can hand to a process of the newer build. A route the process
+// serves keeps its connection, so the next request reuses it.
 func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
@@ -2387,25 +2387,32 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		}
 		return response, string(body), connection.Reused
 	}
-	type noRoute struct{ method, path, code string }
+	type noRoute struct{ method, path, code, hint string }
+	v1Hint, v2Hint := "GET /api/v1 lists every route", "GET /api/v2 lists every route"
 	cases := []noRoute{
-		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND"},
-		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE"},
-		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND"},
+		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND", v1Hint},
+		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE", v2Hint},
+		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
 	}
 	// A later build serves a session's answer to a post sent it at this path, which this one serves
 	// under no method.
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		cases = append(cases,
-			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND"},
-			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", "NO_ROUTE"})
+			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND", v1Hint},
+			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", "NO_ROUTE", v2Hint})
 	}
 	for _, test := range cases {
 		response, body, _ := send(test.method, test.path)
-		if response.StatusCode != http.StatusNotFound || !strings.Contains(body, `"code":"`+test.code+`"`) ||
-			!strings.Contains(body, `"error":"no route for `+test.method+" "+test.path+`"`) {
-			t.Errorf("%s %s: status %d, body %s; want 404 %s, no route for it", test.method, test.path, response.StatusCode, body, test.code)
+		var answer map[string]any
+		want := map[string]any{"code": test.code, "error": "no route for " + test.method + " " + test.path, "hint": test.hint}
+		if response.StatusCode != http.StatusNotFound || json.Unmarshal([]byte(body), &answer) != nil || !reflect.DeepEqual(answer, want) {
+			t.Errorf("%s %s: status %d, body %s; want 404 %v", test.method, test.path, response.StatusCode, body, want)
+		}
+		// The client's transport takes Connection: close off the header it hands back, and reports
+		// it in Close.
+		if !response.Close {
+			t.Errorf("%s %s: the answer carried no Connection: close (header %v)", test.method, test.path, response.Header)
 		}
 		if _, _, reused := send(http.MethodGet, "/api/v1"); reused {
 			t.Errorf("the request after %s %s went on the connection that answered it", test.method, test.path)

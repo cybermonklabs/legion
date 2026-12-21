@@ -391,29 +391,37 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 
 // TestTheEdgePassesADirectPostToItsOwnSession holds the edge's frame rule to a post to one
 // session that a later Dispatch build writes as a comment with no issue and no document
-// (dispatchDirectPost): its targeted comment.created frame on the session's own agent subject
-// passes for each of the six frames of such a conversation - the post that starts it, a reply in
-// it, a broadcast's copy, an Ask Rewrite side question, a Define side question, whose attempts are
-// none, and the attempt of a post carried over from a direct message, whose header the later build
-// builds from the comment with no stored event - when the event names no issue, document or
-// project, its payload names the session in direct_session_id, its one mention and each attempt
-// are the session's, its delivery line names the comment and the session, and each of its keys is
-// one such a frame carries. A frame that differs from one of them in any one of those is withheld
-// as a frame the edge cannot place in a project, and one whose event names a project or an issue
-// the token does not list is withheld as of that project. On any subject but the session's own -
-// another session's, or a topic of the edge's project, whether its envelope names the session's
-// subject in either form or that topic - such a post is withheld as a frame the edge cannot place
-// in a project; a carried post's attempt to a role, on the role's subject, is withheld as before.
-// Today's direct message and a comment of a listed project's issue still pass.
+// (dispatchDirectPost): its targeted comment.created frame on the session's own agent subject, in
+// either form, passes for each of the six frames of such a conversation - the post that starts it,
+// a reply in it, a broadcast's copy, an Ask Rewrite side question, a Define side question, whose
+// attempts are none, and the attempt of a post carried over from a direct message, whose header
+// the later build builds from the comment with no stored event - when the event names no issue,
+// document or project, its payload names the session in direct_session_id and no issue, document
+// or ask, its one mention and each attempt are the session's, its delivery line names the comment
+// and the session, and each of its keys is one such a frame carries. Each of the six frames that
+// differs from that in any one of those is withheld as a frame the edge cannot place in a project,
+// and each whose event names a project or an issue the token does not list is withheld as of that
+// project. On any subject but the session's own - another session's, or a topic of the edge's
+// project, whether its envelope names the session's subject in either form or that topic - each of
+// the six is withheld as a frame the edge cannot place in a project; a carried post's attempt to a
+// role, on the role's subject, is withheld as before. Today's direct message and a comment of a
+// listed project's issue still pass.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
 	projects := []string{"PRIV"}
 	unread := frameDrops(withheldDispatchProjectUnread)
+	notHeld := frameDrops(withheldProjectNotHeld)
 	target := "session:" + payloadSession
 	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
 	sessionID := payloadSession
-	post := func(change func(event *model.Event, payload, delivery map[string]any)) []byte {
+	other := "ses_w"
+	issue := "PRIV-1"
+	topic := "notifications.dispatch.document.PRIV.spec.comment.created"
+	type change = func(event *model.Event, payload, delivery map[string]any)
+	// post is the API's send of the post that starts the session's conversation, each of changes
+	// made to it in turn.
+	post := func(changes ...change) []byte {
 		payload := map[string]any{
 			"id": commentID, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": payloadSession,
 			"broadcast_id": nil, "author": payloadPerson, "body": "Look at the build.", "body_truncated": false,
@@ -425,107 +433,128 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		}
 		delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
 		event := apiEvent("", "comment.created", payload)
-		if change != nil {
-			change(&event, payload, delivery)
+		for _, edit := range changes {
+			if edit != nil {
+				edit(&event, payload, delivery)
+			}
 		}
 		return sent(t, event, delivery, key, "")
 	}
-	carried := func(change func(event *model.Event, payload, delivery map[string]any)) []byte {
-		return post(func(event *model.Event, payload, delivery map[string]any) {
-			event.ID, event.Seq, event.Notify, event.CreatedAt = 0, 0, false, payloadCreated
-			payload["deliveries"] = []model.CommentDelivery{
-				{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "failed"},
-				{CommentID: commentID, Target: target, Attempt: 2, Delivery: "steer", SessionID: &sessionID, State: "pending"},
-			}
-			delivery["attempt"] = 2
-			if change != nil {
-				change(event, payload, delivery)
-			}
-		})
-	}
-	payloadSet := func(name string, value any) func(*model.Event, map[string]any, map[string]any) {
+	payloadSet := func(name string, value any) change {
 		return func(_ *model.Event, payload, _ map[string]any) { payload[name] = value }
 	}
-	deliverySet := func(name string, value any) func(*model.Event, map[string]any, map[string]any) {
+	deliverySet := func(name string, value any) change {
 		return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
 	}
-	other := "ses_w"
-	issue := "PRIV-1"
+	reply := func(_ *model.Event, payload, _ map[string]any) {
+		payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
+	}
+	carried := func(event *model.Event, payload, delivery map[string]any) {
+		event.ID, event.Seq, event.Notify, event.CreatedAt = 0, 0, false, payloadCreated
+		payload["deliveries"] = []model.CommentDelivery{
+			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "failed"},
+			{CommentID: commentID, Target: target, Attempt: 2, Delivery: "steer", SessionID: &sessionID, State: "pending"},
+		}
+		delivery["attempt"] = 2
+	}
+	frames := []struct {
+		name  string
+		frame change
+	}{
+		{"the post that starts the session's conversation", nil},
+		{"a reply in the conversation", reply},
+		{"a broadcast's copy to the session", payloadSet("broadcast_id", broadcastID)},
+		{"an Ask Rewrite side question", func(_ *model.Event, payload, delivery map[string]any) {
+			payload["body"] = "Which word reads plainer here?"
+			delivery["mode"] = "aside"
+		}},
+		{"a Define side question, which records no attempt", payloadSet("deliveries", []model.CommentDelivery{})},
+		{"the attempt of a carried direct message", carried},
+	}
+	withheld := []struct {
+		name    string
+		subject string
+		// envelope is the topic the envelope names in place of the session's old-form agent subject,
+		// where it is set.
+		envelope string
+		change   change
+		want     frameVerdict
+	}{
+		{"on another session's subject", contracts.LegacyAgentSubject(other), "", nil, unread},
+		{"on a topic of the edge project, its envelope naming the session's old-form subject", topic, "", nil, unread},
+		{"on a topic of the edge project, its envelope naming the session's new-form subject", topic,
+			contracts.AgentSubject("PRIV", payloadSession), nil, unread},
+		{"on a topic of the edge project, its envelope naming that topic", topic, topic, nil, unread},
+		{"to another session", own, "", payloadSet("direct_session_id", other), unread},
+		{"whose one mention is of another session", own, "", payloadSet("mentions", []model.Mention{{Target: "session:" + other, Delivery: "steer"}}), unread},
+		{"with a second mention", own, "", payloadSet("mentions", []model.Mention{
+			{Target: target, Delivery: "steer", SessionID: &sessionID}, {Target: "session:" + other, Delivery: "steer"},
+		}), unread},
+		{"with an attempt to another session", own, "", func(_ *model.Event, payload, _ map[string]any) {
+			attempts, _ := payload["deliveries"].([]model.CommentDelivery)
+			payload["deliveries"] = append(slices.Clone(attempts),
+				model.CommentDelivery{CommentID: commentID, Target: "session:" + other, Attempt: 1, Delivery: "steer", State: "sent"})
+		}, unread},
+		{"whose delivery line is aimed at another session", own, "", deliverySet("target", "session:"+other), unread},
+		{"whose delivery line is of another comment", own, "", deliverySet("comment_id", parentID), unread},
+		{"whose delivery line has a key more", own, "", deliverySet("role", "tester"), unread},
+		{"with a payload key no such frame carries", own, "", payloadSet("thread_logins", []string{"alice"}), unread},
+		{"whose payload names an issue of the edge project", own, "", payloadSet("issue_key", issue), unread},
+		{"whose payload names an issue of a project the token does not list", own, "", payloadSet("issue_key", "PUB-1"), unread},
+		{"whose payload names a document by its id", own, "", payloadSet("artifact_id", documentID), unread},
+		{"in an ask's thread", own, "", payloadSet("ask_id", parentID), unread},
+		{"whose payload names a document by its name", own, "", payloadSet("artifact_name", "spec"), unread},
+		{"whose event names a document", own, "", func(event *model.Event, _, _ map[string]any) {
+			artifact := documentID
+			event.ArtifactID = &artifact
+		}, unread},
+		{"whose event is of another type", own, "", func(event *model.Event, _, _ map[string]any) { event.Type = "comment.answered" }, unread},
+		{"whose event names a project the token does not list", own, "", func(event *model.Event, _, _ map[string]any) { event.Project = "PUB" }, notHeld},
+		{"whose event names an issue of a project the token does not list", own, "", func(event *model.Event, _, _ map[string]any) {
+			unlisted := "PUB-1"
+			event.IssueKey = &unlisted
+		}, notHeld},
+	}
 
-	for _, tc := range []struct {
+	type verdictCase struct {
 		name    string
 		subject string
 		data    []byte
 		want    frameVerdict
-	}{
-		{"the post that starts the session's conversation", own, post(nil), framePasses()},
-		{"a reply in the conversation", own, post(func(_ *model.Event, payload, _ map[string]any) {
-			payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
-		}), framePasses()},
-		{"a broadcast's copy to the session", own, post(payloadSet("broadcast_id", broadcastID)), framePasses()},
-		{"an Ask Rewrite side question", own, post(func(_ *model.Event, payload, delivery map[string]any) {
-			payload["body"] = "Which word reads plainer here?"
-			delivery["mode"] = "aside"
-		}), framePasses()},
-		{"a Define side question, which records no attempt", own, post(payloadSet("deliveries", []model.CommentDelivery{})), framePasses()},
-		{"the post on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(nil), framePasses()},
-		{"the attempt of a carried direct message", own, carried(nil), framePasses()},
-		{"the attempt of a carried broadcast copy", own, carried(payloadSet("broadcast_id", broadcastID)), framePasses()},
-		{"the attempt of a carried reply", own, carried(func(_ *model.Event, payload, _ map[string]any) {
-			payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
-		}), framePasses()},
-
-		{"the attempt of a carried direct message on another session's subject", contracts.LegacyAgentSubject(other), carried(nil), unread},
-		{"the attempt of a carried direct message to another session", own, carried(func(_ *model.Event, payload, delivery map[string]any) {
+	}
+	var cases []verdictCase
+	for _, frame := range frames {
+		cases = append(cases,
+			verdictCase{frame.name, own, post(frame.frame), framePasses()},
+			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()})
+		for _, row := range withheld {
+			data := post(frame.frame, row.change)
+			if row.envelope != "" {
+				data = withTopic(t, data, row.envelope)
+			}
+			cases = append(cases, verdictCase{frame.name + ", " + row.name, row.subject, data, row.want})
+		}
+	}
+	cases = append(cases,
+		verdictCase{"the attempt of a carried broadcast copy", own, post(carried, payloadSet("broadcast_id", broadcastID)), framePasses()},
+		verdictCase{"the attempt of a carried reply", own, post(carried, reply), framePasses()},
+		verdictCase{"the attempt of a carried direct message to another session", own, post(carried, func(_ *model.Event, payload, delivery map[string]any) {
 			payload["direct_session_id"] = other
 			delivery["target"] = "session:" + other
 		}), unread},
-		{"the attempt of a carried post to a role, on the role's subject", contracts.RoleSubject("PRIV", "tester"),
-			carried(func(_ *model.Event, payload, delivery map[string]any) {
+		verdictCase{"the attempt of a carried post to a role, on the role's subject", contracts.RoleSubject("PRIV", "tester"),
+			post(carried, func(_ *model.Event, payload, delivery map[string]any) {
 				payload["direct_session_id"] = nil
 				payload["mentions"] = []model.Mention{{Target: "role:PRIV:tester", Delivery: "steer"}}
 				payload["deliveries"] = []model.CommentDelivery{{CommentID: commentID, Target: "role:PRIV:tester", Attempt: 1, Delivery: "steer", State: "pending"}}
 				delivery["attempt"], delivery["target"] = 1, "role:PRIV:tester"
 			}), unread},
-
-		{"the post on another session's subject", contracts.LegacyAgentSubject(other), post(nil), unread},
-		{"the post on a topic of the edge project, its envelope naming the session's old-form subject", "notifications.dispatch.document.PRIV.spec.comment.created", post(nil), unread},
-		{"the post on a topic of the edge project, its envelope naming the session's new-form subject", "notifications.dispatch.document.PRIV.spec.comment.created",
-			withTopic(t, post(nil), contracts.AgentSubject("PRIV", payloadSession)), unread},
-		{"the post on a topic of the edge project, its envelope naming that topic", "notifications.dispatch.document.PRIV.spec.comment.created",
-			withTopic(t, post(nil), "notifications.dispatch.document.PRIV.spec.comment.created"), unread},
-		{"a post to another session", own, post(payloadSet("direct_session_id", other)), unread},
-		{"a post whose one mention is of another session", own, post(payloadSet("mentions", []model.Mention{{Target: "session:" + other, Delivery: "steer"}})), unread},
-		{"a post with a second mention", own, post(payloadSet("mentions", []model.Mention{
-			{Target: target, Delivery: "steer", SessionID: &sessionID}, {Target: "session:" + other, Delivery: "steer"},
-		})), unread},
-		{"a post with an attempt to another session", own, post(payloadSet("deliveries", []model.CommentDelivery{
-			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", State: "sent"},
-			{CommentID: commentID, Target: "session:" + other, Attempt: 1, Delivery: "steer", State: "sent"},
-		})), unread},
-		{"a delivery line aimed at another session", own, post(deliverySet("target", "session:"+other)), unread},
-		{"a delivery line of another comment", own, post(deliverySet("comment_id", parentID)), unread},
-		{"a delivery line with a key more", own, post(deliverySet("role", "tester")), unread},
-		{"a payload with a key no such frame carries", own, post(payloadSet("thread_logins", []string{"alice"})), unread},
-		{"a post in an ask's thread", own, post(payloadSet("ask_id", parentID)), unread},
-		{"a post that names a document", own, post(payloadSet("artifact_name", "spec")), unread},
-		{"an event that names a document", own, post(func(event *model.Event, _, _ map[string]any) {
-			artifact := documentID
-			event.ArtifactID = &artifact
-		}), unread},
-		{"an event of another type", own, post(func(event *model.Event, _, _ map[string]any) { event.Type = "comment.answered" }), unread},
-		{"an event that names a project the token does not list", own, post(func(event *model.Event, _, _ map[string]any) { event.Project = "PUB" }),
-			frameDrops(withheldProjectNotHeld)},
-		{"an event that names an issue of a project the token does not list", own, post(func(event *model.Event, _, _ map[string]any) {
-			unlisted := "PUB-1"
-			event.IssueKey = &unlisted
-		}), frameDrops(withheldProjectNotHeld)},
-
-		{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
+		verdictCase{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
 			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), framePasses()},
-		{"control: a comment of a listed project's issue", own, sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
+		verdictCase{"control: a comment of a listed project's issue", own, sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
 			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}, key, ""), framePasses()},
-	} {
+	)
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict := edgeFrameVerdict(nil, payloadSession, projects, tc.subject, tc.data)
 			if verdict != tc.want {

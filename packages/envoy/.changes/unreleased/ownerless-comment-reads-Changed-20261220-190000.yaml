@@ -28,11 +28,11 @@ body: |-
 
   Dispatch's delivery senders leave alone each row a later build writes for a post to one session,
   or for a message it carries into comments: the delivery sweep, the outbox's adoption, its intent
-  pass and its claim renewal send, settle, fail, claim and renew none of them, and none holds back a
-  delivery of this build on its lane. An intent no relay tried within a day of its commit is now
-  tried until 72 hours after the earlier of its commit and its attempt's creation, rather than
-  failed at 24 hours; past that bound every intent is failed with no send. An intent first tried
-  within its first day keeps its 24-hour bound.
+  pass, its claim renewal and the message relay send, settle, fail, claim and renew none of them,
+  and none holds back a delivery of this build on its lane. An intent no relay tried within a day
+  of its commit is now tried until 72 hours after the earlier of its commit and its attempt's
+  creation, rather than failed at 24 hours. An intent first tried within its first day keeps its
+  24-hour bound, and past its bound every intent is failed with no further send.
 time: 2026-12-20T19:00:00Z
 custom:
   Issue: INFRA-9372

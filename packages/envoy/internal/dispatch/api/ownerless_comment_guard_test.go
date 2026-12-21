@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -18,90 +21,141 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ownerlessThread is a thread of two comments that have no issue and no document, post and reply,
-// beside two comments that read as before: kept, a comment on issue with keptReply under it, and
-// documentComment, a comment on the project document document. No route of this build writes a
-// comment with no owner, and comments_one_owner forbids one, so the fixture writes post and reply on
-// issue, drops the constraint in its own database and takes their issue from them by SQL. post's
-// body runs past the cut the event log makes of a body (model.EventBody), and its last block,
-// tailBlock, stands wholly past the cut and cites kept, issue and document; an edit left its first
-// draft in its history. kept was edited too, so its history holds its own first draft. citer, a
-// comment on another issue, cites issue and document as the post does, and reads as before.
+// ownerlessThread is the route tour's server (newRouteTour) holding a thread of two comments that
+// have no issue and no document, post and reply, beside comments that read as before. No route of
+// this build writes a comment with no owner, and comments_one_owner forbids one, so the fixture
+// writes post and reply on issue, drops the constraint in its own database and takes their issue
+// from them by SQL. post has every side record a comment of release 1 can have (writeSided), and its
+// last block, tailBlock, cites keptBlock, a block of kept, which is a comment on issue with keptReply
+// under it. controls are a comment on issue and a comment on document written as the post is; citer,
+// a comment on another issue, cites issue and document as the post does.
 type ownerlessThread struct {
-	handler         http.Handler
-	database        *store.Store
-	issue           string
-	post, reply     string
-	kept, keptReply string
-	document        string
-	documentID      string
-	documentComment string
-	documentRef     string
-	citer           string
-	tailBlock       string
+	tour                       *routeTour
+	handler                    http.Handler
+	database                   *store.Store
+	issue, project             string
+	post, reply                string
+	postBody, tailBlock        string
+	kept, keptReply, keptBlock string
+	document, documentID       string
+	citer                      string
+	controls                   []ownerlessControl
 }
 
-// Every text of the ownerless thread holds one of these words, and no other text of the fixture
-// does: an answer that holds none of them gives no text of the thread.
-var ownerlessWords = []string{"of the direct post", "in the direct conversation"}
+// ownerlessControl is a comment written as the post is, which reads as before: name says where it
+// is written, marker is a word of its own that each of its texts holds, and ref is its reference.
+type ownerlessControl struct {
+	name, marker         string
+	id, reply, tailBlock string
+	ref                  string
+}
+
+// blockRef is the reference of the control's last block, which stands past the event log's cut.
+func (control ownerlessControl) blockRef() string { return control.ref + "#b-" + control.tailBlock }
+
+// The words of the ownerless thread's texts, which no other text of the fixture holds, so an answer
+// that holds none of them gives no text of the thread. ownerlessHead opens the post's first draft
+// and its first line, and ownerlessTail its last block, which stands wholly past the cut the event
+// log makes of its body (model.EventBody): a read that gives the event log's copy of the post holds
+// the first and not the second. ownerlessReply is the reply's.
+const (
+	ownerlessHead  = "Heronsong"
+	ownerlessTail  = "Kestrelfall"
+	ownerlessReply = "Wrenhollow"
+)
+
+var ownerlessWords = []string{ownerlessHead, ownerlessTail, ownerlessReply}
 
 // keptText is a text of kept that every read of it gives.
 const keptText = "A comment on the issue."
 
 func newOwnerlessThread(t *testing.T) ownerlessThread {
 	t.Helper()
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Comments with no owner", "before")
-	thread := ownerlessThread{handler: handler, database: database, issue: issue.Key}
+	tour := newRouteTour(t)
+	issue := tour.issue(t)
+	thread := ownerlessThread{tour: tour, handler: tour.handler, database: tour.database, issue: issue.Key, project: tour.projectOf(t, issue)}
 
-	thread.kept = createThreadComment(t, handler, issue.Key, map[string]any{"body": "First draft of the kept comment."}, "alice").ID
-	requireEdit(t, "edit kept", editCommentAs(t, handler, thread.kept, keptText+"\n\nIts second block.", nil, nil))
-	thread.keptReply = createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply on the issue.", "reply_to": thread.kept}, "alice").ID
+	thread.kept = createThreadComment(t, tour.handler, issue.Key, map[string]any{"body": "First draft of the kept comment."}, "alice").ID
+	requireEdit(t, "edit kept", editCommentAs(t, tour.handler, thread.kept, keptText+"\n\nIts second block.", nil, nil))
+	thread.keptReply = createThreadComment(t, tour.handler, issue.Key, map[string]any{"body": "A reply on the issue.", "reply_to": thread.kept}, "alice").ID
+	thread.keptBlock = commentBlockIDs(t, tour.database, thread.kept)[0]
 
-	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
-	thread.document, thread.documentID = "dispatch://TEST/artifact/"+document.Slug, document.ID
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
-		map[string]any{"body": "A comment on the project document."}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("comment on the project document: status=%d body=%s", created.Code, created.Body.String())
-	}
-	thread.documentComment = decodeBody[model.Comment](t, created).ID
-	thread.documentRef = thread.document + "/comment/" + thread.documentComment
-	citing := createInteractionIssue(t, handler, "CITE", "An issue that cites", "before")
-	thread.citer = createThreadComment(t, handler, citing.Key, map[string]any{
+	document := createProjectDocument(t, tour.handler, thread.project, "Design notes", "# Design notes\n")
+	thread.document, thread.documentID = "dispatch://"+thread.project+"/artifact/"+document.Slug, document.ID
+	thread.citer = createThreadComment(t, tour.handler, tour.issue(t).Key, map[string]any{
 		"body": "Cites dispatch://" + issue.Key + " and " + thread.document + ".",
 	}, "alice").ID
 
-	thread.post = createThreadComment(t, handler, issue.Key, map[string]any{"body": "First draft of the direct post."}, "alice").ID
-	body := ownerlessBody(t, "Tail of the direct post, past the cut, citing dispatch://"+issue.Key+"/comment/"+thread.kept+
-		", dispatch://"+issue.Key+" and "+thread.document+".")
-	requireEdit(t, "edit the post", editCommentAs(t, handler, thread.post, body, nil, nil))
-	thread.reply = createThreadComment(t, handler, issue.Key, map[string]any{"body": "Reply in the direct conversation.", "reply_to": thread.post}, "alice").ID
-
-	if err := database.Pool.QueryRow(context.Background(), `
-		select block_id from comment_blocks where comment_id = $1 and position is not null order by position desc limit 1
-	`, thread.post).Scan(&thread.tailBlock); err != nil {
-		t.Fatalf("read the post's last block: %v", err)
+	onIssue := func(input map[string]any) string {
+		return createThreadComment(t, tour.handler, issue.Key, input, "alice").ID
 	}
-	seedExec(t, database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-	seedExec(t, database, "the post and its reply with no owner",
+	onDocument := func(input map[string]any) string {
+		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", input, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("comment on the project document: status=%d body=%s", created.Code, created.Body.String())
+		}
+		return decodeBody[model.Comment](t, created).ID
+	}
+	post := thread.writeSided(t, onIssue, ownerlessHead, ownerlessTail, ownerlessReply+", a reply in the direct conversation.")
+	thread.post, thread.reply, thread.postBody, thread.tailBlock = post.id, post.reply, post.body, post.tailBlock
+	for _, control := range []struct {
+		name, marker string
+		create       func(map[string]any) string
+		ref          func(id string) string
+	}{
+		{"the comment on the issue", "Otterbank", onIssue, func(id string) string { return thread.ref(id, "") }},
+		{"the comment on the project document", "Larchmere", onDocument, func(id string) string { return thread.document + "/comment/" + id }},
+	} {
+		written := thread.writeSided(t, control.create, control.marker, control.marker, "A reply to "+control.name+".")
+		thread.controls = append(thread.controls, ownerlessControl{
+			name: control.name, marker: control.marker, id: written.id, reply: written.reply, tailBlock: written.tailBlock, ref: control.ref(written.id),
+		})
+	}
+
+	seedExec(t, tour.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	seedExec(t, tour.database, "the post and its reply with no owner",
 		`update comments set issue_key = null, artifact_id = null where id = any($1::uuid[])`, []string{thread.post, thread.reply})
 	return thread
 }
 
-// ownerlessBody is a post's body that runs past the cut the event log makes of a body
-// (model.EventBody), in paragraphs each under the block limit, and ends in tail, which stands
-// wholly past the cut.
-func ownerlessBody(t *testing.T, tail string) string {
+// sidedComment is a comment writeSided wrote: its id, its body, its last block and its reply.
+type sidedComment struct{ id, body, tailBlock, reply string }
+
+// writeSided writes through create, as alice, a person, a comment with the side records a comment of
+// release 1 can have: a mention of tourRecipient whose attempt the listener took, sent; an edit,
+// which keeps the first draft, opened by head, in its history, to a body past the event log's cut
+// (longCommentBody) whose first line opens with head and whose last block opens with tail and cites
+// keptBlock, the issue and the document, edges the edit indexes; and a reply under it, reply.
+func (thread ownerlessThread) writeSided(t *testing.T, create func(map[string]any) string, head, tail, reply string) sidedComment {
 	t.Helper()
-	paragraphs := []string{"Head of the direct post."}
-	filler := strings.TrimSpace(strings.Repeat("Filler of the direct post. ", 40))
+	id := create(map[string]any{
+		"body": head + ", the first draft.", "mentions": []map[string]any{{"target": "session:" + tourRecipient}}, "delivery": "btw",
+	})
+	if attempts := settledCommentDeliveries(t, thread.database, id); len(attempts) != 1 || attempts[0].State != "sent" {
+		t.Fatalf("the mention of %s in comment %s settled %#v, want one attempt, sent", tourRecipient, id, attempts)
+	}
+	body := longCommentBody(t, head+" opens this comment.", tail+" closes it past the cut, citing "+
+		thread.ref(thread.kept, "#b-"+thread.keptBlock)+", dispatch://"+thread.issue+" and "+thread.document+".")
+	requireEdit(t, "edit comment "+id, editCommentAs(t, thread.handler, id, body, nil, nil))
+	blocks := commentBlockIDs(t, thread.database, id)
+	return sidedComment{id: id, body: body, tailBlock: blocks[len(blocks)-1], reply: create(map[string]any{"body": reply, "reply_to": id})}
+}
+
+// longCommentBody is a body that runs past the cut the event log makes of a body (model.EventBody),
+// in paragraphs each under the block limit: head, filler, and tail, which starts past UTF-16 unit
+// contracts.DispatchEventBodyMax and stands wholly past the cut.
+func longCommentBody(t *testing.T, head, tail string) string {
+	t.Helper()
+	paragraphs := []string{head}
+	filler := strings.TrimSpace(strings.Repeat("Filler of a long comment. ", 40))
 	for len(strings.Join(paragraphs, "\n\n")) <= contracts.DispatchEventBodyMax {
 		paragraphs = append(paragraphs, filler)
 	}
 	body := strings.Join(append(paragraphs, tail), "\n\n")
-	if head, cut := model.EventBody(body); !cut || strings.Contains(head, tail) {
-		t.Fatalf("the post's event body is cut %v and holds its tail %v: want its tail wholly past the cut", cut, strings.Contains(head, tail))
+	start := len(utf16.Encode([]rune(body[:strings.Index(body, tail)])))
+	if cut, isCut := model.EventBody(body); !isCut || strings.Contains(cut, tail) || start < contracts.DispatchEventBodyMax {
+		t.Fatalf("the body's event copy is cut %v and holds its tail %v, its tail at unit %d: want its tail past unit %d, wholly past the cut",
+			isCut, strings.Contains(cut, tail), start, contracts.DispatchEventBodyMax)
 	}
 	return body
 }
@@ -165,27 +219,14 @@ func requireOwnerlessRefused(t *testing.T, step string, answer *httptest.Respons
 	}
 }
 
-// ownerlessTourThread is a thread of two comments with no issue and no document on the route
-// tour's server, as newOwnerlessThread makes one: post, which mentions the tour's recipient
-// session, runs past the event log's cut and was edited once, and reply, a reply to it.
-func ownerlessTourThread(t *testing.T, tour *routeTour) (post, reply string) {
+// requireControlRead fails where answer holds a text of the ownerless thread, and marks t failed
+// unless answer is 200 holding word, which an empty word always is.
+func requireControlRead(t *testing.T, step string, answer *httptest.ResponseRecorder, word string) {
 	t.Helper()
-	issue := tour.issue(t)
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "First draft of the direct post.", "mentions": []map[string]any{{"target": "session:" + tourRecipient}}, "delivery": "btw",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the post: %d %s", created.Code, created.Body.String())
+	requireNoOwnerlessText(t, step, answer)
+	if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), word) {
+		t.Errorf("%s: status=%d body=%.3000s, want 200 holding %q", step, answer.Code, answer.Body.String(), word)
 	}
-	post = decodeBody[model.Comment](t, created).ID
-	settledCommentDeliveries(t, tour.database, post)
-	body := ownerlessBody(t, "Tail of the direct post.")
-	requireEdit(t, "edit the post", editCommentAs(t, tour.handler, post, body, nil, nil))
-	reply = createThreadComment(t, tour.handler, issue.Key, map[string]any{"body": "Reply in the direct conversation.", "reply_to": post}, "alice").ID
-	seedExec(t, tour.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-	seedExec(t, tour.database, "the post and its reply with no owner",
-		`update comments set issue_key = null, artifact_id = null where id = any($1::uuid[])`, []string{post, reply})
-	return post, reply
 }
 
 // brokerSession is a broker-issued token of the tour's recipient session, acting for the broker's
@@ -239,10 +280,12 @@ func ownerlessV1Requests() map[string]func(*testing.T, *routeTour) tourRequest {
 }
 
 // ownerlessWalkStep is one request of the walk: a route of a comment, a name that tells two
-// requests of one route apart, and the request, made on an issue comment.
+// requests of one route apart, the setup that makes the request on an issue comment, and the
+// request it made.
 type ownerlessWalkStep struct {
 	route   apiRoute
 	name    string
+	setup   func(*testing.T, *routeTour) tourRequest
 	request tourRequest
 }
 
@@ -254,101 +297,254 @@ func (request tourRequest) withID(id string) tourRequest {
 	return request
 }
 
-// Every route the server mounts whose {id} names a comment (an idRoute of kind comment), each
-// method, read and write, on /api/v1 and /api/v2 alike, refuses a comment that has no issue and no
-// document with exactly 403 THREAD_FORBIDDEN and changes nothing. Each route's request is sent as
-// it is made for a comment on an issue, which it answers 2xx: the route tour's step for a row of
-// /api/v2, at each path the row is mounted at, and ownerlessV1Requests' for a route file of /api/v1;
-// a route of a comment with neither fails the test. The same request naming the ownerless comment
-// is refused under the credential the route takes (a person's, or the agent bearer the reply
-// routes take), and under a broker-issued token of the session the comment mentions that names no
-// project; a read is refused by the reply's id too. Under a token of that session that names a
-// project, each write is refused 403 PROJECT_SCOPE first, the project check answering a comment of
-// no project before the guard, and each read 403 THREAD_FORBIDDEN, which the /api/v2 document lists
-// on each operation of /api/v2. A keyed write refused so stores no key: sent again under it, it is
-// refused again rather than replayed, and a write of a comment on an issue under the same key is
-// answered as a new one. No answer holds any text of the thread, and no row of the database but the
-// proofs the broker-token check records differs once every refused request has answered. A comment
-// on a project document is read by every read as before. The thread routes whose {id} names a
-// thread of no kind, PUT /api/v1/me/threads/{id}/read and the read and write of a thread's mark,
-// answer the thread as any thread root, with no text of it, and the answers of the session the
-// comment mentions still list it.
+// rootedAtAComment reports whether pattern, version-free, addresses a comment by its {id}: it is
+// /comments/{id} or starts /comments/{id}/.
+func rootedAtAComment(pattern string) bool {
+	return pattern == "/comments/{id}" || strings.HasPrefix(pattern, "/comments/{id}/")
+}
+
+// notFoundOf is the status and the code route answers, in its own version, for an id of its kind
+// that no item has, as its table entry names it (idRoute.NotFound).
+func notFoundOf(route apiRoute) (int, string) {
+	if route.IDs == nil {
+		return 0, ""
+	}
+	if route.Version == apiV2 {
+		return route.IDs.NotFound.Status(), route.IDs.NotFound.Name()
+	}
+	return route.IDs.NotFound.V1Status(), route.IDs.NotFound.V1Name()
+}
+
+// answerMembers is the names of the members of answer's JSON object, sorted, and nil for an answer
+// with no body.
+func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
+	t.Helper()
+	if answer.Body.Len() == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(decodeBody[map[string]json.RawMessage](t, answer)))
+}
+
+// Every route the server mounts whose {id} names a comment, each method, read and write, on /api/v1
+// and /api/v2 alike, refuses a comment that has no issue and no document with exactly 403
+// THREAD_FORBIDDEN and changes nothing. The walk takes each route whose table entry names its {id} a
+// comment (an idRoute of kind comment) and each whose pattern starts /comments/{id}, and fails where
+// the two sets differ, where a route of either has no request, and where a request of its own
+// tables, ownerlessV1Requests' and the route tour's steps of /comments/{id}, goes unsent. Each
+// request first answers 2xx as it is made, for a comment on an issue, and each read answers each
+// control as before, with its own word. Then the post's id and the reply's are each refused under
+// the route's own credential, a person's (a personal token holding the person scope, as a bearer,
+// where the route refuses a cookie) and a broker-issued token of the session the post mentions that
+// names no project, each write under an Idempotency-Key of its own, and each read that takes as_of
+// also at a time after the fixture was written. Under a token of that session that names a project,
+// each write is refused 403 PROJECT_SCOPE first, the project check answering a comment of no project
+// before the guard, and each read 403 THREAD_FORBIDDEN, which the /api/v2 document lists on each
+// operation of /api/v2. A key sent again is refused again rather than replayed. No row of the
+// database but the proofs and the token use a credential's check records differs once every refused
+// request has answered, request_keys holds no row under a key sent, and a write of a comment on an
+// issue under a key sent with the post is answered as a new one. A whole id no row has and a short
+// id only the post or the reply holds are each answered the 404 the route's table entry names. The
+// thread routes whose {id} names a thread of no kind, PUT /api/v1/me/threads/{id}/read and the read
+// and write of a thread's mark, answer the ownerless thread as they answer the control on the issue;
+// the answers of the session the post mentions list the post whole; and every other route whose
+// pattern holds {id}, sent either ownerless id, answers no text of the thread. No answer but that
+// list holds any text of the thread.
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
-	post, reply := ownerlessTourThread(t, tour)
-	issue := tour.issue(t)
+	thread := newOwnerlessThread(t)
+	tour, post, reply := thread.tour, thread.post, thread.reply
 	agent := brokerSession(t, tour, "ownerless-guard-session", nil)
-	scoped := brokerSession(t, tour, "ownerless-guard-project-session", []string{tour.projectOf(t, issue)})
-	project := tour.project(t)
-	document := createProjectDocument(t, tour.handler, project, "Design notes", "# Design notes\n")
-	documented := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
-		map[string]any{"body": "A comment on the project document."}, "alice")
-	if documented.Code != http.StatusCreated {
-		t.Fatalf("comment on the project document: %d %s", documented.Code, documented.Body.String())
+	scoped := brokerSession(t, tour, "ownerless-guard-project-session", []string{thread.project})
+	awaitBackgroundWrites(t, tour.served)
+	asOf := databaseNow(t, tour.database.Pool).UTC().Format(time.RFC3339Nano)
+
+	kinded, rooted := map[string]apiRoute{}, map[string]apiRoute{}
+	for _, route := range tour.served.routes() {
+		name := route.Method + " " + route.Pattern
+		if route.IDs != nil && route.IDs.Kind == "comment" {
+			kinded[name] = route
+		}
+		if rootedAtAComment(strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))) {
+			rooted[name] = route
+		}
 	}
-	documentComment := decodeBody[model.Comment](t, documented).ID
+	for _, name := range slices.Sorted(maps.Keys(kinded)) {
+		if _, held := rooted[name]; !held {
+			t.Errorf("%s names a comment by its {id}, and its pattern does not start /comments/{id}", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(rooted)) {
+		if _, held := kinded[name]; !held {
+			t.Errorf("%s starts /comments/{id}, and its table entry does not name its {id} a comment", name)
+		}
+	}
+	walked := maps.Clone(kinded)
+	maps.Copy(walked, rooted)
 
 	steps := map[string][]tourStep{}
 	for _, step := range tourSteps() {
 		steps[step.Method+" "+step.Pattern] = append(steps[step.Method+" "+step.Pattern], step)
 	}
 	v1Requests := ownerlessV1Requests()
+	sent := map[string]bool{}
 	var walk []ownerlessWalkStep
-	var routes []apiRoute
-	for _, route := range tour.served.routes() {
-		if route.IDs == nil || route.IDs.Kind != "comment" {
-			continue
-		}
-		routes = append(routes, route)
-		name := route.Method + " " + route.Pattern
+	for _, name := range slices.Sorted(maps.Keys(walked)) {
+		route := walked[name]
 		if !route.columns {
 			setup, held := v1Requests[name]
 			if !held {
-				t.Fatalf("%s names a comment by its id, and ownerlessV1Requests makes no request of it", name)
+				t.Errorf("%s addresses a comment by its {id}, and ownerlessV1Requests makes no request of it", name)
+				continue
 			}
-			walk = append(walk, ownerlessWalkStep{route: route, name: name, request: setup(t, tour)})
+			sent[name] = true
+			walk = append(walk, ownerlessWalkStep{route: route, name: name, setup: setup})
 			continue
 		}
-		rowSteps := steps[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
-		if len(rowSteps) == 0 {
-			t.Fatalf("%s names a comment by its id, and the route tour has no step of it", name)
+		row := route.Method + " " + strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))
+		if len(steps[row]) == 0 {
+			t.Errorf("%s addresses a comment by its {id}, and the route tour has no step of it", name)
+			continue
 		}
-		for _, step := range rowSteps {
-			walk = append(walk, ownerlessWalkStep{route: route, name: name + " " + step.Name, request: step.Setup(t, tour)})
+		sent[row] = true
+		for _, step := range steps[row] {
+			walk = append(walk, ownerlessWalkStep{route: route, name: name + " " + step.Name, setup: step.Setup})
 		}
 	}
-	if len(routes) < len(v1Requests) {
-		t.Fatalf("the walk found %d routes of a comment, fewer than the %d route files of /api/v1 it makes requests of", len(routes), len(v1Requests))
+	for _, name := range slices.Sorted(maps.Keys(v1Requests)) {
+		if !sent[name] {
+			t.Errorf("ownerlessV1Requests makes a request of %s, and the walk does not send it", name)
+		}
+	}
+	for _, row := range slices.Sorted(maps.Keys(steps)) {
+		if rootedAtAComment(steps[row][0].Pattern) && !sent[row] {
+			t.Errorf("the route tour has steps of %s, and the walk sends none of them", row)
+		}
+	}
+	if len(walk) == 0 {
+		t.Fatal("the walk holds no route of a comment")
+	}
+
+	for index := range walk {
+		walk[index].request = walk[index].setup(t, tour)
+	}
+	for _, step := range walk {
+		answer := tour.send(t, step.route, step.request, "")
+		requireNoOwnerlessText(t, step.name+" of a comment on an issue", answer)
+		if answer.Code < http.StatusOK || answer.Code >= http.StatusMultipleChoices {
+			t.Errorf("%s of a comment on an issue: status=%d body=%s, want 2xx", step.name, answer.Code, answer.Body.String())
+		}
+		// A read from an after names a correction of the step's own comment, which a control holds
+		// none of.
+		if step.route.Method != http.MethodGet || step.request.Query.Has("after") {
+			continue
+		}
+		for _, control := range thread.controls {
+			word := control.marker
+			// The followers of a thread are sessions: the read answers no text of it.
+			if strings.HasSuffix(step.route.Pattern, "/followers") {
+				word = ""
+			}
+			request := step.request.withID(control.id)
+			requireControlRead(t, step.name+" of "+control.name, tour.send(t, step.route, request, ""), word)
+			if step.route.Read.AsOf == asOfAnswers {
+				request.Query = withQueryValue(request.Query, "as_of", asOf)
+				requireControlRead(t, step.name+" of "+control.name+" as of "+asOf, tour.send(t, step.route, request, ""), word)
+			}
+		}
 	}
 
 	awaitBackgroundWrites(t, tour.served)
 	before := databaseFingerprint(t, tour.database)
+	var keys []string
+	type refusedSend struct {
+		under string
+		as    tourCaller
+		query url.Values
+		code  string
+	}
 	for _, step := range walk {
 		read := step.route.Method == http.MethodGet
-		ids := []string{post}
-		if read {
-			ids = append(ids, reply)
+		person := tourPerson("alice")
+		if step.route.Auth == authBearer {
+			person = tourBearer(tour.personToken)
 		}
-		for _, id := range ids {
-			request := step.request.withID(id)
-			for _, as := range []struct {
-				name   string
-				caller tourCaller
-			}{{"its own credential", step.request.As}, {"the mentioned session's token", agent}} {
-				request.As = as.caller
-				requireOwnerlessRefused(t, step.name+" of "+id+" under "+as.name, tour.send(t, step.route, request, ""),
-					http.StatusForbidden, "THREAD_FORBIDDEN")
+		scopedCode := "PROJECT_SCOPE"
+		if read {
+			scopedCode = "THREAD_FORBIDDEN"
+		}
+		sends := []refusedSend{
+			{"its own credential", step.request.As, step.request.Query, "THREAD_FORBIDDEN"},
+			{"a person's credential", person, step.request.Query, "THREAD_FORBIDDEN"},
+			{"the mentioned session's token, which names no project", agent, step.request.Query, "THREAD_FORBIDDEN"},
+			{"a session's token that names a project", scoped, step.request.Query, scopedCode},
+		}
+		if step.route.Read.AsOf == asOfAnswers {
+			at := withQueryValue(step.request.Query, "as_of", asOf)
+			sends = append(sends,
+				refusedSend{"a person's credential, as of " + asOf, person, at, "THREAD_FORBIDDEN"},
+				refusedSend{"the mentioned session's token, as of " + asOf, agent, at, "THREAD_FORBIDDEN"},
+			)
+		}
+		for _, id := range []string{post, reply} {
+			for _, send := range sends {
+				request := step.request.withID(id)
+				request.As, request.Query = send.as, send.query
+				key := ""
+				if !read {
+					key = "ownerless-guard-" + uuid.NewString()
+					keys = append(keys, key)
+				}
+				requireOwnerlessRefused(t, step.name+" of "+id+" under "+send.under, tour.send(t, step.route, request, key),
+					http.StatusForbidden, send.code)
 			}
-			request.As = scoped
-			code := "PROJECT_SCOPE"
-			if read {
-				code = "THREAD_FORBIDDEN"
-			}
-			requireOwnerlessRefused(t, step.name+" of "+id+" under a session's token that names a project", tour.send(t, step.route, request, ""),
-				http.StatusForbidden, code)
 		}
 	}
+	keyed := slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
+		return step.route.Method+" "+step.route.Pattern == "PATCH /api/v2/comments/{id}"
+	})
+	if keyed < 0 {
+		t.Fatal("the walk holds no PATCH /api/v2/comments/{id}")
+	}
+	const repeated = "ownerless-guard-repeated-key"
+	keys = append(keys, repeated)
+	for attempt := range 2 {
+		answer := tour.send(t, walk[keyed].route, walk[keyed].request.withID(post), repeated)
+		requireOwnerlessRefused(t, "the keyed edit of the ownerless comment", answer, http.StatusForbidden, "THREAD_FORBIDDEN")
+		if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
+			t.Fatalf("the keyed edit of the ownerless comment, sent %d times, is answered %s %q: a replay of a refusal", attempt+1, contracts.IdempotencyReplayedHeader, replayed)
+		}
+	}
+	awaitBackgroundWrites(t, tour.served)
+	after := databaseFingerprint(t, tour.database)
+	for _, table := range slices.Sorted(maps.Keys(after)) {
+		// A credential's check records, before any route runs, each broker-issued proof it spent
+		// and a personal token's last use (agentTokenUse).
+		if table != "dpop_proofs" && table != "agent_tokens" && before[table] != after[table] {
+			t.Errorf("the refused requests changed the table %s", table)
+		}
+	}
+	var stored int
+	if err := tour.database.Pool.QueryRow(context.Background(),
+		`select count(*) from request_keys where idempotency_key = any($1)`, keys).Scan(&stored); err != nil {
+		t.Fatalf("count the request keys the walk sent: %v", err)
+	}
+	if stored != 0 {
+		t.Errorf("request_keys holds %d rows under the %d keys the refused writes carried, want none", stored, len(keys))
+	}
+	fresh := walk[keyed].setup(t, tour)
+	if answer := tour.send(t, walk[keyed].route, fresh, repeated); answer.Code != http.StatusOK || answer.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+		t.Errorf("the keyed edit of a comment on an issue under the key the ownerless comment's was refused under: status=%d %s=%q body=%s, want 200, no replay",
+			answer.Code, contracts.IdempotencyReplayedHeader, answer.Header().Get(contracts.IdempotencyReplayedHeader), answer.Body.String())
+	}
+
+	missing := uuid.NewString()
+	for _, step := range walk {
+		status, code := notFoundOf(step.route)
+		for _, id := range []string{missing, post[:8], reply[:8]} {
+			requireOwnerlessRefused(t, step.name+" of "+id, tour.send(t, step.route, step.request.withID(id), ""), status, code)
+		}
+	}
+
 	_, v2Document := readOpenAPI(t, apiV2)
 	for _, step := range walk {
 		if step.route.Version != apiV2 {
@@ -359,52 +555,10 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 			t.Errorf("%s answers THREAD_FORBIDDEN, which the /api/v2 document does not list on %s %s", step.name, step.route.Method, step.route.Pattern)
 		}
 	}
-	// A keyed write refused for the comment stores no key: the same key sent again is refused again
-	// and not replayed, and a write of a comment on an issue under it is answered as a new one.
-	const key = "ownerless-guard-keyed-edit"
-	keyed := slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
-		return step.route.Method+" "+step.route.Pattern == "PATCH /api/v2/comments/{id}"
-	})
-	if keyed < 0 {
-		t.Fatal("the walk holds no PATCH /api/v2/comments/{id}")
-	}
-	for attempt := range 2 {
-		answer := tour.send(t, walk[keyed].route, walk[keyed].request.withID(post), key)
-		requireOwnerlessRefused(t, "the keyed edit of the ownerless comment", answer, http.StatusForbidden, "THREAD_FORBIDDEN")
-		if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
-			t.Fatalf("the keyed edit of the ownerless comment, sent %d times, is answered %s %q: a replay of a refusal", attempt+1, contracts.IdempotencyReplayedHeader, replayed)
-		}
-	}
-	awaitBackgroundWrites(t, tour.served)
-	after := databaseFingerprint(t, tour.database)
-	for _, table := range slices.Sorted(maps.Keys(after)) {
-		// The broker-token check records each proof's id before any route runs, to refuse a replay of it.
-		if table != "dpop_proofs" && before[table] != after[table] {
-			t.Errorf("the refused requests changed the table %s", table)
-		}
-	}
 
-	for index, step := range walk {
-		stepKey := ""
-		if index == keyed {
-			stepKey = key
-		}
-		if answer := tour.send(t, step.route, step.request, stepKey); answer.Code < http.StatusOK || answer.Code >= http.StatusMultipleChoices {
-			t.Errorf("%s of a comment on an issue: status=%d body=%s, want 2xx", step.name, answer.Code, answer.Body.String())
-		}
-		// A read from an after names a correction of the step's own comment, which another holds none of.
-		if step.route.Method == http.MethodGet && !step.request.Query.Has("after") {
-			request := step.request.withID(documentComment)
-			if answer := tour.send(t, step.route, request, ""); answer.Code != http.StatusOK {
-				t.Errorf("%s of a comment on a project document: status=%d body=%s, want 200", step.name, answer.Code, answer.Body.String())
-			}
-		}
-	}
-
-	// The routes of a thread whose {id} names no kind of item answer an ownerless thread as they did:
-	// the read mark's write writes nothing for a thread the caller never wrote in, and the thread's
-	// mark is read and written as any thread root's is, each with no text of it.
+	// The control on the issue is a thread root alice wrote, as she wrote the post.
 	alice := tourPerson("alice")
+	control := thread.controls[0]
 	mounted := tour.served.routes()
 	threadReadIndex := slices.IndexFunc(mounted, func(route apiRoute) bool {
 		return route.Method+" "+route.Pattern == "PUT /api/v1/me/threads/{id}/read"
@@ -412,67 +566,140 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	if threadReadIndex < 0 {
 		t.Fatal("the server mounts no PUT /api/v1/me/threads/{id}/read")
 	}
-	threadRead := tourRequest{Path: map[string]string{"id": post}, Body: map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339)}, As: alice}
-	mark := tourRequest{Path: map[string]string{"kind": "thread", "id": post}, As: alice}
-	putBack := mark
-	putBack.Body = map[string]any{"dismissed": false}
-	for _, thread := range []struct {
+	readThrough := time.Now().UTC().Format(time.RFC3339)
+	for _, row := range []struct {
 		name    string
 		route   apiRoute
-		request tourRequest
 		status  int
+		request func(id string) tourRequest
 	}{
-		{"PUT /api/v1/me/threads/{id}/read", mounted[threadReadIndex], threadRead, http.StatusNoContent},
-		{"GET /api/v2/me/marks/thread/{id}", tour.requireMounted(t, http.MethodGet, "/me/marks/{kind}/{id}"), mark, http.StatusOK},
-		{"PATCH /api/v2/me/marks/thread/{id}", tour.requireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}"), putBack, http.StatusOK},
+		{"PUT /api/v1/me/threads/{id}/read", mounted[threadReadIndex], http.StatusNoContent, func(id string) tourRequest {
+			return tourRequest{Path: map[string]string{"id": id}, Body: map[string]any{"read_through": readThrough}, As: alice}
+		}},
+		{"GET /api/v2/me/marks/thread/{id}", tour.requireMounted(t, http.MethodGet, "/me/marks/{kind}/{id}"), http.StatusOK, func(id string) tourRequest {
+			return tourRequest{Path: map[string]string{"kind": "thread", "id": id}, As: alice}
+		}},
+		{"PATCH /api/v2/me/marks/thread/{id}", tour.requireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}"), http.StatusOK, func(id string) tourRequest {
+			return tourRequest{Path: map[string]string{"kind": "thread", "id": id}, Body: map[string]any{"dismissed": false}, As: alice}
+		}},
 	} {
-		answer := tour.send(t, thread.route, thread.request, "")
-		requireNoOwnerlessText(t, thread.name+" of the ownerless thread", answer)
-		if answer.Code != thread.status {
-			t.Errorf("%s of the ownerless thread: status=%d body=%s, want %d", thread.name, answer.Code, answer.Body.String(), thread.status)
+		want := tour.send(t, row.route, row.request(control.id), "")
+		answer := tour.send(t, row.route, row.request(post), "")
+		requireNoOwnerlessText(t, row.name+" of the ownerless thread", answer)
+		if answer.Code != row.status || want.Code != row.status || !slices.Equal(answerMembers(t, answer), answerMembers(t, want)) {
+			t.Errorf("%s of the ownerless thread: status=%d body=%s, want %d with the members of %s's: status=%d body=%s",
+				row.name, answer.Code, answer.Body.String(), row.status, control.name, want.Code, want.Body.String())
 		}
 	}
 
-	// The answers of the session the post mentions list it, as they list a direct message to the
-	// session: no route of a comment and no loader of the graph stands between that view and the
-	// comments it reads.
+	// No route of a comment and no loader of the graph stands between the answers view and the
+	// comments it reads: it lists the post as it lists a direct message to the session.
 	answers := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/agents/"+tourRecipient+"/answers", nil, "alice")
-	if answers.Code != http.StatusOK || !strings.Contains(answers.Body.String(), post) {
-		t.Errorf("GET /api/v1/agents/%s/answers: status=%d body=%s, want 200 listing the post %s", tourRecipient, answers.Code, answers.Body.String(), post)
+	listed := decodeBody[model.SessionAnswersResponse](t, answers)
+	at := slices.IndexFunc(listed.Items, func(item model.SessionAnswer) bool { return item.Kind == "comment" && item.ID == post })
+	if answers.Code != http.StatusOK || at < 0 || listed.Items[at].Text != thread.postBody {
+		t.Errorf("GET /api/v1/agents/%s/answers: status=%d, the post at item %d, want 200 listing the post %s whole, from %s to %s: %.3000s",
+			tourRecipient, answers.Code, at, post, ownerlessHead, ownerlessTail, answers.Body.String())
+	}
+
+	other := tour.issue(t).Key
+	for _, route := range mounted {
+		if _, held := walked[route.Method+" "+route.Pattern]; held || !strings.Contains(route.Pattern, "{id}") {
+			continue
+		}
+		as := alice
+		if route.Auth == authBearer {
+			as = tourBearer(tour.personToken)
+		}
+		var body any
+		if route.Method != http.MethodGet {
+			body = map[string]any{}
+		}
+		for _, id := range []string{post, reply} {
+			path := map[string]string{}
+			for _, name := range patternWildcards(route.Pattern) {
+				switch name {
+				case "id":
+					path[name] = id
+				case "key":
+					path[name] = other
+				case "session_id":
+					path[name] = tourRecipient
+				case "kind":
+					path[name] = "thread"
+				case "block_id":
+					path[name] = thread.tailBlock
+				default:
+					path[name] = "x"
+				}
+			}
+			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.send(t, route, tourRequest{Path: path, Body: body, As: as}, ""))
+		}
 	}
 }
 
 // The reads of the reference graph skip a comment that has no issue and no document, as they skip a
-// direct message: a reference to it, to a block of it past the event log's cut or from it answers
-// 404 on /api/v1 and /api/v2; the backlinks of the comment, the issue and the document it cites,
-// and the references the issue's and the document's own routes read, list no node of it or of its
-// blocks, where they list citer, which cites the two as the post does; the batched reference read
-// answers it, its block and its reply gone, with no name and no tree; and each member of a read of
-// several records that names it gives its single read's refusal. No answer holds any text of the
-// thread, and a comment on an issue and one on a project document read as they did.
+// direct message: a reference to or from it, or to or from its block past the event log's cut,
+// under the key of the issue it was written on or a key no issue holds, answers 404 on /api/v1 and
+// /api/v2. The backlinks of the comment whose block it cites, of that block, of the issue and of the
+// document it cites, and the references the issue's and the document's own routes read, list no
+// node of it or of its blocks, where they list citer, which cites the issue and the document as the
+// post does, and the controls' blocks, which cite the same block. The batched reference read answers
+// it, its block and its reply gone, with no name and no tree, and each member of a read of several
+// records, on /api/v1 and /api/v2, that names it gives its single read's refusal. No answer holds
+// any text of the thread, and a comment on an issue and one on a project document, written as the
+// post is, read as they did, each read answering its own word.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
 	post, tail := thread.ref(thread.post, ""), thread.ref(thread.post, "#b-"+thread.tailBlock)
+	kept, keptBlock := thread.ref(thread.kept, ""), thread.ref(thread.kept, "#b-"+thread.keptBlock)
+	unheld := thread.project + "-9999"
 	for _, reader := range ownerlessReaders {
 		for _, version := range []string{"v1", "v2"} {
-			for _, query := range []url.Values{{"to": {post}}, {"to": {tail}}, {"from": {post}}} {
-				step := "GET /api/" + version + "/references?" + query.Encode() + " as " + reader.name
-				requireOwnerlessRefused(t, step, readAs(thread.handler, "/api/"+version+"/references?"+query.Encode(), reader.request),
-					http.StatusNotFound, "NOT_FOUND")
+			references := func(query url.Values) (string, *httptest.ResponseRecorder) {
+				path := "/api/" + version + "/references?" + query.Encode()
+				return "GET " + path + " as " + reader.name, readAs(thread.handler, path, reader.request)
 			}
-		}
-
-		for _, cited := range []string{thread.ref(thread.kept, ""), "dispatch://" + thread.issue, thread.document} {
-			for _, version := range []string{"v1", "v2"} {
-				step := "the backlinks on /api/" + version + " of " + cited + ", which the post cites, as " + reader.name
-				backlinks := readAs(thread.handler, "/api/"+version+"/references?"+url.Values{"to": {cited}}.Encode(), reader.request)
+			for _, key := range []string{thread.issue, unheld} {
+				comment := "dispatch://" + key + "/comment/" + thread.post
+				block := comment + "#b-" + thread.tailBlock
+				for _, query := range []url.Values{{"to": {comment}}, {"to": {block}}, {"from": {comment}}, {"from": {block}}} {
+					step, answer := references(query)
+					requireOwnerlessRefused(t, step, answer, http.StatusNotFound, "NOT_FOUND")
+				}
+			}
+			for _, control := range thread.controls {
+				// A read to or from a comment answers its node, which carries no text, and the far
+				// ends of its edges; a read to or from its block answers the block's text.
+				for _, read := range []struct {
+					query url.Values
+					word  string
+				}{
+					{url.Values{"to": {control.ref}}, ""},
+					{url.Values{"to": {control.blockRef()}}, control.marker},
+					{url.Values{"from": {control.ref}}, ""},
+					{url.Values{"from": {control.blockRef()}}, control.marker},
+				} {
+					step, answer := references(read.query)
+					requireControlRead(t, step, answer, read.word)
+				}
+			}
+			for _, cited := range []string{kept, keptBlock, "dispatch://" + thread.issue, thread.document} {
+				step, backlinks := references(url.Values{"to": {cited}})
 				requireNoOwnerlessText(t, step, backlinks)
-				if backlinks.Code != http.StatusOK || strings.Contains(backlinks.Body.String(), thread.post) || strings.Contains(backlinks.Body.String(), thread.reply) {
-					t.Fatalf("%s: status=%d body=%s, want 200 naming no node of the post or its reply", step, backlinks.Code, backlinks.Body.String())
+				if body := backlinks.Body.String(); backlinks.Code != http.StatusOK || strings.Contains(body, thread.post) || strings.Contains(body, thread.reply) {
+					t.Fatalf("%s: status=%d body=%s, want 200 naming no node of the post or its reply", step, backlinks.Code, body)
+				}
+			}
+			step, blockLinks := references(url.Values{"to": {keptBlock}})
+			for _, control := range thread.controls {
+				if body := blockLinks.Body.String(); !strings.Contains(body, control.id) || !strings.Contains(body, control.tailBlock) {
+					t.Fatalf("%s: body=%s, want the last block of %s, which cites the block as the post's does", step, body, control.name)
 				}
 			}
 		}
+
 		issueRefs, documentRefs := "/issues/"+thread.issue+"/references", "/artifacts/"+thread.documentID+"/references"
 		// /api/v2 answers one list a read: an issue's linked_from and a document's direction=in hold
 		// the nodes that cite it.
@@ -491,16 +718,24 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			}
 		}
 		replied := false
-		for _, edge := range decodeBody[model.GraphReferences](t, readAs(thread.handler, "/api/v1/references?"+url.Values{"to": {thread.ref(thread.kept, "")}}.Encode(), reader.request)).Edges {
+		for _, edge := range decodeBody[model.GraphReferences](t, readAs(thread.handler, "/api/v1/references?"+url.Values{"to": {kept}}.Encode(), reader.request)).Edges {
 			replied = replied || edge.Node.ID == thread.keptReply
 		}
 		if !replied {
 			t.Fatalf("the backlinks of the comment the post cites as %s list no reply of it", reader.name)
 		}
 
-		named := []string{post, tail, thread.ref(thread.reply, ""), thread.ref(thread.kept, ""), thread.documentRef}
+		// Each reference with the word its name holds, or "" for one answered gone.
+		named := []struct{ ref, word string }{{post, ""}, {tail, ""}, {thread.ref(thread.reply, ""), ""}, {kept, keptText}}
+		for _, control := range thread.controls {
+			named = append(named, struct{ ref, word string }{control.ref, control.marker}, struct{ ref, word string }{control.blockRef(), control.marker})
+		}
+		refs := make([]string, len(named))
+		for index, name := range named {
+			refs[index] = name.ref
+		}
 		for _, path := range []string{"/api/v1/reference-targets?", "/api/v2/reference-targets?"} {
-			answer := readAs(thread.handler, path+url.Values{"ref": named}.Encode(), reader.request)
+			answer := readAs(thread.handler, path+url.Values{"ref": refs}.Encode(), reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
 			var targets []displaymodel.ReferenceTarget
 			if strings.HasPrefix(path, "/api/v1/") {
@@ -511,45 +746,57 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			if answer.Code != http.StatusOK || len(targets) != len(named) {
 				t.Fatalf("%s as %s: status=%d body=%s, want one member per reference", path, reader.name, answer.Code, answer.Body.String())
 			}
-			for index, target := range targets[:3] {
-				if !target.Gone || target.Name != "" || target.TextTree != nil || target.Author != nil {
-					t.Fatalf("%s as %s: the member of %s is %#v, want it gone with no name, tree or author", path, reader.name, named[index], target)
-				}
-			}
-			for index, want := range map[int]string{3: keptText, 4: "A comment on the project document."} {
-				if target := targets[index]; target.Gone || !strings.HasPrefix(target.Name, want) {
-					t.Fatalf("%s as %s: the member of %s is %#v, want its name %q", path, reader.name, named[index], target, want)
+			for index, target := range targets {
+				switch want := named[index]; {
+				case want.word == "" && (!target.Gone || target.Name != "" || target.TextTree != nil || target.Author != nil):
+					t.Fatalf("%s as %s: the member of %s is %#v, want it gone with no name, tree or author", path, reader.name, want.ref, target)
+				case want.word != "" && (target.Gone || !strings.Contains(target.Name, want.word)):
+					t.Fatalf("%s as %s: the member of %s is %#v, want its name holding %q", path, reader.name, want.ref, target, want.word)
 				}
 			}
 		}
 
-		several := readAs(thread.handler, referenceReadsOf("v2",
-			"/api/v1/comments/"+thread.post,
-			"/api/v1/references?"+url.Values{"to": {tail}}.Encode(),
-			"/api/v1/reference-targets?"+url.Values{"ref": {post}}.Encode(),
-			"/api/v1/comments/"+thread.kept,
-		), reader.request)
-		requireNoOwnerlessText(t, "the read of several records as "+reader.name, several)
-		members := decodeBody[page[referenceRead]](t, several).Items
-		statuses := make([]int, len(members))
-		for index, member := range members {
-			statuses[index] = member.Status
+		reads := []string{
+			"/api/v1/comments/" + thread.post,
+			"/api/v1/references?" + url.Values{"to": {tail}}.Encode(),
+			"/api/v1/reference-targets?" + url.Values{"ref": {post}}.Encode(),
+			"/api/v1/comments/" + thread.kept,
 		}
-		if several.Code != http.StatusOK || !slices.Equal(statuses, []int{http.StatusForbidden, http.StatusNotFound, http.StatusOK, http.StatusOK}) ||
-			!strings.Contains(string(members[0].Body), `"THREAD_FORBIDDEN"`) || !strings.Contains(string(members[3].Body), keptText) {
-			t.Fatalf("the read of several records as %s: status=%d body=%s, want its members 403 THREAD_FORBIDDEN, 404, 200 and 200 with the kept comment",
-				reader.name, several.Code, several.Body.String())
+		words := []string{`"THREAD_FORBIDDEN"`, "", "", keptText}
+		for _, control := range thread.controls {
+			reads, words = append(reads, "/api/v1/comments/"+control.id), append(words, control.marker)
 		}
-		var gone displaymodel.ReferenceTargets
-		if err := json.Unmarshal(members[2].Body, &gone); err != nil || len(gone.Targets) != 1 || !gone.Targets[0].Gone {
-			t.Fatalf("the read of several records as %s: its names read answered %s (%v), want the post gone", reader.name, members[2].Body, err)
+		for _, version := range []string{"v1", "v2"} {
+			step := "the read of several records on /api/" + version + " as " + reader.name
+			several := readAs(thread.handler, referenceReadsOf(version, reads...), reader.request)
+			requireNoOwnerlessText(t, step, several)
+			members := decodeBody[page[referenceRead]](t, several).Items
+			statuses := make([]int, len(members))
+			for index, member := range members {
+				statuses[index] = member.Status
+			}
+			want := []int{http.StatusForbidden, http.StatusNotFound, http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK}
+			if several.Code != http.StatusOK || !slices.Equal(statuses, want) {
+				t.Fatalf("%s: status=%d body=%s, want its members answered %v", step, several.Code, several.Body.String(), want)
+			}
+			for index, word := range words {
+				if !strings.Contains(string(members[index].Body), word) {
+					t.Fatalf("%s: the member %s answered %s, want it holding %s", step, reads[index], members[index].Body, word)
+				}
+			}
+			var gone displaymodel.ReferenceTargets
+			if err := json.Unmarshal(members[2].Body, &gone); err != nil || len(gone.Targets) != 1 || !gone.Targets[0].Gone {
+				t.Fatalf("%s: its names read answered %s (%v), want the post gone", step, members[2].Body, err)
+			}
 		}
 	}
 }
 
 // An id written short names no comment that has no issue and no document: a prefix such a comment
-// shares with one comment on an issue names that comment, and one it shares with two answers 409
-// ID_AMBIGUOUS listing those two alone, with no text of it among their first lines.
+// shares with one comment on an issue names that comment, as a route's id and as a reference under
+// the issue's key, and one it shares with two answers 409 ID_AMBIGUOUS listing those two alone, as a
+// route's id, as a reference under the issue's key, and as the comment of a question map on /api/v1
+// and of the asks of /api/v2, with no text of it among their first lines.
 func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -564,31 +811,50 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 		seedExec(t, database, "a comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
 			id, key, idPrefixAuthor, body)
 	}
-	seed(chosenID("d0000001", 1), false, "Head of the direct post.\n\n"+strings.Repeat("Filler of the direct post. ", 1300))
-	seed(chosenID("d0000001", 2), true, "A remark on the issue.")
-	seed(chosenID("d0000002", 1), false, "Head of the direct post, the second.")
-	seed(chosenID("d0000002", 2), true, "A first remark on the issue.")
-	seed(chosenID("d0000002", 3), true, "A second remark on the issue.")
+	// alongside shares one with the ownerless comment, and apart shares only every.
+	const one, every = "d0000002-0000", "d0000002"
+	alongside, apart := "d0000002-0000-4000-8000-000000000002", "d0000002-1000-4000-8000-000000000003"
+	seed("d0000002-0000-4000-8000-000000000001", false,
+		ownerlessHead+" opens the direct post.\n\n"+strings.Repeat("Filler of a long comment. ", 1300)+"\n\n"+ownerlessTail+" closes it.")
+	seed(alongside, true, "A first remark on the issue.")
+	seed(apart, true, "A second remark on the issue.")
+	reference := func(prefix string) string {
+		return url.Values{"to": {"dispatch://" + issue.Key + "/comment/" + prefix}}.Encode()
+	}
 
 	for _, reader := range ownerlessReaders {
-		one := readAs(handler, "/api/v2/comments/d0000001", reader.request)
-		requireNoOwnerlessText(t, "the prefix one comment on the issue carries as "+reader.name, one)
-		if one.Code != http.StatusOK || decodeBody[struct{ ID string }](t, one).ID != chosenID("d0000001", 2) {
-			t.Fatalf("the prefix one comment on the issue carries as %s: status=%d body=%s, want 200 and that comment",
-				reader.name, one.Code, one.Body.String())
+		for _, path := range []string{"/api/v1/comments/" + one, "/api/v2/comments/" + one, "/api/v1/references?" + reference(one), "/api/v2/references?" + reference(one)} {
+			answer := readAs(handler, path, reader.request)
+			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
+			var named string
+			switch {
+			case strings.Contains(path, "/references?"):
+				named = decodeBody[model.GraphReferences](t, answer).Node.ID
+			case strings.HasPrefix(path, "/api/v1/"):
+				named = decodeBody[struct{ Comment struct{ ID string } }](t, answer).Comment.ID
+			default:
+				named = decodeBody[struct{ ID string }](t, answer).ID
+			}
+			if answer.Code != http.StatusOK || named != alongside {
+				t.Fatalf("%s as %s: status=%d body=%s, want 200 and the comment on the issue that carries the prefix", path, reader.name, answer.Code, answer.Body.String())
+			}
 		}
-		for _, path := range []string{"/api/v1/comments/d0000002", "/api/v2/comments/d0000002"} {
-			two := readAs(handler, path, reader.request)
-			requireNoOwnerlessText(t, path+" as "+reader.name, two)
-			answer := decodeBody[ambiguousIDAnswer](t, two)
+		for _, path := range []string{
+			"/api/v1/comments/" + every, "/api/v2/comments/" + every,
+			"/api/v1/references?" + reference(every), "/api/v2/references?" + reference(every),
+			"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {every}}.Encode(),
+			"/api/v2/asks?" + url.Values{"source": {"comment:" + every}}.Encode(),
+		} {
+			ambiguous := readAs(handler, path, reader.request)
+			requireNoOwnerlessText(t, path+" as "+reader.name, ambiguous)
+			answer := decodeBody[ambiguousIDAnswer](t, ambiguous)
 			ids := make([]string, len(answer.Candidates))
 			for index, candidate := range answer.Candidates {
 				ids[index] = candidate.ID
 			}
-			if two.Code != http.StatusConflict || answer.Code != "ID_AMBIGUOUS" ||
-				!slices.Equal(ids, []string{chosenID("d0000002", 2), chosenID("d0000002", 3)}) {
+			if ambiguous.Code != http.StatusConflict || answer.Code != "ID_AMBIGUOUS" || !slices.Equal(ids, []string{alongside, apart}) {
 				t.Fatalf("%s as %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing the two comments on the issue alone",
-					path, reader.name, two.Code, two.Body.String())
+					path, reader.name, ambiguous.Code, ambiguous.Body.String())
 			}
 		}
 	}

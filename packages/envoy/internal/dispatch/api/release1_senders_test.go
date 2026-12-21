@@ -24,13 +24,14 @@ import (
 //
 // The later release's rows are written by SQL, comments_one_owner dropped in the test's own
 // database: a batch's worth of direct posts (comments with no issue and no document) to s1, each
-// with its mention, its owed attempt and its intent, which the undeliverable pass would read as
-// attempts whose document is gone; a post it carried from messages into comments (a comment and a
-// message of one id, with no comment.created) whose first attempt a later one delivered, which the
-// superseded pass would settle; and the comment side it mirrored of a message of this build, under
-// a comment.created of its own and a message intent of this build, whose mention is gone. Behind
-// the direct posts in the undeliverable pass's order stands an attempt of this build on the issue
-// whose comment no longer holds its mention.
+// with its mention, its owed attempt - with no claim on every other post and one that lapsed on
+// the rest - and its intent, which the undeliverable pass would read as attempts whose document is
+// gone; a post it carried from messages into comments (a comment and a message of one id, with no
+// comment.created) whose first attempt a later one delivered, which the superseded pass would
+// settle; and the comment side it mirrored of a message of this build, under a comment.created of
+// its own and a message intent of this build, whose mention is gone. Behind the direct posts in the
+// undeliverable pass's order stands an attempt of this build on the issue whose comment no longer
+// holds its mention.
 //
 // After three passes of the sweep, the attempt of this build is settled failed with its cause, every
 // one of the later release's rows reads as it did, the listener was sent nothing, and the sweep's
@@ -103,8 +104,9 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 }
 
 // laterDirectPosts writes count direct posts to s1 as the later release writes them: each a
-// comment with no issue and no document, its mention, its attempt pending under a claim that
-// lapsed ago, as old as that claim, and its intent. It answers the posts' ids.
+// comment with no issue and no document, its mention, its attempt pending, opened ago, with no
+// claim on every other post and one as old as the attempt, lapsed, on the rest, and its intent of
+// the same claim. It answers the posts' ids.
 func (rig sweepRig) laterDirectPosts(count int, ago string) []string {
 	rig.t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
@@ -125,8 +127,9 @@ func (rig sweepRig) laterDirectPosts(count int, ago string) []string {
 	`, ids)
 	rig.exec(`
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-		select id::uuid, 'session:s1', 1, 'steer', 's1', 'pending', now() - $2::interval, now() - $2::interval
-		from unnest($1::text[]) id
+		select posts.id::uuid, 'session:s1', 1, 'steer', 's1', 'pending',
+		       case when posts.n % 2 = 1 then null else now() - $2::interval end, now() - $2::interval
+		from unnest($1::text[]) with ordinality as posts(id, n)
 	`, ids, ago)
 	rig.exec(`
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
@@ -140,8 +143,8 @@ func (rig sweepRig) laterDirectPosts(count int, ago string) []string {
 
 // laterCarriedPost writes a post the later release carried from messages into comments on issue,
 // to s1: the comment and the message of one id, with no comment.created, its mention, and the
-// message's two attempts with their copies on the comment side - the first pending and claim-free,
-// opened ago, the second sent a minute later. It answers the post's id.
+// message's two attempts with their copies on the comment side - the first pending under a claim
+// that lapsed, opened ago, the second sent a minute later. It answers the post's id.
 func (rig sweepRig) laterCarriedPost(issue, ago string) string {
 	rig.t.Helper()
 	var post string
