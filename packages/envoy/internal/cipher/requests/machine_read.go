@@ -1643,33 +1643,18 @@ func requestSessionExpr(enrollment, request string) string {
 
 var storedRequestSession = requestSessionExpr("e.session_id", "r.session_id")
 
-// A transaction can predate the listing's snapshot, so indexed now() needs a row-time expiry check.
-var liveGrantColumns = `g.id, g.request_id, g.approver, g.expires_at, ` + storedRequestSession + `, r.reason`
-var liveGrantsFrom = ` from grants g
-		join enrollments e on e.id=g.enrollment_id
+// The grant arm follows the grant's own enrollment_id, which adoption rewrites. Its expiry
+// check uses the row-time clock because a transaction can predate the listing's snapshot.
+var enrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_at, ` + storedRequestSession + `, r.reason, g.created_at
+		from grants g join enrollments e on e.id=g.enrollment_id
 		join requests r on r.id=g.request_id
-		where g.enrollment_id=$1 and ` + grantAndEnrollmentLive("g", "e") + ` and (g.expires_at is null or g.expires_at > clock_timestamp())`
-var liveGrantsQuery = `select ` + liveGrantColumns + liveGrantsFrom + `
-		order by g.expires_at nulls last, g.created_at`
-
-// LiveGrants follows the grant's own enrollment_id, which adoption rewrites, so a moved
-// session lists its grant only under the enrollment it now proves.
-func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant, error) {
-	rows, err := m.Store.Pool.Query(ctx, liveGrantsQuery, enrollmentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var grants []Grant
-	for rows.Next() {
-		var g Grant
-		if err := rows.Scan(&g.ID, &g.RequestID, &g.Approver, &g.ExpiresAt, &g.SessionID, &g.Reason); err != nil {
-			return nil, err
-		}
-		grants = append(grants, g)
-	}
-	return grants, rows.Err()
-}
+		where g.enrollment_id=$1 and ` + grantAndEnrollmentLive("g", "e") + ` and (g.expires_at is null or g.expires_at > clock_timestamp())
+		union all
+		select null, r.id, null, null, ` + storedRequestSession + `, r.reason, r.created_at
+		from requests r join enrollments e on e.id=r.enrollment_id
+		where r.enrollment_id=$1 and r.state='pending' and r.pending_expires_at > clock_timestamp()
+		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		order by expires_at nulls last, created_at, request_id`
 
 // PendingRequestSummary is a pending request that the enrollment still holds for a decision.
 type PendingRequestSummary struct {
@@ -1684,13 +1669,11 @@ type PendingRequestSummary struct {
 // EnrollmentRequests reads both lists in one snapshot. A request approved concurrently
 // must not disappear between the pending list and the live grants list.
 func (m *Machine) EnrollmentRequests(ctx context.Context, enrollmentID string) ([]Grant, []PendingRequestSummary, error) {
-	rows, err := m.Store.Pool.Query(ctx, `select `+liveGrantColumns+`, g.created_at as created_at`+liveGrantsFrom+`
-		union all
-		select null, r.id, null, null, `+storedRequestSession+`, r.reason, r.created_at
-		from requests r join enrollments e on e.id=r.enrollment_id
-		where r.enrollment_id=$1 and r.state='pending' and r.pending_expires_at > clock_timestamp()
-		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		order by 4 nulls last, created_at, 2`, enrollmentID)
+	return readEnrollmentRequests(ctx, m.Store.Pool, enrollmentID)
+}
+
+func readEnrollmentRequests(ctx context.Context, q querier, enrollmentID string) ([]Grant, []PendingRequestSummary, error) {
+	rows, err := q.Query(ctx, enrollmentRequestsQuery, enrollmentID)
 	if err != nil {
 		return nil, nil, err
 	}

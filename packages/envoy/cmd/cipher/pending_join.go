@@ -76,7 +76,7 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 		got := waited{requestID: result.RequestID, shownID: idWords(c.baseURL, result.RequestID), state: result.State, grantID: result.GrantID, detail: result.Detail}
 		if got.state == "pending" {
 			if joined {
-				fmt.Fprintf(stderr, "agent-secrets: request %s to %s, made earlier under this broker identity, asks for the same secrets, --target and --ttl, so the broker joined this command to it\n", got.shownID, src())
+				fmt.Fprintf(stderr, "agent-secrets: request %s to %s, made earlier in this session, asks for the same secrets, --target and --ttl, so the broker joined this command to it\n", got.shownID, src())
 			}
 			reportPending(stderr, c.baseURL, got.shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, wait, src())
 			keepPending(signer, got.requestID, stderr)

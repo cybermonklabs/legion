@@ -3175,10 +3175,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// The names' locks first, as Create takes them (lockPendingNames), before the enrollment's and
 	// the request's rows below, in Create's order and its sort. An approval that lands while an ask
 	// of the same enrollment for one of those names holds them waits for that ask to end; an ask
-	// that comes after the approval finds its grant under its own locks (lockedForInsert). So an
-	// identical ask in flight gets the grant this approval makes, and its person no second request
-	// for what they approved. The holder read before the transaction names the enrollment: a
-	// request moved since makes another attempt below, as ever.
+	// that comes after the approval finds its grant under its own locks (lockedForInsert).
+	// An identical ask from the same session can use that grant instead of opening a second card.
+	// If the request moved after the holder read, try again with its new enrollment.
 	if err := lockPendingNames(ctx, tx, pre.holder.ID, sortedCopy(pre.names)); err != nil {
 		return Decision{}, false, err
 	}

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -80,10 +80,17 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 	if code, out, stderr := rig.as("malformed session", "cancel", rig.first.RequestID); code != 0 {
 		t.Fatalf("cancel with ignored session: exit %d, stdout %q, stderr %q", code, out, stderr)
 	}
-	code, out, stderr := rig.as("", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL, "--json")
+	code, out, stderr := rig.as("malformed session", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL, "--json")
 	var next RequestResult
 	if err := json.Unmarshal([]byte(out), &next); code != exitPending || err != nil || next.RecordID == nil {
 		t.Fatalf("replacement request: exit %d, stdout %q, stderr %q; want a new pending request", code, out, stderr)
+	}
+	var storedSession *string
+	if err := rig.broker.Store.Pool.QueryRow(rig.ctx, `select session_id from requests where id=$1`, next.RequestID).Scan(&storedSession); err != nil {
+		t.Fatal(err)
+	}
+	if storedSession != nil {
+		t.Fatalf("new request stored session_id %q, want NULL so a wake uses the enrollment", *storedSession)
 	}
 	rig.broker.Decide(t, *next.RecordID, true)
 	grant, _, live := rig.grantOf(next.RequestID)
@@ -103,27 +110,25 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 	}
 }
 
-func TestAnEnrollmentCapDoesNotWaitOnOrRewriteAnotherSessionsNote(t *testing.T) {
+func TestAnEnrollmentCapDoesNotWaitOnOrNoteAnotherSessionsRequest(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
-	note := filepath.Join(rig.renewalDir(), renewalPendingDir, rig.first.RequestID)
-	before, err := os.ReadFile(note)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for i := 2; i <= 16; i++ {
 		code, out, stderr := rig.as("session-"+strconv.Itoa(i), "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL)
 		if code != exitPending {
 			t.Fatalf("session %d: exit %d, stdout %q, stderr %q; want a pending request", i, code, out, stderr)
 		}
 	}
+	note := filepath.Join(rig.renewalDir(), renewalPendingDir, rig.first.RequestID)
+	if err := os.Remove(note); err != nil {
+		t.Fatalf("remove session A's pending marker before the control: %v", err)
+	}
 	code, out, stderr := rig.as("session-17", useTestSecret(firstTTL, "0s")...)
 	if code != 1 || out != "" || !strings.Contains(stderr, "PENDING_REQUEST_LIMIT") || strings.Contains(stderr, "waiting for approval") {
 		t.Fatalf("session 17: exit %d, stdout %q, stderr %q; want the cap refusal without joining or waiting", code, out, stderr)
 	}
-	after, err := os.ReadFile(note)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("session 17 changed session A's note: %v", err)
+	if _, err := os.Stat(note); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("session 17's refusal must not record session A's request: stat error = %v", err)
 	}
 }
 
