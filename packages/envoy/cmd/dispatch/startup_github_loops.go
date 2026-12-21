@@ -135,7 +135,7 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		botRepos := slices.DeleteFunc(slices.Clone(mergeWindow), func(repo string) bool { return boot.MergeBotModes.Of(repo) == mergebot.ModeOff })
+		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
@@ -268,4 +268,8 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 		return nil, nil
 	}
 	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+}
+
+func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
+	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
 }

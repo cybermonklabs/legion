@@ -174,6 +174,9 @@ A pull request with no Dispatch issue has no issue acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
+If a standalone `Dispatch: KEY` line names an issue Dispatch confirms does not exist, the bot leaves only that pull request out.
+The verdict is `dispatch_claim_unknown_issue`. Fix the issue key in the pull request body.
+A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
@@ -227,6 +230,11 @@ Where the answer names such a head, or a check whose `ci_repo` Dispatch cannot r
 `asked_head`, or `unreadable_ci_repo` as the check's id and its value, since the group's record
 keeps reason codes alone.
 The routes, `?at=` included, read check runs from GitHub.
+
+The gate uses the bot's issue assignment in the judged repository. Only a current claim of another
+issue removes a possible open part from check placement. A fork's claim decides the fork's own
+issue, rank and readiness, but its branch never matches a branch of the repository it targets.
+The ordinary results routes do not use the bot's issue assignment.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
