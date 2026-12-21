@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"testing"
 )
 
 func init() {
@@ -66,14 +67,16 @@ func enterNamespaceScratch() error {
 	return syscall.Exec(executable, append(argv, os.Args[1:]...), os.Environ())
 }
 
-// launcherScratchMount finds a short directory outside the test's binary, runfiles, and
-// temporary directory. Bazel need not keep its output base under the runner's home.
+// launcherScratchMount finds a short directory outside the checkout, the test's output
+// base, and its temporary directories, which may be on different filesystems.
 func launcherScratchMount(self string) (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	needed := []string{self, cwd, os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_TMPDIR"), os.TempDir()}
+	// The pin is a source runfile, so its symlink reaches the checkout outside the output base.
+	pin := filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), ".bazelversion")
+	needed := []string{self, cwd, os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_TMPDIR"), os.Getenv("GOTMPDIR"), os.TempDir(), pin}
 	for i, path := range needed {
 		if resolved, err := filepath.EvalSymlinks(path); err == nil {
 			needed[i] = resolved
@@ -90,6 +93,29 @@ func launcherScratchMount(self string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no short mount point outside the launcher test's files: %q", needed)
+}
+
+func TestLauncherScratchMountKeepsSourceRunfilesVisible(t *testing.T) {
+	// Not parallel: it supplies a runfiles directory in the process environment.
+	runfiles := t.TempDir()
+	const workspace = "launcher-fixture"
+	t.Setenv("TEST_SRCDIR", runfiles)
+	t.Setenv("TEST_WORKSPACE", workspace)
+	self := filepath.Join(runfiles, "launcher_test")
+	before, err := launcherScratchMount(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := filepath.Join(runfiles, workspace, ".bazelversion")
+	if err := os.MkdirAll(filepath.Dir(pin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(before, pin); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := launcherScratchMount(self); after == before {
+		t.Fatalf("mount %s would hide the checkout reached by %s", after, pin)
+	}
 }
 
 // ownTemporaries is what a role-init the package's role layout starts (useRoleLayout) does before
