@@ -185,10 +185,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
 
-- `tmux` declares the static tmux that tmux's own `tmux/tmux-builds` publishes, at the release of `.github/ci-tools.yaml`'s `tmux` and `tmux-aarch64` rows, each held to its sha256.
-  ncurses and libevent are linked in and it loads no host library, so the same binary runs on the Ubuntu runners, on a Debian build pod and on a remote executor of any Linux of its CPU.
-  The wrapper puts it first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from.
-
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 `with_tools_test` drops from a target's `env_inherit` each variable its tools set, since Bazel gives an inherited variable the client's value over `env`: a part that names `omp` and inherits `LEGION_TEST_OMP` from its base still gets the declared runfile where CI's leg sets that variable.
 Tool declaration alone does not install or start a service.

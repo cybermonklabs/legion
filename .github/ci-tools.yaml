@@ -1067,8 +1067,9 @@ tools:
   # tool). It loads no library at all, so it runs alike on the Ubuntu runners, the Debian worker
   # image and a remote executor on any Linux of its CPU. Ubuntu 24.04's own tmux, which this tool
   # was before, loads the host's libtinfo and fails where the host's ncurses differs
-  # (dispatch://INFRA-6469). 3.6b is the oldest line those builds publish, and the nearest to the
-  # 3.5a the worker image runs. ci_tools_archive reads this row and the -aarch64 row below for the
+  # (dispatch://INFRA-6469). 3.6 is the oldest line those builds publish, and the nearest to the
+  # 3.5a the worker image runs; 3.6b is the last release of that line, after 3.6a.
+  # ci_tools_archive reads this row and the -aarch64 row below for the
   # repositories tmux_linux_amd64 and tmux_linux_arm64. Its own pin. The digest is the one GitHub
   # records for this release asset; the tarball holds the binary at its top.
   - name: tmux
