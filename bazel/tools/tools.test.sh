@@ -28,8 +28,8 @@
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
-# - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
-#   runs the command it was given.
+# - for tmux: `tmux -V` names the release its row file names, and a server it starts holds a
+#   detached session whose pane runs the command it was given.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
 # $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
 # other (so not this package's BUILD.bazel, which the test does not declare), from which
@@ -160,9 +160,7 @@ case $tool in
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
     names LEGION_TEST_TMUX tmux
-    out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
-    [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
-    echo "tools.test.sh $tool: tmux -V printed: $out"
+    prints "$release" tmux -V
     # A socket path holds at most 107 bytes, which $TEST_TMPDIR can pass: the server's goes under
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)

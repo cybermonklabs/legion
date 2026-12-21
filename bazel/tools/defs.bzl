@@ -128,11 +128,11 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
-    # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
-    # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
-    # pi-envoy's tmux place test reads the tmux it runs from.
-    "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
+    # The static tmux of tmux's own tmux/tmux-builds (.github/ci-tools.yaml's tmux rows), which
+    # loads no host library, so it runs alike on any Linux of its CPU: first on PATH, so `tmux`
+    # answers with the pinned build, and in LEGION_TEST_TMUX, the variable pi-envoy's tmux place
+    # test reads the tmux it runs from.
+    "tmux": struct(path = ["//bazel/tools:tmux"], files = {"LEGION_TEST_TMUX": "//bazel/tools:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).

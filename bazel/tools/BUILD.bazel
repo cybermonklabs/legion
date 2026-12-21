@@ -260,6 +260,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "tmux",
+    repository = "tmux",
+    target = "tmux",
+)
+
+linux_tool(
     name = "watchman",
     repository = "watchman",
     target = "watchman",
@@ -314,7 +320,7 @@ linux_tool(
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
-        "tmux": [],
+        "tmux": ["tmux"],
         "uv": ["uv"],
         "watchman": ["watchman"],
     }.items()
