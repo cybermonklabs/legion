@@ -2517,6 +2517,14 @@ class Verdict(unittest.TestCase):
             faults.append(f"ci-ok's verdict after targets ended {targets} exits {ran.returncode}: {ran.stdout.strip()}")
         return faults
 
+    def without_targets_success(self, job):
+        broken = load(CI_TEXT)
+        condition = broken["jobs"][job]["if"]
+        guard = "needs.targets.result == 'success' && "
+        self.assertEqual(condition.count(guard), 1, job)
+        broken["jobs"][job]["if"] = condition.replace(guard, "", 1)
+        return broken
+
     def test_a_planning_fault_starts_no_test_job_and_fails_ci_ok(self):
         document = load(CI_TEXT)
         cases = {case.name: case for case in CASES}
@@ -2527,8 +2535,7 @@ class Verdict(unittest.TestCase):
         # planted fault on a route its other conditions admit, and is named: build on the pull
         # request alone, since it starts on no other route.
         for job in ("build", *TEST_JOBS):
-            head = f"  {job}:\n    needs: [gate, targets]\n    if: ${{{{ !cancelled() && "
-            broken = mutate((head + "needs.targets.result == 'success' && ", head))
+            broken = self.without_targets_success(job)
             for name, targets in PLANNING_FAULTS:
                 admitted = job != "build" or cases[name].event == "pull_request"
                 with self.subTest(control=job, case=name, targets=targets):
@@ -2565,8 +2572,7 @@ class Verdict(unittest.TestCase):
         # passes a skipped targets, but on the merge bot's re-run, whose private-names skipped; a
         # judge that leaves targets out fails without naming it.
         for job in ("build", *TEST_JOBS):
-            head = f"  {job}:\n    needs: [gate, targets]\n    if: ${{{{ !cancelled() && "
-            broken = mutate((head + "needs.targets.result == 'success' && ", head))
+            broken = self.without_targets_success(job)
             for name, targets in PLANNING_FAULT_VARIANTS:
                 admitted = job != "build" or cases[name].event == "pull_request"
                 with self.subTest(control=job, case=name, targets=targets):
