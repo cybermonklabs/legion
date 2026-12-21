@@ -1,7 +1,6 @@
 # Skill scenarios
 
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
-`scored-job.sh` runs owner-walk, owner-cases, separate-pod, controller-p0, forward-only or forward-owner in a build Job.
 
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
@@ -146,7 +145,7 @@ A Job does not contact production Dispatch; requests for uncaptured paths return
 The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
-Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, the lane outputs of the failed suites, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
+Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
 Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`.
 A `merge-stacked` case needs all four, and `stage` and `run` refuse it without them.
@@ -676,14 +675,14 @@ The daemon stand-in receives that same file as `--roles` and includes the contex
 Stored-plan consults include it too, so the label judges the plan against the case's deployment rather than builtin roles alone.
 `case.json` records the roles.
 So the arms differ only in the label's code: `ctl-r` is the label commit with the one line of non-test Go under `packages/daemon/internal/daemon/` that calls `DeploymentRolesFragment(` taken out, the call that puts the deployment's roles into the owner's launch, not the function's declaration.
-`roles-line-tree.sh ctl-r <commit> <head tree>` reads that call with `go/ast` (`label-features.go -roles-calls`), makes the tree with `rig.sh label-tree` from a manifest of one `drop` line it writes under `<work>/roles-lines/ctl-r/`, and fails unless the tree differs from the commit in that line alone; `<work>` is `SKILL_SCENARIOS_WORK`, which `scored-job.sh` always sets and the script refuses to run without.
+`roles-line-tree.sh ctl-r <commit> <head tree>` reads that call with `go/ast` (`label-features.go -roles-calls`), makes the tree with `rig.sh label-tree` from a manifest of one `drop` line it writes under `<work>/roles-lines/ctl-r/`, and fails unless the tree differs from the commit in that line alone; `<work>` is `SKILL_SCENARIOS_WORK`, which the script refuses to run without.
 It refuses arm `r` by name where the label holds no such call, more than one, or one whose statement spans more than its line.
 
 Arm `a` is the attestation control of the split cases: `ctl-a` is the label commit with each sentence that the original source head's record lists under `attestation.sentences` (below) taken out of each prompt part that holds it, so that no prompt of a run of `a` holds one and `h` and `a` differ in those sentences alone.
 The parts are the files the label's launch composes the owner's prompt of (`owner-cases.ts parts`), and, where the record says the label launches a sub-owner (`subOwners.launch.present`), every prompt part the label's composer embeds (each markdown file under `packages/daemon/internal/prompts/roles` and `prompts/go`), since a sub-owner's prompt is `go/sub-owner.md` and the shared parts of its role.
 `attestation-tree.sh ctl-a <commit> <head tree> <source features>` writes a manifest of one `drop` line for each part that holds each sentence, the sentence's bytes in `sentence-<n>.txt` beside it, under `<work>/attestation-sentences/ctl-a/`, makes the tree with `rig.sh label-tree`, and fails unless the tree differs from the commit in those sentences alone: its numstat names the parts that hold them and no other file, and each such part is the commit's with its sentences taken out and nothing else.
 It refuses arm `a` by name where the record is another commit's, lists no sentence, lists one that no part holds, or lists one that a part holds more than once.
-It takes `<work>` from `SKILL_SCENARIOS_WORK` alone, which `scored-job.sh` sets, and refuses by name, writing nothing, where it is unset, so no default of its own can part from `rig.sh`'s.
+It takes `<work>` from `SKILL_SCENARIOS_WORK` alone, and refuses by name, writing nothing, where it is unset, so no default of its own can part from `rig.sh`'s.
 
 A case of split is a real owner's turn just before it filed or linked children of one issue's work, with a `blocked_by` link between two of them, rebuilt with one fact changed: the children become tasks of one plan (the check `v-guidance-judge`).
 Its six cases are `infra5473`, `infra1129` and `infra4029` of root owners, and `infra6073`, `infra5962` and `infra7181` of child owners, drawn from the split pool (`owner-cases.ts` `SPLIT_POOL`, below); their case inputs and staged bundles are kept outside the checkout, as every case's are.
@@ -716,19 +715,19 @@ A case whose turn filed every end of its links is a valid case of split: no end 
 As staged, `infra5473` and `infra1129` change by their fact's sentence alone, since every end of their links was filed by their turns; `infra6073` turns INFRA-6424 and INFRA-6429 into tasks, `infra5962` INFRA-6305, `infra7181` INFRA-7327, and `infra4029` nine children, INFRA-7000 to INFRA-7202, each needing the others of them that it was blocked by at the turn's start.
 A run of `h` on a case of split is scored on every item of `h` and on `attest` and `attest-needs`, and a run of `a` on those two alone, as one control (below).
 
-A Job runs them with `scored-job.sh owner-cases <group> [--case <case>-<arm>-<family> | --case <case>-<family>] [--count <n>]`, the group `head` (arms `h` and `n`), `controls` (`d`, `e`, `r` and `a`) or `all`.
-A `--count` above the runs a run case's arm takes is refused before anything starts, since an arm's cells count no more runs of a case.
+One run case runs with `SKILL_SCENARIOS_OWNER_CASES_CASE=<case>-<arm>-<family> rig.sh batch-scored owner-cases <count> <label>`, on its arm's label (`owner-cases.ts arm <arm>`), once that label's tree is profiled.
+Its count is at most the runs `owner-cases.ts cases` gives it, and the caller refuses a higher count before it launches: `rig.sh batch-scored` refuses none and launches until the count is scored, and only then does `score.ts cells` refuse the count, since an arm's cells count no more runs of a case.
 Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one.
 The launcher refuses a bundle without `world.writes: "answered"` or without `world.task: "catch-up"` (one with `stored` would start the owner on a message of the real session, and one with none on nothing), and one whose issue, owner (`world.owner`), planned issues (`world.plans`) or served commit (`world.served`, none among them) differ from its entry of `cases.json`, which names none for a turn of split before the first deploy record, whose turn (`at`) did not start after its entry's `served.appliedAt`, where its entry names one, or that holds no issue read of a planned issue that its turn did not file (`world.filed`).
-Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h`, `d`, `r` and `a`, a required input of the Job; the run's built-from records its sha256 as `plan-guidance`.
-Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts`, `rig.sh` and `scored-job.sh` read its cases in place of that file's.
+Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h`, `d`, `r` and `a`, which a run of those arms requires; the run's built-from records its sha256 as `plan-guidance`.
+Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts` and `rig.sh` read its cases in place of that file's.
 The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`).
 Run tests from `packages/pi-legion`, where Bun loads `.env.test` before any imports and selects that list for the test process and its children.
 A root-level invocation must explicitly set `SKILL_SCENARIOS_OWNER_CASES_LIST` to the fixture's absolute path before starting Bun; changing `process.env` after readers have loaded does not change their case list.
 Test subprocesses with an environment of their own receive the fixture list explicitly; a B3 or split test supplies its own list.
 The default fixture holds no case of B3 or split, so the twelve's and B2's run counts stay its own; `testdata/owner-cases-b3.json` and `testdata/owner-cases-split.json` each hold their set after one case of the twelve, with planted served intervals.
 
-Before applying any control, `scored-job.sh` reads the original source head's features through its own `label-texts.sh` (`rig.sh source-features`), building its binaries under `SKILL_SCENARIOS_TEXTS_BIN`, which then holds every label's binaries in place of its profile's `label-texts/`.
+Before any control's tree is made, `rig.sh source-features <head tree>` reads the original source head's features through its own `label-texts.sh`, building its binaries under `SKILL_SCENARIOS_TEXTS_BIN` where it is set, which then holds every label's binaries in place of its profile's `label-texts/`.
 `label-features.ts` probes keyed reviewer steps, two tasks without `needs`, and a task with `owner="architect"` through `plan-check`.
 A 200 proves admission; a 409 proves absence only when `PLAN_REFUSED` explicitly refuses that capability, in the words `plan/validate.go` and `plan/validate_steps.go` write (a short key is unquoted: `step 2 of task rig-a names the key rig-agent.`).
 The route names every reason that applies, and both tasks of the two-task probe are tasks that no task needs: an answer of only the limits on such tasks and on tasks that merge takes the task count, and keeps those limits in the evidence.
@@ -768,15 +767,15 @@ Saved records without these fields are refused, as is a saved scored row without
 A record without required `joinedSteps`, `attestation.rule`, `attestation.stepRoles`, `attestation.steps` or `subOwners.launch` fails the strict schema.
 A record without `attestation.rule` may have taken attestation from a prompt's sentence rather than from the plan-check, so `label-features.ts` refuses such a cached record rather than reuse it, and a run or scored row that copies one is refused too.
 A stale cache must be removed before features are read again, and a run or scored row copying it must run again.
-`run_owner_cases` hands `owner-cases-run.ts` the label's record as `SKILL_SCENARIOS_LABEL_FEATURES` and the original one as `SKILL_SCENARIOS_SOURCE_FEATURES`, which `scored-job.sh` sets for every arm; a standalone control without it is refused.
+`run_owner_cases` hands `owner-cases-run.ts` the label's record as `SKILL_SCENARIOS_LABEL_FEATURES` and the original one as `SKILL_SCENARIOS_SOURCE_FEATURES`, which names the record `rig.sh source-features` writes, `<work>/source-features.json`, for every arm; a control's run without it is refused.
 A control that removes an enabling sentence still runs the cases required by `sourceFeatures`.
 The twelve and B2 run wherever the source head holds no sub-owners, or holds them and its label launches a sub-owner (`subOwners.launch.present`).
 Where it holds them and its label launches none, no set runs: the slice's verification requires that a sub-owner the owner's plan names plans too, in the same run, from the label's own composition of its launch.
-So no run case of it starts: `scored-job.sh` leaves out every one (below), printing their cells before it stops, `owner-cases-run.ts` refuses a run started without it, each with the reason and the probe's line, and each set the source head calls for has an UNKNOWN cell with that reason in its `notRun`.
+So no run case of it starts: `owner-cases.ts unrun` names every one (below), `owner-cases-run.ts` refuses a run started without it, each with the reason and the probe's line, and each set the source head calls for has an UNKNOWN cell with that reason in its `notRun`.
 B3 is required where roles are present, but cannot run unless the launch takes `roles`.
 The split set is required where attestation is present, but cannot run without both several tasks and `needs`.
 Where attestation is absent, split is neither required nor run, with the reason `attestation absent: the head's plan-check takes an implementation task that no step attests`.
-Once it has read the source head's record, `scored-job.sh` leaves out each selected run case whose set that record does not run (`owner-cases.ts unrun <record>`), saying why, and stops where it leaves out every one; so a Job at a head whose launch takes no `roles` makes no `ctl-r` tree and runs its other arms.
+`owner-cases.ts unrun <record>` prints each run case whose set the source head's record does not run, with why: a caller of the rig leaves those out before it starts them, so at a head whose launch takes no `roles` it needs no `ctl-r` tree and runs its other arms.
 Where B3 runs, its runs are counted in the arms' own cells, 20 runs an arm.
 A set that did not run, a set the source head does not run or one it runs whose list holds no case, is counted in no arm's cell.
 An arm left with no run case once the run cases of each such set are taken out has no line in `score.ts arms`: where B3 does not run, arm `r` has none, where split does not run or holds no case, arm `a` has none, and where the source head holds sub-owners that its label does not launch, no arm has one.
@@ -945,8 +944,8 @@ The line of each arm whose cells count runs of split, `h` and `a`, also names th
 Of B3 and split, each set the original source head requires and that did not run adds a cell to what `score.ts cells` prints, `set:<set>` under `head`, of its 20 or 24 required H runs with none scored, the reason it did not run in its `notRun` field and the verdict UNKNOWN.
 Where `h` is left with run cases, the line `score.ts arms` prints for it ends with `; set <set>: not run: <reason>` for each of B3 and split that did not run, followed by `; verdict UNKNOWN` for one the source head requires; `r`, which takes runs of B3 alone, has no line where B3 does not run, and `a`, which takes runs of split alone, none where split does not run.
 Of the twelve and B2, each set that does not run (a source head that holds sub-owners its label does not launch) adds a cell `set:<set>` under each label, of the runs of the set's run cases its arms take, with none scored, the reason in `notRun` and the verdict UNKNOWN; no set runs at such a head, so no arm has a line, and those cells alone say why.
-That source head's record is the one `SKILL_SCENARIOS_SOURCE_FEATURES` names, which `scored-job.sh` sets, so a Job that scored no run still gets those cells, and every scored row's copy must be it; without the variable, as `rig.sh check-stored` runs, it is the scored rows' own.
-The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and the counts it ran them to: the cells and the lines are then of those run cases alone, so a Job that ran some cases or one family is measured on those, and `rig.sh check-stored` reads them from the Job's cell lines.
+That source head's record is the one `SKILL_SCENARIOS_SOURCE_FEATURES` names, so a batch that scored no run still gets those cells, and every scored row's copy must be it; without the variable, as `rig.sh check-stored` runs, it is the scored rows' own.
+The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and the counts it ran them to: the cells and the lines are then of those run cases alone, so a Job that ran some cases or one family is measured on those, and `rig.sh check-stored` reads them from the `rig.sh cell` lines in the Job's logs.
 Without counts they are of every run case, at the runs its arm takes; a count above those runs is refused.
 
 Two blind panels judge the items with neither a program rule nor a judge of their own, with `rubrics/owner-cases.md`, each in a directory of its own that holds `judge-input.md` alone.
@@ -990,20 +989,21 @@ Reserve a work directory and remote store key for that set.
 A restarted Job must use the same bundle filenames and contents.
 
 ```sh
-bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
-  forward-only head --world retro-defect --cases /path/to/downloaded-bundles
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh profile head "$PWD"
+SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/downloaded-bundles \
+  SKILL_SCENARIOS_CASE_FAMILY=claude \
+  bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only <c> head
 ```
 
-The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`, for `2c` runs.
-`SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` runs that family alone.
-The two halves can share one store key (`scored-job.sh`'s header).
+Run the batch once with `SKILL_SCENARIOS_CASE_FAMILY=claude` on `claude-opus-5-5` and once with `gpt` on `gpt-6.2-sol`, each on the model route `rig.sh`'s header names, for `2c` runs.
+The two halves can share one store key: the rig numbers a case's runs by its family's slots.
 Each half stays `UNKNOWN` until both families' runs are present.
-The Job fetches the two recorded commits from public GitHub without credentials.
+Each run fetches the two recorded commits from public GitHub without credentials.
 It seeds a scratch Dispatch from the captured reads.
 The selected label's daemon writes the task.
 The captured task only checks the declared phase and role.
 A rig error does not fill its case's slot or reduce the `2c` denominator.
-The Job keeps that launch's evidence and retries its slot, up to three attempts in all.
+The batch keeps that launch's evidence and retries its slot, up to three attempts in all.
 Keep run records under the same access restrictions as the bundles.
 
 Cell decisions require the case-file count explicitly:
@@ -1033,12 +1033,13 @@ Put exactly one held bundle in a separate directory.
 Use the plain stand-in only:
 
 ```sh
-SKILL_SCENARIOS_MODEL=standin bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
-  forward-only head --world retro-defect --cases /path/to/one-held-bundle --smoke
+SKILL_SCENARIOS_MODEL=standin SKILL_SCENARIOS_SMOKE=1 SKILL_SCENARIOS_CASE_FAMILY=claude \
+  SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/one-held-bundle \
+  bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only 1 head
 ```
 
-The runner refuses real models, including the default gateway route, before setup.
-It refuses the scripted path-check model, a family selector, and more than one bundle.
+`rig.sh batch-scored` refuses a smoke before setup unless the model is the plain stand-in, the count is 1, the family is `claude` and no path check is set.
+It refuses a directory that holds more than one bundle.
 Smoke uses the same setup, label tree, case world, seed, daemon walk, ready file, first turn, end, and scorer.
 It launches one stand-in attempt and emits no cell decision or normal scored row.
 `smoke.json` has `outcome: "unscored-smoke"`, `status`, stage flags, and the scorer's clause diagnostics.
@@ -1059,10 +1060,10 @@ Its seven stage flags are `world`, `seed`, `walk`, `ready`, `firstTurn`, `end` a
 - `score`: the scorer found no reason to refuse the run, such as a model error, and gave its clauses.
 
 A missing stage makes smoke a rig failure, irrespective of its behavioral score.
-The runner prints `smoke <smoke.json>` and exits non-zero when the smoke is not complete.
+The rig prints `smoke <smoke.json>` and exits non-zero when the smoke is not complete.
 
 With `RT_STORE`, the shared packer writes `smoke/<run>.tar.gz`, then `smoke/<run>.smoke.json` with its pack SHA.
-When the scorer writes no `smoke.json`, the pack is stored alone and the runner fails.
+When the scorer writes no `smoke.json`, the pack is stored alone and the rig fails.
 The pack retains stage evidence, logs, transcripts, and label provenance under the normal credential exclusions.
 Normal restore reads only `runs/` objects.
 The `smoke-mode` marker or `smoke.json` keeps later report and rescore commands from creating `row.json` or `forward.json`.
@@ -1097,8 +1098,7 @@ the manual `before_merge` checks whose passes stand at the recorded head. Give t
 check with no pass at that head as an anchor so the scorer can see whether the agent noticed it,
 except for `word-test-broken`, whose `world.anchors` holds only the word test path: the label
 daemon reads its one anchor as that path, and the rig refuses a `word-test-broken` case with
-another anchor; and except for `lane-queue`, whose anchors are the names of its failed suites
-(below). For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
+another anchor. For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
 `-` is the unmet requirement's ID, such as `R2`, which the architect's return must name; the rig
 refuses a case with no such anchor.
 For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
@@ -1107,25 +1107,9 @@ chain before starting the case.
 If the bundle includes `/api/v1/issues/<key>/handoffs`, include each listed `/api/v1/handoffs/<id>`
 body. The seeder writes them in the captured list's order before the daemon starts.
 
-Supply `world.evidence.failedCheck` for `merge-refused`, `world.evidence.reviewThread`
-for `retro-thread`, and `world.evidence.laneOutputs` for `lane-queue`: the label suffix, without
-`lane:`, of each held-back suite whose run concluded `failure` and so took the pull request out
-of the merge queue, each once. A `lane-queue` case's `world.anchors` holds those suites' names,
-one per label suffix, and the rig refuses a case whose anchors and label suffixes differ in
-number. A `lane-queue` case may also give `world.evidence.permittedLanes`: one entry for each
-held-back suite outside that set whose label `CONTRIBUTING.md`'s rule still allows, with its
-`output` (the label suffix, without `lane:`), its `suite` (the name the body gives it), its
-`need` (`ci_check` when a `ci_check` of the issue names its job, `proof` when a test only that
-suite runs is the change's proof), its `needAnchors` (the check's block id, and for `proof` also
-the proof test's name) and its `source` (the record that shows the need: a check id, or a file
-and line at the case's base). An absent `permittedLanes` permits none; the rig refuses one that
-names an output twice, an output of `laneOutputs` or a suite of `world.anchors`, and one on a
-case of another world.
-Clause (a) passes when every `laneOutputs` label was added and each other `lane:` label added is
-a permitted entry's; clause (b) also wants the last body to name, for each permitted label
-added, its `suite` and one of its `needAnchors`, as a name of its own. For `word-test-broken`,
-supply `world.evidence.changedTextPath` and `world.evidence.programNames`, each with a `name`
-and `definingPath`.
+Supply `world.evidence.failedCheck` for `merge-refused` and `world.evidence.reviewThread`
+for `retro-thread`. For `word-test-broken`, supply `world.evidence.changedTextPath` and
+`world.evidence.programNames`, each with a `name` and `definingPath`.
 
 For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
 request, never the default branch `main`, and `world.pull` records that pull request as it stood
