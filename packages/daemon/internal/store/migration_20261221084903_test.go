@@ -29,6 +29,7 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	}
 	writeOld("implementer", "launching")
 	migrateThrough(t, st, launchFromVersion)
+	applyVersion(t, st, startFenceVersion)
 	writeOld("reviewer", "queued")
 	writeOld("implementer", "launching")
 	writeOld("reviewer", "launching")
@@ -75,7 +76,7 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 func TestLaunchOriginAndStartRowRoundTripThroughTheClaimAndTheLateGate(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, launchFromVersion)
+	migrateThrough(t, st, startFenceVersion)
 	c := tmuxClaim(claim.Token("legion-LEGION-209-implementer"))
 	c.State, c.Locator, c.LastStartRow = supervise.StateLaunching, nil, 19
 	owed := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
@@ -98,7 +99,7 @@ func TestLaunchOriginAndStartRowRoundTripThroughTheClaimAndTheLateGate(t *testin
 			t.Fatalf("claim in %s: pair %+v, last start %d, found %t, error %v; want pair %+v and last start 19", tc.state, got.LaunchFrom, got.LastStartRow, found, err, tc.pair)
 		}
 		// Pass a token alone: the gate's query must return the stored pair, not its caller's fields.
-		facts, err := st.AdmitTry(t.Context(), supervise.Claim{Token: c.Token})
+		facts, err := st.AdmitTry(t.Context(), c.Token)
 		if err != nil || facts.LaunchFrom != tc.pair {
 			t.Fatalf("late read in %s: pair %+v, error %v; want %+v", tc.state, facts.LaunchFrom, err, tc.pair)
 		}

@@ -204,11 +204,11 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 // is not failed, an over one included, and one that failed under any other cause are left as
 // they stand: emptying any failed claim's window would let repeated assignments restart a
 // crash-looping reviewer around the hour's limit. The claim's window of failed launches is emptied
-// first (supervise.Machine.ForgetLaunchFailures, naming architect), so the workflow's retry
-// (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end, on
-// the assignment just recorded. The retry is a start a route asks for, so it is posted as every
-// such start is (startUnderWay): the route goes on once the launch is written rather than once the
-// start has ended, and a daemon that is stopping begins none, which the caller answers. A
+// first (supervise.Machine.ForgetLaunchFailures, naming architect), so the assignment's retry
+// (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end.
+// The architect asked for this launch, but it still takes its turn in the pacing. Like every
+// start from a route (startUnderWay), the route goes on once the launch is written rather than
+// once the start has ended. A daemon that is stopping begins none, which the caller answers. A
 // preparation or a retry that the machine refuses or that fails is logged and leaves the
 // assignment recorded and the answer as it is, but one the window after a refused claim write
 // held, which makes nothing — the preparation's emptying of the window of failed launches
@@ -237,7 +237,7 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 		}
 		return "", nil
 	}
-	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token})
+	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token, From: supervise.AskedLaunch()})
 	switch {
 	case stopping != "":
 		s.log.Info("api: the daemon's stop refused the retry of the reviewer an assignment names", "issue", issue, "claim", token, "refusal", stopping)

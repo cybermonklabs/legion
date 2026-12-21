@@ -2878,7 +2878,7 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 		t.Fatalf("create implementer claim: %v", err)
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
-	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
+	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("claim state = %s, want failed", got)
 	}
@@ -2966,7 +2966,7 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 func failTheClaim(t *testing.T, machine *supervise.Machine, token claim.Token, rt *fake.Runtime) {
 	t.Helper()
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
-	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
+	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("tester after its launches failed = %s, want failed", got)
 	}
@@ -3139,8 +3139,10 @@ func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
 			remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
 		},
 	}
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
-		Task: "Carry on testing.", ResumeTask: true}, time.Now())); err != nil {
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
+		Task: "Carry on testing.", ResumeTask: true}, time.Now())
+	start.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("the new run's start: %v", err)
 	}
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleTester)
@@ -3277,7 +3279,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("launch the tester: %v", err)
 	}
 	rt.FailReleaseOf(token, errors.New("the pane did not exit"))
@@ -3686,7 +3688,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 	if err != nil {
 		t.Fatalf("create planner claim: %v", err)
 	}
-	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token}); err == nil {
+	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err == nil {
 		t.Fatal("launch with exhausted budget returned no error")
 	}
 	persisted := machine.Claim()
@@ -4601,8 +4603,8 @@ func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
 // AdmitTry is the launch gate's read of the row ReadClaim answers; this store keeps no issue record.
-func (s *outboxClaimStore) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
-	row, _, err := s.ReadClaim(ctx, c.Token)
+func (s *outboxClaimStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
 	return supervise.TryFactsOf(row), err
 }
 
@@ -4760,7 +4762,9 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	}
 
 	// The tree's architect ran on a session before the tree closed.
-	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())); err != nil {
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())
+	start.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the architect: %v", err)
 	}
 	token, err := claim.NewToken("legion", root.Key, claim.RoleArchitect)
@@ -4914,7 +4918,9 @@ func TestARuntimeThatProvisionsInItsPodsLeavesTheHostWithoutWorkspaces(t *testin
 	}
 
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.Generation}
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, start, time.Now())); err != nil {
+	first := mustOutboxRow(t, issue.Key, start, time.Now())
+	first.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, first); err != nil {
 		t.Fatalf("start the architect: %v", err)
 	}
 	// The tree's linger expires: its close and its workspace removal run while it lingers.
@@ -4930,7 +4936,9 @@ func TestARuntimeThatProvisionsInItsPodsLeavesTheHostWithoutWorkspaces(t *testin
 	// Re-admission ends the linger, and the retired architect is relaunched.
 	issue.LingerUntil = nil
 	putOutboxIssue(t, pool, records, issue)
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, start, time.Now())); err != nil {
+	next := mustOutboxRow(t, issue.Key, start, time.Now())
+	next.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, next); err != nil {
 		t.Fatalf("relaunch the retired architect: %v", err)
 	}
 	if launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); launches != 2 {
@@ -4979,7 +4987,9 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
 	}
-	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1}, time.Now())); err != nil {
+	first := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1}, time.Now())
+	first.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, first); err != nil {
 		t.Fatalf("start the architect: %v", err)
 	}
 	catchUpReasons := func() []string {
@@ -5017,6 +5027,7 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 	root.Generation = 2
 	readmitOutboxRoot(t, pool, records, root)
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 2}, time.Now())
+	start.ID = nextOutboxID(t, pool)
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the running architect for generation 2: %v", err)
 	}

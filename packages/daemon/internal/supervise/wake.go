@@ -1234,7 +1234,7 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	from := askedLaunch()
+	from := AskedLaunch()
 	m.claim.State, m.claim.Start, m.claim.LaunchFrom = StateLaunching, StartWork{}, from
 	if err := m.persist(ctx); err != nil {
 		// A refusal rebuilds over the stored pair. A lost answer retries from the top; it needs

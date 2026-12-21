@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record/runfence"
 )
 
 // RetroOutcome is how a retro Legion ran as a task of no phase, after its issue's close or beside
@@ -264,6 +266,21 @@ func (s *Postgres) RunRetro(ctx context.Context, tx pgx.Tx, issue string, genera
 	}
 	return &row, nil
 }
+
+// RetainedRetroStands reads the decision of an open retro that outlived its phase.
+// A false decided value means the caller must instead check the ordinary phase run.
+func (s *Postgres) RetainedRetroStands(ctx context.Context, tx pgx.Tx, scope RunScope) (stands, decided bool, err error) {
+	var holds pgtype.Bool
+	if err := tx.QueryRow(ctx, retainedRetroSQL, scope.Issue, int64(scope.Generation),
+		string(scope.Claim), scope.PlanTask, string(scope.Role), scope.Entry).Scan(&holds); err != nil {
+		return false, false, fmt.Errorf("read the retained retro of %s at generation %d: %w", scope.Issue, scope.Generation, err)
+	}
+	return holds.Bool, holds.Valid, nil
+}
+
+var retainedRetroSQL = `select ` + runfence.RetainedRetroSQL(runfence.SQLScope{
+	Issue: "$1", Generation: "$2", Claim: "$3", PlanTask: "$4", Role: "$5", Entry: "$6",
+})
 
 // NewestRunRetro is the issue's row of its newest run, nil for none: the run a close owes or keeps
 // the retro of.

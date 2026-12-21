@@ -450,7 +450,7 @@ func fixtureRows(t *testing.T) []planRow {
 			return err
 		}),
 		one("internal/store Store.AdmitTry 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.AdmitTry(ctx, supervise.Claim{Token: planToken})
+			_, err := f.st.AdmitTry(ctx, planToken)
 			return err
 		}),
 		one("internal/store Store.StoredClaimMayRun 1", byToken(), func(ctx context.Context, f *planFixture) error {

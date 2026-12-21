@@ -812,7 +812,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 

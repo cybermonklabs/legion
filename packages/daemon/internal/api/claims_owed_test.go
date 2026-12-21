@@ -1237,7 +1237,7 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	// try, so the claim fails: a failed claim holds no role.
 	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
 	h.runtime.ScriptResume(refused, refused, refused)
-	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err == nil {
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token, From: supervise.AutomaticLaunch()}); err == nil {
 		t.Fatal("the starts the runtime refused answered no error")
 	}
 	if state := h.stored(childArchitect.token).State; state != supervise.StateFailed {
@@ -1417,7 +1417,7 @@ func liveClaimOnRole(t *testing.T, h *harness, issue string, token claim.Token, 
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
-	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn %s: %v", token, err)
 	}
 	session := "ses_" + string(token)

@@ -122,11 +122,12 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	if !known {
 		return "run has no working phase", nil
 	}
-	stands, err := records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at)
+	standing, found, err := records.StandingRun(ctx, tx, RunScope{Issue: issue.Key, Generation: issue.Generation,
+		Claim: run.Claim, Phase: at, PlanTask: run.Ref.Task().String(), Role: run.Role, Entry: run.Entry.Entry})
 	if err != nil {
 		return "", err
 	}
-	if !stands {
+	if !found || standing.Ref != run.Ref {
 		return "step no longer open", nil
 	}
 	rows, err := records.Phases(ctx, tx, issue.Key)

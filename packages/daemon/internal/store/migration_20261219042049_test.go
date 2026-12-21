@@ -38,6 +38,7 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	applyVersion(t, st, relaunchOwedVersion)
 	applyVersion(t, st, stoppedStartRowVersion)
 	applyVersion(t, st, launchFromVersion)
+	applyVersion(t, st, startFenceVersion)
 
 	const marks = `select token || ' ' || state || ' ' || (case when end_kept_task then 'kept' else 'retires' end)
 		from claims order by token`

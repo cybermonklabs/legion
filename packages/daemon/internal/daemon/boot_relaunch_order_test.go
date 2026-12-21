@@ -172,7 +172,7 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	const n = 6
 	r := newBootRig(t, n, &outboxClaimStore{})
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims)); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
@@ -207,7 +207,7 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 		t.Fatal("the fresh pacer's first place waits, want it let out at its join")
 	}
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:n])), r.claims[dead].Token); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims[:n]), r.claims[dead].Token); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
@@ -250,7 +250,7 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 		claims[n-1].Pending.ID = "relaunch:the-last-process-ended"
 	})
 
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims)); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
@@ -263,11 +263,9 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 // A claim whose release the store refuses at the boot is left to its own machine: the read of its
 // row after the refused write finds a launch no process carries and makes that launch at the probe
 // interval, paced, since the boot has reconciled before any release (supervise's rebuild,
-// Deps.BootReconciled). The sweep that retries the release finds that launch waiting and leaves the
-// claim to it (supervise.Machine.ReleaseUnfinishedLaunch, launchMet), giving back the place the boot
-// took for it. Every claim is launched once: the ones the boot released at their turns, the refused
-// one at the place its own launch joined. The claim loses its owed place in the pacing; it is
-// launched at the probe interval, paced.
+// Deps.BootReconciled). The sweep that retries the release finds that launch waiting and leaves
+// the claim to it (supervise.Machine.ReleaseUnfinishedLaunch, launchMet). Every claim is launched
+// once: the ones the boot released at their turns, the refused one at its machine's own turn.
 func TestABootRelaunchWhoseReleaseIsRefusedIsLeftToItsMachine(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -276,8 +274,8 @@ func TestABootRelaunchWhoseReleaseIsRefusedIsLeftToItsMachine(t *testing.T) {
 	third := r.claims[1].Token
 	store.refuse = map[claim.Token]bool{third: true}
 
-	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
-	if _, kept := refused[third]; len(refused) != 1 || !kept {
+	refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims))
+	if len(refused) != 1 || refused[0] != third {
 		t.Fatalf("the relaunch refused %v, want only %s", refused, third)
 	}
 	r.wantSpawned(n - 1)
@@ -298,6 +296,60 @@ func TestABootRelaunchWhoseReleaseIsRefusedIsLeftToItsMachine(t *testing.T) {
 	r.wantSpawned(0, 1, 2, 3)
 }
 
+// A refused release does not take a turn from a later wake. The machine retries the refused
+// release's launch in its own place; a boot place reserved for it would have no wake bound to it.
+func TestARefusedBootReleaseDoesNotSpendALaterWakesTurn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
+	r := newBootRig(t, 3, store)
+	youngest := r.claims[0].Token
+	store.refuse = map[claim.Token]bool{youngest: true}
+
+	refused := r.s.launchUnfinished(ctx, unfinishedOf(r.claims))
+	if len(refused) != 1 || refused[0] != youngest {
+		t.Fatalf("the relaunch refused %v, want only %s", refused, youngest)
+	}
+	r.wantSpawned(2)
+
+	// Queue another machine's wake after the boot pass but before the refused claim's probe.
+	r.clock.advance(bootRigProbe / 2)
+	const issue = "LEGION-4"
+	project := r.claims[0].Project
+	token, err := claim.NewToken(project, issue, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
+		State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion()}
+	m, created, err := r.sup.Create(ctx, later, "")
+	if err != nil || !created {
+		t.Fatalf("create the later claim: created %t, error %v", created, err)
+	}
+	r.claims = append(r.claims, later)
+	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
+		t.Fatalf("queue the later wake: %v", err)
+	}
+	r.wantSpawned(2)
+
+	r.clock.advanceTo(r.start.Add(bootRigProbe))
+	r.clock.advanceTo(r.start.Add(testWakeInterval))
+	r.wantSpawned(2, 1)
+	// No orphan sweep has retried the release yet. Both successful boot releases have run,
+	// so the next turn is the later wake's, not an empty place of the boot.
+	r.passTurns(1)
+	if got := len(launchesOf(r.rt, token)); got != 1 {
+		t.Fatalf("the later wake made %d starts at its turn before the orphan sweep, want 1", got)
+	}
+	r.wantSpawned(2, 1, 3)
+
+	if again := r.s.launchUnfinished(ctx, refused); len(again) != 0 {
+		t.Fatalf("the sweep retry refused %v, want the claim left to its machine", again)
+	}
+	r.passTurns(1)
+	r.wantSpawned(2, 1, 3, 0)
+}
+
 // The store refusing every release at the boot leaves every claim to its own machine, as one
 // refused release does: each machine makes its claim's launch at the probe interval, paced, the
 // sweep's retry leaves all of them to their machines, and each claim is launched once.
@@ -311,7 +363,7 @@ func TestABootRelaunchWhoseEveryReleaseIsRefusedLaunchesEachClaimOnce(t *testing
 		store.refuse[c.Token] = true
 	}
 
-	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
+	refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims))
 	if len(refused) != n {
 		t.Fatalf("the relaunch refused %v, want all %d claims", refused, n)
 	}

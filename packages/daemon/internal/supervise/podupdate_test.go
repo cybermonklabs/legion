@@ -1342,7 +1342,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 				// round or none (sendPending): the resume is what brings its process back and
 				// sends the task the round no longer holds.
 				h.wantPrompts(sent + 1)
-				h.must(RequestSpawn{Claim: h.token, Exempt: true})
+				h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 				h.relaunched()
 			}
 

@@ -192,7 +192,7 @@ func TestALoneWakeLaunchesAtOnce(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 1)
@@ -206,8 +206,8 @@ func TestTheLineAWakeWritesNamesTheWaitAndThePace(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	h.clock.Advance(wakeInterval + wakePart)
 	second.Wait()
 
@@ -226,8 +226,8 @@ func TestASecondClaimsWakeWaitsOneIntervalAndAPart(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 
 	h.wantStarts(secondToken, 0)
 	if state := second.Claim().State; state != StateLaunching {
@@ -273,9 +273,9 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 		t.Fatalf("the place joined behind the second let-out is due at %s, want %s", due, turn)
 	}
 
-	h.must(RequestSpawn{Claim: h.token, Place: recent})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Place: old})
-	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, Place: waiting})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch(), Place: recent})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch(), Place: old})
+	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch(), Place: waiting})
 
 	h.wantStarts(h.token, 1)
 	h.wantWakeLine(h.token, "paced=true", "queue=other", "turnsWaited=0")
@@ -314,8 +314,8 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	start := h.clock.Now()
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 
 	held := second.View().WakeWaiting
 	if want := start.Add(wakeInterval + wakePart); held == nil || !held.At.Equal(want) {
@@ -368,12 +368,12 @@ func TestASecondStartOfAWaitingClaimTakesNoSecondToken(t *testing.T) {
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
-	if err := h.postTo(second, RequestSpawn{Claim: secondToken}); err == nil {
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
+	if err := h.postTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()}); err == nil {
 		t.Fatal("a second spawn of a claim already launching was taken, want a refusal")
 	}
-	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
+	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
 	second.Wait()
@@ -396,9 +396,9 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
-	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
+	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 	h.mustPostTo(second, RequestStop{Claim: secondToken, By: AskedByOperator})
 
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
@@ -429,9 +429,9 @@ func TestAnEndOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T) {
 	second := h.machineFor(ended)
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
-	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
+	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 
 	err := h.postTo(second, RequestEnd{Claim: secondToken, Reason: "the daemon drains the issue"})
 
@@ -466,11 +466,11 @@ func TestAnExemptStartOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
 	second := h.machineFor(endedClaim(secondToken))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	h.wantStarts(secondToken, 0)
 
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Exempt: true})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AskedLaunch(), Exempt: true})
 
 	h.wantStarts(secondToken, 1)
 	if state := second.Claim().State; state != StateLaunching {
@@ -478,7 +478,7 @@ func TestAnExemptStartOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
 	}
 	h.wantCalls("Resume", 1)
 	h.wantWakeLine(secondToken, "waited=false", "paced=false")
-	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
+	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
 	third.Wait()
 	h.wantWakeLine(thirdToken, "waitedFor="+(wakeInterval+wakePart).String())
@@ -503,9 +503,9 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			second := h.machineFor(endedClaim(secondToken))
 
-			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 			h.markMessage(second, h.clock.Now().Add(-row.marked))
-			h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 			h.wantStarts(secondToken, 0)
 			h.clock.Advance(wakeInterval + wakePart)
 			second.Wait()
@@ -534,8 +534,8 @@ func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(endedClaim(secondToken))
-	h.must(RequestSpawn{Claim: h.token}) // Spend the burst.
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) // Spend the burst.
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	if place := waitingPlace(t, second); place.Queue() != wakepace.Second {
 		t.Fatalf("fixture: the unmarked launch waits in %s, want the second queue", place.Queue())
 	}
@@ -566,8 +566,8 @@ func TestAnOperatorsFreshSessionOfAWaitingClaimIsDecidedAndTheWakeKeepsItsTurn(t
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(endedClaim(secondToken))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	h.mustPostTo(second, RequestFreshSession{Claim: secondToken, By: AskedByOperator})
 
 	if got := second.Claim(); got.Session != "" || got.SessionFile != "" {
@@ -606,8 +606,8 @@ func TestAnOperatorsRetryOfAClaimWaitingFromQueuedLaunchesAtOnce(t *testing.T) {
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	h.wantStarts(secondToken, 0)
 
 	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
@@ -620,7 +620,7 @@ func TestAnOperatorsRetryOfAClaimWaitingFromQueuedLaunchesAtOnce(t *testing.T) {
 		t.Fatalf("the retried claim still names wake %+v, want none: its launch ran", held)
 	}
 	h.wantWakeLine(secondToken, "kind=launch", "paced=false")
-	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
+	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
 	second.Wait()
 	third.Wait()
@@ -644,8 +644,8 @@ func TestAControllersRetryOfAnAgentWhoseLaunchWaitsItsTurnKeepsTheTurn(t *testin
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	held := second.View().WakeWaiting
 	if held == nil {
 		t.Fatal("the second claim's launch is not waiting its turn")
@@ -680,8 +680,8 @@ func TestAnOperatorsRetryOfAClaimWaitingFromAnEndedSessionResumesItAtOnce(t *tes
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(endedClaim(secondToken))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	h.clock.Advance(wakeInterval / 4)
 	second.Wait()
 	h.wantStarts(secondToken, 0)
@@ -713,8 +713,8 @@ func TestAnOperatorsRetryOfAWaitingClaimAPauseHoldsLaunchesNothing(t *testing.T)
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	held := second.View().WakeWaiting
 	if held == nil {
 		t.Fatal("the second claim's launch is not waiting its turn")
@@ -742,7 +742,7 @@ func TestAnOperatorsRetryOfALaunchThePausesGateHeldRunsItOnceThePauseHasEnded(t 
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	flag.set(7)
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 0)
 	if !h.armed(TimerPause) {
 		t.Fatal("the pause's gate holds the launch with no stop armed")
@@ -775,8 +775,8 @@ func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	ahead := h.machineFor(wakeClaim(secondToken, StateQueued))
-	h.mustPostTo(ahead, RequestSpawn{Claim: secondToken})
-	h.must(RequestSpawn{Claim: h.token})
+	h.mustPostTo(ahead, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 0)
 	var paused sync.Once
 	h.store.onPut = func(c Claim) {
@@ -825,8 +825,8 @@ func TestOnlyTheOperatorsStartFreshSessionAndRetryArePastThePacing(t *testing.T)
 		ask   Event
 		paced bool
 	}{
-		{"the operator's start", StateQueued, RequestSpawn{Claim: secondToken, Exempt: true}, false},
-		{"the daemon's start", StateQueued, RequestSpawn{Claim: secondToken}, true},
+		{"the operator's start", StateQueued, RequestSpawn{Claim: secondToken, From: AskedLaunch(), Exempt: true}, false},
+		{"the daemon's start", StateQueued, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()}, true},
 		{"the operator's fresh session", StateQueued, RequestFreshSession{Claim: secondToken, By: AskedByOperator}, false},
 		{"the controller's fresh session", StateQueued, RequestFreshSession{Claim: secondToken, By: AskedByController}, true},
 		{"the operator's retry", StateFailed, RequestAskedRetry{Claim: secondToken, By: AskedByOperator}, false},
@@ -842,7 +842,7 @@ func TestOnlyTheOperatorsStartFreshSessionAndRetryArePastThePacing(t *testing.T)
 			second := h.machineFor(c)
 			// The harness's own claim takes the one token of the burst, so a paced wake behind it
 			// waits an interval and the part the jitter draws.
-			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 			h.mustPostTo(second, tc.ask)
 
@@ -900,8 +900,8 @@ func TestAProcesslessWakeParksTheClaimLaunchingAndWritesIt(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 
 	stored := h.store.load(secondToken)
 	if stored.State != StateLaunching || stored.Locator != nil {
@@ -924,9 +924,9 @@ func TestRateZeroLaunchesEveryClaimAtOnce(t *testing.T) {
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
-	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
+	h.mustPostTo(third, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 
 	for _, token := range []claim.Token{h.token, secondToken, thirdToken} {
 		h.wantStarts(token, 1)
@@ -947,8 +947,8 @@ func TestTheControllersClaimLaunchesAtOnce(t *testing.T) {
 	token := claim.ControllerToken("legion")
 	controller := h.machineFor(Claim{Token: token, Project: "legion", Role: claim.RoleController, State: StateQueued})
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(controller, RequestSpawn{Claim: token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(controller, RequestSpawn{Claim: token, From: AutomaticLaunch()})
 
 	h.wantStarts(token, 1)
 	h.wantWakeLine(token, "kind=launch", "waited=false", "paced=false")
@@ -1023,12 +1023,12 @@ func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testin
 	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "boot"})
 	for range 60 {
 		h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "sweep"})
 	}
-	h.mustPostTo(behind, RequestSpawn{Claim: thirdToken})
+	h.mustPostTo(behind, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 
 	if stored := h.store.load(secondToken); stored.State != StateReady || stored.Locator == nil || stored.UpdateRound != "" {
 		t.Fatalf("the stored claim is %s recording %+v in round %q, want %s recording its process in none: the gate left it as it stands",
@@ -1058,9 +1058,9 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract-1))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "sweep"})
-	h.mustPostTo(behind, RequestSpawn{Claim: thirdToken})
+	h.mustPostTo(behind, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 
 	h.wantStarts(secondToken, 0)
 	h.clock.Advance(wakeInterval + wakePart)
@@ -1096,7 +1096,7 @@ func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
 			}
 			controller := h.machineFor(c)
 
-			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 			h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
 
 			h.wantStarts(c.Token, 1)
@@ -1125,8 +1125,8 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	stale := h.machineFor(stalePluginClaim(wakeClaim(thirdToken, StateReady), PodUpdateContract))
 	reserved := h.clock.Now()
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(launching, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(launching, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	h.mustPostTo(stale, StalePlugin{Claim: thirdToken, Trigger: "sweep"})
 
 	if held := h.m.View().WakeWaiting; held != nil {
@@ -1428,7 +1428,7 @@ func TestASecondReportOfTheOneDeathOverAWaitingRelaunchChargesNothing(t *testing
 
 	h.observe(runtime.Gone)
 	h.observe(runtime.Gone)
-	h.mustPostTo(behind, RequestSpawn{Claim: secondToken})
+	h.mustPostTo(behind, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	if got := h.claim(); got.Locator == nil || *got.Locator != dead {
@@ -1469,7 +1469,7 @@ func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
 
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	h.mustPostTo(behind, RequestSpawn{Claim: secondToken})
+	h.mustPostTo(behind, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 
 	// The shim's connection closes behind the process the sweep found gone.
 	h.must(StreamClosed{Claim: h.token})
@@ -1940,7 +1940,8 @@ func TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait(t *testing.T) 
 func queueAhead(h *harness, n int) {
 	h.t.Helper()
 	for i := range n {
-		h.mustPostTo(h.machineFor(wakeClaim(waveToken(i), StateQueued)), RequestSpawn{Claim: waveToken(i)})
+		token := waveToken(i)
+		h.mustPostTo(h.machineFor(wakeClaim(token, StateQueued)), RequestSpawn{Claim: token, From: AutomaticLaunch()})
 	}
 }
 
@@ -1986,8 +1987,8 @@ func TestAWakeWhoseTreeCleanupWasReservedWhileItWaitedLaunchesNothing(t *testing
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(endedClaim(secondToken))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 	if got := second.Claim(); got.State != StateLaunching || got.Locator != nil {
 		t.Fatalf("the claim whose wake waits is %s recording %+v, want %s recording no process", got.State, got.Locator, StateLaunching)
 	}
@@ -2503,7 +2504,7 @@ func TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark(t *testing.T) {
 	retried := h.machineFor(failed)
 	retried.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 
-	if err := h.postTo(retried, RequestRetry{Claim: secondToken}); err == nil {
+	if err := h.postTo(retried, RequestRetry{Claim: secondToken, From: AskedLaunch()}); err == nil {
 		t.Fatal("the retry whose lifecycle check the store could not answer = nil, want the refusal")
 	}
 
@@ -2530,8 +2531,8 @@ func TestAnOperatorsDeliveryToAClaimWithNoProcessStartsNothingOfItsOwn(t *testin
 	ended := h.machineFor(endedClaim(secondToken))
 	parked := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(parked, RequestSpawn{Claim: thirdToken})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	h.mustPostTo(parked, RequestSpawn{Claim: thirdToken, From: AutomaticLaunch()})
 	waiting := parked.View().WakeWaiting
 	if waiting == nil {
 		t.Fatal("the parked claim names no wake, want its launch waiting its turn")
@@ -2592,7 +2593,7 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 
 	h.observe(runtime.StaleAddress)
 	h.wantWaitingWake(WakeLaunch)
-	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0)})
+	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0), From: AutomaticLaunch()})
 	if got := h.claim(); got.State != StateReady || got.Locator == nil {
 		t.Fatalf("the claim whose relaunch waits is %s recording %+v, want %s recording the process it still runs",
 			got.State, got.Locator, StateReady)

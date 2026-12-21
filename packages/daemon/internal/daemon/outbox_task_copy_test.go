@@ -394,7 +394,9 @@ func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testin
 	other := architectClaim(t, sup, "LEGION-209", supervise.StateQueued)
 	machine, _ := sup.Machine(other)
 	rt.stalling.Store(true)
-	go func() { _ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: other}) }()
+	go func() {
+		_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: other, From: supervise.AutomaticLaunch()})
+	}()
 	if held := testwait.Receive(t, "LEGION-209's architect's launch in the runtime", rt.entered); held != other {
 		t.Fatalf("the launch held in the runtime is %s's, want LEGION-209's architect %s", held, other)
 	}

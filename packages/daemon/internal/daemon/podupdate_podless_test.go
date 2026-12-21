@@ -257,7 +257,7 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, let := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
+	rig.sup.post(token, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):
@@ -316,7 +316,7 @@ func pacedUntil(letOut time.Time) func(supervise.Clock) supervise.WakePace {
 // daemon suspended (outbox's start). The rig's wake pacing decides when the launch runs.
 func (r *podUpdateRig) heldStart(role claim.Role) {
 	r.t.Helper()
-	r.handle(role, supervise.RequestSpawn{Claim: r.tokens[role]})
+	r.handle(role, supervise.RequestSpawn{Claim: r.tokens[role], From: supervise.AutomaticLaunch()})
 }
 
 // wantLaunchParked holds role to a launch the wake pacing parked until letOut: the claim is
@@ -354,7 +354,7 @@ func (r *podUpdateRig) runParkedLaunch(role claim.Role, parkedAt, letOut time.Ti
 // lookStart is the start a production check look's start row makes of role, a queued claim
 // (outbox's start, supervise.RequestSpawn), as INFRA-4455's look started its tester.
 func (r *podUpdateRig) lookStart(role claim.Role) supervise.RequestSpawn {
-	return supervise.RequestSpawn{Claim: r.tokens[role]}
+	return supervise.RequestSpawn{Claim: r.tokens[role], From: supervise.AutomaticLaunch()}
 }
 
 // intoRoundPod scripts role's next launch into the round's own pod, the pod the issue's Sandbox
@@ -767,7 +767,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 			t.Fatalf("release the %s's unfinished launch: %v", holder, err)
 		}
 		rig.intoRoundPod(holder)
-		rig.handle(holder, supervise.RequestSpawn{Claim: rig.tokens[holder]})
+		rig.handle(holder, supervise.RequestSpawn{Claim: rig.tokens[holder], From: supervise.AutomaticLaunch()})
 		rig.launchedIntoRoundPod(holder)
 		rig.registerInto(holder, podUpdatePod)
 		rig.answersInATurn(launching)

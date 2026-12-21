@@ -385,7 +385,7 @@ func (r *olderLauncherRig) startByAgentLookup() fake.Call {
 		}
 	}
 	from := len(r.rt.Calls())
-	r.must(supervise.RequestSpawn{Claim: r.token})
+	r.must(supervise.RequestSpawn{Claim: r.token, From: supervise.AutomaticLaunch()})
 	starts := r.starts(from)
 	if len(starts) != 2 || !resumedByID(starts[0]) || !resumedByAgent(starts[1]) || starts[0].Spec.Generation != starts[1].Spec.Generation {
 		r.t.Fatalf("the launch of a claim recording %s and no file, through a launcher without the lookup, made %s; want a Resume of the session by its id, which the launcher refuses, then one with ResumeByAgent in the same generation, and no Spawn",
@@ -833,7 +833,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 		t.Fatalf("release the claim's unfinished launch: %v", err)
 	}
 	from := len(r.rt.Calls())
-	r.must(supervise.RequestSpawn{Claim: r.token})
+	r.must(supervise.RequestSpawn{Claim: r.token, From: supervise.AutomaticLaunch()})
 
 	starts := r.starts(from)
 	if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {

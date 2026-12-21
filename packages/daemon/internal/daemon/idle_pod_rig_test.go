@@ -421,11 +421,7 @@ func (r *idleRig) boundary(t *testing.T) int64 {
 // the release, and one taken after is above them.
 func (r *idleRig) outboxID(t *testing.T) int64 {
 	t.Helper()
-	var id int64
-	if err := r.pool.QueryRow(context.Background(), `select nextval(pg_get_serial_sequence('outbox', 'id'))`).Scan(&id); err != nil {
-		t.Fatalf("take an outbox id: %v", err)
-	}
-	return id
+	return nextOutboxID(t, r.pool)
 }
 
 func (r *idleRig) marked(t *testing.T) bool {

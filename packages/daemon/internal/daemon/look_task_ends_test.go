@@ -267,7 +267,7 @@ func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *su
 	}
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
 	readyClaimAs(r.t, r.sup, token, claim.RoleTester, session)

@@ -201,6 +201,17 @@ func mustOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, now
 	return row
 }
 
+// nextOutboxID numbers a fixture that runs a row directly, without leaving a row for the outbox
+// to pick up later. Rows the fixture really enqueues still sort before or after it.
+func nextOutboxID(t *testing.T, pool *store.Pool) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(t.Context(), `select nextval(pg_get_serial_sequence('outbox', 'id'))`).Scan(&id); err != nil {
+		t.Fatalf("take an outbox id: %v", err)
+	}
+	return id
+}
+
 func enqueueOutbox(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(context.Background(), tx, row) }); err != nil {
@@ -1372,10 +1383,12 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 
 	// The workflow starts the implementer on its phase, through the outbox row that mints the
 	// delivery the daemon owns.
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing,
 		Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.",
-	}, time.Now())); err != nil {
+	}, time.Now())
+	start.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the implementer on its phase: %v", err)
 	}
 	generation := machine.Claim().Generation
@@ -1447,7 +1460,10 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create implementer claim: %v", err)
 	}
-	for _, ev := range []supervise.Event{supervise.RequestSpawn{Claim: token}, supervise.RequestDeliver{Claim: token, Task: "the task it was relaunched with"}} {
+	for _, ev := range []supervise.Event{
+		supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()},
+		supervise.RequestDeliver{Claim: token, Task: "the task it was relaunched with"},
+	} {
 		if err := machine.Handle(context.Background(), ev); err != nil {
 			t.Fatalf("%T: %v", ev, err)
 		}

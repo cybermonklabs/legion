@@ -98,7 +98,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	rig.machine = machine
 	rig.conn = fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(rig.implementer, rig.conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.implementer}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.implementer, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the implementer: %v", err)
 	}
 	rig.register(oldSession, oldSessionFile)

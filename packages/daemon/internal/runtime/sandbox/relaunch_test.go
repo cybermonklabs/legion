@@ -1951,7 +1951,7 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	spec := workerSpec(t)
 	machine, store, _ := supervisedSandboxMachine(t, g, spec)
 	g.launcher(spec.Claim)
-	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("initial Spawn: %v", err)
 	}
 	first := machine.Claim().Locator
@@ -2000,7 +2000,7 @@ func startSupervisedSandboxRole(
 	t.Helper()
 
 	g.launcher(spec.Claim)
-	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("initial Spawn: %v", err)
 	}
 	first := machine.Claim().Locator
@@ -2386,8 +2386,8 @@ func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Cla
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
 // AdmitTry is the launch gate's read of the row ReadClaim answers; this store keeps no issue record.
-func (s *supervisedSandboxStore) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
-	row, _, err := s.ReadClaim(ctx, c.Token)
+func (s *supervisedSandboxStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
 	return supervise.TryFactsOf(row), err
 }
 

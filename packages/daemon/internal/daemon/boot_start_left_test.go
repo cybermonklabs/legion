@@ -62,12 +62,8 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			}
 			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
 
-			refused := startLeftWithin(t, "the boot's relaunch of the parked launch", func() map[claim.Token]bool {
-				out := map[claim.Token]bool{}
-				for token := range s.launchUnfinished(ctx, waitingLaunches(unfinished)) {
-					out[token] = true
-				}
-				return out
+			refused := startLeftWithin(t, "the boot's relaunch of the parked launch", func() []claim.Token {
+				return s.launchUnfinished(ctx, unfinished)
 			})
 			if len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)

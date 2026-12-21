@@ -216,7 +216,7 @@ var FailureCauses = []FailureCause{
 // (RecordedDeath.Place). The retry of a refused relaunch passes nil: it is raised anew, so it
 // takes a place afresh. It is the machine's own launch (launchAutomatic).
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
-	from := automaticLaunch()
+	from := AutomaticLaunch()
 	if !Charges(o) {
 		return m.launchAfter(ctx, false, false, false, place, ending, from)
 	}
@@ -638,11 +638,12 @@ func (m *Machine) endLaunchFailureHold() {
 //     nothing then (RunsNothingState, no process recorded): one that started between the caller's
 //     read and this lock is refused (RefusedError), with nothing changed.
 //
-// A claim with no failed launch counted and no session to leave is written nowhere. One the window
-// after a refused claim write's read holds is changed nowhere either: the preparation answers the
-// window's wait (writesHeld), as a revive in the window does, so its asker is answered that the
-// claim's writes wait and asks again once the window is over, rather than leave a change in memory
-// over a row that never took it. by is who asked, the source of a person's or the controller's
+// If the claim's writes are held after a refused write, preparation answers the window's wait
+// (writesHeld) even when it would write nothing, so the asker can retry after the window rather
+// than record a restart while the claim's writes are held. Outside the window a claim with no
+// failed launch counted and no session to leave is written nowhere.
+//
+// by is who asked, the source of a person's or the controller's
 // retry or the architect's claim, which the lines and the abandoned record name. It is a locked
 // section of its own and ends in unlock, as Retree is.
 func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
@@ -656,12 +657,12 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
 			Reason: "the claim runs a process now, so its session is not left behind before a retry"}
 	}
+	if until, waits := m.writesWait(); waits {
+		return "", m.writesHeld(until)
+	}
 	launches, session := len(m.claim.LaunchFailureTimes) > 0, fresh && m.claim.Session != ""
 	if !launches && !session {
 		return "", nil
-	}
-	if until, waits := m.writesWait(); waits {
-		return "", m.writesHeld(until)
 	}
 	var why string
 	if session {

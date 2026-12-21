@@ -114,7 +114,7 @@ var (
 		raise: func(r *profileRig) {
 			r.restart()
 			r.must(RequestDeliver{Claim: r.token, Task: proofTask})
-			r.must(RequestSpawn{Claim: r.token})
+			r.must(RequestSpawn{Claim: r.token, From: AutomaticLaunch()})
 		},
 	}
 )
@@ -317,7 +317,7 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 	r.store.fail("HoldSessions", errors.New("connection refused"))
 	from := len(r.rt.Calls())
 
-	if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, errHoldUnanswered) {
+	if err := r.handle(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}); !errors.Is(err, errHoldUnanswered) {
 		t.Fatalf("the resume with the store not answering the hold = %v, want errHoldUnanswered", err)
 	}
 	if starts := r.starts(from); len(starts) != 0 {
@@ -380,7 +380,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				r.store.fail("PutClaim", tc.err)
 				return nil
 			}
-			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the locator write = %v, want %v", err, tc.err)
 			}
 			if atSpawn.Session != "" || atSpawn.SessionFile != "" || atSpawn.Abandoned.Session != session ||
@@ -457,7 +457,7 @@ func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
 			r.deps.Store = store
 			r.restart()
 			from := len(r.rt.Calls())
-			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the forget write = %v, want %v", err, tc.err)
 			}
 			if starts := r.starts(from); len(starts) != 0 {
@@ -523,11 +523,11 @@ func TestAClaudeCodeProfileSwitchKeepsItsSessionWhenItsIssueLeavesDuringTheFresh
 			stepStandsAnswering(&holds, nil)(&r.deps)
 			r.restart()
 			const row = 7
-			if err := r.m.StartedBy(r.ctx, row, nil); err != nil {
+			if err := r.m.StartedBy(r.ctx, StartRow{ID: row}); err != nil {
 				t.Fatalf("record the workflow start: %v", err)
 			}
 			from := len(r.rt.Calls())
-			err := r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, StartRow: row})
+			err := r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, From: WorkflowLaunch(row)})
 			built := r.specs.last(t)
 			if built.SessionLost != SessionLossProfileChanged || built.Session != "" || built.SessionFile != "" || built.Abandoned.Session != session {
 				t.Fatalf("fresh build got loss %q, session %q (%s), abandoned %q; want a profile change with the old session absent and marked abandoned",
@@ -580,10 +580,10 @@ func TestARefusedFreshFallbackKeepsTheOldSession(t *testing.T) {
 			r.store.setIssueStatus(claim.Issue, "in_progress")
 			r.rt.OnResume = func(context.Context) error { return tc.resumeErr }
 			const row = 7
-			if err := r.m.StartedBy(r.ctx, row, nil); err != nil {
+			if err := r.m.StartedBy(r.ctx, StartRow{ID: row}); err != nil {
 				t.Fatalf("record the workflow start: %v", err)
 			}
-			err := r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, StartRow: row})
+			err := r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, From: WorkflowLaunch(row)})
 			if built := r.specs.last(t); built.SessionLost != tc.cause || built.Session != "" || built.SessionFile != "" || built.Abandoned.Session != idSession {
 				t.Fatalf("fresh build got loss %q, session %q (%s), abandoned %q; want %q with the old session absent and marked abandoned",
 					built.SessionLost, built.Session, built.SessionFile, built.Abandoned.Session, tc.cause)

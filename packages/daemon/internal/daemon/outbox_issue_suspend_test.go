@@ -1070,7 +1070,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create the %s of %s: %v", role, issue, err)
 			}
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: tok}); err != nil {
+			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: tok, From: supervise.AutomaticLaunch()}); err != nil {
 				t.Fatalf("spawn the %s of %s: %v", role, issue, err)
 			}
 			machine.Wait()

@@ -327,7 +327,7 @@ func TestABootRelaunchWaitingAtARestartLaunchesOnce(t *testing.T) {
 	st := &ownedWaitStore{outboxClaimStore: &outboxClaimStore{}}
 	r := newBootRig(t, 1, st)
 	st.admitUnanswered.Store(true)
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
+	if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims)); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 	st.admitUnanswered.Store(false)
@@ -355,7 +355,7 @@ func TestABootRelaunchWaitingAtARestartLaunchesOnce(t *testing.T) {
 		t.Fatalf("restore: %v", err)
 	}
 	s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
-	if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
+	if refused := s.launchUnfinished(context.Background(), unfinished); len(refused) != 0 {
 		t.Fatalf("the restarted boot's relaunch refused %v", refused)
 	}
 	if n := len(launchesOf(rt, r.claims[0].Token)); n != 1 {

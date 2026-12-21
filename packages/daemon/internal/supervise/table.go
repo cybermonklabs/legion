@@ -567,20 +567,16 @@ type PodUpdateSignalled struct {
 // RequestSpawn launches a queued claim.
 type RequestSpawn struct {
 	Claim claim.Token
-	// Exempt is the caller saying this launch is not one the wake pacing may hold (reserveWake):
-	// the daemon's operator API, whose spawn a person is waiting on, and no other caller.
-	// The zero value is paced, so a caller that has not thought about it is paced: a flood of
-	// launches is the fault the pacing exists to fix, and a wake let through by default would
-	// put it back one caller at a time.
+	// Exempt bypasses wake pacing (reserveWake), not the launch gate. The operator API sets it
+	// because a person is waiting for the spawn. The zero value takes a turn in the pacing.
 	Exempt bool
 	// Start is the work a workflow start spawns the claim for, which the spawn judges again under
 	// the machine's lock before it launches (StartWork); the zero value is judged by nothing. An
 	// Unfinished spawn carries none.
 	Start StartWork
-	// StartRow is the outbox start row that asks this spawn (internal/daemon's outbox), 0 for every
-	// other spawn. A launch it raises is that workflow start's, which the stop's fence holds by this
-	// row (launchStarted, admitTry): a stop that ended a start no older than it ends this one.
-	StartRow int64
+	// From names the source of a new launch. The boot's Unfinished request instead uses the
+	// claim's stored LaunchFrom.
+	From LaunchFrom
 	// Readmission is the person's re-admission whose start spawns the claim
 	// (record.SuperviseRequest.Readmission), the zero value for every other spawn: the claim takes
 	// it once it is admitted (takeReadmission), so a later attempt of the same start, which retries
@@ -787,9 +783,8 @@ type RequestIssueClose struct{ Claim claim.Token }
 // linger expires, never by hand.
 type RequestOperatorClose struct{ Claim claim.Token }
 
-// RequestRetry relaunches a failed or queued claim with fresh budgets. It has two callers: the
-// outbox's start of a failed or queued claim (the daemon's outbox), which every start the workflow
-// or admission queues for such a claim goes through, and the daemon's controller keeper.
+// RequestRetry relaunches a failed or queued claim with fresh budgets. Its source is a
+// workflow start row, the daemon's controller keeper, or an architect's reviewer assignment.
 //
 // FreshSession asks for a new session in place of the recorded one. It is a field rather than an
 // event of its own, as the closes are, because both answers are the same decision made by the same
@@ -819,10 +814,8 @@ type RequestRetry struct {
 	OneAttemptLeft bool
 	// Start is the work a workflow start retries the claim for, judged as RequestSpawn's is.
 	Start StartWork
-	// StartRow is the outbox start row that asks this retry, as RequestSpawn.StartRow; 0 for the
-	// retries no start row asks (the architect's retry of its reviewer, the controller keeper's),
-	// whose launch is an asked one (launchAsked).
-	StartRow int64
+	// From names the retry's source. A workflow retry must name its positive outbox row.
+	From LaunchFrom
 }
 
 // RequestAskedRetry is a caller relaunching an agent through the API: the retry RequestRetry
@@ -3549,7 +3542,8 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // A boot relaunch keeps the source of the unfinished launch. For a new spawn, an outbox start
 // names its row, an operator's spawn is asked, and the controller keeper's is automatic.
 func spawn(m *Machine, ctx context.Context, ev Event) error {
-	spawn, start := ev.(RequestSpawn), m.claim.Start
+	spawn := ev.(RequestSpawn)
+	start, from := spawn.Start, spawn.From
 	// The boot's relaunch reads its owed mark again under the claim's lock: an end that landed
 	// between the boot's release and this relaunch, an operator's stop among them, ended it
 	// (letGo), and the relaunch then launches nothing.
@@ -3558,30 +3552,17 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			"state", m.claim.State, "generation", m.claim.Generation)
 		return nil
 	}
-	if !spawn.Unfinished {
-		start = spawn.Start
-		if err := m.startHolds(ctx, start); err != nil {
-			return err
-		}
+	if spawn.Unfinished {
+		start, from = m.claim.Start, m.claim.LaunchFrom
+	} else if err := m.startHolds(ctx, start); err != nil {
+		return err
 	}
 	if m.claim.Launched() {
 		if err := m.resumeRefusal(ctx, "spawn", start); err != nil {
 			return err
 		}
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", spawnOrigin(m.claim, spawn), m.takingReadmission(spawn.Readmission))
-}
-
-func spawnOrigin(c Claim, spawn RequestSpawn) LaunchFrom {
-	switch {
-	case spawn.Unfinished:
-		return c.LaunchFrom
-	case spawn.StartRow > 0:
-		return startedLaunch(spawn.StartRow)
-	case spawn.Exempt:
-		return askedLaunch()
-	}
-	return automaticLaunch()
+	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", from, m.takingReadmission(spawn.Readmission))
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3806,18 +3787,16 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 // wake's recheck when its turn comes — finds the session left behind and the record cleared on the
 // live machine.
 func retry(m *Machine, ctx context.Context, ev Event) error {
-	// The workflow's retry names the work it brings the claim back for, judged before anything of
-	// the claim changes; the operator's names none. The launch it raises is the workflow start's
-	// where an outbox start row asked it (RequestRetry.StartRow), and a person's, the controller's
-	// or an agent's otherwise: an asked retry, the architect's retry of its reviewer, the
-	// controller keeper's retry of its claim (LaunchFrom).
 	var start StartWork
-	from := askedLaunch()
-	if r, ok := ev.(RequestRetry); ok {
-		start = r.Start
-		if r.StartRow > 0 {
-			from = startedLaunch(r.StartRow)
-		}
+	var from LaunchFrom
+	var oneAttemptLeft bool
+	switch r := ev.(type) {
+	case RequestRetry:
+		start, from, oneAttemptLeft = r.Start, r.From, r.OneAttemptLeft
+	case RequestAskedRetry:
+		from = AskedLaunch()
+	default:
+		return fmt.Errorf("supervise: cannot retry from %T", ev)
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
@@ -3836,10 +3815,6 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		newSession = cmp.Or(m.claim.Failure, why)
 	} else if err := m.resumeRefusal(ctx, "retry", start); err != nil {
 		return err
-	}
-	oneAttemptLeft := false
-	if r, ok := ev.(RequestRetry); ok {
-		oneAttemptLeft = r.OneAttemptLeft
 	}
 	// The session and its run of refused turns are read before the admission leaves the session
 	// behind and the record below is cleared; the line is written once the admission lands, so a

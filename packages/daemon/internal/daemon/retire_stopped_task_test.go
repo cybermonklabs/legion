@@ -53,9 +53,11 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		}},
 	}
 	const stopped = "Continue Parent. Issue: LEGION-208. Phase: implementing. Reason: a review asked for changes."
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+	first := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: stopped,
-	}, time.Now())); err != nil {
+	}, time.Now())
+	first.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, first); err != nil {
 		t.Fatalf("start the implementer on its phase: %v", err)
 	}
 	if p := machine.Claim().Pending; p == nil || p.Task != stopped {
@@ -117,9 +119,11 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}
 
 	// The return's own start, on an entry of its own, is what reaches the worker.
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+	next := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 2, Task: back,
-	}, time.Now())); err != nil {
+	}, time.Now())
+	next.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, next); err != nil {
 		t.Fatalf("run the return's start: %v", err)
 	}
 	testwait.Eventually(t, "the return's task to reach the worker", func() bool { return len(conn.Prompts()) > 0 })

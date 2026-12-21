@@ -181,7 +181,7 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedHead))
 
 	// Before the architect records an assignment, every launch is refused and the claim fails.
-	rig.handle(supervise.RequestSpawn{Claim: rig.token})
+	rig.handle(supervise.RequestSpawn{Claim: rig.token, From: supervise.AutomaticLaunch()})
 	if got := rig.machine.Claim(); got.State != supervise.StateFailed || !strings.Contains(got.LastStartFailure, "no pull request is recorded for CAPTURE-1") {
 		t.Fatalf("the reviewer with nothing to review is %s, last refused %q; want failed on the refusal of its launch", got.State, got.LastStartFailure)
 	}
@@ -233,7 +233,7 @@ func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testin
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
 	rig.assign(42, assignedHead)
-	rig.handle(supervise.RequestSpawn{Claim: rig.token})
+	rig.handle(supervise.RequestSpawn{Claim: rig.token, From: supervise.AutomaticLaunch()})
 	got := rig.machine.Claim()
 	if got.State != supervise.StateLaunching || got.Budgets.LaunchFailures != 0 || !strings.Contains(got.LastStartFailure, assignedMovedHead) {
 		t.Fatalf("the reviewer whose assigned pull request moved is %s after %d charged launches, last refused %q; want launching, charged nothing, waiting on GitHub's head %s",
@@ -272,7 +272,7 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
 	rig.assign(42, assignedHead)
-	rig.handle(supervise.RequestSpawn{Claim: rig.token})
+	rig.handle(supervise.RequestSpawn{Claim: rig.token, From: supervise.AutomaticLaunch()})
 	raised := rig.machine.Claim().OwedStartSince()
 	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || raised.IsZero() {
 		t.Fatalf("setup: the reviewer whose assigned pull request moved is %s, raised at %s, last refused %q; want launching on a raised launch",
@@ -312,7 +312,7 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.
 	if _, err := rig.machine.PrepareAskedRetry(context.Background(), "legion-CAPTURE-1-architect", false); err != nil {
 		t.Fatalf("forget the reviewer's failed launches: %v", err)
 	}
-	rig.handle(supervise.RequestRetry{Claim: rig.token})
+	rig.handle(supervise.RequestRetry{Claim: rig.token, From: supervise.AskedLaunch()})
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedMovedHead {
 		t.Fatalf("the retry after the new assignment launched %+v, want once at %s", spawns, assignedMovedHead)
 	}

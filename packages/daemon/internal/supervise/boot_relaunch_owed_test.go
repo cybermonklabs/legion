@@ -83,7 +83,7 @@ func TestABootReleaseRefusedThenLeftLeavesTheNextLaunchToTheMachine(t *testing.T
 	t.Parallel()
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
-	unfinished.LaunchFrom = automaticLaunch()
+	unfinished.LaunchFrom = AutomaticLaunch()
 	h, s := refusingHarness(t, unfinished)
 	s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateQueued })
 	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || !errors.Is(err, s.err) {
@@ -105,7 +105,7 @@ func TestABootReleaseRefusedThenLeftLeavesTheNextLaunchToTheMachine(t *testing.T
 		refused = true
 		return true
 	})
-	if err := h.handle(RequestSpawn{Claim: testToken, Exempt: true}); !errors.Is(err, s.err) {
+	if err := h.handle(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true}); !errors.Is(err, s.err) {
 		t.Fatalf("the operator's resume whose record of its process the store refused answered %v, want the store's refusal", err)
 	}
 	h.settle(h.m)
@@ -132,7 +132,7 @@ func TestABootReleaseRefusedWhoseStopTheStoreRefusedAndCouldNotReadLaunchesOnce(
 	t.Parallel()
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
-	unfinished.LaunchFrom = automaticLaunch()
+	unfinished.LaunchFrom = AutomaticLaunch()
 	h, s := refusingHarness(t, unfinished)
 	s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateQueued })
 	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || !errors.Is(err, s.err) {
@@ -170,7 +170,7 @@ func TestABootRelaunchWhoseAdmissionTheStoreDidNotAnswerLaunchesOnceAfterARestar
 	t.Parallel()
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
-	unfinished.LaunchFrom = automaticLaunch()
+	unfinished.LaunchFrom = AutomaticLaunch()
 	h, _ := refusingHarness(t, unfinished)
 	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
 		t.Fatalf("the boot's release = %t, %v; want it released", released, err)
@@ -214,7 +214,7 @@ func TestABootRelaunchAdmittedButNotLaunchedLaunchesOnceAfterARestart(t *testing
 			t.Parallel()
 			unfinished := queuedClaim()
 			unfinished.State, unfinished.Generation = StateLaunching, 1
-			unfinished.LaunchFrom = automaticLaunch()
+			unfinished.LaunchFrom = AutomaticLaunch()
 			lost := &admissionAnswerLost{}
 			h, _ := refusingHarness(t, unfinished, func(h *harness) {
 				lost.Store = h.deps.Store
@@ -290,7 +290,7 @@ func TestARestoredLaunchWhoseOwedStopTheStoreRefusedLaunchesOnce(t *testing.T) {
 	t.Parallel()
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
-	unfinished.LaunchFrom = automaticLaunch()
+	unfinished.LaunchFrom = AutomaticLaunch()
 	h, s := refusingHarness(t, unfinished)
 	h.store.fail("PutClaim", brokenConnection())
 	if err := h.handle(operatorStop); err == nil {

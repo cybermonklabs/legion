@@ -139,7 +139,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.deps.Limits.LaunchFailures = 1
 		h.restart()
 		resumes := len(h.calls("Resume"))
-		err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+		err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(session) {
 			t.Fatalf("resuming a claim whose session is held for no claim = %v, want %v", err, claim.SessionHeldRefusal(session))
@@ -522,7 +522,7 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 		h.restart()
 		resumes := len(h.calls("Resume"))
 
-		err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+		err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(stolen) {
 			t.Fatalf("resuming a transcript of %s's Claude session = %v, want %v", holder, err, claim.SessionHeldRefusal(stolen))
@@ -620,7 +620,7 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 		h.restart()
 		resumes := len(h.calls("Resume"))
 
-		err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+		err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal("holder-session.jsonl") {
 			t.Fatalf("resuming a file of the tester's name = %v, want the refusal of its name", err)
@@ -667,7 +667,7 @@ func TestAnUnansweredHoldAtAResumeChargesNothing(t *testing.T) {
 	h.store.fail("HoldSessions", errors.New("connection refused"))
 	resumes := len(h.calls("Resume"))
 
-	if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); !errors.Is(err, errHoldUnanswered) {
+	if err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true}); !errors.Is(err, errHoldUnanswered) {
 		t.Fatalf("resuming with the store not answering the hold = %v, want errHoldUnanswered", err)
 	}
 	if c := h.claim(); c.State != StateLaunching || c.Budgets.LaunchFailures != 0 {
@@ -759,7 +759,7 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 		h.must(RequestEnd{Claim: h.token})
 		h.restart()
 		resumes := len(h.calls("Resume"))
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		if calls := h.calls("Resume")[resumes:]; len(calls) != 1 || calls[0].Spec.ResumeSessionFile != sessionFile {
 			t.Fatalf("the claim at the cap resumed %+v, want its own session once", calls)
 		}
@@ -918,7 +918,7 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 			h.deps.Limits.LaunchFailures = 1
 			h.restart()
 			resumes := len(h.calls("Resume"))
-			err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+			err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 			var refusal claim.Refusal
 			if want := claim.SessionNameUnheldRefusal(tc.what); !errors.As(err, &refusal) || refusal != want {
 				t.Fatalf("resuming the claim = %v, want %v", err, want)
@@ -1011,7 +1011,7 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	h.wantState(StateQueued)
 	resumes := len(h.calls("Resume"))
 
-	err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+	err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	var refused *RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("the operator's resume of a claim recording %s, which %s holds = %v, want a refusal", session, other, err)
@@ -1021,7 +1021,7 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 			t.Fatalf("the refusal %q does not name %q", err, want)
 		}
 	}
-	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.As(err, &refused) {
+	if err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}); !errors.As(err, &refused) {
 		t.Fatalf("the daemon's start of the same claim = %v, want a refusal", err)
 	}
 	h.wantState(StateQueued)
@@ -1034,7 +1034,7 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 
 	// Settled for this claim, the resume relaunches its session as before.
 	h.store.setHold(sessionID(session), h.token)
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	if calls := h.calls("Resume")[resumes:]; len(calls) != 1 {
 		t.Fatalf("the resume of a claim holding its session asked the runtime %d times, want once", len(calls))
 	}
@@ -1112,9 +1112,11 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateQueued,
 			ask: func(h *harness) Event { return RequestAskedRetry{Claim: h.token, By: AskedByOperator} }},
 		{name: "an operator's start of an ended claim", park: func(h *harness) { h.must(RequestEnd{Claim: h.token}) }, state: StateQueued,
-			ask: func(h *harness) Event { return RequestSpawn{Claim: h.token, Exempt: true} }},
+			ask: func(h *harness) Event { return RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true} }},
 		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateQueued,
-			ask: func(h *harness) Event { return RequestRetry{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }},
+			ask: func(h *harness) Event {
+				return RequestRetry{Claim: h.token, From: WorkflowLaunch(2), Start: StartWork{Agent: keyAgentB}}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := queuedClaim()
@@ -1223,7 +1225,7 @@ func TestAStartOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 			h.restart()
 			resumes, spawns := h.startsSoFar()
 
-			err := h.handle(RequestSpawn{Claim: h.token, Start: StartWork{Agent: tc.start}})
+			err := h.handle(RequestSpawn{Claim: h.token, From: WorkflowLaunch(1), Start: StartWork{Agent: tc.start}})
 			if tc.recorded != "" {
 				if gotSpawns, gotResumes := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; gotSpawns != 1 || gotResumes != 0 || h.claim().Session != "" {
 					t.Fatalf("the rule's resume for %s made %d spawns and %d resumes, the claim recording session %q; want one spawn of a session of its own and no resume of %s's",

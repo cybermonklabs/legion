@@ -258,8 +258,8 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
 // AdmitTry is the launch gate's read of the row ReadClaim answers; this fake keeps no issue record.
-func (s *relaunchingStore) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
-	row, _, err := s.ReadClaim(ctx, c.Token)
+func (s *relaunchingStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
 	return supervise.TryFactsOf(row), err
 }
 
@@ -519,7 +519,9 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	m, _ := first.Machine(token)
 	stopping, stop := context.WithCancel(context.Background())
 	launched := make(chan error, 1)
-	go func() { launched <- m.Handle(stopping, supervise.RequestSpawn{Claim: token}) }()
+	go func() {
+		launched <- m.Handle(stopping, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
+	}()
 	select {
 	case <-launches.entered:
 	case <-time.After(5 * time.Second):
@@ -627,7 +629,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			}
 
 			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
-			if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
+			if refused := s.launchUnfinished(context.Background(), unfinished); len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)
 			}
 

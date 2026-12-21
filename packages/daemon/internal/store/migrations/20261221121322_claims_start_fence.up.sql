@@ -1,0 +1,16 @@
+-- 20261221121322_claims_start_fence.up.sql — the exact work of a claim's unfinished launch.
+--
+-- The claim keeps the selected entry or special work with the workflow start row that raised
+-- the launch, even after that outbox row is gone. The default holds no additional work identity.
+-- A binary that does not write this column can replace the launch pair without replacing the
+-- fence. Readers use a fence only for the launch row it names.
+--
+-- Run the way back with every daemon on the database stopped, in the recorded application order
+-- described in docs/kubernetes/the-ways-back-a-rollback-runs.md. The phase, run, plan task and
+-- launch provenance remain; only the additional work identity is lost.
+--
+-- begin;
+-- alter table claims drop column if exists start_fence;
+-- delete from schema_version where version = 20261221121322;
+-- commit;
+alter table claims add column start_fence jsonb not null default '{}'::jsonb;

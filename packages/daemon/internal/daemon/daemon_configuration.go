@@ -452,6 +452,7 @@ type plan struct {
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
+	specialStartHolds    func(ctx context.Context, issue string, token claim.Token, start supervise.StartWork) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootRun              func(ctx context.Context, c supervise.Claim) (uint64, error)
 	rootTask             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)

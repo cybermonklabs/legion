@@ -262,7 +262,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		machine.Wait()
 	}
 	handle(
-		supervise.RequestSpawn{Claim: token},
+		supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()},
 		supervise.StreamHello{Claim: token, Generation: 1, AgentSecrets: &supervise.AgentSecretsIdentity{Thumbprint: keyThumbprint(t, key), PodToken: podToken}},
 		supervise.RequestRegister{Claim: token, Generation: 1, Session: releaseSession, SessionFile: releaseFile, PluginContract: api.DaemonAPIVersion()},
 		supervise.RequestReady{Claim: token, Generation: 1, Session: releaseSession},

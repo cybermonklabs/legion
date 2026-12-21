@@ -86,7 +86,7 @@ func TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches(t *testing.T) {
 	t.Parallel()
 	store := &epochStore{epoch: 2}
 	h := lifecycleHarness(t, store, retiredOfEpoch(1))
-	h.must(RequestRetry{Claim: h.token})
+	h.must(RequestRetry{Claim: h.token, From: AskedLaunch()})
 	if got := h.m.Claim(); got.TreeEpoch != 2 || got.State != StateLaunching {
 		t.Fatalf("revived claim = epoch %d in %s, want epoch 2 launching", got.TreeEpoch, got.State)
 	}
@@ -101,7 +101,7 @@ func TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget(t *test
 	t.Parallel()
 	store := &epochStore{epoch: 1, reserved: true}
 	h := lifecycleHarness(t, store, retiredOfEpoch(1))
-	if err := h.handle(RequestRetry{Claim: h.token}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+	if err := h.handle(RequestRetry{Claim: h.token, From: AskedLaunch()}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("retry during a reserved cleanup = %v, want the reservation's wait", err)
 	}
 	if calls := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); calls != 0 {
@@ -752,6 +752,57 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 	}
 }
 
+func TestAStaleEpochCannotTradeAnOwnedLaunchForAnotherTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		from       LaunchFrom
+		start      StartWork
+		wantStarts int
+	}{
+		{name: "the old retro cannot launch for the new run", from: WorkflowLaunch(7), start: StartWork{
+			Generation: closedRun, Fence: StartFence{Role: claim.RoleImplementer, Special: StartRetro, RetroRun: closedRun},
+		}},
+		{name: "the old phase entry cannot launch for the new run", from: WorkflowLaunch(7), start: StartWork{
+			Phase: phase.Implementing, Generation: closedRun, PlanTask: "old-task",
+			Fence: StartFence{Role: claim.RoleImplementer, Entry: 5},
+		}},
+		{name: "an unbound relaunch can take the new run's task", from: AutomaticLaunch(), wantStarts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := queuedClaim()
+			c.State, c.Generation, c.TreeEpoch = StateLaunching, 1, 1
+			c.LaunchFrom, c.Start = tc.from, tc.start
+			store := &epochStore{epoch: 2}
+			h := lifecycleHarness(t, store, c)
+			h.m.deps.SpecialStartHolds = func(context.Context, string, claim.Token, StartWork) (bool, error) { return false, nil }
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.Phase == phase.Implementing && d.Generation == reopenedRun, nil
+			}
+			const id = "outbox:61"
+			h.must(RequestDeliver{Claim: h.token, ID: id, Row: 61, Task: "Implement the re-admitted issue.",
+				Phase: phase.Implementing, Generation: reopenedRun})
+			if got := h.claim(); got.Pending == nil || got.Pending.ID != id || got.Start != tc.start || got.TreeEpoch != 1 {
+				t.Fatalf("before retry, want the original launch at epoch 1 holding %s, got %+v", id, got)
+			}
+
+			h.m.RelaunchUnfinished()
+			h.advance(testProbe)
+			got := h.claim()
+			if starts := len(h.calls("Spawn")) + len(h.calls("Resume")); starts != tc.wantStarts || store.admissions != tc.wantStarts {
+				t.Fatalf("stale launch made %d runtime starts and %d admissions, want %d of each", starts, store.admissions, tc.wantStarts)
+			}
+			if tc.wantStarts == 0 && (got.State != StateQueued || got.Locator != nil || got.TreeEpoch != 1) {
+				t.Fatalf("the expired launch is %s with locator %+v at epoch %d; want queued with no process at epoch 1",
+					got.State, got.Locator, got.TreeEpoch)
+			}
+			if tc.wantStarts != 0 && (got.Locator == nil || got.TreeEpoch != 2 || got.Pending == nil || got.Pending.ID != id) {
+				t.Fatalf("the unbound relaunch did not start a process on epoch 2 with pending task %s: %+v", id, got)
+			}
+		})
+	}
+}
+
 // queuedAnswersLost is a store whose claim writes that record the claim queued — PutClaim, and
 // ReleaseHolds, which writes the claim with the names it frees — commit and then answer as a write
 // whose answer the claim-write deadline cut off, as a commit whose answer a dropped connection lost.
@@ -805,7 +856,7 @@ func TestAnAdmissionAfterAnEndWhoseAnswerWasLostTakesTheMarkItsRowHolds(t *testi
 		t.Fatalf("the wake's mark stands %s in memory and %s in the row, want %s in both", c.MessageMarkAt, stored.MessageMarkAt, woken)
 	}
 
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 
 	c, stored := h.claim(), h.store.load(h.token)
 	if c.State == StateQueued || stored.State == StateQueued {

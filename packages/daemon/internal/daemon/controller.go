@@ -184,7 +184,7 @@ func (k *controllerKeeper) keep() error {
 		// controller is the one session the operator's own read of a running wave relies on, so
 		// it comes up ahead of the queue it is reading: holding it behind a wave of workers
 		// would leave nobody able to say what that wave is doing.
-		request = supervise.RequestSpawn{Claim: token}
+		request = supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}
 	case supervise.StateFailed:
 		now := k.now()
 		if k.retryAt.IsZero() {
@@ -204,7 +204,7 @@ func (k *controllerKeeper) keep() error {
 			retrying = append(retrying, "reason", k.heldReason)
 		}
 		k.log.Warn("controller: retrying the daemon's controller", retrying...)
-		request = supervise.RequestRetry{Claim: token}
+		request = supervise.RequestRetry{Claim: token, From: supervise.AutomaticLaunch()}
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
 		return k.mind(ctx, m)
@@ -228,8 +228,8 @@ func (k *controllerKeeper) keep() error {
 	// daemon cannot hold, a claim at the cap of held names — are answered as before: no new session
 	// is asked for.
 	if retry, ok := request.(supervise.RequestRetry); ok && !retry.FreshSession && supervise.IsSessionHeldElsewhere(err) {
-		request = supervise.RequestRetry{Claim: token, FreshSession: true}
-		err = m.Handle(ctx, request)
+		retry.FreshSession = true
+		err = m.Handle(ctx, retry)
 	}
 	// The keeper's backoff asks again without returning anything its loop would log at Error.
 	// A held role or a lookup without an answer logs at Warn. An unreadable 404 or a lookup

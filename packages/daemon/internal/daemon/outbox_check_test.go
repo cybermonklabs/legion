@@ -1368,7 +1368,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		}
 		gated := newGatedPrompt()
 		r.sup.deps.Conns.(*fake.Conns).Register(r.token, gated)
-		if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token}); err != nil {
+		if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token, From: supervise.AutomaticLaunch()}); err != nil {
 			t.Fatalf("spawn the tester: %v", err)
 		}
 		readyClaimAs(t, r.sup, r.token, claim.RoleTester, "ses-tester")

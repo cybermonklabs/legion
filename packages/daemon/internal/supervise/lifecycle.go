@@ -24,36 +24,59 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
-// StartWork is the work a workflow start brings its claim back for: the phase, run and optional
-// task its outbox row was queued for (record.SuperviseRequest), which the spawn and the retry it
-// asks for carry (RequestSpawn, RequestRetry).
-// The start's runner judges it on its own read of the record, which the workflow's move of the
-// issue does not wait on: a move that commits after that read and before the claim is brought back
-// would leave a process started for work the issue has left, which nothing then stops, since no
-// move stops a worker. So the machine judges it again under its own lock, with the one answer a
-// queued task is judged by (Deps.StepStands: the claim's run of that phase and run still stands):
-// where the request brings the claim back (startHolds), and where each wait of the launch it
-// raised ends (startLeftWhileParked), for which the claim keeps it, written with its launching
-// write (Claim.Start). The zero StartWork — an operator's request, a start of no phase — is judged
-// by nothing.
+// StartWork is the work a workflow start brings its claim back for. Phase, generation and task
+// describe ordinary work, which startHolds rechecks when the request arrives and after a wait.
+// Fence names the selected entry and role, or exact work outside the phase steps. The claim
+// keeps the work with LaunchFrom so a try can recheck it after the outbox row is gone.
 //
 // Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
-// start's phase, run and plan task (Claim.Start) and not its agent, which that record holds: a
-// launch's wait judges the work, and the session's agent is decided at the admission alone.
+// start's work (Claim.Start) but not Agent: the launch gate judges the work, and the session's
+// agent is decided at admission.
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
 	PlanTask   string
 	Agent      plan.AgentID
+	Fence      StartFence `json:"-"`
 }
 
-// kept is start as the claim keeps it (Claim.Start): its phase, run and plan task, with no agent.
+// StartSpecial names the authority that rechecks a start outside the phase steps.
+type StartSpecial string
+
+const (
+	StartRetro     StartSpecial = "retro"
+	StartRetroWake StartSpecial = "retro_wake"
+	StartCheckLook StartSpecial = "check_look"
+	StartCheckWake StartSpecial = "check_wake"
+)
+
+// StartFence names a start's role and optional phase entry. A nonempty Special selects its own
+// record: RetroRun for a retro, the tree generation in StartWork for a retro wake,
+// CheckLook and LookID for a look, or CheckLook.OpenedAt alone for a wake between looks.
+type StartFence struct {
+	Entry        int64        `json:"entry,omitempty"`
+	Role         claim.Role   `json:"role,omitempty"`
+	ReportedJoin bool         `json:"reportedJoin,omitempty"`
+	Special      StartSpecial `json:"special,omitempty"`
+	RetroRun     RetroRun     `json:"retroRun,omitempty"`
+	CheckLook    CheckLook    `json:"checkLook,omitzero"`
+	LookID       string       `json:"lookId,omitempty"`
+}
+
+// kept is start as the claim keeps it (Claim.Start), without its admission-only agent.
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start
+}
+
+// ownsWork is whether start names the work it was raised for: a special authority, or a phase
+// task, plan task or entry. A workflow launch that owns work is judged only at that work and
+// cannot be traded for another task the claim holds (relaunchRefused).
+func (start StartWork) ownsWork() bool {
+	return start.Fence.Special != "" || start.Phase != "" || start.PlanTask != "" || start.Fence.Entry != 0
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
@@ -74,7 +97,8 @@ var ErrStartStopped = errors.New("an end was written after this start: the start
 // (stepStands), nil where it is or names none, and the read's error where the record could not be
 // read. It runs under the machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
+	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask,
+		Role: start.Fence.Role, Entry: start.Fence.Entry, ReportedJoin: start.Fence.ReportedJoin})
 	if err != nil {
 		return err
 	}
@@ -82,6 +106,39 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 		return fmt.Errorf("start of %s for phase %s of run %d: %w", m.claim.Token, start.Phase, start.Generation, ErrStartLeft)
 	}
 	return nil
+}
+
+// specialStartHolds checks the accepted launch's work, not the task the claim may now hold.
+func (m *Machine) specialStartHolds(ctx context.Context, start StartWork) (bool, error) {
+	fence := start.Fence
+	switch fence.Special {
+	case StartCheckLook:
+		if fence.CheckLook.Look <= 0 || fence.CheckLook.OpenedAt.IsZero() || fence.LookID == "" {
+			return false, nil
+		}
+		if m.deps.LookHolds != nil {
+			return m.deps.LookHolds(ctx, m.claim.Issue, fence.CheckLook, fence.LookID)
+		}
+	case StartRetro:
+		if fence.RetroRun == 0 {
+			return false, nil
+		}
+	case StartRetroWake:
+		if fence.Role != claim.RoleArchitect {
+			return false, nil
+		}
+	case StartCheckWake:
+		if fence.CheckLook.Look != 0 || fence.CheckLook.OpenedAt.IsZero() || fence.Role == "" {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	if fence.Special != StartCheckLook && m.deps.SpecialStartHolds != nil {
+		return m.deps.SpecialStartHolds(ctx, m.claim.Issue, m.claim.Token, start)
+	}
+	// A supervisor without workflow readers has no record against which to check the work.
+	return m.deps.LeftWorkflow == nil, nil
 }
 
 // revive binds an explicitly spawned, resumed or retried claim to the open tree epoch before
@@ -415,11 +472,12 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // epoch. A stale epoch over a claim that holds a task of the open run's work is admitted at the
 // open epoch for that task and launched (openRunTask, admitForOpenRun): a start of the reopened
 // tree's run met the claim waiting and left that task on it (deliverLater), and nothing else brings
-// the claim back. Every other tree refusal ends its session, kept, and leaves it queued (ended), the
-// task of its phase retired: nothing launches it until a start of its role brings it back, the
-// workflow's next one or the boot's start of the queued owners. Any other failure is not the tree's
-// — a store that did not answer — and ends nothing: the relaunch waits (retryLaunchAtProbe), as a
-// stop that fails does.
+// the claim back. A workflow launch that owns its own work (StartWork.ownsWork) is not traded so:
+// its stale epoch refuses it like any other. Every other tree refusal ends its session, kept, and
+// leaves it queued (ended), the task of its phase retired: nothing launches it until a start of its
+// role brings it back, the workflow's next one or the boot's start of the queued owners. Any other
+// failure is not the tree's — a store that did not answer — and ends nothing: the relaunch waits
+// (retryLaunchAtProbe), as a stop that fails does.
 //
 // A claim that keeps its process keeps it as it stands. Only the tree's own refusal ends the
 // start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
@@ -437,7 +495,9 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, from Launc
 		}
 		return err
 	}
-	if errors.Is(err, treelifecycle.ErrEpochStale) {
+	// A workflow launch that owns its work cannot be traded for a different pending task; only an
+	// unbound, automatic or legacy launch is re-admitted for the open run's task.
+	if errors.Is(err, treelifecycle.ErrEpochStale) && (from.Origin != launchStarted || !m.claim.Start.ownsWork()) {
 		start, open, read := m.openRunTask(ctx)
 		if read != nil {
 			m.log.Warn("supervise: the read of whether the task the claim holds is of the tree's open run failed, where its relaunch's epoch is stale; trying the relaunch again at the probe interval",
@@ -551,7 +611,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, from Launc
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
 	admitted := false
 	m.claim.State = StateQueued
-	err := m.revive(ctx, "relaunch", false, nil, start, "", automaticLaunch(), func() {
+	err := m.revive(ctx, "relaunch", false, nil, start, "", AutomaticLaunch(), func() {
 		admitted = true
 		m.claim.State = StateLaunching
 		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""

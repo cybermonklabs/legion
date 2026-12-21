@@ -8,20 +8,25 @@ import (
 )
 
 // TryFacts is what the launch gate reads of a claim's row right before a try of its launch starts
-// a process: the row's state, generation, launch provenance and stop fence, and the issue's
-// status (empty when the claim has no issue record).
+// a process: the row's state, generation, launch provenance, stop fence and work, and the
+// issue's status (empty when the claim has no issue record). StartStands is the stored phase
+// start's authority, not the status of a different run this claim can also work.
 type TryFacts struct {
-	State           ClaimState
-	Generation      uint64
-	StoppedStartRow int64
-	LaunchFrom      LaunchFrom
-	IssueStatus     string
+	State              ClaimState
+	Generation         uint64
+	StoppedStartRow    int64
+	LaunchFrom         LaunchFrom
+	IssueStatus        string
+	Start              StartWork
+	StartStands        bool
+	RetainedPhaseRetro bool
 }
 
 // TryFactsOf is what a row holding c answers, with no record of its issue: a store that keeps the
 // claim's own row and no issue records answers it (a store of claims alone, a test's).
 func TryFactsOf(c Claim) TryFacts {
-	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow, LaunchFrom: c.LaunchFrom}
+	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow,
+		LaunchFrom: c.LaunchFrom, Start: c.Start.kept(), StartStands: true}
 }
 
 // The stored strings are part of the claim schema. The zero value names no launch.
@@ -43,11 +48,17 @@ type LaunchFrom struct {
 	StartRow int64
 }
 
-func automaticLaunch() LaunchFrom { return LaunchFrom{Origin: launchAutomatic} }
-func startedLaunch(row int64) LaunchFrom {
+// AutomaticLaunch names a launch the daemon raises on its own.
+func AutomaticLaunch() LaunchFrom { return LaunchFrom{Origin: launchAutomatic} }
+
+// WorkflowLaunch names the outbox row that raised the launch. A row that is not positive makes
+// the request invalid; it does not change the launch's origin.
+func WorkflowLaunch(row int64) LaunchFrom {
 	return LaunchFrom{Origin: launchStarted, StartRow: row}
 }
-func askedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
+
+// AskedLaunch names a launch explicitly requested outside the workflow.
+func AskedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
 
 func (from LaunchFrom) valid() bool {
 	switch from.Origin {
@@ -58,6 +69,27 @@ func (from LaunchFrom) valid() bool {
 	default:
 		return false
 	}
+}
+
+// validateLaunchRequest refuses malformed provenance before the machine acts on a new request.
+// Boot recovery does not supply provenance: the launch uses the pair already on the claim.
+func validateLaunchRequest(ev Event) error {
+	var from LaunchFrom
+	switch req := ev.(type) {
+	case RequestSpawn:
+		if req.Unfinished {
+			return nil
+		}
+		from = req.From
+	case RequestRetry:
+		from = req.From
+	default:
+		return nil
+	}
+	if !from.valid() || from.Origin == launchLegacy {
+		return fmt.Errorf("supervise: %T has invalid launch provenance: origin %s, start row %d", ev, from.Origin, from.StartRow)
+	}
+	return nil
 }
 
 // errLaunchOriginUnset answers a try with no usable provenance.
@@ -74,10 +106,12 @@ var errLaunchOriginUnset = errors.New("the launch names no origin: the try start
 //     held to this;
 //   - a workflow start's own row is above the stored stop fence. A legacy launch has no known
 //     row and cannot pass any nonzero fence. Asked and automatic launches are not fenced;
-//   - for every origin but an asked one, the claim's issue is in the workflow (Deps.LeftWorkflow
-//     over the status its record holds), or the claim holds a task of work its issue still holds
-//     (pendingWorkHolds). A launch a person asked is not refused for where its issue stands: an
-//     operator's retry of a done issue's architect brings it back to be told what waits for it.
+//   - a workflow launch's own work still holds. A phase start is judged in the claim read at its
+//     own task, role and entry; a special launch uses the exact check, retro or wake read. A
+//     different pending task cannot keep that launch alive.
+//   - otherwise, for every origin but an asked one, the claim's issue is in the workflow
+//     (Deps.LeftWorkflow over the recorded status), or its pending task still holds
+//     (pendingWorkHolds). An asked launch skips the issue check.
 //
 // A try it refuses starts nothing and ends the claim's session (ended), queued: a fenced start
 // answers ErrStartStopped, which its outbox row finishes without acting on, and an issue that
@@ -99,7 +133,7 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		return false, errors.Join(errLaunchOriginUnset, m.ended(starting, daemonEnd, stopOwed))
 	}
 	reading, cancel := m.bounded(starting)
-	facts, err := m.deps.Store.AdmitTry(reading, Claim{Token: m.claim.Token, Issue: m.claim.Issue})
+	facts, err := m.deps.Store.AdmitTry(reading, m.claim.Token)
 	cancel()
 	if err != nil {
 		return false, m.tryUnread(starting, l, "supervise: the read of the claim's row before its start failed; the try starts nothing", err)
@@ -126,6 +160,21 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		stopped := fmt.Errorf("start row %d of %s, at or below the start row %d a stop ended: %w",
 			from.StartRow, m.claim.Token, fence, ErrStartStopped)
 		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
+	case from.Origin == launchStarted && facts.Start.Fence.Special != "":
+		holds, err := m.specialStartHolds(starting, facts.Start)
+		if err != nil {
+			return false, m.tryUnread(starting, l, "supervise: the read of the launch's special work failed; the try starts nothing", err)
+		}
+		if !holds {
+			return false, m.startLeft(starting, fmt.Errorf("launch of %s for %s at start row %d: %w",
+				m.claim.Token, facts.Start.Fence.Special, from.StartRow, ErrStartLeft))
+		}
+	case from.Origin != launchAsked && facts.Start.Phase != "" && !facts.StartStands:
+		return false, m.startLeft(starting, fmt.Errorf("launch of %s for task %q at entry %d of %s: %w",
+			m.claim.Token, facts.Start.PlanTask, facts.Start.Fence.Entry, facts.Start.Phase, ErrStartLeft))
+	case facts.RetainedPhaseRetro:
+		// The already-started retro whose entry the close kept still owns its claim.
+		return true, nil
 	case from.Origin != launchAsked && facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
 		holds, err := m.pendingWorkHolds(starting)
 		if err != nil {

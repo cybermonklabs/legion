@@ -1372,7 +1372,6 @@ GROUPS = [
         "TestTheAddressingTellsAFreshAgentThatItsSessionWasLost",
         "TestTheAlertRouteTakesItsTopicFromTheEnvironment",
         "TestTheBootChecksADeploymentRolesOverlays",
-        "TestTheBootHandsTheClaimOwedLongestTheNextWaitingPlacePastASpentOne",
         "TestTheBootLogNamesTheDerivedProbeBudgetOnlyWhenItIsDerived",
         "TestTheBootsCredentialFixUpLogsTheCloneRootItsHelperPassedOver",
         "TestTheCapabilityReportReadsTheCachesHealth",

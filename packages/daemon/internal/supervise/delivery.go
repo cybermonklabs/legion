@@ -175,6 +175,8 @@ type Delivery struct {
 	// (retirePending, supersedes, EntryHandshake). The store keeps it in
 	// pending_task_deliveries.role.
 	Role claim.Role
+	// ReportedJoin is set only on a work-free start's transient step check, never on queued work.
+	ReportedJoin bool `json:"-"`
 	// PhaseAssignment marks a phase task eligible to record completion. Its entry is separate
 	// because a level resume's delivery carries Entry zero for the entry handshake.
 	PhaseAssignment      bool

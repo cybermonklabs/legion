@@ -784,7 +784,7 @@ func (r *boundRig) queueSpawns(n int) {
 		token := claim.Token(fmt.Sprintf("bound-queue-%d", r.spawned))
 		c := wakeClaim(token, StateQueued)
 		c.Issue = issue
-		r.h.mustPostTo(r.h.machineFor(c), RequestSpawn{Claim: token})
+		r.h.mustPostTo(r.h.machineFor(c), RequestSpawn{Claim: token, From: AutomaticLaunch()})
 	}
 }
 

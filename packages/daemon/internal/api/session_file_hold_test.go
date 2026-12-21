@@ -80,7 +80,7 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 
 		// The start of the queued claim, which the desired state's start makes (supervise.RequestSpawn).
 		restarted, _ := h.supervisor.Machine(taker)
-		err := restarted.Handle(h.ctx, supervise.RequestSpawn{Claim: taker})
+		err := restarted.Handle(h.ctx, supervise.RequestSpawn{Claim: taker, From: supervise.AutomaticLaunch()})
 		for _, call := range h.runtime.CallsOf("Resume")[resumes:] {
 			if call.Spec.ResumeSessionFile == holderFile {
 				t.Errorf("the runtime was asked to resume %s's session file %s for %s (the start answered %v)",

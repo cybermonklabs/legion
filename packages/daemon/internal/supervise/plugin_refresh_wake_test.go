@@ -298,7 +298,7 @@ func TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind(t *testing.T) {
 	// The window the refusal's retry answers: the claim live with no process of its own, which
 	// is where a park that launched nothing leaves one (waitOnMachine).
 	h.m.claim.State, h.m.claim.Locator = StateLaunching, nil
-	h.m.claim.LaunchFrom = automaticLaunch()
+	h.m.claim.LaunchFrom = AutomaticLaunch()
 
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
@@ -470,7 +470,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 	// queue ahead of it so that this launch waits a turn.
 	store.refuse = false
 	queueAhead(h, 4)
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 	h.wantWaitingWake(WakeLaunch)
 

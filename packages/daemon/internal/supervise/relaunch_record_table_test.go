@@ -220,7 +220,7 @@ func relaunchedToReady(h *harness) {
 // revive).
 func startedByTheOperator(h *harness) {
 	h.t.Helper()
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+	h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 	h.relaunched()
 }
 

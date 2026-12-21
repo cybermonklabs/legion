@@ -192,12 +192,12 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 		d.Paused = flag.Paused
 	})
 	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 1)
 
 	// A waiting launch the project pause's end drops.
 	paused := h.machineFor(wakeClaim(pausedToken, StateQueued))
-	h.mustPostTo(paused, RequestSpawn{Claim: pausedToken})
+	h.mustPostTo(paused, RequestSpawn{Claim: pausedToken, From: AutomaticLaunch()})
 	pausedJoin := h.wantJoinLine(paused, "other", 0, 0, 0, 1)
 	flag.set(pause)
 	h.mustPostTo(paused, pauseEnd(pausedToken, pause))
@@ -208,7 +208,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 
 	// A waiting launch whose turn meets a refusal of the tree's lifecycle.
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
-	h.mustPostTo(refused, RequestSpawn{Claim: refusedToken})
+	h.mustPostTo(refused, RequestSpawn{Claim: refusedToken, From: AutomaticLaunch()})
 	refusedJoin := h.wantJoinLine(refused, "other", 0, 0, 0, 1)
 	refused.deps.Store = &refusableCheckLaunchStore{memStore: h.store, refuse: true}
 	h.clock.Advance(waitingAt(t, refused).Sub(h.clock.Now()))
@@ -223,12 +223,12 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 
 	// The other queue's launch joins; two of the message queue join after it, each passing it.
 	other := h.machineFor(wakeClaim(otherToken, StateQueued))
-	h.mustPostTo(other, RequestSpawn{Claim: otherToken})
+	h.mustPostTo(other, RequestSpawn{Claim: otherToken, From: AutomaticLaunch()})
 	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
 	messageWake := func(token claim.Token) *Machine {
 		m := h.machineFor(endedClaim(token))
 		h.markMessage(m, h.clock.Now())
-		h.mustPostTo(m, RequestSpawn{Claim: token})
+		h.mustPostTo(m, RequestSpawn{Claim: token, From: AutomaticLaunch()})
 		return m
 	}
 	first := messageWake(firstMessage)
@@ -236,7 +236,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	second := messageWake(nextMessage)
 	h.wantJoinLine(second, "message", 1, 1, 2, 1)
 	behind := h.machineFor(wakeClaim(behindToken, StateQueued))
-	h.mustPostTo(behind, RequestSpawn{Claim: behindToken})
+	h.mustPostTo(behind, RequestSpawn{Claim: behindToken, From: AutomaticLaunch()})
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
 	// The first message wake, ahead of the other queue's under the share rule, leaves.
@@ -323,20 +323,20 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 	})
 	// The first claim's launch takes the burst's one turn at once, so the next launch's join
 	// reserves a turn of its own: an interval and the jitter's part after now.
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 1)
 	turn := h.clock.Now().Add(wakeInterval + wakePart)
 
 	m := h.machineFor(wakeClaim(token, StateQueued))
 	if held {
 		flag.set(pause)
-		h.mustPostTo(m, RequestSpawn{Claim: token})
+		h.mustPostTo(m, RequestSpawn{Claim: token, From: AutomaticLaunch()})
 		flag.set(0)
 		inline.Store(true)
 		h.mustPostTo(m, ResumePause{Claim: token, Pause: pause})
 	} else {
 		inline.Store(true)
-		h.mustPostTo(m, RequestSpawn{Claim: token})
+		h.mustPostTo(m, RequestSpawn{Claim: token, From: AutomaticLaunch()})
 	}
 	inline.Store(false)
 	h.wantStarts(token, 1)
@@ -394,11 +394,11 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 		}
 	})
 	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 1)
 
 	pulled := h.machineFor(wakeClaim(pulledToken, StateQueued))
-	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
+	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken, From: AutomaticLaunch()})
 	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
 	h.clock.Advance(wakeInterval / 4)
 	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: AskedByOperator})
@@ -414,7 +414,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 
 	// The pending turn the pulled launch's join reserved still comes, and lets this one out.
 	slow := h.machineUnder(context.WithValue(h.ctx, slowDecision{}, true), wakeClaim(lateToken, StateQueued))
-	h.mustPostTo(slow, RequestSpawn{Claim: lateToken})
+	h.mustPostTo(slow, RequestSpawn{Claim: lateToken, From: AutomaticLaunch()})
 	slowDue := field(t, h.wantJoinLine(slow, "other", 0, 0, 0, 1), "due").Time()
 	late.Store(true)
 	h.clock.Advance(slowDue.Sub(h.clock.Now()))
@@ -461,11 +461,11 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 1)
 
 	held := h.machineFor(wakeClaim(heldToken, StateQueued))
-	h.mustPostTo(held, RequestSpawn{Claim: heldToken})
+	h.mustPostTo(held, RequestSpawn{Claim: heldToken, From: AutomaticLaunch()})
 	heldJoin := h.wantJoinLine(held, "other", 0, 0, 0, 1)
 	flag.set(pause)
 	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
@@ -485,7 +485,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	refusing := &refusingStore{memStore: h.store, err: checkRefusal()}
 	refusing.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 	refused.deps.Store = refusing
-	if err := h.postTo(refused, RequestSpawn{Claim: refusedToken}); err == nil {
+	if err := h.postTo(refused, RequestSpawn{Claim: refusedToken, From: AutomaticLaunch()}); err == nil {
 		t.Fatal("the spawn whose park the store refused answered nil, want the refusal")
 	}
 	if calls := refusing.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
@@ -531,7 +531,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	wantCause(t, dropped, "insideDecision")
 
 	outside := h.machineFor(wakeClaim(outsideToken, StateQueued))
-	h.mustPostTo(outside, RequestSpawn{Claim: outsideToken})
+	h.mustPostTo(outside, RequestSpawn{Claim: outsideToken, From: AutomaticLaunch()})
 	outsideJoin := h.oneLineOf(outsideToken, "the join line of the launch a section outside Handle drops", joinFields...)
 	refusingOutside := &refusingStore{memStore: h.store, err: checkRefusal()}
 	refusingOutside.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" })
@@ -575,7 +575,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
 	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 1)
 	ranOnce := func(token claim.Token, join loggedRecord) {
 		t.Helper()
@@ -587,7 +587,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	}
 
 	tasked := h.machineFor(wakeClaim(taskedToken, StateQueued))
-	h.mustPostTo(tasked, RequestSpawn{Claim: taskedToken})
+	h.mustPostTo(tasked, RequestSpawn{Claim: taskedToken, From: AutomaticLaunch()})
 	taskedJoin := h.wantJoinLine(tasked, "other", 0, 0, 0, 1)
 	h.mustPostTo(tasked, RequestDeliver{Claim: taskedToken, Task: "look at the production check"})
 	h.clock.Advance(waitingAt(t, tasked).Sub(h.clock.Now()))
@@ -595,7 +595,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	ranOnce(taskedToken, taskedJoin)
 
 	held := h.machineFor(wakeClaim(heldToken, StateQueued))
-	h.mustPostTo(held, RequestSpawn{Claim: heldToken})
+	h.mustPostTo(held, RequestSpawn{Claim: heldToken, From: AutomaticLaunch()})
 	heldJoin := h.wantJoinLine(held, "other", 0, 0, 0, 1)
 	flag.set(7)
 	flag.clearAfterNextRead()
@@ -605,7 +605,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 
 	gated := h.machineFor(wakeClaim(gatedToken, StateQueued))
 	flag.set(7)
-	h.mustPostTo(gated, RequestSpawn{Claim: gatedToken})
+	h.mustPostTo(gated, RequestSpawn{Claim: gatedToken, From: AutomaticLaunch()})
 	flag.set(0)
 	h.mustPostTo(gated, ResumePause{Claim: gatedToken, Pause: 7})
 	gatedJoin := h.wantJoinLine(gated, "other", 0, 0, 0, 1)

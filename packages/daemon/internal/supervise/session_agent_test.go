@@ -26,7 +26,7 @@ func TestASpawnForAStepsAgentRecordsTheAgentOfTheSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 
-	h.must(RequestSpawn{Claim: h.token, Start: StartWork{Agent: stepAgentA}})
+	h.must(RequestSpawn{Claim: h.token, From: WorkflowLaunch(1), Start: StartWork{Agent: stepAgentA}})
 
 	if got := h.claim().SessionAgent; got != stepAgentA {
 		t.Fatalf("the claim spawned for %s records the agent %q, want %q", stepAgentA, got, stepAgentA)
@@ -62,7 +62,7 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 				h.wantState(StateQueued)
 			},
 			start: func(agent plan.AgentID) Event {
-				return RequestSpawn{Claim: testToken, Start: StartWork{Agent: agent}}
+				return RequestSpawn{Claim: testToken, From: WorkflowLaunch(1), Start: StartWork{Agent: agent}}
 			},
 		},
 		{
@@ -71,7 +71,9 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 				h.wantState(StateQueued)
 			},
-			start: func(agent plan.AgentID) Event { return RequestRetry{Claim: testToken, Start: StartWork{Agent: agent}} },
+			start: func(agent plan.AgentID) Event {
+				return RequestRetry{Claim: testToken, From: WorkflowLaunch(1), Start: StartWork{Agent: agent}}
+			},
 		},
 	} {
 		for _, tc := range []struct {
@@ -135,11 +137,11 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 	}{
 		{name: "another agent's session", another: true, leave: func(h *harness) {
 			h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
-			h.must(RequestSpawn{Claim: testToken, Start: StartWork{Agent: keyAgentB}})
+			h.must(RequestSpawn{Claim: testToken, From: WorkflowLaunch(2), Start: StartWork{Agent: keyAgentB}})
 		}},
 		{name: "control: the operator's fresh session", leave: func(h *harness) {
 			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-			h.must(RequestRetry{Claim: testToken, FreshSession: true})
+			h.must(RequestRetry{Claim: testToken, From: AskedLaunch(), FreshSession: true})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -199,7 +201,7 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	r := newByIDRig(t, c, nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
-	if err := r.handle(RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}); !errors.Is(err, errBoom) {
+	if err := r.handle(RequestRetry{Claim: testToken, From: WorkflowLaunch(1), Start: StartWork{Agent: stepAgentA}}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retry of %s whose fresh spawns the runtime refused = %v; want the runtime's last refusal", stepAgentA, err)
 	}
 	r.wantState(StateFailed)
@@ -210,7 +212,7 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	r.advance(time.Hour)
 	from := len(r.rt.Calls())
 
-	r.must(RequestRetry{Claim: testToken, Start: StartWork{Agent: keyAgentB}})
+	r.must(RequestRetry{Claim: testToken, From: WorkflowLaunch(2), Start: StartWork{Agent: keyAgentB}})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -257,17 +259,17 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 			stop: func(h *harness) {
 				h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
 			},
-			start: RequestSpawn{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
+			start: RequestSpawn{Claim: testToken, From: WorkflowLaunch(2), Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry for another agent",
 			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
-			start: RequestRetry{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
+			start: RequestRetry{Claim: testToken, From: WorkflowLaunch(2), Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry that asks for a new session",
 			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
-			start: RequestRetry{Claim: testToken, FreshSession: true},
+			start: RequestRetry{Claim: testToken, From: AskedLaunch(), FreshSession: true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,9 +297,9 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 
 			store.reserved = false
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
-			var own Event = RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
+			var own Event = RequestRetry{Claim: testToken, From: WorkflowLaunch(2), Start: StartWork{Agent: stepAgentA}}
 			if stopped == StateQueued {
-				own = RequestSpawn{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
+				own = RequestSpawn{Claim: testToken, From: WorkflowLaunch(2), Start: StartWork{Agent: stepAgentA}}
 			}
 			h.must(own)
 			if spawned, resumed := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; spawned != 0 || resumed != 1 || h.claim().Session != session {
@@ -335,7 +337,7 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 
 			if err := h.insideDecision(h.m, func() error {
-				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, nil, StartWork{Agent: tc.agent}, "", automaticLaunch(), nil)
+				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, nil, StartWork{Agent: tc.agent}, "", AutomaticLaunch(), nil)
 			}); err != nil {
 				t.Fatalf("revive for %s = %v, want the claim brought back", tc.agent, err)
 			}
@@ -388,7 +390,9 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			t.Fatalf("the boot's relaunch of the released launch = %v, want it launched", err)
 		}
 	}
-	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
+	startForB := func(h *harness) Event {
+		return RequestSpawn{Claim: h.token, From: WorkflowLaunch(2), Start: StartWork{Agent: keyAgentB}}
+	}
 	// The start whose launching write the store refused leaves the claim queued, which no rebuild
 	// launches on its own: the start's outbox row asks it again on its backoff, and that start
 	// launches it.
@@ -423,7 +427,7 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			name: "a start for another agent, relaunched by the daemon's boot",
 			claim: func() Claim {
 				c := releasedOfA()
-				c.RelaunchOwedAt, c.LaunchFrom = epoch, automaticLaunch()
+				c.RelaunchOwedAt, c.LaunchFrom = epoch, AutomaticLaunch()
 				return c
 			},
 			request:  startForB,
@@ -512,7 +516,7 @@ func TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions(t *testing.T)
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 	h.wantState(StateQueued)
 
-	h.must(RequestRetry{Claim: h.token, FreshSession: true, Start: StartWork{Agent: keyAgentB}})
+	h.must(RequestRetry{Claim: h.token, From: WorkflowLaunch(2), FreshSession: true, Start: StartWork{Agent: keyAgentB}})
 
 	if why := h.claim().Abandoned.Why; !strings.Contains(why, string(keyAgentB)) || !strings.Contains(why, string(stepAgentA)) {
 		t.Fatalf("the abandoned session is recorded under %q, want the reason that %s was started for %s's session", why, keyAgentB, stepAgentA)

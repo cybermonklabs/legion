@@ -122,7 +122,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 			var got bool
 			err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				got, err = outboxStartStands(ctx, tx, records, key, mustClaimToken(t, key, claim.RoleTester), tc.payload)
+				_, got, err = outboxStartStands(ctx, tx, records, key, mustClaimToken(t, key, claim.RoleTester), tc.payload)
 				return err
 			})
 			if err != nil || got != tc.want {

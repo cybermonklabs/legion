@@ -80,10 +80,10 @@ func (h *harness) waitingTrio() (first, second, third *podRole) {
 	h.t.Helper()
 	first, second, third = h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer),
 		h.endedPodRole(claim.RoleTester)
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
 	for _, r := range []*podRole{second, third} {
-		h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
+		h.parks(r, RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}, 0)
 	}
 	return first, second, third
 }
@@ -224,9 +224,9 @@ func aGrantAfterTheDaemonsStop(t *testing.T) {
 	first := h.endedPodRole(claim.RoleArchitect)
 	second := h.podRoleUnder(stopping, claim.RoleImplementer, StateQueued, true)
 	third := h.endedPodRole(claim.RoleTester)
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	for _, r := range []*podRole{second, third} {
-		h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
+		h.parks(r, RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}, 0)
 	}
 
 	// The daemon stops the second's machine while its start waits: the start stays in the
@@ -324,9 +324,9 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 			second := h.endedPodRole(claim.RoleImplementer)
 			h.deps.Worker = nil
 			third := h.endedPodRole(claim.RoleTester)
-			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 			for _, r := range []*podRole{second, third} {
-				h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
+				h.parks(r, RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true}, 0)
 			}
 			// The generation the second's try wrote before it parked, which its cut-short line names.
 			parked := second.m.View().Claim.Generation
@@ -367,7 +367,7 @@ func aRelaunchThatWaitsStopsAtThePark(t *testing.T) {
 	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 	h.runs(second)
 	replaced := *second.m.View().Claim.Locator
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
 
 	// The runtime finds the second role's live process holding an address a process launched
@@ -406,11 +406,11 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 	h.runs(second)
 	ran := *second.m.View().Claim.Locator
 	h.mustPostTo(second.m, RequestEnd{Claim: second.token, Reason: "a person stops the role"})
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
 	h.rt.FailStop(errors.New("the runtime refused the stop"))
 
-	if err := h.postPromptly(second, RequestSpawn{Claim: second.token, Exempt: true}); err != nil {
+	if err := h.postPromptly(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}); err != nil {
 		t.Fatalf("the operator's resume of the second, whose launch parks over a stop the runtime refused, answered %v, want no failure", err)
 	}
 	h.wantWaitsForPod(second, 1)
@@ -447,9 +447,9 @@ func pausedPodWithAWaitingStart(t *testing.T, secondWorker func(context.Context)
 	h.deps.Worker = secondWorker
 	second = h.endedPodRole(claim.RoleImplementer)
 	h.deps.Worker = nil
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
-	h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+	h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 	flag.set(7)
 	return h, first, second, flag
 }

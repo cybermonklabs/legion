@@ -75,7 +75,7 @@ func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role cla
 		t.Fatalf("create %s: %v", token, err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn %s: %v", token, err)
 	}
 	readyClaimAs(t, sup, token, role, session)

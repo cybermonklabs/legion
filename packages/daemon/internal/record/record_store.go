@@ -1049,9 +1049,12 @@ type Store interface {
 	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
-	// StepStands says whether token runs an open run of issue at generation whose place's phase is
-	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
-	// start queued for at on that run is still its claim's work.
+	// StandingRun returns the scope's sole matching open run if its work still stands.
+	StandingRun(ctx context.Context, tx pgx.Tx, scope RunScope) (Run, bool, error)
+	// RetainedRetroStands reads the open retro's decision for work of the retro phase;
+	// when undecided, the caller checks the ordinary phase run.
+	RetainedRetroStands(ctx context.Context, tx pgx.Tx, scope RunScope) (stands, decided bool, err error)
+	// StepStands is the claim-level check with no selected work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A

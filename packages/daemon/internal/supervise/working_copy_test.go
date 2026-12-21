@@ -257,7 +257,7 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		wantWorking(t, h, nil)
 
 		h.specs.names(zeta)
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		h.wantState(StateLaunching)
 		wantWorking(t, h, &zeta)
 	})

@@ -51,6 +51,27 @@ func TestLegacyBootRecoveryRequiresAnEligibleIssueAndNoStopFence(t *testing.T) {
 	}
 }
 
+func TestAutomaticSpawnKeepsItsOriginWithOrWithoutWakePacing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		exempt bool
+	}{
+		{name: "paced"},
+		{name: "pacing exempt", exempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := refusingHarness(t, queuedClaim())
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch(), Exempt: tc.exempt})
+			h.wantStarts(h.token, 1)
+			facts, read := h.store.lastTry(h.token)
+			if !read || facts.LaunchFrom != (LaunchFrom{Origin: "automatic"}) {
+				t.Fatalf("the launch gate read %t with origin %+v; want (automatic, 0)", read, facts.LaunchFrom)
+			}
+		})
+	}
+}
+
 // A stop written after the outbox's start row was recorded on the claim (StartedBy) ends that
 // start: the spawn the row then asks launches nothing, the claim stays queued with no process, and
 // the spawn answers ErrStartStopped, so the row finishes without acting. The stop's fence is
@@ -62,12 +83,12 @@ func TestAStopAfterItsStartWasRecordedLeavesTheStartUnlaunched(t *testing.T) {
 	t.Parallel()
 	holds := true
 	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
-	if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
+	if err := h.m.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
 		t.Fatalf("record start row 7: %v", err)
 	}
 	h.must(operatorStop)
 
-	err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, StartRow: 7})
+	err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 	h.wantStarts(testToken, 0)
 	if !errors.Is(err, ErrStartStopped) {
 		t.Fatalf("the spawn of start row 7 after the stop answered %v, want ErrStartStopped", err)
@@ -89,9 +110,9 @@ func TestAStopWhileAStartWaitsAtThePodsGateLeavesTheStartUnlaunched(t *testing.T
 	h := podHarness(t, "")
 	stepStandsAnswering(&holds, nil)(&h.deps)
 	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
-	h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase}, 0)
+	h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase, From: WorkflowLaunch(7)}, 0)
 
 	if err := h.postPromptly(second, RequestStop{Claim: second.token, By: AskedByOperator, Asked: true}); err != nil {
 		t.Fatalf("the operator's stop of the second, whose start waits at the pod's gate: %v", err)
@@ -151,7 +172,7 @@ func TestAnIssueThatLeftTheWorkflowAfterTheLaunchCheckLaunchesNothing(t *testing
 			}
 			h.start(queuedClaim())
 
-			_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
+			_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 			h.wantStarts(testToken, tc.starts)
 			if got := h.claim(); tc.leave && (got.State != StateQueued || got.Locator != nil) {
 				t.Fatalf("after the launch over the issue that left the workflow the claim is %s with process %+v, want it queued with none",
@@ -171,7 +192,7 @@ func TestAPersonsRetryOfAClaimAnOperatorStoppedLaunchesIt(t *testing.T) {
 	t.Parallel()
 	h, _ := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)
-	if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
+	if err := h.m.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
 		t.Fatalf("record start row 7: %v", err)
 	}
 	h.must(operatorStop)
@@ -201,12 +222,12 @@ func TestAPersonsRetryOfAStoppedClaimThatHoldsAStartLaunchesIt(t *testing.T) {
 	h := podHarness(t, "")
 	stepStandsAnswering(&holds, nil)(&h.deps)
 	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 	h.wantStarts(first.token, 1)
-	if err := second.m.StartedBy(h.ctx, 7, nil); err != nil {
+	if err := second.m.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
 		t.Fatalf("record start row 7: %v", err)
 	}
-	h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase}, 0)
+	h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase, From: WorkflowLaunch(7)}, 0)
 	if err := h.postPromptly(second, RequestStop{Claim: second.token, By: AskedByOperator, Asked: true}); err != nil {
 		t.Fatalf("the operator's stop of the second, whose start waits at the pod's gate: %v", err)
 	}
@@ -262,7 +283,7 @@ func TestABacklogMoveWhileALaunchsSpecIsBuiltLaunchesNothing(t *testing.T) {
 	}
 	h.start(queuedClaim())
 
-	_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
+	_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 	h.wantStarts(testToken, 0)
 	if got := h.claim(); got.State != StateQueued || got.Locator != nil {
 		t.Fatalf("after the launch over the issue moved while its spec was built the claim is %s with process %+v, want it queued with none",
@@ -279,7 +300,7 @@ func (s *earlierStartInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runti
 	// Leave the in-flight try at row 19. Only the late read sees that the row now holds the
 	// older, fenced launch at the same generation.
 	stored := s.store.load(c.Token)
-	stored.LaunchFrom, stored.StoppedStartRow = startedLaunch(7), 7
+	stored.LaunchFrom, stored.StoppedStartRow = WorkflowLaunch(7), 7
 	if err := s.store.PutClaim(ctx, stored); err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -297,7 +318,7 @@ func TestTheLateGateDoesNotAdmitAnUnfencedMemoryCopyOfAStoredFencedLaunch(t *tes
 	}
 	h.start(queuedClaim())
 	h.startedBy(h.m, 19)
-	_ = h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase, StartRow: 19})
+	_ = h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase, From: WorkflowLaunch(19)})
 	got, read := h.store.lastTry(h.token)
 	if !read || got.LaunchFrom != (LaunchFrom{Origin: "started", StartRow: 7}) || got.StoppedStartRow != 7 {
 		t.Fatalf("setup: the gate read %t with pair %+v and fence %d; want (started, 7) with fence 7",
@@ -319,7 +340,7 @@ func TestABootRelaunchAfterAStopThatLandedBeforeItLaunchesNothing(t *testing.T) 
 	holds := true
 	c := queuedClaim()
 	c.State, c.Generation, c.Start, c.LastStartRow = StateLaunching, 1, startOfPhase, 7
-	c.LaunchFrom = startedLaunch(7)
+	c.LaunchFrom = WorkflowLaunch(7)
 	h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
 	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
 		t.Fatalf("the boot's release = %t, %v; want it released", released, err)
@@ -347,7 +368,7 @@ func writtenStart(t *testing.T) (*harness, *pauseFlag, *refusingStore) {
 		h.deps.WakePace = WakePace{Pacer: pacer, Rate: wakeRate, Burst: 1, Interval: time.Minute / wakeRate}
 	})
 	h.startedBy(h.m, 7)
-	h.must(RequestSpawn{Claim: h.token, Start: startOfPhase, StartRow: 7})
+	h.must(RequestSpawn{Claim: h.token, Start: startOfPhase, From: WorkflowLaunch(7)})
 	h.wantStarts(h.token, 0)
 	if c := h.store.load(h.token); c.State != StateLaunching || c.Generation != 1 || c.Locator != nil || c.LastStartRow != 7 || !h.armed(TimerPause) {
 		t.Fatalf("setup: want a written try of row 7 held by the pause; got state %s, generation %d, locator %v, last row %d, pause timer %t",
@@ -404,7 +425,7 @@ func TestRecoveryKeepsTheOriginalWorkflowStart(t *testing.T) {
 				flag.set(0)
 				h.m.deps.WakePace = WakePace{}
 				store.refuseCalls("PutClaim")
-				if err := h.m.StartedBy(h.ctx, 23, nil); writeFailureOf(err) != WriteRefused {
+				if err := h.m.StartedBy(h.ctx, StartRow{ID: 23}); writeFailureOf(err) != WriteRefused {
 					t.Fatalf("recording row 23 answered %v; want a refused write and rebuild", err)
 				}
 				store.refuseWhere(nil)
@@ -509,11 +530,11 @@ func TestAnOperatorsRetryOfAParkedStartWhoseIssueLeftLaunchesIt(t *testing.T) {
 	holds := true
 	h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
-	h.must(RequestSpawn{Claim: h.token})
-	if err := second.StartedBy(h.ctx, 7, nil); err != nil {
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+	if err := second.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
 		t.Fatalf("record start row 7: %v", err)
 	}
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 	h.wantStarts(secondToken, 0)
 	h.store.setIssueStatus(second.Claim().Issue, "backlog")
 
@@ -526,9 +547,9 @@ func TestAskedRetryStillOwnsAPacedStartWhenALifecycleReadDoesNotAnswer(t *testin
 	holds := true
 	h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.startedBy(second, 7)
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 	h.wantStarts(secondToken, 0)
 	if c := h.store.load(secondToken); c.State != StateLaunching || c.Generation != 0 {
 		t.Fatalf("setup: want a parked launch before writeTry, got %s at generation %d", c.State, c.Generation)
@@ -582,7 +603,7 @@ func TestReviewerWaitKeepsTheLaunchOwnerAfterARearmedWake(t *testing.T) {
 			reviewer := h.machineFor(c)
 			h.specs.err = ErrNoReviewPullRequest
 			h.startedBy(reviewer, 7)
-			err := h.postTo(reviewer, RequestSpawn{Claim: c.Token, StartRow: 7})
+			err := h.postTo(reviewer, RequestSpawn{Claim: c.Token, From: WorkflowLaunch(7)})
 			if !errors.Is(err, ErrReviewPullRequestWaits) {
 				t.Fatalf("the initial spec found no pull request and answered %v, want a wait for the first pull request", err)
 			}
@@ -656,13 +677,13 @@ func TestAFencedClaudeStartOnAnotherProfileForgetsNothing(t *testing.T) {
 	r := newProfileRig(t, runtime.BackendClaude, "legacy")
 	r.reach(StateReady)
 	recorded := r.claim().Session
-	if err := r.m.StartedBy(r.ctx, 7, nil); err != nil {
+	if err := r.m.StartedBy(r.ctx, StartRow{ID: 7}); err != nil {
 		t.Fatalf("record start row 7: %v", err)
 	}
 	r.must(RequestStop{Claim: r.token, By: AskedByOperator, Asked: true})
 	r.profiles.set("rebuilt")
 
-	_ = r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, StartRow: 7})
+	_ = r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, From: WorkflowLaunch(7)})
 	r.wantStarts(r.token, 1)
 	if stored := r.store.load(r.token); recorded == "" || stored.Session != recorded || stored.State != StateQueued {
 		t.Fatalf("after the refused start the store holds %s with session %q, want it queued still recording %q", stored.State, stored.Session, recorded)
@@ -735,7 +756,7 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 		holds := true
 		stepStandsAnswering(&holds, nil)(&h.m.deps)
 		h.startedBy(h.m, 7)
-		h.must(RequestRetry{Claim: h.token, Start: startOfPhase, StartRow: 7})
+		h.must(RequestRetry{Claim: h.token, Start: startOfPhase, From: WorkflowLaunch(7)})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 		if got := h.store.load(h.token).LaunchFrom; got != (LaunchFrom{Origin: "started", StartRow: 7}) {
 			t.Fatalf("the failed-launch hold stores %+v, want (started, 7)", got)
@@ -760,29 +781,29 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 	}{
 		{"the operator's spawn", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, queuedClaim())
-			h.must(RequestSpawn{Claim: testToken, Exempt: true})
+			h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 			return h, testToken
 		}, "asked", 0},
 		{"the controller keeper's spawn", func(t *testing.T) (*harness, claim.Token) {
 			c := Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
 			h := queued(t, c)
-			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 			return h, h.token
 		}, "automatic", 0},
 		{"a workflow start's spawn", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, queuedClaim())
-			if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
+			if err := h.m.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
 				t.Fatal(err)
 			}
-			h.must(RequestSpawn{Claim: testToken, Start: startOfPhase, StartRow: 7})
+			h.must(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 			return h, testToken
 		}, "started", 7},
 		{"a workflow start's retry", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, failed)
-			if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
+			if err := h.m.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
 				t.Fatal(err)
 			}
-			h.must(RequestRetry{Claim: testToken, Start: startOfPhase, StartRow: 7})
+			h.must(RequestRetry{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 			return h, testToken
 		}, "started", 7},
 		{"an asked retry", func(t *testing.T) (*harness, claim.Token) {
@@ -846,9 +867,9 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			holds := true
 			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 			second := h.machineFor(wakeClaim(secondToken, StateQueued))
-			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 			h.startedBy(second, 7)
-			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 			return bootBeforeFirstTry(t, h, secondToken)
 		}, "started", 7},
 		{"boot recovery of a launch paused before its first try", func(t *testing.T) (*harness, claim.Token) {
@@ -856,18 +877,18 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			h, flag := pauseHarness(t, queuedClaim(), stepStandsAnswering(&holds, nil))
 			flag.set(7)
 			h.startedBy(h.m, 7)
-			h.must(RequestSpawn{Claim: h.token, Start: startOfPhase, StartRow: 7})
+			h.must(RequestSpawn{Claim: h.token, Start: startOfPhase, From: WorkflowLaunch(7)})
 			return bootBeforeFirstTry(t, h, h.token)
 		}, "started", 7},
 		{"the paced launch an operator's retry takes over", func(t *testing.T) (*harness, claim.Token) {
 			holds := true
 			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 			second := h.machineFor(wakeClaim(secondToken, StateQueued))
-			h.must(RequestSpawn{Claim: h.token})
-			if err := second.StartedBy(h.ctx, 7, nil); err != nil {
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+			if err := second.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
 				t.Fatal(err)
 			}
-			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(7)})
 			h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 			return h, secondToken
 		}, "asked", 0},
@@ -885,7 +906,7 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 		{"the rebuild after a refused write", func(t *testing.T) (*harness, claim.Token) {
 			h, store := refusingHarness(t, unfinished(LaunchFrom{Origin: "started", StartRow: 7}))
 			store.refuseCalls("PutClaim")
-			if err := h.m.StartedBy(h.ctx, 23, nil); writeFailureOf(err) != WriteRefused {
+			if err := h.m.StartedBy(h.ctx, StartRow{ID: 23}); writeFailureOf(err) != WriteRefused {
 				t.Fatalf("recording row 23 answered %v; want a refused write and rebuild", err)
 			}
 			store.refuseWhere(nil)
@@ -893,13 +914,18 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			return h, h.token
 		}, "started", 7},
 		{"admission at the tree's reopened epoch", func(t *testing.T) (*harness, claim.Token) {
-			h, flag, _ := writtenStart(t)
-			store := &epochStore{memStore: h.store, epoch: 2}
-			h.m.deps.Store, h.m.deps.WakePace = store, WakePace{}
+			// An asked launch owns no work, so its stale epoch is traded for the open run's task
+			// (relaunchRefused); a workflow launch that owns its work is refused instead.
+			c := unfinished(AskedLaunch())
+			c.TreeEpoch = 1
+			store := &epochStore{epoch: 2}
+			h := lifecycleHarness(t, store, c)
+			holds := true
+			stepStandsAnswering(&holds, nil)(&h.m.deps)
 			h.must(RequestDeliver{Claim: h.token, ID: "outbox:61", Row: 61, Task: "work of the reopened tree",
 				Phase: startOfPhase.Phase, Generation: startOfPhase.Generation})
-			flag.set(0)
-			h.must(ResumePause{Claim: h.token, Pause: 7})
+			h.m.RelaunchUnfinished()
+			h.advance(testProbe)
 			if got := h.claim().TreeEpoch; got != 2 {
 				t.Fatalf("the attempt binds epoch %d, want the reopened epoch 2", got)
 			}
@@ -955,15 +981,15 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			if _, err := h.m.PrepareAskedRetry(h.ctx, Asker(rootToken), false); err != nil {
 				t.Fatalf("prepare the reviewer's retry: %v", err)
 			}
-			h.must(RequestRetry{Claim: h.token})
+			h.must(RequestRetry{Claim: h.token, From: AskedLaunch()})
 			return h, h.token
 		}, "asked", 0},
 		{"the keeper's rowless retry of its controller", func(t *testing.T) (*harness, claim.Token) {
 			c := Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateFailed}
 			h := queued(t, c)
-			h.must(RequestRetry{Claim: h.token})
+			h.must(RequestRetry{Claim: h.token, From: AutomaticLaunch()})
 			return h, h.token
-		}, "asked", 0},
+		}, "automatic", 0},
 		{"the written try an operator's retry takes over", func(t *testing.T) (*harness, claim.Token) {
 			h, flag, _ := writtenStart(t)
 			flag.set(0)
@@ -975,7 +1001,7 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			return heldRetry(t, RequestAskedRetry{Claim: testToken, By: AskedByController}, LaunchFrom{Origin: "asked"})
 		}, "asked", 0},
 		{"workflow readmission takes over a launch held for failed launches", func(t *testing.T) (*harness, claim.Token) {
-			return heldRetry(t, RequestRetry{Claim: testToken, Start: startOfPhase, StartRow: 19,
+			return heldRetry(t, RequestRetry{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(19),
 				Readmission: Readmission{Issue: "LEGION-209", Seq: 15}}, LaunchFrom{Origin: "started", StartRow: 19})
 		}, "started", 19},
 	} {

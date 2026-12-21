@@ -332,17 +332,18 @@ func (s *memStore) setIssueStatus(issue, status string) {
 	s.issueStatus[issue] = status
 }
 
-// AdmitTry answers the row the store holds of c's claim (TryFactsOf) and the status of the record
-// of c's issue it holds, "" for none, or the error a test injected (fail("AdmitTry")).
-func (s *memStore) AdmitTry(_ context.Context, c Claim) (TryFacts, error) {
+// AdmitTry answers the row held for token and the status of that row's issue, or the error
+// a test injected (fail("AdmitTry")).
+func (s *memStore) AdmitTry(_ context.Context, token claim.Token) (TryFacts, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["AdmitTry"]; err != nil {
 		return TryFacts{}, err
 	}
-	facts := TryFactsOf(s.claims[c.Token])
-	facts.IssueStatus = s.issueStatus[c.Issue]
-	s.tryToken, s.tryFacts = c.Token, facts
+	row := s.claims[token]
+	facts := TryFactsOf(row)
+	facts.IssueStatus = s.issueStatus[row.Issue]
+	s.tryToken, s.tryFacts = token, facts
 	return facts, nil
 }
 
@@ -1478,7 +1479,7 @@ func (h *harness) wantCalls(method string, n int) []fake.Call {
 // launch spawns the queued claim.
 func (h *harness) launch() {
 	h.t.Helper()
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantState(StateLaunching)
 }
 

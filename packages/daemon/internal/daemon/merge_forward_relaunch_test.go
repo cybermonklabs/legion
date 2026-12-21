@@ -90,7 +90,7 @@ func resumedWithTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *s
 	// The listener resolves the role to the session the claim records, as it does once that
 	// session claimed its role.
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
-	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true}); err != nil {
 		t.Fatalf("the operator's start of the implementer: %v", err)
 	}
 	machine.Wait()

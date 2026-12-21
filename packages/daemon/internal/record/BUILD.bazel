@@ -132,6 +132,7 @@ go_library(
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
+        "//packages/daemon/internal/record/runfence",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/signals",
@@ -146,6 +147,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -249,6 +251,7 @@ go_test(
         "outbox_waiting_test.go",
         "outbox_write_cost_test.go",
         "owed_entry_test.go",
+        "owed_exact_task_test.go",
         "owed_lease_test.go",
         "own_write_askers_test.go",
         "owning_architect_parentless_test.go",

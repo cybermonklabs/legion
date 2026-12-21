@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -158,6 +160,110 @@ func TestAPhaseWorkersRetryWhileItsWritesAreHeldIsAnsweredStoreUnavailable(t *te
 	if got := m.Claim(); got.State != supervise.StateFailed || len(got.LaunchFailureTimes) != failed || len(h.runtime.CallsOf("Spawn")) != spawns {
 		t.Errorf("after the retry the worker is %s counting the failed launches %v, with %d spawns more; want it failed as it was, counting %d, spawned no more",
 			got.State, got.LaunchFailureTimes, len(h.runtime.CallsOf("Spawn"))-spawns, failed)
+	}
+}
+
+// A stopped phase worker can restart its phase without clearing any failed launches or leaving
+// its session behind. That retry must still wait for the claim's write window before it records
+// the restart or queues a start.
+func TestAQueuedPhaseWorkersRetryWaitsForItsClaimWrites(t *testing.T) {
+	t.Parallel()
+	atEntry := entryNumber(storeUnavailableContract)
+	for _, tc := range []struct {
+		name       string
+		contract   int
+		held       bool
+		status     int
+		retryAfter string
+	}{
+		{name: "at the entry", contract: atEntry, held: true, status: http.StatusServiceUnavailable, retryAfter: "30"},
+		{name: "below the entry", contract: atEntry - 1, held: true, status: http.StatusInternalServerError},
+		{name: "after the window", contract: atEntry, status: http.StatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := retryHarness(t)
+			refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
+			h.supervisor.deps.Store = refusing
+			clock := &steppedClock{now: stillClock{}.Now()}
+			h.supervisor.deps.Clock = clock
+			token, _ := h.launchIn(statusRoot, statusChild, claim.RoleImplementer)
+			h.ready(token, "ses_implementer", 1)
+			workingIssue(t, h, phase.Implementing)
+			route := "/legion/v1/operator/claims/" + string(token)
+			if recorder := h.operator(http.MethodPost, route+"/stop", nil); recorder.Code != http.StatusOK {
+				t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+			m, ok := h.supervisor.Machine(token)
+			if !ok {
+				t.Fatalf("no machine for %s", token)
+			}
+			c := m.Claim()
+			refusing.armed.Store(true)
+			if err := m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); err == nil || refusing.armed.Load() {
+				t.Fatalf("the claim write must reach the store and be refused, got %v", err)
+			}
+			if c := m.Claim(); c.State != supervise.StateQueued || len(c.LaunchFailureTimes) != 0 ||
+				c.Budgets.LaunchFailures != 0 || c.Session != "ses_implementer" {
+				t.Fatalf("setup: worker is %s on %q with %d launch failures (%v), want queued on ses_implementer with none",
+					c.State, c.Session, c.Budgets.LaunchFailures, c.LaunchFailureTimes)
+			}
+			before := readIssue(t, h, statusChild)
+			if before == nil || before.Phase != phase.Implementing {
+				t.Fatalf("setup: issue = %+v, want implementing", before)
+			}
+			factCount := len(facts.recorded())
+			rows := outboxRowsOf(t, h, statusChild)
+			spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
+			if !tc.held {
+				clock.set(clock.Now().Add(h.supervisor.deps.Timeouts.Probe))
+			}
+
+			header := http.Header{"Authorization": {"Bearer " + testOperatorToken},
+				pluginContractHeader: {strconv.Itoa(tc.contract)}}
+			recorder := h.request(http.MethodPost, route+"/retry", nil, header)
+
+			if recorder.Code != tc.status {
+				t.Errorf("retry = %d, want %d; body %s", recorder.Code, tc.status, recorder.Body)
+			} else if tc.status == http.StatusServiceUnavailable {
+				refused(t, recorder, http.StatusServiceUnavailable, "STORE_UNAVAILABLE")
+			}
+			if got := recorder.Header().Get("Retry-After"); got != tc.retryAfter {
+				t.Errorf("Retry-After = %q, want %q", got, tc.retryAfter)
+			}
+			if gotSpawns, gotResumes := len(h.runtime.CallsOf("Spawn"))-spawns, len(h.runtime.CallsOf("Resume"))-resumes; gotSpawns != 0 || gotResumes != 0 {
+				t.Errorf("the route asked the runtime for %d spawns and %d resumes, want neither", gotSpawns, gotResumes)
+			}
+			applied := facts.recorded()[factCount:]
+			after := readIssue(t, h, statusChild)
+			if after == nil {
+				t.Fatal("the issue's record disappeared")
+			}
+			if tc.held {
+				if len(applied) != 0 {
+					t.Errorf("the held retry applied %+v, want no fact", applied)
+				}
+				if after.Phase != before.Phase || !after.MovedAt.Equal(before.MovedAt) {
+					t.Errorf("the held retry left the issue at %s, moved at %s; want it unchanged at %s, moved at %s",
+						after.Phase, after.MovedAt, before.Phase, before.MovedAt)
+				}
+				if got := outboxRowsOf(t, h, statusChild); got != rows {
+					t.Errorf("the held retry left %d outbox rows, want the same %d", got, rows)
+				}
+				return
+			}
+			want := intake.RestartPhase{Issue: statusChild, Role: claim.RoleImplementer, Claim: token}
+			if len(applied) != 1 || applied[0] != want {
+				t.Errorf("the retry after the window applied %+v, want %+v", applied, want)
+			}
+			if after.Phase != phase.Implementing || !after.MovedAt.After(before.MovedAt) {
+				t.Errorf("the retry after the window left the issue at %s, moved at %s; want implementing with a move after %s",
+					after.Phase, after.MovedAt, before.MovedAt)
+			}
+			_, start := queuedStart(t, h, statusChild, claim.RoleImplementer)
+			if !start.ResendEntry {
+				t.Errorf("the retry after the window queued %+v, want a resend of the implementing step", start)
+			}
+		})
 	}
 }
 

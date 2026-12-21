@@ -206,6 +206,7 @@ go_test(
         "stale_contract_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
+        "start_behind_launch_test.go",
         "start_work_test.go",
         "table_test.go",
         "takeback_restart_test.go",

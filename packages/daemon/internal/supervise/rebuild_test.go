@@ -285,7 +285,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.ended()
 			refuse()
-			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+			return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		}},
 		{"ReleaseHolds", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateReady)
@@ -573,7 +573,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	ended.State, ended.Generation = StateQueued, 1
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
-	unfinished.LaunchFrom = automaticLaunch()
+	unfinished.LaunchFrom = AutomaticLaunch()
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -588,7 +588,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		{
 			name: "queued: a spawn's launching write", claim: queuedClaim(),
 			refuse: refuseMethod("PutClaim"),
-			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 		},
 		{
 			// The row read again still names a launch no process carries. The boot releases only
@@ -656,22 +656,24 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			name: "queued: the operator's start", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.ended(); return nil },
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, Exempt: true}) },
+			decide: func(h *harness) error {
+				return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
+			},
 		},
 		{
 			name: "failed: a retry", claim: failed,
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token, From: AskedLaunch()}) },
 		},
 		{
 			name: "queued after a launch: a retry", claim: ended,
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token, From: AskedLaunch()}) },
 		},
 		{
 			name: "a refused locator write after a start", claim: queuedClaim(),
 			refuse:   func(method string, c Claim) bool { return method == "PutClaim" && c.Locator != nil },
-			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 			relaunch: true,
 		},
 		{
@@ -683,7 +685,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				return nil
 			},
 			refuse:   func(method string, c Claim) bool { return method == "PutClaim" && c.Generation == 2 },
-			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 			relaunch: true,
 		},
 	} {
@@ -871,8 +873,8 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h.deps.Store = s
 		first := h.endedPodRole(claim.RoleImplementer)
 		second := h.endedPodRole(claim.RoleTester)
-		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+		h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
 		if err := h.postTo(second.m, RequestEnd{Claim: second.token}); !errors.Is(err, s.err) {
@@ -937,7 +939,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			specs: func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} },
 			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
 				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.Locator != nil })
-				return h.handle(RequestSpawn{Claim: h.token})
+				return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 			},
 		},
 		{
@@ -1244,7 +1246,7 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	t.Parallel()
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
-	unfinished.LaunchFrom = automaticLaunch()
+	unfinished.LaunchFrom = AutomaticLaunch()
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -1278,16 +1280,16 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		{
 			name: "a request's spawn", claim: queuedClaim(),
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
-			open:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			open:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				err := h.handle(RequestSpawn{Claim: h.token})
+				err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 				if at, waits := wait.UntilAt(err); !waits || !at.Equal(until) {
 					t.Errorf("the spawn inside the window answered %v, want the window's wait until %s", err, until)
 				}
 				return true
 			},
 			after: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestSpawn{Claim: h.token}); err != nil {
+				if err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}); err != nil {
 					t.Errorf("the spawn asked again after the window answered %v, want it launched", err)
 				}
 			},
@@ -1297,17 +1299,17 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			before: func(h *harness) { h.ended() },
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open: func(h *harness) error {
-				return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+				return h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 			},
 			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+				err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 				if at, waits := wait.UntilAt(err); !waits || !at.Equal(until) {
 					t.Errorf("the resume inside the window answered %v, want the window's wait until %s", err, until)
 				}
 				return true
 			},
 			after: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
+				if err := h.handle(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true}); err != nil {
 					t.Errorf("the resume asked again after the window answered %v, want it launched", err)
 				}
 			},

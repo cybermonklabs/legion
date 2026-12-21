@@ -214,8 +214,8 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
 // AdmitTry is the launch gate's read of the row ReadClaim answers; these rows keep no issue record.
-func (s *memoryClaims) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
-	row, _, err := s.ReadClaim(ctx, c.Token)
+func (s *memoryClaims) AdmitTry(ctx context.Context, token legionclaim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
 	return supervise.TryFactsOf(row), err
 }
 
