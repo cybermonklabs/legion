@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -82,10 +83,38 @@ type repairRewriteRow struct {
 	releasePull func()
 }
 
-func newRepairRewriteRow(t *testing.T, proxied bool) *repairRewriteRow {
+type repairRewriteSetup uint8
+
+const (
+	shortRepairPulls repairRewriteSetup = iota
+	shortRepairPullsWithDeleteProxy
+	waitingRepairPull
+)
+
+// shortenRepairPull checks the real request's normal timing before shortening the fixture's wait.
+// JetStream still expires the request itself. The relay and the test wait for that actual expiry.
+func shortenRepairPull(payload []byte) ([]byte, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, err
+	}
+	if string(request["expires"]) != "30000000000" || string(request["idle_heartbeat"]) != "15000000000" {
+		return nil, fmt.Errorf("production pull expiry and heartbeat = %s and %s, want 30 s and 15 s", request["expires"], request["idle_heartbeat"])
+	}
+	request["expires"] = json.RawMessage("2000000000")
+	request["idle_heartbeat"] = json.RawMessage("500000000")
+	return json.Marshal(request)
+}
+
+func newRepairRewriteRow(t *testing.T, setup repairRewriteSetup) *repairRewriteRow {
 	t.Helper()
 	s := newCauseSession(t, "repair-rewrite", "notifications.team.repair-rewrite")
-	c := newCauseCaseOn(t, testnats.URL(t), causeRigConfig{}, causeInfoSubject(s.consumer))
+	url := testnats.URL(t)
+	var config causeRigConfig
+	if setup != waitingRepairPull {
+		config.deliveryURL = testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(s.consumer), shortenRepairPull).URL()
+	}
+	c := newCauseCaseOn(t, url, config, causeInfoSubject(s.consumer))
 	c.keep(t, s)
 	stand := startSessionStandIn(t, c.url, s.id, answerDone)
 	old := c.a.startSeq(t, s.id)
@@ -95,7 +124,7 @@ func newRepairRewriteRow(t *testing.T, proxied bool) *repairRewriteRow {
 		info, err := c.a.consumers.Info(testwait.Context(t), s.id)
 		return err == nil && info.AckFloor.Stream >= acked
 	})
-	b := newRewriteRig(t, c.url, false, proxied)
+	b := newRewriteRig(t, c.url, false, setup == shortRepairPullsWithDeleteProxy)
 	fake := clocktest.New(time.Now())
 	b.deps.consumers.clock = fake
 	return &repairRewriteRow{causeCase: c, deleter: b, s: s, store: openSessionStore(t, c.url), clock: fake, oldStart: old}
@@ -212,7 +241,7 @@ func (r *repairRewriteRow) next(t *testing.T, what string, pullsHeld bool) {
 const repairPullEnded = "session relay pull ended; restarting at the ack floor"
 
 func repairRewritePullWaiting(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, waitingRepairPull)
 	between := newCausePause(t, r.s.id)
 	r.deleter.hooks.beforeDeleteRepair.set(between.hold)
 	before := r.a.logCount(repairPullEnded, r.s.id)
@@ -238,7 +267,7 @@ func repairRewritePullWaiting(t *testing.T) {
 }
 
 func repairRewritePullAfterDelete(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	between := newCausePause(t, r.s.id)
 	r.deleter.hooks.beforeDeleteRepair.set(between.hold)
 	before := r.a.logCount(repairPullEnded, r.s.id)
@@ -262,7 +291,7 @@ func repairRewritePullAfterDelete(t *testing.T) {
 }
 
 func repairRewriteBetweenPulls(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	done := r.race(t, testwait.Context(t), "sweep", true, nil)
 	r.await(t, done)
 	r.requireRewrite(t, "B's fault-free repair between A's pulls", 1)
@@ -279,7 +308,7 @@ func repairRewriteBetweenPulls(t *testing.T) {
 }
 
 func repairRewriteTargetRead(t *testing.T, fault error) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	var armed, taken atomic.Bool
 	r.deleter.sends.read = func(key string) error {
 		if key == r.s.id && armed.CompareAndSwap(true, false) {
@@ -307,7 +336,7 @@ func repairRewriteTargetRead(t *testing.T, fault error) {
 // The freeze is after a settled repair's fence, not in the fence: only the delete's own first
 // rewrite can be handed over here, so an unconfirmed fence cannot hide a broken handoff.
 func repairRewriteStop(t *testing.T) {
-	r := newRepairRewriteRow(t, true)
+	r := newRepairRewriteRow(t, shortRepairPullsWithDeleteProxy)
 	fence := newCausePause(t, r.s.id)
 	r.deleter.hooks.afterDeleteRepairFence.set(fence.hold)
 	passCtx, cancelPass := context.WithCancel(context.Background())
@@ -350,7 +379,7 @@ func repairRewriteStop(t *testing.T) {
 }
 
 func repairRewriteDeadline(t *testing.T) {
-	r := newRepairRewriteRow(t, true)
+	r := newRepairRewriteRow(t, shortRepairPullsWithDeleteProxy)
 	fence := newCausePause(t, r.s.id)
 	r.deleter.hooks.afterDeleteRepairFence.set(fence.hold)
 	done := r.race(t, testwait.Context(t), "sweep", true, nil)
@@ -398,7 +427,7 @@ func repairRewriteDeadline(t *testing.T) {
 // it again with no wait until its context ended, and it calls nothing else that needs the closed
 // connection.
 func repairRewriteClosed(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	rewrites := r.deleter.rewrites
 	rewrites.clock = r.clock
 	fence := newCausePause(t, r.s.id)
@@ -479,7 +508,7 @@ func (r *repairRewriteRow) awaitFirstRead(t *testing.T, done <-chan struct{}, be
 }
 
 func repairRewriteRefused(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	cas := newCausePause(t, r.s.id)
 	var first atomic.Bool
 	r.deleter.sends.beforeUpdate = func(key string) {
@@ -506,7 +535,7 @@ func repairRewriteRefused(t *testing.T) {
 }
 
 func repairRewriteLostAnswer(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	var lost atomic.Bool
 	r.deleter.sends.answer = func(write observedBucketWrite) error {
 		if write.kind == "Update" && write.key == r.s.id && lost.CompareAndSwap(false, true) {
@@ -526,7 +555,7 @@ func repairRewriteLostAnswer(t *testing.T) {
 }
 
 func repairRewriteEntryGone(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	fence := newCausePause(t, r.s.id)
 	r.deleter.hooks.afterDeleteRepairFence.set(fence.hold)
 	done := r.race(t, testwait.Context(t), "sweep", true, nil)
@@ -548,7 +577,7 @@ func repairRewriteEntryGone(t *testing.T) {
 }
 
 func repairRewriteRefusals(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	var refuse atomic.Bool
 	refuse.Store(true)
 	var attempts atomic.Int32
@@ -593,7 +622,7 @@ func repairRewriteRefusals(t *testing.T) {
 }
 
 func repairRewriteCaller(t *testing.T, caller string) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	done := r.race(t, testwait.Context(t), caller, true, nil)
 	r.await(t, done)
 	r.requireRewrite(t, "the repair through the "+caller, 1)
@@ -601,7 +630,7 @@ func repairRewriteCaller(t *testing.T, caller string) {
 }
 
 func repairRewriteRegistration(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	// Keep A between pulls without an entry deletion: B's registration itself moves the entry
 	// revision, so its repair has no cause to ask for an unchanged rewrite.
 	r.releasePull = r.holdBetweenPulls(t, r.s)
