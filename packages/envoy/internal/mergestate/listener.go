@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,7 +55,11 @@ type Listener struct {
 	Log         *slog.Logger
 	Now         func() time.Time
 	scanned     map[PullRequest]bool
-	retired     map[PullRequest]bool
+	// retired is each merged pull request whose record the scan deleted while a session still
+	// subscribes to it: the scan gives it no record again, and a delivery of it owes no read
+	// (retiredNow). The scan writes it and the webhook path reads it, under retiredMu.
+	retired   map[PullRequest]bool
+	retiredMu sync.Mutex
 }
 
 // PublishInterval is how often the listener looks for decided events, and ScanInterval how often
@@ -121,8 +126,20 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 	return l.headPushed(delivery, trigger.pull, trigger.base)
 }
 
+// retiredNow reports whether p is a merged pull request whose record the scan retired (retired). A
+// merged pull request takes no push, reopen or second close, so a delivery of it that comes after
+// is a repeat GitHub sent again, whose GUID left with the record, and owes no read.
+func (l *Listener) retiredNow(p PullRequest) bool {
+	l.retiredMu.Lock()
+	defer l.retiredMu.Unlock()
+	return l.retired[p]
+}
+
 // headPushed retains a known trigger, and enables its read only while a session subscribes.
 func (l *Listener) headPushed(delivery string, p PullRequest, base string) error {
+	if l.retiredNow(p) {
+		return nil
+	}
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
@@ -144,6 +161,9 @@ func (l *Listener) headPushed(delivery string, p PullRequest, base string) error
 
 // closePushed blocks stale standing copies, without reading GitHub for an unsubscribed pull request.
 func (l *Listener) closePushed(delivery string, p PullRequest, base string, merged bool) error {
+	if l.retiredNow(p) {
+		return nil
+	}
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
@@ -245,6 +265,7 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(r.PullRequest)] = append(byTopic[Topic(r.PullRequest)], r.PullRequest)
 		}
 	}
+	l.retiredMu.Lock()
 	for p := range l.retired {
 		if len(l.Subscribers.Sessions(p)) == 0 {
 			delete(l.retired, p)
@@ -252,6 +273,7 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
+	l.retiredMu.Unlock()
 	var errs []error
 	for _, s := range subscriptions {
 		targets := byTopic[Topic(s.PullRequest)]
@@ -316,10 +338,12 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return nil
 		}
 		if err == nil && r.Merged {
+			l.retiredMu.Lock()
 			if l.retired == nil {
 				l.retired = map[PullRequest]bool{}
 			}
 			l.retired[p] = true
+			l.retiredMu.Unlock()
 		}
 		return err
 	}
@@ -353,7 +377,7 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 
 // scanOne gives p a record that owes a read, when it has none.
 func (l *Listener) scanOne(p PullRequest) error {
-	if l.retired[p] {
+	if l.retiredNow(p) {
 		return nil
 	}
 	sessions := l.Subscribers.Sessions(p)
