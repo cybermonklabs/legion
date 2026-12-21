@@ -207,7 +207,6 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
 	}
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-fanoutproto", Dir: filepath.Join("..", ".."), Target: "./cmd/fanoutproto"})
 	cmd := exec.Command(binary)
-	unbounded := strconv.FormatUint(1<<50, 10)
 	cmd.Env = []string{
 		"ENVOY_FANOUT_LAYOUT=" + setup.Layout,
 		"ENVOY_FANOUT_NATS_URLS=" + strings.Join(rig.URLs(), ","),
@@ -218,11 +217,6 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
 		"ENVOY_FANOUT_PROJECTS=" + nativeTestProject,
 		"ENVOY_FANOUT_CIPHER_URL=" + cipher.URL,
 		"ENVOY_FANOUT_CIPHER_TOKEN_FILE=" + token,
-		"ENVOY_FANOUT_MAILBOXES_SOFT_LIMIT=" + unbounded,
-		"ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT=" + unbounded,
-		"ENVOY_FANOUT_READING_AGE=1h",
-		"ENVOY_FANOUT_MAILBOXES_WRITER_BYTES=" + unbounded,
-		"ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES=" + unbounded,
 	}
 	cmdtest.Start(t, "fanoutproto", cmd)
 }

@@ -298,7 +298,7 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 		}
 	}
 	cluster["native_setup"] = map[string]any{"layout": w.native.run.Setup.Layout, "partitions": w.native.run.Setup.Partitions,
-		"hard_limits": limits, "clock_rate_error": s.ClockRateError, "changes": changes}
+		"hard_limits": limits, "changes": changes}
 	return nil
 }
 
