@@ -1,0 +1,167 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 22597577ea..289e6aa5a2 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -562,9 +562,14 @@ function CommentThreadBody({
+   // Quote reply on the thread's words goes into its box, while the thread takes a reply and none
+   // is out (`threads/quote-reply.ts`).
+   const { sending } = useSending(threadSendKey(thread.thread_id));
+-  const options = inboxCommentQuery(thread.thread_id);
+-  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.comment);
+-  const comments = useQuery(inboxCommentQuery(thread.thread_id, timing.read));
++  const options = inboxCommentQuery(thread.thread_id, given);
++  const timing = useInboxOpenRead(
++    options.queryKey,
++    given?.kind === "artifact"
++      ? DISPATCH_TIMING_GET_ROUTES.artifactComments
++      : DISPATCH_TIMING_GET_ROUTES.issueComments
++  );
++  const comments = useQuery(inboxCommentQuery(thread.thread_id, given, timing.read));
+   const rootArtifact = comments.data?.comment.artifact_id ?? null;
+   const owner: ThreadOwner | undefined =
+     given ??
+@@ -694,7 +699,7 @@ function MessageThreadBody({
+   const markNewest = useThreadRead(thread, { issue: issueKey });
+   const issue = useQuery(issueQuery(issueKey));
+   const options = inboxMessageQuery(issueKey, thread.thread_id);
+-  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
++  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
+   const messages = useQuery(inboxMessageQuery(issueKey, thread.thread_id, timing.read));
+   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
+   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
+@@ -1176,7 +1181,7 @@ function ownReads(row: MyReplyThreadRow | MyReplyAgentRow): readonly QueryKey[]
+       ? []
+       : [inboxMessageQuery(row.issue.key, row.thread_id).queryKey];
+   }
+-  return [inboxCommentQuery(row.thread_id).queryKey];
++  return [inboxCommentQuery(row.thread_id, undefined).queryKey];
+ }
+ 
+ /** A Reply or an Agent row's thread, whichever shape it is. */
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index c7985c1cf4..3be59bcbbb 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -11,8 +11,17 @@ import type { RefObject } from "react";
+ 
+ import { api } from "../../api/client";
+ import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
+-import type { Actor, Ask, AskRead, CommentRead, MessageRead } from "../../api/types";
++import type {
++  Actor,
++  Ask,
++  AskRead,
++  CommentRead,
++  CommentWithTrees,
++  MessageRead,
++} from "../../api/types";
+ import type { InboxPressRoute } from "../../lib/browser-timings";
++import { compareTimestamps } from "../../lib/timestamps";
++import { rootOf } from "../conversation/conversation-model";
+ import { startAgentStatesRead } from "../refs/agent-registry";
+ import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
+ import { isSessionActor } from "../refs/SessionName";
+@@ -77,13 +86,41 @@ function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly st
+   return answer;
+ }
+ 
+-export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
++/** The owner whose whole comment list holds a comment thread: its issue, or its document. */
++export type CommentListOwner =
++  | { readonly kind: "issue"; readonly issueKey: string }
++  | { readonly kind: "artifact"; readonly artifactId: string };
++
++/** The thread `threadId` roots, picked out of its owner's whole comment list. */
++function commentThreadOfList(list: readonly CommentWithTrees[], threadId: string): CommentRead {
++  const byId = new Map(list.map((comment) => [comment.id, comment]));
++  const comment = byId.get(threadId);
++  if (comment === undefined) throw new Error("the thread's root is not in its owner's list");
++  const replies = list
++    .filter((reply) => reply.id !== threadId && rootOf(byId, reply).id === threadId)
++    .sort(
++      (left, right) =>
++        compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
++    );
++  return { comment, replies };
++}
++
++export const inboxCommentQuery = (
++  threadId: string,
++  owner: CommentListOwner | undefined,
++  read: InboxOpenReader = untimedRead
++) =>
+   queryOptions({
+-    ...commentQuery(threadId),
++    queryKey: commentQuery(threadId).queryKey,
+     queryFn: ({ client }) =>
+-      read((press) => api.getComment(threadId, press)).then((answer) =>
+-        namingSessions(client, answer, commentSessions(answer))
+-      ),
++      read((press) =>
++        owner?.kind === "artifact"
++          ? api.listArtifactComments(owner.artifactId, press)
++          : api.listComments(owner?.issueKey ?? "", undefined, press)
++      ).then((list) => {
++        const answer = commentThreadOfList(list, threadId);
++        return namingSessions(client, answer, commentSessions(answer));
++      }),
+   });
+ 
+ export const inboxMessageQuery = (
+@@ -92,11 +129,13 @@ export const inboxMessageQuery = (
+   read: InboxOpenReader = untimedRead
+ ) =>
+   queryOptions({
+-    ...messageQuery(issueKey, threadId),
++    queryKey: messageQuery(issueKey, threadId).queryKey,
+     queryFn: ({ client }) =>
+-      read((press) => api.getMessage(issueKey, threadId, press)).then((answer) =>
+-        namingSessions(client, answer, messageSessions(answer))
+-      ),
++      read((press) => api.listIssueMessages(issueKey, press)).then((list) => {
++        const answer = list.find((thread) => thread.message.id === threadId);
++        if (answer === undefined) throw new Error("the conversation is not in its issue's list");
++        return namingSessions(client, answer, messageSessions(answer));
++      }),
+   });
+ 
+ const inboxAskQuery = (
+@@ -179,7 +218,7 @@ function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {
+   }
+   return thread.issue === undefined && thread.document === undefined
+     ? undefined
+-    : inboxCommentQuery(thread.thread_id).queryKey;
++    : inboxCommentQuery(thread.thread_id, undefined).queryKey;
+ }
+ 
+ /** Drops the pressed thread's own cached read when it is a comment thread's or an issue message
+@@ -267,12 +306,26 @@ export function startInboxRowRead(
+   } else if (thread.kind === "message") {
+     const issueKey = thread.issue?.key;
+     if (issueKey !== undefined) {
+-      start(DISPATCH_TIMING_GET_ROUTES.issueMessage, (read) =>
++      start(DISPATCH_TIMING_GET_ROUTES.issueMessages, (read) =>
+         inboxMessageQuery(issueKey, thread.thread_id, read)
+       );
+     }
+-  } else if (thread.issue !== undefined || thread.document !== undefined) {
+-    start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
++  } else {
++    const artifactId = thread.anchor?.artifact_id;
++    const owner: CommentListOwner | undefined =
++      thread.issue !== undefined
++        ? { issueKey: thread.issue.key, kind: "issue" }
++        : artifactId === undefined
++          ? undefined
++          : { artifactId, kind: "artifact" };
++    if (owner !== undefined) {
++      start(
++        owner.kind === "issue"
++          ? DISPATCH_TIMING_GET_ROUTES.issueComments
++          : DISPATCH_TIMING_GET_ROUTES.artifactComments,
++        (read) => inboxCommentQuery(thread.thread_id, owner, read)
++      );
++    }
+   }
+   startAgentStatesRead(client, {
+     sessions:
