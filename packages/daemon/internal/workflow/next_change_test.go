@@ -1112,13 +1112,12 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 // start of that task's work names it until the generation's merge, which marks it merged. On a root
 // with no plan rows, the retro's return names the defect in the implementer's start, and the merge
 // marks it merged, so no next change starts and the issue closes when the rest of the close passes.
-// On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
-// a version that changes it restart a, and that restart's start names the defect again; a version
-// that instead removes a and keeps b gives the carry back, so the defect stands open and uncarried,
-// the merge leaves it open, and the change after the merge carries it. On that plan with a stopped
-// at its merge, the restart carries the merger's first report for a, and the return out of a's next
-// merge names that report beside the merger's second. No start of another task names a defect
-// carried for a.
+// On a plan whose task a needs task b, done, and returns out of its retro: a version that changes
+// only a's text keeps the carry and the entry of the return; a version that instead removes a and
+// keeps b gives the carry back, so the defect stands open and uncarried, the merge leaves it open,
+// and the change after the merge carries it. Two returns out of a's merge keep both defects on a,
+// and the second return's start names both. No start of another task names a defect carried
+// for a.
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."

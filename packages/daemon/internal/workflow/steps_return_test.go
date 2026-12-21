@@ -416,7 +416,7 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 // The fault it catches is a re-run that counts no return, so neither the deployment's hooks nor
 // the review round cap can read it (its control: transitionReporting whose returned reads movedBack
 // alone, agents-b-red-r7-in-place-return.patch), and a fail with no step to return to that holds
-// or stops the task.
+// the task.
 func TestAReturnWithNoImplementationStepRunsTheStepAgainAsOneReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

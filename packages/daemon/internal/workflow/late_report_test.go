@@ -61,14 +61,9 @@ const usedTail = " Its handoff record counts as used, so the next run of this st
 
 // For an issue with plan rows, the first report of a run an event ended is taken: it moves
 // nothing, and the next run of the step cannot complete on its handoff record (HANDOFF_NOT_NEW).
-// A report of a step whose task was stopped there is refused, and the answer says why and what to
-// do (TASK_STOPPED, by its owner or because a failed step had no step to return to). The refusal
-// moves nothing and writes only the report's handoff record as the role's last one, so the next
-// run of the step cannot complete on it either. Its text does not name how the run ended: the
-// step record Dispatch holds does (dispatch steps). A report of a task whose issue left the
-// workflow is refused HANDOFF_NOT_CURRENT_PHASE, and a report of another run
-// HANDOFF_STALE_GENERATION.
-func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
+// A report of a run that is over is refused and moves nothing: a report of a task whose issue left
+// the workflow HANDOFF_NOT_CURRENT_PHASE, and a report of another run HANDOFF_STALE_GENERATION.
+func TestALateReportIsTakenAfterAnEventAndRefusedOnceItsRunIsOver(t *testing.T) {
 	t.Parallel()
 	t.Run("a review that requested changes ended the reviewer's step", func(t *testing.T) {
 		pool := migratedPool(t)

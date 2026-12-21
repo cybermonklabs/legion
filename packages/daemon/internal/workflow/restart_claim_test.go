@@ -18,9 +18,9 @@ import (
 // for the operator's restart of an issue standing in its phase (intake.RestartPhase) and for the
 // retry of one held from it (intake.RetryOrEscalate), and for the tester's own claim, whose step
 // key a's agent works now. The control of each is the same fact naming the claim the step is: the
-// phase is restarted. A retry naming no claim, the architect's own, is never held to one. An issue
-// held from admitted, where the architect works, for a stopped task, is refused as its plan's hold
-// before any claim is read.
+// phase is restarted. A retry naming no claim, the architect's own, is never held to one. A retry
+// naming a claim of an issue at admitted, whose task has not started, is refused before any claim
+// is read, starts nothing, and leaves the issue at admitted with no hold.
 func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, entryIssue, claim.RoleImplementer)

@@ -101,7 +101,7 @@ func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 // run have one id, computed from the count of starts of that place (step_starts), which each start
 // raises. A merge GitHub made before any merger started runs no step, so the store holds no run of
 // it, and its record takes the count its place's next start would. A step the plan does not hold
-// has no record. A task its owner stops ends the record of its running step stopped. An issue with
+// has no record. An issue with
 // no plan rows records today's steps under the task default, at their places in today's line, with
 // the ids they always had.
 func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
