@@ -16,8 +16,9 @@ import (
 
 // waitingSteps is a plan whose tasks y and d wait at their steps: task m runs its step of the
 // implementer keyed k; task y's step, of agent k too, waits for k, and task d's step, which needs c,
-// waits for its join. It answers the pool, the engine, the issue and the function that applies a
-// fact.
+// waits for its join. y's own tester, keyed y, attests y's work after it, so a version that changes
+// y's text is no change of a task no step attests (plan.UnattestedSince). It answers the pool, the
+// engine, the issue and the function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -27,7 +28,7 @@ func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(stri
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "y", steps: []string{"implementer:k", "tester:y"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedTaskBranch(t, pool, root.Key, "m", "legion/"+root.Key)
 	seedTaskBranch(t, pool, root.Key, "y", "legion/"+root.Key+".y")
@@ -141,7 +142,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		pool, engine, root, apply := stoppedWaiters(t)
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k", "tester:y"}),
 			keyed(t, "e", "", []string{"tester"}, "c"))))
 		joinFactSpent(t, "the end of the join of d, which version 2 replaced", apply("task-joined:replaced", lateEnd(root)))
 
@@ -157,7 +158,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		pool, engine, root, apply := stoppedWaiters(t)
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k"}),
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k", "tester:y"}),
 			keyed(t, "d", " Again.", []string{"tester"}, "c"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)

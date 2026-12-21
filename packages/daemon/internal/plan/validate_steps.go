@@ -1,13 +1,131 @@
 package plan
 
-// validate_steps.go holds the rules a plan's steps are checked by: Supported's causes in the steps of
-// a task (stepReasons, entered through taskReasons, with the roles that read the implementer's pull
-// request, readsPullRequest).
+// validate_steps.go holds the rules a plan's steps are checked by: the attestation of each
+// implementation task (unattestedTasks, read by Unattested and UnattestedSince), and Supported's
+// causes in the steps of a task (stepReasons, entered through taskReasons, with the roles that read
+// the implementer's pull request, readsPullRequest).
 
 import (
 	"fmt"
 	"slices"
 )
+
+// StepAttests is whether step, whose role has the type typ, attests the work it reads: a step of
+// the type testing or review, but acceptance and a step of the key owner (Agent.Owner), since the
+// owner's sign-off does not attest the work it signs off. It is the one rule of both readers of a
+// step's attestation, so the two never disagree on which step attests: the engine judges a stored
+// step by it at the type stored with the step (record.AttestingStep), and Unattested a step of a
+// plan at the type roles (RolesOf) gives its role, none for a role nobody defines
+// (unattestedTasks).
+func StepAttests(step Step, typ Type) bool {
+	return step.Role != "acceptance" && !(Agent{Key: step.Key}).Owner() && (typ == TypeTesting || typ == TypeReview)
+}
+
+// unattestedTask is a task of a plan whose work no step attests: at is its index in the plan's
+// tasks, and last the index of its last step of the type implementation.
+type unattestedTask struct{ at, last int }
+
+// add adds to found the reason of u, a task of p, which names the task, its last step of the type
+// implementation and how to attest its work.
+func (u unattestedTask) add(p Plan, found *reasons) {
+	task := p.Tasks[u.at]
+	found.add(unattested, task.ID, func() string {
+		return fmt.Sprintf("task %s has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, "+
+			"%s at step %d, or a task that needs %s with a tester or reviewer step and no step of the type implementation.",
+			task.ID, quoted(task.Steps[u.last].Role), u.last+1, task.ID)
+	})
+}
+
+// unattestedTasks is each task of p with a step of the type implementation whose work no step
+// attests, in task order. The engine reads which work a step attests
+// (record.StoredPlan.AttestedInputs and ImplementationInputs), and so does this check: a step that
+// attests (StepAttests) attests its own task's work where it comes after the task's last step of
+// the type implementation, and the steps of a task with no step of that type attest each
+// implementation task its needs reach through tasks with none. So a task that implements attests
+// its own work alone, and its tester attests no task it needs. A role nobody defines has no type
+// and attests nothing. A task that names no steps runs the project's default steps, which hold the
+// implementer, so it implements and is no subject here: those steps are the deployment's, judged
+// where the configuration loader reads them, which warns at boot of default steps that attest
+// nothing (config's checkDefaultSteps). A task of a sub-owner runs no step of its own. One
+// search from every attesting task with no implementation step at once reads
+// each task and each need at most once, so a chain of such tasks costs its length, not its length
+// squared.
+func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
+	attesting := func(step Step) bool { return StepAttests(step, roles[step.Role].Type) }
+	at := make(map[string]int, len(p.Tasks))
+	lastAt := make([]int, len(p.Tasks)) // each task's last step of the type implementation, -1 for none
+	implements := make([]bool, len(p.Tasks))
+	for i, task := range p.Tasks {
+		at[task.ID] = i
+		lastAt[i] = -1
+		for n, step := range task.Steps {
+			if roles[step.Role].Type == TypeImplementation {
+				lastAt[i] = n
+			}
+		}
+		implements[i] = lastAt[i] >= 0 || !task.NamesSteps() && task.Owner == ""
+	}
+	reached := make([]bool, len(p.Tasks)) // each task the search read: an implementing task read is attested
+	var reading []int
+	for i, task := range p.Tasks {
+		if !implements[i] && slices.ContainsFunc(task.Steps, attesting) {
+			reached[i] = true
+			reading = append(reading, i)
+		}
+	}
+	for len(reading) > 0 {
+		task := p.Tasks[reading[len(reading)-1]]
+		reading = reading[:len(reading)-1]
+		for _, need := range task.Needs {
+			needed, ok := at[need]
+			if !ok || reached[needed] {
+				continue
+			}
+			reached[needed] = true
+			if !implements[needed] {
+				reading = append(reading, needed)
+			}
+		}
+	}
+	var found []unattestedTask
+	for i, task := range p.Tasks {
+		last := lastAt[i]
+		if last < 0 || reached[i] || slices.ContainsFunc(task.Steps[last+1:], attesting) {
+			continue
+		}
+		found = append(found, unattestedTask{at: i, last: last})
+	}
+	return found
+}
+
+// UnattestedSince splits the tasks of given whose work no step attests (Unattested) into those the
+// workflow refuses and those it takes and warns of, inForce being the plan in force that given, a
+// later version, follows (workflow's compareVersion). A task is warned of only where it is
+// unchanged: ChangedTasks does not list it (the same steps word for word, the same text, needs and
+// merges, and the same block of each role its steps name), and no step attests its work in inForce
+// either (unattestedTasks over inForce with its own roles). Every other is refused: a task the
+// version adds, a task it changes in any of those, and a task whose work a step attested in
+// inForce, by its own step or by a task that needs it, which the version takes off. Each list is
+// bounded as reasons bounds a kind.
+func UnattestedSince(given, inForce Plan, d Deployment) (refused, warned []Refusal) {
+	changed := ChangedTasks(inForce, given) // sorted
+	unchanged := map[string]bool{}          // each task inForce leaves unattested and given does not change, by id
+	for _, task := range unattestedTasks(inForce, RolesOf(inForce, d)) {
+		id := inForce.Tasks[task.at].ID
+		if _, found := slices.BinarySearch(changed, id); !found {
+			unchanged[id] = true
+		}
+	}
+	var refusing, warning reasons
+	for _, task := range unattestedTasks(given, RolesOf(given, d)) {
+		if unchanged[given.Tasks[task.at].ID] {
+			task.add(given, &warning)
+		} else {
+			task.add(given, &refusing)
+		}
+	}
+	return refusing.refusals(), warning.refusals()
+}
 
 // readsPullRequest is each role whose step reads the pull request of its task: the tester and the
 // reviewer judge its head, and the owner's acceptance reads the evidence of it. In a task with an

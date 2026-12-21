@@ -214,8 +214,9 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 
 // A finishes planning but its default task cannot start implementing until its child closes.
 // B keeps the only slot after reboot. When the child closes, A's stored start still waits for
-// the slot. While it waits, A's owner gives a text-only version. B finishes implementing and
-// releases its slot, and A's first implementer task has the new text.
+// the slot. While it waits, A's owner gives a text-only version. B's implementer completes and its
+// tester passes its task's last step, which releases B's slot, and A's first implementer task has
+// the new text.
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newDefaultTaskTextRig(t, 2, planwords.Step{Role: "planner"}, planwords.Step{Role: "implementer"}, planwords.Step{Role: "reviewer"})
@@ -223,7 +224,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	const one, two = "Text one", "Text two"
 	plan, child := r.holdImplementerStart(one, two)
 	r.on(holding)
-	r.givePlan("implementer")
+	r.givePlan("implementer", "tester")
 	r.openGate(phase.Implementing)
 	holder := r.worker(claim.RoleImplementer)
 	holder.take()
@@ -239,7 +240,8 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 
 	r.on(holding)
 	r.github.open(claim.IssueBranch(holding), r.number)
-	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Merging)
+	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	r.runStep("tester", answerPass, phase.Merging)
 	r.on(waiting)
 	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
 }
@@ -277,15 +279,17 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 	}
 }
 
-// acceptingWaitsAfterItsMerge completes the default task's implementation with a child still
-// open, so the owner's acceptance has not started. The parent's own pull request merges during
-// the wait, so the return will start acceptance rather than repeat a step on a new base.
+// acceptingWaitsAfterItsMerge completes the default task's implementation and its tester's pass
+// with a child still open, so the owner's acceptance has not started. The parent's own pull request
+// merges during the wait, so the return will start acceptance rather than repeat a step on a new
+// base. The task's tester attests its work, so the owner's text-only version 2 is taken.
 func (r *ownerStepsRig) acceptingWaitsAfterItsMerge(one, two string) (plan, child string) {
 	t := r.t
 	t.Helper()
 	plan = r.startDefaultTaskWithText(phase.Implementing, one)
+	r.runStep("implementer", answerPass, phase.Testing)
 	child = r.releaseTextChild()
-	r.runStep("implementer", answerPass, phase.AwaitingChildren)
+	r.runStep("tester", answerPass, phase.AwaitingChildren)
 	r.heldChildStart(child, phase.Accepting, one, two)
 	if told := r.architectNotices(r.key, string(record.OwnerStepNotice)); len(told) != 0 {
 		t.Fatalf("%s's owner was already told acceptance while its start waited: %+v", r.key, told)
@@ -328,7 +332,7 @@ func (r *ownerStepsRig) ownerStepsAfter(told int, was string) []listenerPublish 
 // published after version 2 holds "Text one".
 func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing.T) {
 	t.Parallel()
-	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "implementer"}, planwords.Step{Role: "acceptance", Key: "owner"})
+	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "implementer"}, planwords.Step{Role: "tester"}, planwords.Step{Role: "acceptance", Key: "owner"})
 	const one, two = "Text one", "Text two"
 	_, child := r.acceptingWaitsAfterItsMerge(one, two)
 	// The owner-steps told by now are no return's, so the return's is the first one after them.
@@ -353,7 +357,7 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 // text when the return queued it, rather than at its publish, goes out with "Text two".
 func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) {
 	t.Parallel()
-	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "implementer"}, planwords.Step{Role: "acceptance", Key: "owner"})
+	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "implementer"}, planwords.Step{Role: "tester"}, planwords.Step{Role: "acceptance", Key: "owner"})
 	const one, two, three = "Text one", "Text two", "Text three"
 	plan, child := r.acceptingWaitsAfterItsMerge(one, two)
 	topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
