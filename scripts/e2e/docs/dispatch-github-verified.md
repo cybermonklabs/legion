@@ -71,7 +71,7 @@ At the Dispatch commit it builds what CI's browser jobs run:
 
 - the contracts, `bun run build:dispatch` in `packages/contracts`
 
-- the dashboard, `bun run build:web` in `packages/dispatch`, the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
+- the dashboard, `bun --bun run build:web` in `packages/dispatch`, the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
 
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`, each with cgo off by a `CGO_ENABLED=0` line with `-ldflags='-s -w'`, as `//packages/envoy:dispatch_e2e_binaries` and `//packages/envoy:dispatch_e2e_verified_github_binaries` build them:
   `dispatch`, `dev-oidc-issuer` and `natsd` with `go build`; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.

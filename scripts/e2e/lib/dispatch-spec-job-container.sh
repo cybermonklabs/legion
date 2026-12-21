@@ -142,7 +142,7 @@ steps() {
   phase contracts "build:contracts"
   bun run build:contracts
   phase web "build:web"
-  bun run build:web
+  bun --bun run build:web
   disk
 
   # With --client, that commit's web client too, built in a tree of its own from that tree's own
@@ -162,7 +162,7 @@ steps() {
     phase client-contracts "build:contracts (the client's tree)"
     (cd "$S/client/packages/dispatch" && bun run build:contracts)
     phase client-web "build:web (the client's tree)"
-    (cd "$S/client/packages/dispatch" && bun run build:web)
+    (cd "$S/client/packages/dispatch" && bun --bun run build:web)
     client_dist=$S/client/packages/dispatch/web/dist
     if [ ! -f "$client_dist/index.html" ]; then
       echo "the client's build:web wrote no $client_dist/index.html"

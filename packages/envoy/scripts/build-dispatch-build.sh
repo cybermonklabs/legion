@@ -4,8 +4,8 @@
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
 # no worktree, branch or checkout. The server and its web app take the steps the commit's image
 # build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-# Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
-# builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
+# Go codegen, `bun --bun run build:web` (on Bun, as the image builds it, and stamped with the
+# commit, DISPATCH_BUILD=<sha>, so one commit builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
 # `-X main.buildCommit`.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
@@ -296,7 +296,10 @@ fi
 # packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
 # clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
 # commit carries the stamp of the run that builds it, which this tree's own dashboard carries too.
-(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+# `--bun` runs it on Bun, as the image does, for a commit whose script does not say so: under the
+# host's Node, Vite writes other bytes, and Rollup's diagnostic report lists every network
+# interface of the host, which can take minutes while containers add and remove interfaces.
+(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
 if [[ -z "$web_only" ]]; then
