@@ -26,6 +26,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { DeliveryStatus } from "../conversation/DeliveryStatus";
 import {
   acceptedAsUserTurn,
   capabilityLabel,
@@ -33,11 +34,7 @@ import {
   MODE_LABELS,
   strandedRetryGuidance,
 } from "../conversation/delivery";
-import {
-  capabilitiesForTarget,
-  DeliveryRetry,
-  DeliveryStatus,
-} from "../conversation/TargetedMessageCard";
+import { capabilitiesForTarget, DeliveryRetry } from "../conversation/TargetedMessageCard";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";

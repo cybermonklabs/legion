@@ -10,15 +10,11 @@ import { Timestamp } from "../refs/Timestamp";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
+import { DeliveryStatus, type TargetedMessageAttempt } from "./DeliveryStatus";
 import { acceptedAsUserTurn, resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
-import {
-  DeliveryRetry,
-  DeliveryStatus,
-  type RetryCapabilities,
-  type TargetedMessageAttempt,
-} from "./TargetedMessageCard";
+import { DeliveryRetry, type RetryCapabilities } from "./TargetedMessageCard";
 
 /** A turn's action icons - copy-reference, Reply, Pin - beside its body: a row on desktop, a
  *  column on the phone so three 44 px targets do not squeeze the text to a sliver. The column
