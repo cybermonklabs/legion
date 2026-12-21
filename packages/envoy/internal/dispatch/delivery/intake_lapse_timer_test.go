@@ -549,6 +549,7 @@ func (a *leftAtRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	}
 	tag, err := tx.Exec(a.ctx, setHoldRowLeftStatement, intakeHold, holder, left.Seconds())
 	a.noteSet(leaseExec{rows: tag.RowsAffected(), err: err})
+	time.Sleep(14 * time.Second) // CONTROL ONLY: a loaded machine's 14 s stall between the set and the timer's read
 	return setThenRead{row: tx.QueryRow(ctx, sql, args...), tx: tx, conn: conn, ctx: ctx}
 }
 
