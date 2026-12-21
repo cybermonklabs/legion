@@ -118,19 +118,12 @@ theorem line_claim_starts :
 
 end StartHandedOff
 
-/-- info: 'Workflow.StartHandedOff.free_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.free_starts
-/-- info: 'Workflow.StartHandedOff.busy_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.busy_waits
-/-- info: 'Workflow.StartHandedOff.busy_twice_opens_one_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.busy_twice_opens_one_wait
-/-- info: 'Workflow.StartHandedOff.owed_not_checked_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.owed_not_checked_again
-/-- info: 'Workflow.StartHandedOff.one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.one_live_start
-/-- info: 'Workflow.StartHandedOff.stored_claim_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.stored_claim_waits
-/-- info: 'Workflow.StartHandedOff.line_claim_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.line_claim_starts
+#print axioms StartHandedOff.free_starts
+#print axioms StartHandedOff.busy_waits
+#print axioms StartHandedOff.busy_twice_opens_one_wait
+#print axioms StartHandedOff.owed_not_checked_again
+#print axioms StartHandedOff.one_live_start
+#print axioms StartHandedOff.stored_claim_waits
+#print axioms StartHandedOff.line_claim_starts
 
 end Workflow

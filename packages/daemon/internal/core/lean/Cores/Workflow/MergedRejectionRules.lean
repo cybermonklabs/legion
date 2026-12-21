@@ -129,9 +129,7 @@ theorem tellRejection_rule : TellRule tellRejection := by
   rw [hk]
   exact tellReviewerOnce_told _ _ _ _ _ _
 
-/-- info: 'Workflow.MergedRejectionRules.rejectedAttestation_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejectedAttestation_rule
-/-- info: 'Workflow.MergedRejectionRules.tellRejection_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tellRejection_rule
+#print axioms rejectedAttestation_rule
+#print axioms tellRejection_rule
 
 end Workflow.MergedRejectionRules

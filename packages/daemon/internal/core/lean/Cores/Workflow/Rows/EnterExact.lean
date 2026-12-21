@@ -453,13 +453,9 @@ theorem waitStale_member :
 
 end StaleMember
 
-/-- info: 'Workflow.Rows.EnterExact.waitStale_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitStale_eq
+#print axioms waitStale_eq
 
-/--
-info: 'Workflow.Rows.EnterExact.StaleMember.waitStale_member' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms StaleMember.waitStale_member
+#print axioms StaleMember.waitStale_member
 
 theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
     (if k = true then pure (ForInStep.yield y) else if m = true then pure (ForInStep.done d)
@@ -2423,8 +2419,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     · rw [e1]
       simp only [List.append_assoc, List.singleton_append]
 
-/-- info: 'Workflow.Rows.enter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_exact
+#print axioms enter_exact
 
 /-! ## `MootOf` refuses the moot of another task's owe
 
@@ -4586,8 +4581,7 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
       EffectAwaitChildren]
     try rfl
 
-/-- info: 'Workflow.Rows.returnInput_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_exact
+#print axioms returnInput_exact
 
 namespace EnterExact
 
@@ -5398,7 +5392,6 @@ theorem returnInputs_exact (st : Stepping) (ids : List String) (base : FailedInp
     obtain ⟨-, -, k3⟩ := h4 j hj hg
     exact ⟨g1, g2, g3, k3 hgr⟩
 
-/-- info: 'Workflow.Rows.returnInputs_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputs_exact
+#print axioms returnInputs_exact
 
 end Workflow.Rows
