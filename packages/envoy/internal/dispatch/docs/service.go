@@ -19,8 +19,8 @@ import (
 	"weak"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
@@ -2721,7 +2721,7 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		// The failure aborted the transaction, and until the rollback has run Postgres takes no
 		// other statement in it, so the rollback goes on its own and the release after it. A pgx
 		// batch of the two would not do: pgx prepares each statement of a batch that its

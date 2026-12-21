@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -405,7 +406,7 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 		rows := readRegistryRows(t, s)
 		failed := migration
 		failed.SQL += "\nselect 1 / 0;"
-		if err := apply(failed); !isSQLState(err, "22012") {
+		if err := apply(failed); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("%s's final-statement control = %v, want division by zero after its SQL", name, err)
 		}
 		if got := readText(t, s, contractShape); got != shape {
@@ -1017,12 +1018,12 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		t.Log("after C2: an earlier build's registration succeeds")
 		var text string
 		err := sProc.Pool.QueryRow(ctx, mainBlockTextRead, docProc, "b1", 1).Scan(&text)
-		if !isSQLState(err, "42P01") {
+		if !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("after C2 the earlier build's read of b1 answers %q (%v), want undefined_table (SQLSTATE 42P01)", text, err)
 		}
 		t.Logf("after C2: the earlier build's read of a block text fails: %v", err)
 		_, err = sProc.Pool.Exec(ctx, mainBlockTextsUpsert, docProc, 2, []string{"b-legacy"}, []string{"gone"})
-		if !isSQLState(err, "42P01") {
+		if !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("after C2 the earlier build's write of a block text answers %v, want undefined_table (SQLSTATE 42P01)", err)
 		}
 		t.Logf("after C2: the earlier build's write of a block text fails: %v", err)
