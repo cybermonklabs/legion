@@ -13,8 +13,10 @@ import (
 // OpenBeneath names that child, so the hold waits for it. Read as accepted, as Accepted read every
 // hold from retro, the parent would hold that child at admitted until the parent closed, leave it
 // out of the wait, and start its retro and merge without the child's work. The controls are the
-// issues whose head the daemon has accepted: a parent in retro and one held from retro by a failed
-// claim, each of which holds the child at admitted and leaves it out of the wait.
+// issues whose head the daemon has accepted: a parent in retro, one held from retro by a failed
+// claim and one held from retro for an escalation, each of which holds the child at admitted and
+// leaves it out of the wait. The escalation is the control with a hold reason other than children:
+// an Accepted that read every hold with a reason as unaccepted passes the other rows.
 func TestAParentHeldForItsChildrenIsNotAccepted(t *testing.T) {
 	parentKey := "LEGION-208"
 	child := Issue{Key: "LEGION-209", Tree: parentKey, Parent: &parentKey, Project: "LEGION", Phase: phase.Admitted, Generation: 1, Status: "todo"}
@@ -27,6 +29,7 @@ func TestAParentHeldForItsChildrenIsNotAccepted(t *testing.T) {
 		{"held before its retro for its children", phase.Held, &Hold{From: phase.Retro, Reason: HoldForChildren}, false},
 		{"in its retro", phase.Retro, nil, true},
 		{"held from its retro by a failed claim", phase.Held, &Hold{From: phase.Retro}, true},
+		{"held from its retro for an escalation", phase.Held, &Hold{From: phase.Retro, Reason: HoldEscalated}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := Issue{Key: parentKey, Tree: parentKey, Project: "LEGION", Phase: tc.phase, Hold: tc.hold, Generation: 1, Status: "retro"}
