@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -190,6 +192,116 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	case project != nil:
 		t.Errorf("GET /api/v1/agents answers a session of no project with the project %v, want none", project)
 	}
+}
+
+func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T) {
+	t.Parallel()
+	const session = "ses_bob1"
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"session_id":"ses_bob1","title":"worker","last_seen":200}]`))
+	}))
+	defer listener.Close()
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL})
+	issue := createInteractionIssue(t, rig.handler, "PRIV", "Private work", "A spec")
+	seedSessionProjects(t, rig.database, "PUB")
+	seedMember(t, rig.database, rig.deps, "bob", string(model.MemberRestricted), "PRIV")
+	seedMember(t, rig.database, rig.deps, "bob", string(model.MemberRestricted), "PUB")
+	accessWrite(t, rig.database, "make PRIV private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "PRIV", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+
+	mint := func(t *testing.T, person, name string, projects ...string) string {
+		t.Helper()
+		res := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
+			"name": name, "scopes": []string{model.ScopePerson}, "projects": projects,
+		}, person)
+		if res.Code != http.StatusCreated {
+			t.Fatalf("mint %s's token listing %v: %d %s", person, projects, res.Code, res.Body.String())
+		}
+		return decodeBody[agentTokenResponse](t, res).Token
+	}
+	post := func(t *testing.T, token, session, query string) *httptest.ResponseRecorder {
+		t.Helper()
+		return agentRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments"+query, map[string]any{
+			"body":  "The session's own comment.",
+			"actor": map[string]any{"kind": "session", "id": session, "proven": true, "project": "PUB"},
+		}, token)
+	}
+	comment := func(t *testing.T, token, session string) string {
+		t.Helper()
+		res := post(t, token, session, "")
+		if res.Code != http.StatusCreated {
+			t.Fatalf("post a comment as %s: %d %s", session, res.Code, res.Body.String())
+		}
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, res).ID
+	}
+	bob := mint(t, "bob", "one project", "PRIV")
+	t.Run("limited member lists one project", func(t *testing.T) {
+		id := comment(t, bob, session)
+		row, ok := readSessionRow(t, rig.database, session)
+		if !ok || row.project == nil || *row.project != "PRIV" || !slices.Equal(row.listed, []string{"PRIV"}) || row.at == nil {
+			t.Fatalf("agent_sessions[%s] = %+v (found %t), want project PRIV and its recorded list [PRIV]", session, row, ok)
+		}
+		author := storedAuthor(t, rig.database, id)
+		if author.Kind != "session" || author.ID != session || author.Owner == nil || *author.Owner != "bob" ||
+			author.Project != nil || author.Proven || author.Act != nil {
+			t.Errorf("stored comment author = %+v, want bob's named session without project, proof, or act", author)
+		}
+		res := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		if res.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/agents: %d %s", res.Code, res.Body.String())
+		}
+		agents := decodeBody[[]map[string]any](t, res)
+		if len(agents) != 1 || agents[0]["session_id"] != session || agents[0]["project"] != "PRIV" {
+			t.Errorf("GET /api/v1/agents = %v, want %s with project PRIV", agents, session)
+		}
+	})
+	t.Run("limited member lists two projects", func(t *testing.T) {
+		const named = "ses_bob2"
+		comment(t, mint(t, "bob", "two projects", "PRIV", "PUB"), named)
+		if row, ok := readSessionRow(t, rig.database, named); ok {
+			t.Errorf("agent_sessions[%s] = %+v, want no row for a token listing two projects", named, row)
+		}
+	})
+	t.Run("full member lists one project", func(t *testing.T) {
+		const named = "ses_alice1"
+		comment(t, mint(t, "alice", "one project", "PRIV"), named)
+		if row, ok := readSessionRow(t, rig.database, named); ok {
+			t.Errorf("agent_sessions[%s] = %+v, want no row for a full member", named, row)
+		}
+	})
+	t.Run("an as-of request places nothing", func(t *testing.T) {
+		const named = "ses_bob_as_of"
+		res := post(t, bob, named, "?as_of=1")
+		if res.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, res).Code != "AS_OF_NOT_SERVED" {
+			t.Fatalf("as-of comment: %d %s, want 400 AS_OF_NOT_SERVED", res.Code, res.Body.String())
+		}
+		if row, ok := readSessionRow(t, rig.database, named); ok {
+			t.Errorf("agent_sessions[%s] = %+v, want no row from an as-of request", named, row)
+		}
+	})
+	t.Run("broker already placed the session", func(t *testing.T) {
+		const named = "ses_pub"
+		caller := newBrokerCaller(t)
+		answer := liveNamedToken(caller.jkt)
+		answer.Session, answer.Projects = named, []string{"PUB"}
+		answer.IssuedAt = brokerIssuedAt(time.Now())
+		rig.broker.Says("pub-placement", answer)
+		presentWhoami(t, rig, caller, "pub-placement")
+		before, ok := readSessionRow(t, rig.database, named)
+		if !ok || before.project == nil || *before.project != "PUB" || !slices.Equal(before.listed, []string{"PUB"}) || before.at == nil {
+			t.Fatalf("broker did not place %s in PUB before bob's request: %+v (found %t)", named, before, ok)
+		}
+		comment(t, bob, named)
+		after, ok := readSessionRow(t, rig.database, named)
+		if !ok || after.project == nil || *after.project != "PUB" || !slices.Equal(after.listed, []string{"PUB"}) ||
+			after.at == nil || !after.at.Equal(*before.at) {
+			t.Errorf("bob's PRIV token changed the broker's PUB placement of %s: before %+v, after %+v (found %t)", named, before, after, ok)
+		}
+	})
 }
 
 // TestASessionKeepsItsFirstProject: once a token held to one project has given a session that
