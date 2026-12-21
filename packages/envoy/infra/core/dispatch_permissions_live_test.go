@@ -149,10 +149,13 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryFallbackCreate)
 				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
 				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryFallbackCreate)
-				for _, subject := range []string{deliveryCreate, deliveryFallbackCreate} {
-					for _, violation := range violationsOnceLogged(t, live.server, subject) {
-						require.Equal(t, []string{"Publish", subject}, violation[1:], "the server refused something else: %s", violation[0])
-					}
+				// Both removed creates are refused, this build's config first and then the
+				// fallback's, and nothing else is: violationsOnceLogged returns every violation
+				// logged, so each one may name either create.
+				refused := [][]string{{"Publish", deliveryCreate}, {"Publish", deliveryFallbackCreate}}
+				violationsOnceLogged(t, live.server, deliveryCreate)
+				for _, violation := range violationsOnceLogged(t, live.server, deliveryFallbackCreate) {
+					require.Contains(t, refused, violation[1:], "the server refused something else: %s", violation[0])
 				}
 				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})
