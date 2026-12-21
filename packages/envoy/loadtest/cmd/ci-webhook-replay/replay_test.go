@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -117,6 +118,15 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	for kind := range rates {
 		windows[kind] = &[6]int{}
 	}
+	// The windows start at the replay's first send, not at the call: the call also reads the rates
+	// and the bodies, and a loaded machine delays that by up to a second, which the duration check
+	// above bounds. The windows judge the pacing from there.
+	first := listener.got[0].at
+	for _, r := range listener.got {
+		if r.at.Before(first) {
+			first = r.at
+		}
+	}
 	for _, r := range listener.got {
 		if !r.signed {
 			t.Errorf("delivery %s (%s) is not signed with the secret over its bytes", r.guid, r.event)
@@ -132,7 +142,7 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		if !ok {
 			t.Fatalf("a request of event %q, which no class sends", r.event)
 		}
-		if i := int(r.at.Sub(began) / (10 * time.Second)); i < 6 {
+		if i := int(r.at.Sub(first) / (10 * time.Second)); i < 6 {
 			window[i]++
 		}
 	}
@@ -158,6 +168,57 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 			t.Errorf("sent line %+v: want status 202, a due time, a send time and no bad signature", line)
 		}
 	}
+}
+
+// A stall of the replay process holds up the sends that come due during it; once the process runs
+// again it sends each of them, late, so the phase still sends every delivery its rates name, and
+// the report gives each class's late sends and its largest lateness. A stall shorter than
+// maxLateness passes; a longer one fails the replay as unable to hold its rates, with every send
+// still made. One W2-E2 Job (legion-rt-4tg5r) missed one send in each of three classes at once,
+// with no request slower than 5.5 ms: one stall of the loaded node above 100 ms. Mutant: a send
+// more than lateTolerance late dropped as missed (the short stall's run fails).
+func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
+	const secret = "stall-test-secret"
+	listener := &fakeListener{secret: secret}
+	server := httptest.NewServer(listener)
+	defer server.Close()
+	run := func(t *testing.T, stall time.Duration) (*classCount, string, error) {
+		var sent bytes.Buffer
+		out := bufio.NewWriter(&sent)
+		r := &replayer{url: server.URL, secret: secret, client: server.Client(), heads: &heads{},
+			slots: make(chan struct{}, 8), out: out, counts: map[string]*classCount{}}
+		r.enc = json.NewEncoder(out)
+		s := stream{name: "check_run", rate: 20, pick: func(n int) delivery {
+			if n == 3 {
+				time.Sleep(stall) // the process stalls while send 3 comes due
+			}
+			return delivery{Event: "check_run", Action: "completed", Body: []byte(`{"action": "completed", "check_run": {"id": 7}}`)}
+		}}
+		r.counts[s.name] = &classCount{name: s.name, rate: s.rate, scheduled: 10}
+		r.schedule(context.Background(), time.Now(), s)
+		r.inflight.Wait()
+		var printed strings.Builder
+		err := r.report(&printed, []stream{s})
+		return r.counts[s.name], printed.String(), err
+	}
+	t.Run("a stall of 300 ms", func(t *testing.T) {
+		c, printed, err := run(t, 300*time.Millisecond)
+		if err != nil || c.issued != 10 || c.missed != 0 {
+			t.Fatalf("issued %d, missed %d, error %v; want all 10 sent and no error:\n%s", c.issued, c.missed, err, printed)
+		}
+		if c.late == 0 || c.maxLate < 250*time.Millisecond || c.maxLate > maxLateness {
+			t.Errorf("late %d, largest lateness %s; want the held-up sends counted late, the largest about 300 ms:\n%s", c.late, c.maxLate, printed)
+		}
+	})
+	t.Run("a stall longer than maxLateness", func(t *testing.T) {
+		c, printed, err := run(t, maxLateness+300*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "could not hold its rates") {
+			t.Fatalf("error %v; want the replay to fail as unable to hold its rates:\n%s", err, printed)
+		}
+		if c.issued != 10 || c.missed != 0 {
+			t.Errorf("issued %d, missed %d; want every held-up send still made", c.issued, c.missed)
+		}
+	})
 }
 
 // -bad-signature-at signs exactly one request wrongly, which the listener refuses with 401, and

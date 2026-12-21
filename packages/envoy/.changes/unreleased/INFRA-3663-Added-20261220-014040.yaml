@@ -3,8 +3,11 @@ body: |-
   Dispatch's CI record now stores check suites (`ci_check_suites`) and the attempts of their
   workflow runs (`ci_workflow_runs`) from the CI copies on the GitHub lane, and replays the
   `check_suite` and `workflow_run` messages an earlier build parked. Its reader names a gap for a
-  suite a run names but the record lacks, a GitHub Actions suite with no workflow run or a hole in
-  its attempts, a completed suite short of its newest attempt's runs, and a marker or gone suite.
+  suite a run names but the record lacks, a held suite not completed by its newest attempt
+  (`suite_running`, or `suite_missing` once that attempt is stored completed), a GitHub Actions
+  suite with no workflow run or a hole in its attempts, a completed suite short of its newest
+  attempt's runs, and a marker or gone suite. A queued suite of another App that no stored run
+  names is no gap.
   `ci_workflow_jobs` and `ci_check_runs.listed_attempt` are created empty for the repair step.
 time: 2026-12-20T01:40:40Z
 custom:

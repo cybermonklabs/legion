@@ -183,12 +183,13 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest
+	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
+	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 }
 
@@ -199,17 +200,23 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	commits := make([]string, len(req.Members))
 	for i := range commits {
 		commits[i] = "sha"
+		if g.memberCommits {
+			commits[i] = fmt.Sprintf("member-commit-%d", i+1)
+		}
 	}
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
+	if g.memberCommits && len(commits) > 0 {
+		out.SHA = commits[len(commits)-1]
+	}
 	if req.Push {
-		if req.ExpectSHA != "sha" {
+		g.sent = append(g.sent, req)
+		if req.ExpectSHA != out.SHA {
 			return out, errors.New("pushing another SHA")
 		}
 		if g.changed {
 			out.Changed = true
 			return out, nil
 		}
-		g.sent = append(g.sent, req)
 		if g.runs != nil {
 			g.runs.calls = append(g.runs.calls, stagingPush{req.Repo, req.Ref, req.Base})
 		}

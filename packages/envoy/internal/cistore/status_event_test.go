@@ -137,7 +137,7 @@ func requireStatus(t *testing.T, what string, record cistore.State, want cistore
 // the context's newest terminal status, the success, with GitHub's id of it. A newer pending
 // status, an older failure, the success delivered again, and a newer failure through another App's
 // webhook change nothing.
-func TestAStatusEventReachesItsHeadsEvidenceBeforeAPullRequestNamesTheHead(t *testing.T) {
+func TestAStatusEventGoesOnlyOntoARecordThatAlreadyNamesItsHead(t *testing.T) {
 	r := newStatusRig(t)
 	r.post(t, "status", "d-success", statusApp, statusDelivery(4020, "success", "2026-11-17T05:00:00+00:00", atTheHead))
 	r.post(t, "status", "d-pending", statusApp, statusDelivery(4021, "pending", "2026-11-17T05:05:00+00:00", atTheHead))

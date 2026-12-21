@@ -38,6 +38,7 @@ type Message struct {
 	ID          string
 	Envelope    contracts.Envelope
 	Repair      *contracts.CIRepair
+	LaneControl *contracts.CILaneControl // the operator's lane control, for a lane control message
 	Replayed    bool
 	CanHold     func() bool               // false once MaxHeld messages are held
 	AfterCommit func(func(h HeldMessage)) // the work of a handler that returns Held, run after the batch commits
@@ -64,13 +65,13 @@ type Handler struct {
 }
 
 // lockBatch runs each Lock of a handler of a kind batch holds, once, with the batch's messages of
-// that kind that decode, the kinds in name order. A message that does not decode is parked by its
+// that kind that decoded, the kinds in name order. A message that did not decode is parked by its
 // apply and locks nothing.
-func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) error {
+func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {
 	byKind := map[string][]Message{}
-	for _, raw := range batch {
-		if msg, err := Decode(raw); err == nil {
-			byKind[msg.Kind] = append(byKind[msg.Kind], msg)
+	for _, d := range batch {
+		if d.err == nil {
+			byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
 		}
 	}
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {

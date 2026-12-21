@@ -118,8 +118,8 @@ func TestA403OrA404ForAMissingAttemptIsRecordedOnItsStub(t *testing.T) {
 }
 
 // A delivery of a workflow run's attempt deletes the run's attempt-0 stub, which need 8's read left,
-// so the suite reads as holding its workflow run: keeping the run's newest attempts deletes every
-// attempt below them. Mutant: that delete left out (the stub kept; fails).
+// so the suite reads as holding its workflow run. Mutant: that delete left out (the stub kept;
+// fails).
 func TestStoringAnAttemptDeletesTheRunsAttemptZeroStub(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -135,6 +135,25 @@ func TestStoringAnAttemptDeletesTheRunsAttemptZeroStub(t *testing.T) {
 	}
 	if got := attemptHeld(t, pool, 9000, 1); !got.held || got.stub {
 		t.Errorf("attempt 1 is %+v, want a whole row", got)
+	}
+}
+
+// A delivery of a later attempt keeps a lower attempt's stub, need 7's read of a missing attempt:
+// the run holds fewer than maxAttempts attempts, so none is below the newest it keeps, and attempt
+// 1 is not read again. Mutant: every attempt below the lowest stored one deleted (the stub gone;
+// fails).
+func TestStoringAnAttemptKeepsALowerAttemptsStub(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("e", 40)
+	applyEach(t, pool, failedRead(t, contracts.GithubWorkflowRun, 9300, 1, sha, 404, stamp(10), seq.take()))
+	if got := attemptHeld(t, pool, 9300, 1); !got.stub || !got.gone {
+		t.Fatalf("need 7's 404 left %+v at attempt 1, want a gone stub", got)
+	}
+	applyEach(t, pool, newTestAttempt(9300, 2, 9390, sha, stamp(1)).delivery(t, seq.take()))
+	if got := attemptHeld(t, pool, 9300, 1); !got.held || !got.stub || !got.gone {
+		t.Errorf("after attempt 2's delivery run 9300 holds %+v at attempt 1, want its gone stub kept", got)
 	}
 }
 

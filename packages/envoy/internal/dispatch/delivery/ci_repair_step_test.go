@@ -424,6 +424,71 @@ func TestAListingWhosePublishFailsIsCountedFailedOnce(t *testing.T) {
 	}
 }
 
+// A pass sends at most its request budget to GitHub, each request counted as it is sent, the
+// installation lookup and the token mint among them. Suite 1500's stored count says one page, but
+// GitHub's page 1 says 250 runs: with a budget of 3 the pass sends the lookup, the mint and page 1,
+// and never page 2; the cut listing publishes nothing, so the suite stays owed. Mutant: the budget
+// kept on the estimate alone (the listing sends its three pages; fails).
+func TestAPassSendsNoMoreGitHubRequestsThanItsBudget(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	sha := repairSHA(150)
+	rig.openHead(150, sha)
+	rig.start()
+	now := time.Now().UTC()
+	rig.deliver(contracts.GithubCheckRun, "run-1501",
+		runSeed{id: 1501, suite: 1500, sha: sha, status: "completed", conclusion: "success", at: now}.delivery("completed"))
+	proof := rig.deliver(contracts.GithubCheckSuite, "suite-1500-completed",
+		suiteSeed{id: 1500, sha: sha, status: "completed", conclusion: "success", latest: 100, updated: now}.delivery("completed"))
+	page := func(from, to int64) string {
+		var runs []string
+		for id := from; id <= to; id++ {
+			runs = append(runs, runSeed{id: 1500 + id, suite: 1500, sha: sha, status: "completed", conclusion: "success", at: now}.json())
+		}
+		return fmt.Sprintf(`{"total_count":250,"check_runs":[%s]}`, strings.Join(runs, ","))
+	}
+	rig.set(listingPage(1500, 1), http.StatusOK, page(1, 100))
+	rig.set(listingPage(1500, 2), http.StatusOK, page(101, 200))
+	rig.set(listingPage(1500, 3), http.StatusOK, page(201, 250))
+	rig.step.ReadsPerPass = 3
+	rig.pass(proof.Add(3 * time.Minute))
+	if sent := rig.gh.Requests(); len(sent) == 0 || len(sent) > 3 {
+		t.Errorf("the pass sent GitHub %d requests, want at most its budget of 3: %v", len(sent), rig.paths())
+	}
+	if messages := rig.repairMessages(); len(messages) != 0 {
+		t.Errorf("the cut listing published %d messages, want none, so the suite stays owed", len(messages))
+	}
+}
+
+// A listing whose page 1 answers 200 with no runs still records a read: it publishes the suite's
+// read, 200 with no body, as its last message, whose result is nothing_new, so need 3 waits and can
+// give up rather than being read on every pass. Mutant: an empty listing publishes nothing (no
+// message; fails).
+func TestAnEmptyListingRecordsTheSuitesRead(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	sha := repairSHA(160)
+	rig.openHead(160, sha)
+	rig.start()
+	now := time.Now().UTC()
+	proof := rig.deliver(contracts.GithubCheckSuite, "suite-1600-completed",
+		suiteSeed{id: 1600, sha: sha, status: "completed", conclusion: "success", latest: 2, updated: now}.delivery("completed"))
+	rig.set(listingPage(1600, 1), http.StatusOK, `{"total_count":0,"check_runs":[]}`)
+	rig.pass(proof.Add(3 * time.Minute))
+	messages := rig.repairMessages()
+	if len(messages) != 1 {
+		t.Fatalf("the empty listing published %d messages, want the suite's read", len(messages))
+	}
+	read := messages[0]
+	if string(read["kind"]) != `"check_suite"` || string(read["status"]) != "200" || len(read["body"]) != 0 ||
+		string(read["listing_result"]) != `"nothing_new"` {
+		t.Errorf("the empty listing published %v, want the suite's read: 200, no body, listing_result nothing_new", read)
+	}
+	if got := rig.answerCount("3", "nothing_new"); got != "1" {
+		t.Errorf("need 3 counted nothing_new %q, want 1", got)
+	}
+}
+
 // With the intake behind, a need whose proof is still in the stream is not read: the cutoff is the
 // oldest message the intake has not committed, or the newest it fetched, so the step reads nothing a
 // message that may answer it waits behind. With the intake stuck (messages pending and no commit

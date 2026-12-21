@@ -145,14 +145,15 @@ type Check struct {
 	Concluded ConcludedRun `json:"concluded,omitzero"`
 	// BeforeCIOKEnd is, for a check of ci-ok's (contracts.NamesCIOK) whose own run did not begin
 	// before contracts.CIOKEvidenceEnd (provesCIOK), the completed run of its name of the highest
-	// id below its own that began before that instant (beforeCIOKEndRun): from that instant a pull
-	// request's run tests nothing, so the newest run of ci-ok's from before it decides a check
-	// whatever later run of the name the head holds. A settler that reads no Runs (a Dispatch that
-	// has this field and not State.Runs) reads that run here; this build's selection finds it among
-	// Runs. The zero value is none. It decides no group, no check_runs entry and no snapshot
-	// (Hash). A listener or a Dispatch that has no such field drops it at its next write of the
-	// record, which then holds no run that proves a check, so that settler reads the check as
-	// having no run: never a pass.
+	// id below its own that began before that instant (beforeCIOKEndRun): from that instant a run of
+	// ci-ok's proves no check, since a check names the job or the test target that proves it and
+	// ci-ok, which judges every job of its run, names neither. So the newest run of ci-ok's from
+	// before it decides a check whatever later run of the name the head holds. A settler that reads
+	// no Runs (a Dispatch that has this field and not State.Runs) reads that run here; this build's
+	// selection finds it among Runs. The zero value is none. It decides no group, no check_runs
+	// entry and no snapshot (Hash). A listener or a Dispatch that has no such field drops it at its
+	// next write of the record, which then holds no run that proves a check, so that settler reads
+	// the check as having no run: never a pass.
 	BeforeCIOKEnd CIOKRun `json:"before_ci_ok_end,omitzero"`
 }
 

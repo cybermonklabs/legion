@@ -12,28 +12,33 @@ const headStatuses = `select ` + statusColumns + ` from ci_commit_statuses
 	where lower(repo) = lower($1) and head_sha = $2 order by context`
 
 // laneGapRule reads what D5's rule for a status older than a lane gap needs of a head: the greatest
-// gap_to of every recorded lane gap, whatever its epoch (null with none), and whether the head is an
-// open pull request's current head (pull_request_heads_repo_head) or a merge-group head, one where a
-// workflow_run of event merge_group was stored in the last 30 days (ci_workflow_runs_head; need 9's).
+// gap_to of every recorded lane gap, whatever its epoch (null with none); whether the head is an
+// open pull request's current head (pull_request_heads_repo_head); and whether it is
+// a merge-group head, one where a workflow_run of event merge_group was stored in the last 30 days
+// (ci_workflow_runs_head; need 9's).
 const laneGapRule = `select (select max(gap_to) from ci_event_gaps),
-	exists (select 1 from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open')
-	or exists (select 1 from ci_workflow_runs where lower(repo) = lower($1) and head_sha = $2 and event = 'merge_group'
+	exists (select 1 from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open'),
+	exists (select 1 from ci_workflow_runs where lower(repo) = lower($1) and head_sha = $2 and event = 'merge_group'
 		and first_stored_at > now() - interval '30 days')`
 
-// readStatuses reads the head's statuses, each context's newest, and adds
-// their gaps (Read): a context stored from a marker with no later status of it (GapBodyOmitted), and,
-// at an open pull request's current head or a merge-group head, a context last stored before the
-// greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap). Each gap names its context.
-func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha string, newest *position) error {
+// readStatuses reads the head's statuses, each context's newest, and adds their gaps (Read): a
+// context stored from a marker with no later status of it (GapBodyOmitted); at an open pull
+// request's current head or a merge-group head, a context last stored before the greatest gap_to
+// of the recorded lane gaps (GapStatusBeforeLaneGap); and, where ruled, a context whose newest
+// stored status GitHub created at no time after cutoff, or that holds no creation time
+// (GapBeforeActivation). A staging commit of the merge bot is no merge-group head. Each gap names
+// its context.
+func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha string, newest *position, cutoff time.Time, lane bool) error {
 	rows, err := collect(ctx, q, headStatuses, func(r *statusRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil || len(rows) == 0 {
 		return err
 	}
 	var gapTo *time.Time
-	var ruled bool
-	if err := q.QueryRow(ctx, laneGapRule, repo, sha).Scan(&gapTo, &ruled); err != nil {
+	var open, mergeGroup bool
+	if err := q.QueryRow(ctx, laneGapRule, repo, sha).Scan(&gapTo, &open, &mergeGroup); err != nil {
 		return err
 	}
+	ruled := open || mergeGroup
 	for i := range rows {
 		r := &rows[i]
 		h.Known = true
@@ -46,6 +51,9 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		}
 		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap})
+		}
+		if lane && !madeAfter(r.CreatedAt, cutoff) {
+			h.laneHolds = append(h.laneHolds, Gap{Name: r.Context, Reason: GapBeforeActivation})
 		}
 	}
 	return nil

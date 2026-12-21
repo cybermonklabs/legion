@@ -152,12 +152,21 @@ func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind s
 // contracts.RepairColdStart answers carry an ordinary read's members. Every check run it publishes
 // is without output.text (withoutCheckRunText), whoever read it; r itself is left as it was.
 func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, error) {
+	acks, _, err := p.PublishIDs(ctx, subject, r, f)
+	return acks, err
+}
+
+// PublishIDs is Publish that also answers the message id (contracts.RepairMessageID) of each answer
+// it stored, in r's order, as it was published: a too-large answer's id is that of the answer with
+// no body. The backfill names them in a head's lane_start_cover answer.
+func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
 	r.Answers = slices.Clone(r.Answers)
 	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	inputs := r.inputs(f, newID())
 	acks := make([]bus.StoredAck, len(inputs))
+	ids := make([]string, len(inputs))
 	next := 0
 	for again := 0; ; again++ {
 		var err error
@@ -165,12 +174,13 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 			if acks[next], err = p.publishOne(ctx, subject, &inputs[next]); err != nil {
 				break
 			}
+			ids[next] = contracts.RepairMessageID(inputs[next])
 		}
 		if err == nil {
-			return acks, nil
+			return acks, ids, nil
 		}
 		if again == len(publishWaits) {
-			return acks[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
+			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), r.Object.Kind, r.Object.ID, r.Object.Repo, err)
 		}
 		timer := time.NewTimer(publishWaits[again])
@@ -178,7 +188,7 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return acks[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
+			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
 		}
 	}
 }

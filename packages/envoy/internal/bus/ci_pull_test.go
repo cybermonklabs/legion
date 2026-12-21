@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ciPullTestDurable is the pull durable these rows make on the notification stream, filtered to
@@ -91,9 +92,17 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	t.Parallel()
 	client := ciPullClient(t, true)
 	seqs := publishCIRuns(t, client, 3)
-	state, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
-	if err != nil || !state.Exists || state.NumPending != 3 || state.DeliveredStreamSeq != 0 {
-		t.Fatalf("the durable before any pull = %+v, %v; want existing, 3 pending, nothing delivered", state, err)
+	// The server answers a publish before it counts the message into a durable's pending count, so
+	// the first read waits for the count of the three messages.
+	state := testwait.Until(t, "the durable's pending count of the 3 published messages", func() (CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
+		if err != nil {
+			t.Fatalf("read the info of %s: %v", ciPullTestDurable, err)
+		}
+		return state, state.NumPending == 3
+	})
+	if !state.Exists || state.DeliveredStreamSeq != 0 {
+		t.Fatalf("the durable before any pull = %+v; want existing, 3 pending, nothing delivered", state)
 	}
 	info, err := client.JS().ConsumerInfo(Stream, ciPullTestDurable)
 	if err != nil {
@@ -157,5 +166,40 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if err != nil || len(empty) != 0 || time.Since(began) > 200*time.Millisecond+ciPullMargin {
 		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v after %s; want none, no error, within its wait and margin",
 			len(empty), err, time.Since(began))
+	}
+}
+
+// A pull returns as soon as a message is there, not at its expiry: one delivery, published beside a
+// pull of up to 100 that may wait 5 seconds, comes back within a second, so the intake applies a lone
+// CI delivery at once. A pull of a durable with nothing pending still waits out its expiry and
+// returns none, so an idle intake does not spin. Mutant: the pull without no_wait (the lone delivery
+// waits for the expiry; fails).
+func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, true)
+	const quietWait = 300 * time.Millisecond
+	began := time.Now()
+	quiet, err := client.FetchCI(rowWait(t), ciPullTestDurable, 100, quietWait)
+	if took := time.Since(began); err != nil || len(quiet) != 0 || took < quietWait-50*time.Millisecond || took > quietWait+ciPullMargin {
+		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v after %s; want none, no error, after its %s wait",
+			len(quiet), err, took, quietWait)
+	}
+	type fetched struct {
+		messages []CIMessage
+		err      error
+		took     time.Duration
+	}
+	done := make(chan fetched, 1)
+	ctx := rowWait(t)
+	go func() {
+		began := time.Now()
+		messages, err := client.FetchCI(ctx, ciPullTestDurable, 100, 5*time.Second)
+		done <- fetched{messages, err, time.Since(began)}
+	}()
+	seqs := publishCIRuns(t, client, 1)
+	got := <-done
+	if got.err != nil || len(got.messages) != 1 || got.messages[0].StreamSeq != seqs[0] || got.took > time.Second {
+		t.Fatalf("a pull of up to 100 beside one delivery = %d messages, %v after %s; want the one at %d within a second, not at the pull's 5-second expiry",
+			len(got.messages), got.err, got.took, seqs[0])
 	}
 }

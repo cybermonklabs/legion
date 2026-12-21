@@ -1,6 +1,8 @@
 package mergebot
 
 import (
+	"slices"
+
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -24,6 +26,10 @@ const LegionVerificationCheck = "Legion verification"
 // newest run passed at this head or at an earlier head with a proved clean-base-merge-only suffix.
 // A passed run without its full end commit proves no head. No plan or no such step requires none.
 // Failing names each before_merge check whose pass does not stand at this head, by its block id.
+// NoBranchNoResult names those of Failing that name no branch and whose answer at this head is no
+// result, with no CI side, or, for a check CI proves, a ci-ok run that proves no check (the ci case
+// absent), while no check of the issue names branches: the owner's interim keeps no pull request
+// out for them (Ready). The gate's answer still fails them, as the results route does.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
 // CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
@@ -39,6 +45,7 @@ type IssueResults struct {
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
+	NoBranchNoResult   []string
 	CIHeads            int
 	DesignGateNotOpen  bool
 }
@@ -102,7 +109,11 @@ type Readiness struct {
 //     contain only merges of the base, whatever tree each records
 //     (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
-//     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
+//     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed), but for those
+//     NoBranchNoResult names: while the repository's switch is off, which it is for every
+//     repository until the bot reads the Dispatch check's verdict, a check that names no branch
+//     and has no result at the head keeps no pull request out, until any check of its issue names
+//     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
@@ -158,7 +169,7 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if results.AcceptanceRequired && !results.AcceptancePassed {
 		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
 	}
-	if len(results.Failing) > 0 {
+	if slices.ContainsFunc(results.Failing, func(check string) bool { return !slices.Contains(results.NoBranchNoResult, check) }) {
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}

@@ -4,6 +4,11 @@ Resolve every pod-replacement preparation before stopping the daemons or downgra
 An older daemon does not honor these preparations, even if the columns remain in the database.
 The migration's header holds its rollback SQL; this page supplies the steps that must happen while a daemon that understands the preparation still runs.
 
+When a rollback removes `20261213172834_claim_pod_replacement_hold`, first resolve every preparation while a daemon that understands it still runs, as the [replacement-preparation rollback procedure](20261213172834_claim_pod_replacement_hold.md) requires.
+An older daemon does not honor the preparation.
+If the runtime's actual act cannot be resolved, retain the schema and current daemon and report the unresolved preparation rather than clear it to downgrade.
+Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
+
 1. Keep the current daemon and worker image running for every project on the database.
    Read the unresolved preparations through the database connection described in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand):
 

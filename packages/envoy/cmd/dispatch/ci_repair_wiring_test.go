@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-// Only the delivery reconcile's pass runs the CI repair: no results read, merge-window read or other
-// path of the server builds a repair step or hands one to anything. The module's Go files outside
-// tests name cievents.NewRepairStep and WithCIRepair in startup_delivery.go alone, which builds the
-// step (ciRepairStep) and gives it to the reconcile. The control: the scan finds the module's own
-// files, startup_delivery.go among them. Mutant: a results route that builds a step (its file is
-// named; fails).
-func TestNoResultsReadOrWindowReadStartsARepair(t *testing.T) {
+// The module's Go files outside tests call the CI repair step's constructor
+// (cievents.NewRepairStep) and its wiring method (WithCIRepair) in startup_delivery.go alone, which
+// builds the step (ciRepairStep) and gives it to the delivery reconcile. The test reads the source
+// for those two calls only: a path that ran a repair by other means would pass it. The control: the
+// scan finds the module's own files, startup_delivery.go among them. Mutant: a results route that
+// builds a step (its file is named; fails).
+func TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..")
 	var scanned int

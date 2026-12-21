@@ -135,9 +135,11 @@ func (w *world) suite(s suiteSeed) {
 	}
 	w.exec(`insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
 		latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, body_omitted, gone, first_stored_at,
-		first_delivery_at, last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery)
+		first_delivery_at, last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery,
+		ok_read_at)
 		values ($1, $2, $3, $4, $5, 'app', $6, $7, $8, true, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-		case when $17::timestamptz is null then null else 'object' end, $19, $20, 'suite')`,
+		case when $17::timestamptz is null then null else 'object' end, $19, $20, 'suite',
+		case when $18::integer = 200 then $17::timestamptz end)`,
 		s.id, testRepoID, testRepo, s.sha, s.app, s.status, s.conclusion, s.latest, s.updatedAt, s.completedAttempt,
 		s.bodyOmitted, s.gone, s.firstStored, s.firstDelivery, s.lastDeliv, s.lastMessage, s.readAt, s.readStatus,
 		w.nextSeq(), testEpoch)
@@ -174,9 +176,9 @@ func (w *world) attempt(a attemptSeed) {
 	}
 	w.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, on_default_branch,
 		status, conclusion, run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
-		read_at, read_status, stream_seq, stream_epoch, delivery, gone)
+		read_at, read_status, stream_seq, stream_epoch, delivery, gone, ok_read_at)
 		values ($1, $2, $3, $4, $5, '.github/workflows/ci.yaml', $6, $7, $8, case when $8 = 'completed' then 'success' else '' end,
-		$9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'attempt', $19)`,
+		$9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'attempt', $19, case when $16::integer = 200 then $15::timestamptz end)`,
 		a.run, a.attempt, a.suite, testRepo, a.sha, a.event, a.onDefault, a.status, a.startedAt, a.updatedAt, a.firstStored,
 		a.firstDelivery, a.lastDeliv, last, a.readAt, a.readStatus, w.nextSeq(), testEpoch, a.gone)
 }
