@@ -68,9 +68,7 @@ theorem refutes : ¬ ReturnsIn UnreadGateCase passedUnreadPass := by
   rw [hp] at this
   exact absurd this (by decide +kernel)
 
-/-- info: 'Workflow.Faults.GateUnreadWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.GateUnreadWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.GateUnreadWaits

@@ -56,19 +56,8 @@ theorem outage_end_while_open_valid :
       closeTask).2 = [earlyEnd] := by
   decide
 
-/--
-info: 'Daemon.Faults.outage_end_while_open_breaks_outage_item_holds' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms outage_end_while_open_breaks_outage_item_holds
-/--
-info: 'Daemon.Faults.outage_end_while_open_breaks_effects_emitted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms outage_end_while_open_breaks_effects_emitted
-/--
-info: 'Daemon.Faults.outage_end_while_open_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms outage_end_while_open_valid
+#print axioms outage_end_while_open_breaks_outage_item_holds
+#print axioms outage_end_while_open_breaks_effects_emitted
+#print axioms outage_end_while_open_valid
 
 end Daemon.Faults

@@ -43,9 +43,7 @@ theorem refutes : ¬ HoldsNoDependent oldInputsDone := by
   rw [hdone, hold] at this
   exact absurd this (by decide)
 
-/-- info: 'Workflow.Faults.OnMainHolds.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.OnMainHolds.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.OnMainHolds

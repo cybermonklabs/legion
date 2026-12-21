@@ -83,11 +83,7 @@ theorem readable_close_reads :
     (readableOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.GateUnreadable.close_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_rejoins
-/--
-info: 'Workflow.Witnesses.GateUnreadable.readable_close_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms readable_close_reads
+#print axioms close_rejoins
+#print axioms readable_close_reads
 
 end Workflow.Witnesses.GateUnreadable

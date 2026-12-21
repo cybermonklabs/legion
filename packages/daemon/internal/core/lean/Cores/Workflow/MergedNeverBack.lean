@@ -1,6 +1,7 @@
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.AttestRules
 import Cores.Workflow.Rows.Inputs
+set_option maxErrors 100000
 
 /-!
 # Work that merged to main is never sent back: what one step must keep
@@ -163,5 +164,39 @@ def FlagAtLoadedHead (s s' : State) : Prop :=
   ∀ j, (s'.tasks.getD j default).passedHeadOnMain = true →
     (s.tasks.getD j default).passedHeadOnMain = true ∧
       (s'.tasks.getD j default).passedHead = (s.tasks.getD j default).passedHead
+
+section
+
+private def joinedMainTask : Task :=
+  { (default : Task) with id := "a", «at» := 2, state := TaskRunning, pullState := PullRequestMerged,
+    pullHead := "h", groupTaken := [2, 3], groupReturnTo := 1,
+    line := [
+      { (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
+      { (default : LineStep) with phase := Testing, role := Tester },
+      { (default : LineStep) with phase := Reviewing, role := Reviewer, together := true },
+      { (default : LineStep) with phase := Merging, role := Merger }] }
+
+private def mergedPull : PullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h" }
+
+private def joinedMainInput (verdict : String) : State :=
+  { (default : State) with tasks := [joinedMainTask], pullRequest := mergedPull,
+    rows := [
+      { (default : Row) with task := "a", place := 2, role := Tester, completed := 1, commit := "h", verdict },
+      { (default : Row) with task := "a", place := 3, role := Reviewer, completed := 1, commit := "h",
+        verdict := VerdictPass }] }
+
+private def joinedMainFact : Event :=
+  NewPullRequest 200 { (default : PullRequestEvent) with task := "a", pullRequest := mergedPull, own := true }
+
+example : Rows.Contract (joinedMainInput VerdictFail) := by
+  simp [Rows.Contract, Rows.ImplementsAtSteps, joinedMainInput, joinedMainTask, Implementing, Accepting, Retro, Merging]
+
+example : ¬ NoneSentBack (joinedMainInput VerdictFail) (step (joinedMainInput VerdictFail) joinedMainFact) := by
+  decide +kernel
+
+example : NoneSentBack (joinedMainInput VerdictPass) (step (joinedMainInput VerdictPass) joinedMainFact) := by
+  decide +kernel
+
+end
 
 end Workflow.MergedNeverBack
