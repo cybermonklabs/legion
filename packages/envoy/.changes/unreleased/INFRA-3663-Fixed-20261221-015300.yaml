@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `agent-secrets gh` drains standard output and standard error before returning gh's exit status,
+  so slow readers receive the full output.
+time: 2026-12-21T01:53:00Z
+custom:
+  Issue: INFRA-3663

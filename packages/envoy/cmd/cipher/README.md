@@ -483,11 +483,11 @@ GitHub: if the broker cannot be reached, gh does not run.
   or in the broker's placeholder shape: the step answers `quit=1` and exits 1, because git would
   send the placeholder to github.com.
 - **Terminal or not.** When stdout or stderr is a terminal, the step execs gh. Otherwise it stays
-  gh's parent. It forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT to gh and exits with gh's status
-  (128+n when signal n ended gh). A read (`api` with GET only and no `-f`, `-F` or `--input`;
-  `view`, `list`, `status`, `diff`, `checks`, `watch`; not `download`) runs once more, after one
-  second, when gh failed, wrote nothing to stdout, and its stderr shows that the proxy refused or
-  reset its connection (`proxyconnect`).
+  gh's parent. It forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT to gh, then drains stdout and stderr
+  before returning gh's status (128+n when signal n ended gh).
+  A read (`api` with GET only and no `-f`, `-F` or `--input`; `view`, `list`, `status`, `diff`,
+  `checks`, `watch`; not `download`) runs once more after one second when gh failed before writing
+  to stdout and stderr shows that the proxy refused or reset its connection (`proxyconnect`).
 - **jj.** In a jj workspace, `gh pr create` with no `--head` gets `--head <bookmark on @>`, and a
   `gh pr` subcommand that takes a pull request and got none gets the bookmark as its first
   positional. The git that gh starts answers reads of the current branch with the bookmark, through

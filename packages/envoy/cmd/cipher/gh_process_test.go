@@ -6,12 +6,16 @@
 package main
 
 import (
+	"context"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,6 +91,75 @@ func TestOutputAlreadyWrittenIsNotRetried(t *testing.T) {
 	stdout, _ := runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "written-then-proxyconnect"), 1, ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
 	if runs := gh.runs(t); len(runs) != 1 || stdout != "partial\n" {
 		t.Errorf("gh ran %d times and the step printed %q; want once, and what it wrote", len(runs), stdout)
+	}
+}
+
+func TestGhDrainsSlowPipes(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	dir := t.TempDir()
+	payload := strings.Repeat("x", 256<<10)
+	const end = "END\n"
+	payloadFile := filepath.Join(dir, "payload")
+	if err := os.WriteFile(payloadFile, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte(`#!/bin/sh
+if [ "$FAKE_GH_STREAM" = stderr ]; then exec >&2; fi
+cat "$FAKE_GH_PAYLOAD" && printf 'END\n'
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run(stream, func(t *testing.T) {
+			t.Parallel()
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "gh", "--real-gh", gh, "--gh-path", "/invented/gh-shim", "--", "api", "--paginate", "repos/acme/a/pulls")
+			cmd.Dir = dir
+			cmd.Env = append(append(os.Environ(), hostIsolation(t)...),
+				"GH_TOKEN=ghs_test", ghDepthVar+"=", "FAKE_GH_PAYLOAD="+payloadFile, "FAKE_GH_STREAM="+stream)
+			var other strings.Builder
+			cmd.Stdout, cmd.Stderr = w, &other
+			if stream == "stderr" {
+				cmd.Stdout, cmd.Stderr = &other, w
+			}
+			err = cmd.Start()
+			// Only the step may keep the write end open, so its exit lets the reader see EOF.
+			w.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got strings.Builder
+			var chunk [4096]byte
+			var readErr error
+			for readErr == nil {
+				var n int
+				n, readErr = io.ReadFull(r, chunk[:])
+				got.Write(chunk[:n])
+				// Hold the reader to about 40 KiB/s so gh can exit with data still in the pipe.
+				time.Sleep(100 * time.Millisecond)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("agent-secrets gh: %v (other stream: %q)", err, other.String())
+			}
+			if readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+				t.Fatalf("reading %s: %v", stream, readErr)
+			}
+			if got.String() != payload+end {
+				t.Fatalf("received %d bytes from %s (END: %t), want %d bytes ending in END",
+					got.Len(), stream, strings.HasSuffix(got.String(), end), len(payload)+len(end))
+			}
+		})
 	}
 }
 

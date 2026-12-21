@@ -106,8 +106,8 @@ func runGhChild(path, realGh string, words, env []string, retry bool, stdout, st
 }
 
 // runGhOnce runs gh once with this process's stdin, out and errs, handing it each signal of
-// signals until it ends, and answers how it ended. It waits for gh's output no more than
-// childWaitDelay once gh has ended, for a process gh left that holds it open. On Linux gh gets
+// signals until it ends, and answers how it ended. It waits for the output copies to reach EOF:
+// stopping them when gh exits can discard bytes a slow reader has not received. On Linux gh gets
 // the parent-death signal (procgroup.EndWithParent), so a step killed outright, which forwards
 // nothing, leaves no gh holding the grant's placeholder. The kernel sends that signal when the
 // thread that started gh ends, not this process, so this runs on one OS thread from before gh
@@ -117,7 +117,6 @@ func runGhOnce(path, realGh string, words, env []string, signals <-chan os.Signa
 	cmd := exec.Command(path, words...)
 	cmd.Args[0] = realGh
 	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, os.Stdin, out, errs
-	cmd.WaitDelay = childWaitDelay
 	procgroup.EndWithParent(cmd)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
