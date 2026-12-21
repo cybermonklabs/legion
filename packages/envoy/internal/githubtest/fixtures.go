@@ -43,18 +43,18 @@ func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	return answer.StatusCode, answer.Header, body
 }
 
-// NameCase gives a repository name of testdata/github-names.json and the verdict expected of the
-// shared rule. An accepted Raw is written as the rule stores it, in lower case and with no ".git",
-// because refs' test compares the owner and name the rule answers with Raw. Three accepted rows are
-// each the only accepted name of their kind in that file or in refs' repository name table, so a
-// rule that drops the kind fails on them: an "_" in a name, an owner that starts with a digit and a
-// name that starts with a digit.
+// NameCase gives a repository name and the verdict expected of the shared rule.
 type NameCase struct {
 	Raw     string `json:"raw"`
 	Refused bool   `json:"refused"`
 }
 
-// NameCases reads the repository names used to test the shared rule and the proxy.
+// NameCases reads the repository names used to test the shared rule and the proxy, the rows of
+// testdata/github-names.json. Each accepted Raw there is written as the rule stores it, in lower
+// case and with no ".git", because refs' test compares the owner and name the rule answers with Raw.
+// Three accepted rows of that file are each the only accepted name of their kind in it or in refs'
+// repository name table, so a rule that drops the kind fails on them: an "_" in a repository's own
+// name, an owner that starts with a digit and a repository's own name that starts with a digit.
 func NameCases(t testing.TB) []NameCase {
 	t.Helper()
 	const name = "github-names.json"
