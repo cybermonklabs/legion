@@ -165,7 +165,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	decision := deliveryRankDecision{
-		Project: answer.Project, Setting: deliveryrank.BoardRankAlone, Bands: answer.Bands, Holders: answer.Holders,
+		Project: answer.Project, Setting: "one_board_order", Bands: answer.Bands, Holders: answer.Holders,
 		ReadSet: answer.ReadSet, Revisions: answer.Revisions, ReadAt: readAt.UTC(),
 	}
 	if answer.First != "" {
