@@ -466,8 +466,11 @@ theorem eventKeeps_settle_of
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventSettle]
   rw [hpend]
   unfold settle at hid ⊢
+  dsimp only at hid ⊢
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
-  have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
+  have hA := hSA P _ h0
+  generalize settleAttestations { s, effects := [], «at» := e.«at» } = A at hA hid ⊢
+  have h1 := endOverRuns_keeps (starting := none) hA (fun x hx => hx) (fun p hp => by cases hp)
   have h2 := releaseBlockingAttesters_keeps_of hRJ
     (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1)))
   exact (endOverRuns_keeps (starting := none) h2 (fun x hx => hx) (fun p hp => by cases hp)).invAt hid
