@@ -89,7 +89,7 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 			return role, agent, err
 		}
 	}
-	if ownersRetro(w) {
+	if false {
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
 	}
