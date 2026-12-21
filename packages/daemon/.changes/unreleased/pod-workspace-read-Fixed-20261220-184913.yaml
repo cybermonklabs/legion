@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A pod update round gives the workspace read at least 30 minutes to finish, or the configured
+    slow-command budget when that is longer. The read still snapshots every working copy and keeps
+    a pod with unpushed work or a failed read when the round is not over breaking drift. The daemon
+    sends the longer budget to the pod's existing shim or launcher, so it applies to pods built
+    before this change after the daemon is upgraded. A slow read can delay the sweep's later
+    passes until it finishes.
+time: 2026-12-20T18:49:13Z
+custom:
+    Issue: pod-workspace-read
